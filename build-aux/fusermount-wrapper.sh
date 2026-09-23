@@ -10,4 +10,11 @@ else
     FD_ARGS="--env=_FUSE_COMMFD=${_FUSE_COMMFD} --forward-fd=${_FUSE_COMMFD}"
 fi
 
-exec flatpak-spawn --host --forward-fd=1 --forward-fd=2 --forward-fd=3 $FD_ARGS fusermount "$@"
+# Some distributions only ship fusermount3, which takes the same arguments
+if flatpak-spawn --host fusermount3 --version >/dev/null 2>&1; then
+    FUSERMOUNT=fusermount3
+else
+    FUSERMOUNT=fusermount
+fi
+
+exec flatpak-spawn --host --forward-fd=1 --forward-fd=2 --forward-fd=3 $FD_ARGS $FUSERMOUNT "$@"
