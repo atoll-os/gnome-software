@@ -3225,6 +3225,12 @@ gs_appstream_add_data_merge_fixup (XbBuilder *builder,
 	/* First read all of the merge components and .desktop files (which will be merged as well) */
 	md = gs_appstream_gather_merge_data (appstream_paths, desktop_paths, cancellable);
 
+	/* The merge components are not sources of @builder, so the cached silo
+	 * would not be rebuilt when they change, for example when a list of
+	 * featured apps is installed */
+	if (md->appstream_silo != NULL)
+		xb_builder_append_guid (builder, xb_silo_get_guid (md->appstream_silo));
+
 	/* Then drop all the merge components from the result, because they are useless when being merged */
 	fixup1 = xb_builder_fixup_new ("RemoveMergeComponents",
 				       gs_appstream_remove_merge_components_cb,
