@@ -385,7 +385,21 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 	gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
 
 	if (status_code == SOUP_STATUS_NOT_MODIFIED) {
+		g_autoptr(GFile) file = g_file_new_for_path (ssimg->filename);
+		g_autoptr(GError) error_local = NULL;
+
 		g_debug ("screenshot has not been modified");
+
+		/* the cache age is the file age, so reset it */
+		if (!g_file_set_attribute_uint64 (file,
+						  G_FILE_ATTRIBUTE_TIME_MODIFIED,
+						  (guint64) (g_get_real_time () / G_USEC_PER_SEC),
+						  G_FILE_QUERY_INFO_NONE,
+						  NULL,
+						  &error_local))
+			g_debug ("Failed to update mtime of '%s': %s",
+				 ssimg->filename, error_local->message);
+
 		as_screenshot_show_image (ssimg);
 		gs_screenshot_image_stop_spinner (ssimg);
 		return;
