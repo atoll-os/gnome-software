@@ -68,6 +68,7 @@ typedef struct
 
 	GSource			*updates_changed_source;  /* (owned) (nullable) */
 	GSource			*reload_source;  /* (owned) (nullable) */
+	gboolean		 shut_down;  /* (atomic) */
 } GsPluginPrivate;
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (GsPlugin, gs_plugin, G_TYPE_OBJECT)
@@ -592,7 +593,10 @@ gs_plugin_shutdown_async (GsPlugin            *plugin,
 	g_return_if_fail (GS_IS_PLUGIN (plugin));
 	g_return_if_fail (cancellable == NULL || G_IS_CANCELLABLE (cancellable));
 
-	/* Clear any pending signal emissions */
+	/* Clear any pending signal emissions, and do not schedule new ones,
+	 * as the plugin is disposed after shutting down */
+	g_atomic_int_set (&priv->shut_down, TRUE);
+
 	if (priv->updates_changed_source != NULL) {
 		g_source_destroy (priv->updates_changed_source);
 		g_clear_pointer (&priv->updates_changed_source, g_source_unref);
@@ -1106,7 +1110,8 @@ gs_plugin_updates_changed (GsPlugin *plugin)
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
 	g_autoptr(GSource) idle_source = NULL;
 
-	if (priv->updates_changed_source != NULL)
+	if (priv->updates_changed_source != NULL ||
+	    g_atomic_int_get (&priv->shut_down))
 		return;
 
 	idle_source = g_idle_source_new ();
@@ -1147,7 +1152,8 @@ gs_plugin_reload (GsPlugin *plugin)
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
 	g_autoptr(GSource) idle_source = NULL;
 
-	if (priv->reload_source != NULL)
+	if (priv->reload_source != NULL ||
+	    g_atomic_int_get (&priv->shut_down))
 		return;
 
 	g_debug ("emitting %s::reload in idle", gs_plugin_get_name (plugin));
