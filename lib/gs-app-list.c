@@ -20,6 +20,7 @@
 #include "config.h"
 
 #include <glib.h>
+#include <string.h>
 
 #include "gs-app-private.h"
 #include "gs-app-list-private.h"
@@ -272,12 +273,27 @@ gs_app_list_set_size_peak (GsAppList *list,
 	list->size_peak = size_peak;
 }
 
+/* Like as_utils_data_id_equal(), which splits the IDs into parts, but faster
+ * when neither ID contains a wildcard part, as they are then only equal if
+ * they are the same. */
+static gboolean
+unique_ids_equal (const gchar *unique_id1,
+                  const gchar *unique_id2)
+{
+	if (g_strcmp0 (unique_id1, unique_id2) == 0)
+		return TRUE;
+	if (unique_id1 == NULL || unique_id2 == NULL ||
+	    (strchr (unique_id1, '*') == NULL && strchr (unique_id2, '*') == NULL))
+		return FALSE;
+	return as_utils_data_id_equal (unique_id1, unique_id2);
+}
+
 static GsApp *
 gs_app_list_lookup_safe (GsAppList *list, const gchar *unique_id)
 {
 	for (guint i = 0; i < list->array->len; i++) {
 		GsApp *app = g_ptr_array_index (list->array, i);
-		if (as_utils_data_id_equal (gs_app_get_unique_id (app), unique_id))
+		if (unique_ids_equal (gs_app_get_unique_id (app), unique_id))
 			return app;
 	}
 	return NULL;
@@ -347,7 +363,6 @@ gs_app_list_add_flag (GsAppList *list, GsAppListFlags flag)
 static gboolean
 gs_app_list_check_for_duplicate (GsAppList *list, GsApp *app)
 {
-	GsApp *app_old;
 	const gchar *id;
 
 	/* adding a wildcard */
@@ -364,28 +379,170 @@ gs_app_list_check_for_duplicate (GsAppList *list, GsApp *app)
 		return TRUE;
 	}
 
+	id = gs_app_get_unique_id (app);
+
 	for (guint i = 0; i < list->array->len; i++) {
 		GsApp *app_tmp = g_ptr_array_index (list->array, i);
+
 		if (app_tmp == app)
+			return FALSE;
+
+		/* An existing wildcard does not keep the app from being added.
+		 * Skipping them also avoids comparing their IDs, which is slow
+		 * as they have to be matched part by part. */
+		if (id == NULL || gs_app_has_quirk (app_tmp, GS_APP_QUIRK_IS_WILDCARD))
+			continue;
+
+		if (unique_ids_equal (gs_app_get_unique_id (app_tmp), id))
 			return FALSE;
 	}
 
-	/* does not exist */
-	id = gs_app_get_unique_id (app);
-	if (id == NULL) {
-		/* not much else we can do... */
-		return TRUE;
+	return TRUE;
+}
+
+/* Returns the ID part of a unique ID, or %NULL if the unique ID may be equal
+ * to unique IDs with a different ID part, as it does not have the usual five
+ * parts, or its ID part is empty or contains a wildcard. */
+static gchar *
+unique_id_dup_id_part (const gchar *unique_id)
+{
+	const gchar *start = unique_id;
+	const gchar *end;
+
+	/* skip the scope, bundle kind and origin parts */
+	for (guint i = 0; i < 3; i++) {
+		start = strchr (start, '/');
+		if (start == NULL)
+			return NULL;
+		start++;
 	}
 
-	/* existing app is a wildcard */
-	app_old = gs_app_list_lookup_safe (list, id);
-	if (app_old == NULL)
-		return TRUE;
-	if (gs_app_has_quirk (app_old, GS_APP_QUIRK_IS_WILDCARD))
+	end = strchr (start, '/');
+	if (end == NULL || end == start || strchr (end + 1, '/') != NULL ||
+	    memchr (start, '*', end - start) != NULL)
+		return NULL;
+
+	return g_strndup (start, end - start);
+}
+
+/* Finds duplicates of many apps without comparing each of them with every app
+ * in the list, giving the same result as gs_app_list_check_for_duplicate().
+ * Unique IDs can change while apps are refined, so this is only valid while
+ * the list mutex is held, and every app added to the list has to be added to
+ * the index too. */
+typedef struct {
+	GHashTable	*apps;		/* (element-type GsApp) (unowned) */
+	GHashTable	*wildcard_ids;	/* (element-type utf8) (owned) */
+	gboolean	 wildcard_null_id;
+	GPtrArray	*ids;		/* (element-type utf8) (owned), of apps which are not wildcards */
+	GHashTable	*ids_by_id_part; /* (element-type utf8 GPtrArray) (owned), borrowing from @ids */
+	GPtrArray	*loose_ids;	/* (element-type utf8) (unowned), from @ids, which have no ID part */
+} GsAppListDupeIndex;
+
+static void
+gs_app_list_dupe_index_add (GsAppListDupeIndex *index, GsApp *app)
+{
+	const gchar *id = gs_app_get_unique_id (app);
+	gchar *id_copy;
+	gchar *id_part;
+	GPtrArray *ids;
+
+	g_hash_table_add (index->apps, app);
+
+	if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD)) {
+		if (id == NULL) {
+			index->wildcard_null_id = TRUE;
+			return;
+		}
+		g_hash_table_add (index->wildcard_ids, g_strdup (id));
+		return;
+	}
+
+	if (id == NULL)
+		return;
+
+	id_copy = g_strdup (id);
+	g_ptr_array_add (index->ids, id_copy);
+
+	id_part = unique_id_dup_id_part (id_copy);
+	if (id_part == NULL) {
+		g_ptr_array_add (index->loose_ids, id_copy);
+		return;
+	}
+
+	ids = g_hash_table_lookup (index->ids_by_id_part, id_part);
+	if (ids == NULL) {
+		ids = g_ptr_array_new ();
+		g_hash_table_insert (index->ids_by_id_part, id_part, ids);
+	} else {
+		g_free (id_part);
+	}
+	g_ptr_array_add (ids, id_copy);
+}
+
+static void
+gs_app_list_dupe_index_init (GsAppListDupeIndex *index, GsAppList *list)
+{
+	index->apps = g_hash_table_new (g_direct_hash, g_direct_equal);
+	index->wildcard_ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	index->wildcard_null_id = FALSE;
+	index->ids = g_ptr_array_new_with_free_func (g_free);
+	index->ids_by_id_part = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+						       (GDestroyNotify) g_ptr_array_unref);
+	index->loose_ids = g_ptr_array_new ();
+
+	for (guint i = 0; i < list->array->len; i++)
+		gs_app_list_dupe_index_add (index, g_ptr_array_index (list->array, i));
+}
+
+static void
+gs_app_list_dupe_index_clear (GsAppListDupeIndex *index)
+{
+	g_clear_pointer (&index->apps, g_hash_table_unref);
+	g_clear_pointer (&index->wildcard_ids, g_hash_table_unref);
+	g_clear_pointer (&index->ids_by_id_part, g_hash_table_unref);
+	g_clear_pointer (&index->loose_ids, g_ptr_array_unref);
+	g_clear_pointer (&index->ids, g_ptr_array_unref);
+}
+
+static gboolean
+unique_id_in_array (GPtrArray *ids, const gchar *unique_id)
+{
+	for (guint i = 0; ids != NULL && i < ids->len; i++) {
+		if (unique_ids_equal (g_ptr_array_index (ids, i), unique_id))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Returns %TRUE if @app is not a duplicate, like gs_app_list_check_for_duplicate() */
+static gboolean
+gs_app_list_dupe_index_check (GsAppListDupeIndex *index, GsApp *app)
+{
+	const gchar *id = gs_app_get_unique_id (app);
+	g_autofree gchar *id_part = NULL;
+
+	if (g_hash_table_contains (index->apps, app))
+		return FALSE;
+
+	/* adding a wildcard, only exactly the same wildcard is a duplicate */
+	if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD)) {
+		if (id == NULL)
+			return !index->wildcard_null_id;
+		return !g_hash_table_contains (index->wildcard_ids, id);
+	}
+
+	if (id == NULL)
 		return TRUE;
 
-	/* already exists */
-	return FALSE;
+	/* IDs with different ID parts can only be equal if one of them
+	 * has no ID part */
+	id_part = unique_id_dup_id_part (id);
+	if (id_part == NULL)
+		return !unique_id_in_array (index->ids, id);
+
+	return !unique_id_in_array (g_hash_table_lookup (index->ids_by_id_part, id_part), id) &&
+	       !unique_id_in_array (index->loose_ids, id);
 }
 
 typedef enum {
@@ -492,10 +649,25 @@ gs_app_list_add_list (GsAppList *list, GsAppList *donor)
 
 	locker = g_mutex_locker_new (&list->mutex);
 
-	/* add each app */
-	for (i = 0; i < donor->array->len; i++) {
-		GsApp *app = gs_app_list_index (donor, i);
-		gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_CHECK_FOR_DUPE);
+	/* add each app, checking many of them for duplicates at once to
+	 * not compare each with every app in the list */
+	if (donor->array->len > 1) {
+		GsAppListDupeIndex index;
+
+		gs_app_list_dupe_index_init (&index, list);
+		for (i = 0; i < donor->array->len; i++) {
+			GsApp *app = gs_app_list_index (donor, i);
+			if (!gs_app_list_dupe_index_check (&index, app))
+				continue;
+			gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_NONE);
+			gs_app_list_dupe_index_add (&index, app);
+		}
+		gs_app_list_dupe_index_clear (&index);
+	} else {
+		for (i = 0; i < donor->array->len; i++) {
+			GsApp *app = gs_app_list_index (donor, i);
+			gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_CHECK_FOR_DUPE);
+		}
 	}
 
 	/* recalculate global state */

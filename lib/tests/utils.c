@@ -709,6 +709,106 @@ gs_app_list_wildcard_dedupe_func (void)
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 }
 
+/* an app has no unique ID as long as it has no ID */
+static void
+set_unique_id (GsApp *app, const gchar *unique_id, gboolean wildcard)
+{
+	if (unique_id != NULL) {
+		gs_app_set_id (app, "app");
+		gs_app_set_unique_id (app, unique_id);
+	}
+	if (wildcard)
+		gs_app_add_quirk (app, GS_APP_QUIRK_IS_WILDCARD);
+}
+
+static GsApp *
+app_new_with_unique_id (const gchar *unique_id, gboolean wildcard)
+{
+	GsApp *app = gs_app_new (NULL);
+	set_unique_id (app, unique_id, wildcard);
+	return app;
+}
+
+static void
+gs_app_list_add_list_dedupe_func (void)
+{
+	const struct {
+		const gchar *unique_id;
+		gboolean wildcard;
+	} dest_apps[] = {
+		{ "system/flatpak/flathub/org.a/stable", FALSE },
+		{ "system/package/fedora/org.b/*", FALSE },
+		{ "*/*/*/org.c/*", TRUE },
+		{ "user/flatpak/*/*/stable", FALSE },
+		{ "system/flatpak/flathub/org.d/stable", TRUE },
+		{ NULL, FALSE },
+	}, donor_apps[] = {
+		/* exactly the same */
+		{ "system/flatpak/flathub/org.a/stable", FALSE },
+		/* matches a wildcard part in the list */
+		{ "system/package/fedora/org.b/1", FALSE },
+		/* has a wildcard part matching the list */
+		{ "*/flatpak/flathub/org.a/*", FALSE },
+		/* different ID part */
+		{ "system/flatpak/flathub/org.e/stable", FALSE },
+		{ "system/package/fedora/org.f/*", FALSE },
+		/* only matches a wildcard, so is not a duplicate */
+		{ "system/flatpak/flathub/org.c/stable", FALSE },
+		/* matches the list entry without an ID part */
+		{ "user/flatpak/flathub/org.g/stable", FALSE },
+		/* a wildcard is only a duplicate of the same wildcard */
+		{ "*/*/*/org.c/*", TRUE },
+		{ "*/*/*/org.a/*", TRUE },
+		{ "system/flatpak/flathub/org.d/stable", FALSE },
+		{ "system/flatpak/flathub/org.d/stable", TRUE },
+		/* an empty ID part */
+		{ "system/flatpak/flathub//stable", FALSE },
+		{ "*/*/flathub//stable", FALSE },
+		/* no unique ID */
+		{ NULL, FALSE },
+		/* duplicates within the added list */
+		{ "system/flatpak/flathub/org.i/stable", FALSE },
+		{ "system/flatpak/flathub/org.i/stable", FALSE },
+		{ "*/*/*/org.i/*", FALSE },
+		{ "*/*/*/org.j/*", TRUE },
+		{ "*/*/*/org.j/*", TRUE },
+	};
+	g_autoptr(GsAppList) list_one_by_one = gs_app_list_new ();
+	g_autoptr(GsAppList) list_at_once = gs_app_list_new ();
+	g_autoptr(GsAppList) donor = gs_app_list_new ();
+
+	for (gsize i = 0; i < G_N_ELEMENTS (dest_apps); i++) {
+		g_autoptr(GsApp) app = app_new_with_unique_id (dest_apps[i].unique_id, dest_apps[i].wildcard);
+		gs_app_list_add (list_one_by_one, app);
+		gs_app_list_add (list_at_once, app);
+	}
+	g_assert_cmpuint (gs_app_list_length (list_one_by_one), ==, G_N_ELEMENTS (dest_apps));
+
+	/* the donor list is filled before setting the unique IDs, so it
+	 * contains duplicates, like a list of lazy-loaded apps */
+	for (gsize i = 0; i < G_N_ELEMENTS (donor_apps); i++) {
+		g_autoptr(GsApp) app = gs_app_new (NULL);
+		gs_app_list_add (donor, app);
+	}
+	for (gsize i = 0; i < G_N_ELEMENTS (donor_apps); i++) {
+		set_unique_id (gs_app_list_index (donor, i),
+			       donor_apps[i].unique_id, donor_apps[i].wildcard);
+	}
+	g_assert_cmpuint (gs_app_list_length (donor), ==, G_N_ELEMENTS (donor_apps));
+
+	/* an app instance which is already in the list */
+	gs_app_list_add (donor, gs_app_list_index (list_at_once, 0));
+
+	for (guint i = 0; i < gs_app_list_length (donor); i++)
+		gs_app_list_add (list_one_by_one, gs_app_list_index (donor, i));
+	gs_app_list_add_list (list_at_once, donor);
+
+	g_assert_cmpuint (gs_app_list_length (list_at_once), ==, gs_app_list_length (list_one_by_one));
+	for (guint i = 0; i < gs_app_list_length (list_at_once); i++)
+		g_assert_true (gs_app_list_index (list_at_once, i) == gs_app_list_index (list_one_by_one, i));
+	g_assert_cmpuint (gs_app_list_length (list_at_once), ==, G_N_ELEMENTS (dest_apps) + 9);
+}
+
 static void
 gs_app_list_func (void)
 {
@@ -817,6 +917,7 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/lib/app{thread}", debug, gs_app_thread_func);
 	g_test_add_func ("/gnome-software/lib/app{list}", gs_app_list_func);
 	g_test_add_func ("/gnome-software/lib/app{list-wildcard-dedupe}", gs_app_list_wildcard_dedupe_func);
+	g_test_add_func ("/gnome-software/lib/app{list-add-list-dedupe}", gs_app_list_add_list_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{list-performance}", gs_app_list_performance_func);
 	g_test_add_func ("/gnome-software/lib/app{list-related}", gs_app_list_related_func);
 	g_test_add_func ("/gnome-software/lib/plugin", gs_plugin_func);
