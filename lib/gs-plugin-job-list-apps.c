@@ -162,6 +162,21 @@ filter_valid_apps (GsApp    *app,
 	return gs_plugin_loader_app_is_valid (app, refine_flags);
 }
 
+/* Callers mark the job as interactive, and the refine done as part of it has to
+ * be too, or plugins run it at a low priority. */
+static GsPluginRefineFlags
+get_refine_flags (GsPluginJobListApps *self)
+{
+	GsPluginRefineFlags refine_flags = GS_PLUGIN_REFINE_FLAGS_NONE;
+
+	if (self->query != NULL)
+		refine_flags = gs_app_query_get_refine_flags (self->query);
+	if (self->flags & GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE)
+		refine_flags |= GS_PLUGIN_REFINE_FLAGS_INTERACTIVE;
+
+	return refine_flags;
+}
+
 static gboolean
 filter_freely_licensed_apps (GsApp    *app,
 			     gpointer  user_data)
@@ -397,8 +412,9 @@ finish_op (GTask  *task,
 	}
 
 	/* run refine() on each one if required */
+	refine_flags = get_refine_flags (self);
+
 	if (self->query != NULL) {
-		refine_flags = gs_app_query_get_refine_flags (self->query);
 		require_flags = gs_app_query_get_refine_require_flags (self->query);
 		license_type = gs_app_query_get_license_type (self->query);
 	}
@@ -474,7 +490,7 @@ finish_task (GTask     *task,
 	GsAppListFilterFunc filter_func = NULL;
 	gpointer filter_func_data = NULL;
 	guint max_results = 0;
-	gboolean interactive = FALSE;
+	gboolean interactive;
 	g_autofree gchar *job_debug = NULL;
 
 	if (self->query != NULL) {
@@ -534,8 +550,9 @@ finish_task (GTask     *task,
 	if (self->query != NULL) {
 		max_results = gs_app_query_get_max_results (self->query);
 		refine_require_flags = gs_app_query_get_refine_require_flags (self->query);
-		interactive = (gs_app_query_get_refine_flags (self->query) & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0;
 	}
+
+	interactive = (get_refine_flags (self) & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0;
 
 	if (max_results > 0 && gs_app_list_length (merged_list) > max_results) {
 		g_debug ("truncating results from %u to %u",

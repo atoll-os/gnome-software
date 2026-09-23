@@ -280,6 +280,8 @@ finish_op (GTask  *task,
 
 			/* to not have filtered out repositories */
 			job_flags = GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING;
+			if (gs_plugin_job_get_interactive (GS_PLUGIN_JOB (self)))
+				job_flags |= GS_PLUGIN_REFINE_FLAGS_INTERACTIVE;
 
 			refine_job = gs_plugin_job_refine_new (self->in_progress_list, job_flags, self->require_flags);
 			gs_plugin_loader_job_process_async (plugin_loader, refine_job, cancellable,

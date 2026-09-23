@@ -285,7 +285,9 @@ finish_op (GTask  *task,
 		 * information to be able to install the upgrade later if
 		 * requested. */
 		refine_job = gs_plugin_job_refine_new (merged_list,
-						       GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
+						       GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING |
+						       (gs_plugin_job_get_interactive (GS_PLUGIN_JOB (self)) ?
+							GS_PLUGIN_REFINE_FLAGS_INTERACTIVE : 0),
 						       self->require_flags |
 						       GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION);
 		gs_plugin_loader_job_process_async (plugin_loader, refine_job,
