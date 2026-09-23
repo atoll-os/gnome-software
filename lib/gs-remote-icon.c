@@ -281,6 +281,14 @@ gs_icon_download (SoupSession   *session,
 
 	status_code = soup_message_get_status (msg);
 	if (status_code == SOUP_STATUS_NOT_MODIFIED) {
+		g_autoptr(GError) local_error = NULL;
+
+		/* keep using the cached icon for another 30 days */
+		if (!g_file_set_attribute_uint64 (destination_file, G_FILE_ATTRIBUTE_TIME_MODIFIED,
+						  (guint64) (g_get_real_time () / G_USEC_PER_SEC),
+						  G_FILE_QUERY_INFO_NONE, cancellable, &local_error))
+			g_debug ("Failed to update the age of '%s': %s", destination_path, local_error->message);
+
 		return gdk_pixbuf_new_from_file (destination_path, error);
 	} else if (stream == NULL) {
 		g_prefix_error (error, "Failed to download icon '%s': ", uri);
