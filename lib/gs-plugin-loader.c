@@ -2696,6 +2696,7 @@ gs_plugin_loader_pending_apps_refined_cb (GObject      *source,
 {
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
 	g_autoptr(GsAppList) old_queue = GS_APP_LIST (user_data);
+	g_autoptr(GCancellable) cancellable = g_steal_pointer (&plugin_loader->pending_apps_cancellable);
 	g_autoptr(GsPluginJobRefine) refine_job = NULL;
 	GsAppList *refined_queue;
 	g_autoptr(GsAppList) to_remove = NULL;
@@ -2754,7 +2755,7 @@ gs_plugin_loader_pending_apps_refined_cb (GObject      *source,
 									  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INTERACTIVE |
 									  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INSTALL);
 			gs_plugin_loader_job_process_async (plugin_loader, plugin_job,
-							    plugin_loader->pending_apps_cancellable,
+							    cancellable,
 							    gs_plugin_loader_apps_installed_cb,
 							    g_steal_pointer (&single_element_app_list));
 		} else {
@@ -2769,12 +2770,10 @@ gs_plugin_loader_pending_apps_refined_cb (GObject      *source,
 		plugin_job = gs_plugin_job_install_apps_new (to_install,
 							     GS_PLUGIN_INSTALL_APPS_FLAGS_INTERACTIVE);
 		gs_plugin_loader_job_process_async (plugin_loader, plugin_job,
-						    plugin_loader->pending_apps_cancellable,
+						    cancellable,
 						    gs_plugin_loader_apps_installed_cb,
 						    g_steal_pointer (&to_install));
 	}
-
-	g_clear_object (&plugin_loader->pending_apps_cancellable);
 }
 
 static void
