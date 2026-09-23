@@ -965,7 +965,10 @@ gs_flatpak_rescan_app_data (GsFlatpak *self,
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
 	if (self->requires_full_rescan) {
-		gboolean res = gs_flatpak_refresh (self, 60, interactive, event_callback, event_user_data, cancellable, error);
+		/* Only download the metadata of new remotes. Anything else is
+		 * kept up to date by the periodic refresh, and downloading it
+		 * here would block all queries until it is done. */
+		gboolean res = gs_flatpak_refresh (self, G_MAXUINT, interactive, event_callback, event_user_data, cancellable, error);
 		if (res) {
 			self->requires_full_rescan = FALSE;
 		} else {
