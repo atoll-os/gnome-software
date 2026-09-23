@@ -145,8 +145,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
 static GdkPixbuf *
 gs_pixbuf_resample (GdkPixbuf *original,
 		    guint width,
-		    guint height,
-		    gboolean blurred)
+		    guint height)
 {
 	g_autoptr(GdkPixbuf) pixbuf = NULL;
 	guint tmp_height;
@@ -176,8 +175,6 @@ gs_pixbuf_resample (GdkPixbuf *original,
 		pixbuf = gdk_pixbuf_scale_simple (original,
 						  (gint) width, (gint) height,
 						  GDK_INTERP_HYPER);
-		if (blurred)
-			gs_utils_pixbuf_blur (pixbuf, 5, 3);
 		return g_steal_pointer (&pixbuf);
 	}
 
@@ -200,8 +197,6 @@ gs_pixbuf_resample (GdkPixbuf *original,
 					      (gint) tmp_width,
 					      (gint) tmp_height,
 					      GDK_INTERP_HYPER);
-	if (blurred)
-		gs_utils_pixbuf_blur (pixbuf_tmp, 5, 3);
 	gdk_pixbuf_copy_area (pixbuf_tmp,
 			      0, 0, /* of src */
 			      (gint) tmp_width,
@@ -222,123 +217,12 @@ gs_pixbuf_save_filename (GdkPixbuf *pixbuf,
 	g_autoptr(GdkPixbuf) pb = NULL;
 
 	/* resample & save pixbuf */
-	pb = gs_pixbuf_resample (pixbuf, width, height, FALSE);
+	pb = gs_pixbuf_resample (pixbuf, width, height);
 	return gdk_pixbuf_save (pb,
 				filename,
 				"png",
 				error,
 				NULL);
-}
-
-static void
-gs_screenshot_image_show_blurred (GsScreenshotImage *ssimg,
-				  const gchar *filename_thumb)
-{
-	g_autoptr(GdkPixbuf) pb_src = NULL;
-	g_autoptr(GdkPixbuf) pb = NULL;
-	g_autoptr(GdkTexture) texture = NULL;
-
-	pb_src = gdk_pixbuf_new_from_file (filename_thumb, NULL);
-	if (pb_src == NULL)
-		return;
-	pb = gs_pixbuf_resample (pb_src,
-				 ssimg->width * ssimg->scale,
-				 ssimg->height * ssimg->scale,
-				 TRUE /* blurred */);
-	if (pb == NULL)
-		return;
-
-	/* FIXME: https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2879 */
-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-	texture = gdk_texture_new_for_pixbuf (pb);
-	if (texture == NULL)
-		return;
-G_GNUC_END_IGNORE_DEPRECATIONS
-
-	if (g_strcmp0 (ssimg->current_image, "video") == 0) {
-		ssimg->current_image = "image1";
-		gtk_stack_set_visible_child_name (GTK_STACK (ssimg->stack), ssimg->current_image);
-	}
-
-	if (g_strcmp0 (ssimg->current_image, "image1") == 0) {
-		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image1), GDK_PAINTABLE (texture));
-	} else {
-		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), GDK_PAINTABLE (texture));
-	}
-}
-
-static gboolean
-gs_screenshot_image_save_downloaded_img (GsScreenshotImage *ssimg,
-					 GdkPixbuf *pixbuf,
-					 GError **error)
-{
-	gboolean ret;
-	const GPtrArray *images;
-	g_autoptr(GError) error_local = NULL;
-	g_autofree char *filename = NULL;
-	g_autofree char *size_dir = NULL;
-	g_autofree char *cache_kind = NULL;
-	g_autofree char *basename = NULL;
-	guint width = ssimg->width;
-	guint height = ssimg->height;
-
-	ret = gs_pixbuf_save_filename (pixbuf, ssimg->filename,
-				      ssimg->width * ssimg->scale,
-				      ssimg->height * ssimg->scale,
-				      error);
-
-	if (!ret)
-		return FALSE;
-
-	if (ssimg->screenshot == NULL)
-		return TRUE;
-
-	images = as_screenshot_get_images (ssimg->screenshot);
-	if (images->len > 1)
-		return TRUE;
-
-	if (width == GS_IMAGE_THUMBNAIL_WIDTH &&
-	    height == GS_IMAGE_THUMBNAIL_HEIGHT) {
-		width = GS_IMAGE_NORMAL_WIDTH;
-		height = GS_IMAGE_NORMAL_HEIGHT;
-	} else {
-		width = GS_IMAGE_THUMBNAIL_WIDTH;
-		height = GS_IMAGE_THUMBNAIL_HEIGHT;
-	}
-
-	width *= ssimg->scale;
-	height *= ssimg->scale;
-	basename = g_path_get_basename (ssimg->filename);
-	size_dir = g_strdup_printf ("%ux%u", width, height);
-	cache_kind = g_build_filename ("screenshots", size_dir, NULL);
-	filename = gs_utils_get_cache_filename (cache_kind, basename,
-						GS_UTILS_CACHE_FLAG_WRITEABLE |
-						GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
-						&error_local);
-
-        if (filename == NULL) {
-		/* if we cannot get a cache filename, warn about that but do not
-		 * set a user's visible error because this is a complementary
-		 * operation */
-                g_warning ("Failed to get cache filename for counterpart "
-                           "screenshot '%s' in folder '%s': %s", basename,
-                           cache_kind, error_local->message);
-                return TRUE;
-        }
-
-	ret = gs_pixbuf_save_filename (pixbuf, filename,
-					width, height,
-					&error_local);
-
-	if (!ret) {
-		/* if we cannot save this screenshot, warn about that but do not
-		 * set a user's visible error because this is a complementary
-		 * operation */
-                g_warning ("Failed to save screenshot '%s': %s", filename,
-                           error_local->message);
-        }
-
-	return TRUE;
 }
 
 static void
@@ -447,8 +331,10 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 			gs_screenshot_image_set_error (ssimg, error->message);
 			return;
 		}
-	} else if (!gs_screenshot_image_save_downloaded_img (ssimg, pixbuf,
-							     &error)) {
+	} else if (!gs_pixbuf_save_filename (pixbuf, ssimg->filename,
+					     ssimg->width * ssimg->scale,
+					     ssimg->height * ssimg->scale,
+					     &error)) {
 		gs_screenshot_image_set_error (ssimg, error->message);
 		return;
 	}
@@ -633,7 +519,6 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 	const gchar *url;
 	g_autofree gchar *basename = NULL;
 	g_autofree gchar *cache_kind = NULL;
-	g_autofree gchar *cachefn_thumb = NULL;
 	g_autofree gchar *sizedir = NULL;
 	g_autoptr(GUri) base_uri = NULL;
 
@@ -694,38 +579,6 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 		/* image new enough, not re-requesting from server */
 		if (age_max > 0 && gs_utils_get_file_age (file) < age_max)
 			return;
-	}
-
-	/* if we're not showing a full-size image, we try loading a blurred
-	 * smaller version of it straight away */
-	if (!ssimg->showing_image &&
-	    as_screenshot_get_media_kind (ssimg->screenshot) == AS_SCREENSHOT_MEDIA_KIND_IMAGE &&
-	    ssimg->width > GS_IMAGE_THUMBNAIL_WIDTH &&
-	    ssimg->height > GS_IMAGE_THUMBNAIL_HEIGHT) {
-		const gchar *url_thumb;
-		g_autofree gchar *basename_thumb = NULL;
-		g_autofree gchar *cache_kind_thumb = NULL;
-		AsImage *im;
-#if AS_CHECK_VERSION(1, 0, 0)
-		im = as_screenshot_get_image (ssimg->screenshot,
-					      GS_IMAGE_THUMBNAIL_WIDTH,
-					      GS_IMAGE_THUMBNAIL_HEIGHT,
-					      ssimg->scale);
-#else
-		im = as_screenshot_get_image (ssimg->screenshot,
-					      GS_IMAGE_THUMBNAIL_WIDTH * ssimg->scale,
-					      GS_IMAGE_THUMBNAIL_HEIGHT * ssimg->scale);
-#endif
-		url_thumb = as_image_get_url (im);
-		basename_thumb = gs_screenshot_get_cachefn_for_url (url_thumb);
-		cache_kind_thumb = g_build_filename ("screenshots", "112x63", NULL);
-		cachefn_thumb = gs_utils_get_cache_filename (cache_kind_thumb,
-							     basename_thumb,
-							     GS_UTILS_CACHE_FLAG_NONE,
-							     NULL);
-		g_assert (cachefn_thumb != NULL);
-		if (g_file_test (cachefn_thumb, G_FILE_TEST_EXISTS))
-			gs_screenshot_image_show_blurred (ssimg, cachefn_thumb);
 	}
 
 	/* re-request the cache filename, which might be different as it needs
