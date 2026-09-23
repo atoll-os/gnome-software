@@ -3054,17 +3054,16 @@ propagate_cancelled_error (GError **dest,
 	return FALSE;
 }
 
-static gboolean
-gs_flatpak_refine_appstream (GsFlatpak *self,
-			     GsApp *app,
-			     XbSilo *silo,
-			     const gchar *silo_filename,
-			     GHashTable *silo_installed_by_desktopid,
-			     GsPluginRefineRequireFlags require_flags,
-			     GHashTable *components_by_bundle,
-			     gboolean interactive,
-			     GCancellable *cancellable,
-			     GError **error)
+/* Finds the component of @app in @silo. Returns %NULL if there is none, or if
+ * the operation was cancelled, in which case @error is set. */
+static XbNode *
+gs_flatpak_find_component (GsFlatpak     *self,
+                           GsApp         *app,
+                           XbSilo        *silo,
+                           GHashTable    *components_by_bundle,
+                           gboolean       interactive,
+                           GCancellable  *cancellable,
+                           GError       **error)
 {
 	const gchar *origin = gs_app_get_origin (app);
 	const gchar *source = gs_app_get_default_source (app);
@@ -3072,7 +3071,7 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 	g_autoptr(XbNode) component = NULL;
 
 	if (origin == NULL || source == NULL)
-		return TRUE;
+		return NULL;
 
 	/* find using source and origin */
 	if (components_by_bundle != NULL) {
@@ -3089,7 +3088,7 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 					 origin, source_safe);
 		component = xb_silo_query_first (silo, xpath, &error_local);
 		if (propagate_cancelled_error (error, &error_local))
-			return FALSE;
+			return NULL;
 
 		g_clear_error (&error_local);
 	}
@@ -3108,10 +3107,40 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 						   &renamed_component_error);
 
 		if (propagate_cancelled_error (error, &renamed_component_error))
-			return FALSE;
+			return NULL;
 
 		g_clear_error (&error_local);
 	}
+
+	return g_steal_pointer (&component);
+}
+
+static gboolean
+gs_flatpak_refine_appstream (GsFlatpak *self,
+			     GsApp *app,
+			     XbSilo *silo,
+			     const gchar *silo_filename,
+			     GHashTable *silo_installed_by_desktopid,
+			     GsPluginRefineRequireFlags require_flags,
+			     GHashTable *components_by_bundle,
+			     gboolean interactive,
+			     XbNode **out_component,
+			     GCancellable *cancellable,
+			     GError **error)
+{
+	g_autoptr(GError) error_local = NULL;
+	g_autoptr(XbNode) component = NULL;
+
+	if (out_component != NULL)
+		*out_component = NULL;
+
+	if (gs_app_get_origin (app) == NULL || gs_app_get_default_source (app) == NULL)
+		return TRUE;
+
+	component = gs_flatpak_find_component (self, app, silo, components_by_bundle,
+					       interactive, cancellable, &error_local);
+	if (propagate_cancelled_error (error, &error_local))
+		return FALSE;
 
 	if (component == NULL) {
 		g_autoptr(FlatpakInstalledRef) installed_ref = NULL;
@@ -3156,6 +3185,10 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 
 	/* use the default release as the version number */
 	gs_flatpak_refine_appstream_release (component, app);
+
+	if (out_component != NULL)
+		*out_component = g_steal_pointer (&component);
+
 	return TRUE;
 }
 
@@ -3173,6 +3206,7 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
                                 GError **error)
 {
 	GsAppState old_state = gs_app_get_state (app);
+	g_autoptr(XbNode) component = NULL;
 	g_autoptr(GError) local_error = NULL;
 
 	/* not us */
@@ -3181,7 +3215,8 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
 
 	/* always do AppStream properties */
 	if (!gs_flatpak_refine_appstream (self, app, silo, silo_filename, silo_installed_by_desktopid,
-					  require_flags, components_by_bundle, interactive, cancellable, error))
+					  require_flags, components_by_bundle, interactive,
+					  &component, cancellable, error))
 		return FALSE;
 
 	/* AppStream sets the source to appname/arch/branch */
@@ -3208,9 +3243,17 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
 
 	/* if the state was changed, perhaps set the version from the release */
 	if (old_state != gs_app_get_state (app)) {
-		if (!gs_flatpak_refine_appstream (self, app, silo, silo_filename, silo_installed_by_desktopid,
-						  require_flags, components_by_bundle, interactive, cancellable, error))
+		/* Only the version and the update details depend on the state,
+		 * so avoid refining everything again if possible */
+		if (component != NULL &&
+		    !((require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_DETAILS) != 0 &&
+		      gs_app_is_updatable (app))) {
+			gs_flatpak_refine_appstream_release (component, app);
+		} else if (!gs_flatpak_refine_appstream (self, app, silo, silo_filename, silo_installed_by_desktopid,
+							 require_flags, components_by_bundle, interactive,
+							 NULL, cancellable, error)) {
 			return FALSE;
+		}
 	}
 
 	/* version fallback */
@@ -4084,6 +4127,7 @@ gs_flatpak_file_to_app_ref (GsFlatpak *self,
 					  GS_PLUGIN_REFINE_REQUIRE_FLAGS_MASK,
 					  NULL,
 					  interactive,
+					  NULL,
 					  cancellable,
 					  error))
 		return NULL;
