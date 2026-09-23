@@ -175,6 +175,10 @@ typedef enum {
  * GsPluginListAppsFlags:
  * @GS_PLUGIN_LIST_APPS_FLAGS_NONE: No flags set.
  * @GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE: User initiated the job.
+ * @GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED: Only refine as many apps as
+ *   needed for #GsAppQuery:max-results. The apps are sorted, or shuffled if
+ *   there is no sort function, before they are refined, so the sort function
+ *   must not need any data which is only set by refining. Since: 51
  *
  * Flags for an operation to list apps matching a given query.
  *
@@ -183,6 +187,7 @@ typedef enum {
 typedef enum {
 	GS_PLUGIN_LIST_APPS_FLAGS_NONE = 0,
 	GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE = 1 << 0,
+	GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED = 1 << 1,
 } GsPluginListAppsFlags;
 
 /**

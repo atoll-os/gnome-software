@@ -26,6 +26,9 @@ G_DECLARE_FINAL_TYPE (GsPluginJobListApps, gs_plugin_job_list_apps, GS, PLUGIN_J
 GsPluginJob	*gs_plugin_job_list_apps_new	(GsAppQuery            *query,
 						 GsPluginListAppsFlags  flags);
 
+void		 gs_plugin_job_list_apps_set_presort_func	(GsPluginJobListApps *self,
+								 GsAppListSortFunc    presort_func,
+								 gpointer             user_data);
 GsAppList	*gs_plugin_job_list_apps_get_result_list	(GsPluginJobListApps *self);
 
 G_END_DECLS

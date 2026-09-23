@@ -56,11 +56,22 @@ struct _GsPluginJobListApps
 	/* Input arguments. */
 	GsAppQuery *query;  /* (owned) (nullable) */
 	GsPluginListAppsFlags flags;
+	GsAppListSortFunc presort_func;  /* (nullable) */
+	gpointer presort_func_data;
 
 	/* In-progress data. */
 	GsAppList *merged_list;  /* (owned) (nullable) */
 	GError *saved_error;  /* (owned) (nullable) */
 	guint n_pending_ops;
+
+	/* Apps waiting to be refined, and the ones which were refined and
+	 * filtered. They are refined in batches with
+	 * %GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED, otherwise at once. */
+	GsAppList *unrefined_list;  /* (owned) (nullable) */
+	guint n_unrefined_done;
+	guint batch_size;
+	GsAppList *refined_list;  /* (owned) (nullable) */
+	GsPluginRefineRequireFlags require_flags;
 
 	/* Results. */
 	GsAppList *result_list;  /* (owned) (nullable) */
@@ -71,6 +82,10 @@ struct _GsPluginJobListApps
 };
 
 G_DEFINE_TYPE (GsPluginJobListApps, gs_plugin_job_list_apps, GS_TYPE_PLUGIN_JOB)
+
+/* With %GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED, apps are refined in batches
+ * of this many times #GsAppQuery:max-results, as some of them are filtered out */
+#define REFINE_BATCH_FACTOR 3
 
 typedef enum {
 	PROP_QUERY = 1,
@@ -87,6 +102,8 @@ gs_plugin_job_list_apps_dispose (GObject *object)
 	g_assert (self->merged_list == NULL);
 	g_assert (self->saved_error == NULL);
 	g_assert (self->n_pending_ops == 0);
+	g_assert (self->unrefined_list == NULL);
+	g_assert (self->refined_list == NULL);
 
 	g_clear_object (&self->result_list);
 	g_clear_object (&self->query);
@@ -265,9 +282,7 @@ static void plugin_list_apps_cb (GObject      *source_object,
                                  gpointer      user_data);
 static void finish_op (GTask  *task,
                        GError *error);
-static void refine_cb (GObject      *source_object,
-                       GAsyncResult *result,
-                       gpointer      user_data);
+static void refine_next_batch (GTask *task);
 static void finish_task (GTask     *task,
                          GsAppList *merged_list);
 
@@ -377,16 +392,88 @@ plugin_list_apps_cb (GObject      *source_object,
 	finish_op (task, g_steal_pointer (&local_error));
 }
 
+/* Filters @list as requested by the query, and removes duplicates. */
+static void
+filter_apps (GsPluginJobListApps *self,
+             GsPluginLoader      *plugin_loader,
+             GsAppList           *list)
+{
+	GsAppListFilterFlags dedupe_flags = GS_APP_LIST_FILTER_FLAG_NONE;
+	GsAppQueryLicenseType license_type = GS_APP_QUERY_LICENSE_ANY;
+	GsAppQueryDeveloperVerifiedType developer_verified_type = GS_APP_QUERY_DEVELOPER_VERIFIED_ANY;
+	GsAppQueryTristate is_for_update = GS_APP_QUERY_TRISTATE_UNSET;
+	const AsComponentKind *component_kinds = NULL;
+	GsAppListFilterFunc filter_func = NULL;
+	gpointer filter_func_data = NULL;
+
+	if (self->query != NULL) {
+		license_type = gs_app_query_get_license_type (self->query);
+		developer_verified_type = gs_app_query_get_developer_verified_type (self->query);
+		is_for_update = gs_app_query_get_is_for_update (self->query);
+		component_kinds = gs_app_query_get_component_kinds (self->query);
+	}
+
+	if (gs_component_kind_array_contains (component_kinds, AS_COMPONENT_KIND_REPOSITORY)) {
+		/* Filtering for sources/repositories. */
+		gs_app_list_filter (list, filter_sources, self);
+	} else {
+		/* Standard filtering for apps.
+		 *
+		 * FIXME: It feels like this filter should be done in a different layer. */
+		gs_app_list_filter (list, filter_valid_apps, self);
+		gs_app_list_filter (list, app_filter_qt_for_gtk_and_compatible, plugin_loader);
+
+		if (license_type == GS_APP_QUERY_LICENSE_FOSS)
+			gs_app_list_filter (list, filter_freely_licensed_apps, self);
+		if (developer_verified_type == GS_APP_QUERY_DEVELOPER_VERIFIED_ONLY)
+			gs_app_list_filter (list, filter_developer_verified_apps, self);
+		if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE)
+			gs_app_list_filter (list, filter_updatable_apps, self);
+		else if (is_for_update == GS_APP_QUERY_TRISTATE_FALSE)
+			gs_app_list_filter (list, filter_nonupdatable_apps, self);
+	}
+
+	/* Caller-specified filtering. */
+	if (self->query != NULL)
+		filter_func = gs_app_query_get_filter_func (self->query, &filter_func_data);
+
+	if (filter_func != NULL)
+		gs_app_list_filter (list, filter_func, filter_func_data);
+
+	/* Filter duplicates with priority, taking into account the source name
+	 * & version, so we combine available updates with the installed app */
+	if (self->query != NULL)
+		dedupe_flags = gs_app_query_get_dedupe_flags (self->query);
+
+	if (dedupe_flags != GS_APP_LIST_FILTER_FLAG_NONE)
+		gs_app_list_filter_duplicates (list, dedupe_flags);
+}
+
+/* Only as many apps as needed are refined if requested, and if there are a lot
+ * more apps than needed. */
+static gboolean
+refine_as_needed (GsPluginJobListApps *self,
+                  GsAppList           *list)
+{
+	guint max_results;
+
+	if (!(self->flags & GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED) ||
+	    self->query == NULL)
+		return FALSE;
+
+	max_results = gs_app_query_get_max_results (self->query);
+
+	return max_results > 0 && gs_app_list_length (list) > max_results * REFINE_BATCH_FACTOR;
+}
+
 /* @error is (transfer full) if non-%NULL */
 static void
 finish_op (GTask  *task,
            GError *error)
 {
 	GsPluginJobListApps *self = g_task_get_source_object (task);
-	GCancellable *cancellable = g_task_get_cancellable (task);
 	GsPluginLoader *plugin_loader = g_task_get_task_data (task);
 	g_autoptr(GsAppList) merged_list = NULL;
-	GsPluginRefineFlags refine_flags = GS_PLUGIN_REFINE_FLAGS_NONE;
 	GsPluginRefineRequireFlags require_flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_NONE;
 	GsAppQueryLicenseType license_type = GS_APP_QUERY_LICENSE_ANY;
 	g_autoptr(GError) error_owned = g_steal_pointer (&error);
@@ -412,8 +499,6 @@ finish_op (GTask  *task,
 	}
 
 	/* run refine() on each one if required */
-	refine_flags = get_refine_flags (self);
-
 	if (self->query != NULL) {
 		require_flags = gs_app_query_get_refine_require_flags (self->query);
 		license_type = gs_app_query_get_license_type (self->query);
@@ -434,43 +519,148 @@ finish_op (GTask  *task,
 	 * actually part of the refine job. */
 	require_flags &= ~GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON_CONTENT;
 
-	if (merged_list != NULL &&
-	    gs_app_list_length (merged_list) > 0 &&
-	    require_flags != GS_PLUGIN_REFINE_REQUIRE_FLAGS_NONE) {
-		g_autoptr(GsPluginJob) refine_job = NULL;
-
-		refine_job = gs_plugin_job_refine_new (merged_list,
-						       refine_flags | GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
-						       require_flags);
-		gs_plugin_loader_job_process_async (plugin_loader, refine_job,
-						    cancellable,
-						    refine_cb,
-						    g_object_ref (task));
-	} else {
+	if (merged_list == NULL ||
+	    gs_app_list_length (merged_list) == 0 ||
+	    require_flags == GS_PLUGIN_REFINE_REQUIRE_FLAGS_NONE) {
 		g_debug ("No apps to refine");
+		if (merged_list != NULL)
+			filter_apps (self, plugin_loader, merged_list);
 		finish_task (task, merged_list);
+		return;
 	}
+
+	/* Refining takes long, so if possible only refine the apps which will
+	 * be shown, in the order they would be shown in */
+	if (refine_as_needed (self, merged_list)) {
+		GsAppListSortFunc sort_func;
+		gpointer sort_func_data = NULL;
+
+		sort_func = gs_app_query_get_sort_func (self->query, &sort_func_data);
+		if (self->presort_func != NULL)
+			gs_app_list_sort (merged_list, self->presort_func, self->presort_func_data);
+		else if (sort_func != NULL)
+			gs_app_list_sort (merged_list, sort_func, sort_func_data);
+		else
+			gs_app_list_randomize (merged_list);
+
+		self->batch_size = gs_app_query_get_max_results (self->query) * REFINE_BATCH_FACTOR;
+	} else {
+		self->batch_size = G_MAXUINT;
+	}
+
+	self->unrefined_list = g_steal_pointer (&merged_list);
+	self->n_unrefined_done = 0;
+	self->require_flags = require_flags;
+
+	refine_next_batch (task);
+}
+
+static void refine_batch_cb (GObject      *source_object,
+                             GAsyncResult *result,
+                             gpointer      user_data);
+
+static void
+refine_next_batch (GTask *task)
+{
+	GsPluginJobListApps *self = g_task_get_source_object (task);
+	GsPluginLoader *plugin_loader = g_task_get_task_data (task);
+	GCancellable *cancellable = g_task_get_cancellable (task);
+	guint n_unrefined = gs_app_list_length (self->unrefined_list);
+	g_autoptr(GsAppList) batch = NULL;
+	g_autoptr(GsPluginJob) refine_job = NULL;
+
+	if (self->n_unrefined_done == 0 && self->batch_size >= n_unrefined) {
+		batch = g_object_ref (self->unrefined_list);
+		self->n_unrefined_done = n_unrefined;
+	} else {
+		GsApp *last = NULL;
+
+		batch = gs_app_list_new ();
+		for (guint i = 0; i < self->batch_size && self->n_unrefined_done < n_unrefined; i++) {
+			last = gs_app_list_index (self->unrefined_list, self->n_unrefined_done++);
+			gs_app_list_add (batch, last);
+		}
+
+		/* The apps the pre-sort function cannot tell apart from the
+		 * last one may be sorted before it once refined, so refine
+		 * them along with it. */
+		while (self->presort_func != NULL && last != NULL &&
+		       self->n_unrefined_done < n_unrefined &&
+		       self->presort_func (last, gs_app_list_index (self->unrefined_list, self->n_unrefined_done),
+					   self->presort_func_data) == 0) {
+			gs_app_list_add (batch, gs_app_list_index (self->unrefined_list, self->n_unrefined_done++));
+		}
+	}
+
+	refine_job = gs_plugin_job_refine_new (batch,
+					       get_refine_flags (self) | GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
+					       self->require_flags);
+	gs_plugin_loader_job_process_async (plugin_loader, refine_job,
+					    cancellable,
+					    refine_batch_cb,
+					    g_object_ref (task));
 }
 
 static void
-refine_cb (GObject      *source_object,
-           GAsyncResult *result,
-           gpointer      user_data)
+refine_batch_cb (GObject      *source_object,
+                 GAsyncResult *result,
+                 gpointer      user_data)
 {
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
 	g_autoptr(GTask) task = G_TASK (user_data);
 	GsPluginJobListApps *self = g_task_get_source_object (task);
 	g_autoptr(GsPluginJobRefine) refine_job = NULL;
+	g_autoptr(GsAppList) refined_list = NULL;
+	GsAppList *batch;
+	GsAppListFilterFlags dedupe_flags = GS_APP_LIST_FILTER_FLAG_NONE;
 	g_autoptr(GError) local_error = NULL;
 
 	if (!gs_plugin_loader_job_process_finish (plugin_loader, result, (GsPluginJob **) &refine_job, &local_error)) {
 		gs_utils_error_convert_gio (&local_error);
+		g_clear_object (&self->unrefined_list);
+		g_clear_object (&self->refined_list);
 		g_task_return_error (task, g_steal_pointer (&local_error));
 		g_signal_emit_by_name (G_OBJECT (self), "completed");
 		return;
 	}
 
-	finish_task (task, gs_plugin_job_refine_get_result_list (refine_job));
+	/* only the new apps need filtering, and duplicates across batches
+	 * removing */
+	if (self->query != NULL)
+		dedupe_flags = gs_app_query_get_dedupe_flags (self->query);
+
+	batch = gs_plugin_job_refine_get_result_list (refine_job);
+	filter_apps (self, plugin_loader, batch);
+
+	if (self->refined_list == NULL) {
+		self->refined_list = g_object_ref (batch);
+	} else {
+		gs_app_list_add_list (self->refined_list, batch);
+		if (dedupe_flags != GS_APP_LIST_FILTER_FLAG_NONE)
+			gs_app_list_filter_duplicates (self->refined_list, dedupe_flags);
+	}
+
+	/* refine until there are more apps than needed, so the results are
+	 * only marked as truncated if more apps matched */
+	if (self->query != NULL &&
+	    gs_app_list_length (self->refined_list) <= gs_app_query_get_max_results (self->query) &&
+	    self->n_unrefined_done < gs_app_list_length (self->unrefined_list)) {
+		refine_next_batch (task);
+		return;
+	}
+
+	g_debug ("refined %u of %u apps",
+		 self->n_unrefined_done, gs_app_list_length (self->unrefined_list));
+
+	refined_list = g_steal_pointer (&self->refined_list);
+
+	/* callers show how many more apps matched from the peak size, which
+	 * has to count the apps which were never refined */
+	if (gs_app_list_get_size_peak (refined_list) < gs_app_list_length (self->unrefined_list))
+		gs_app_list_set_size_peak (refined_list, gs_app_list_length (self->unrefined_list));
+
+	g_clear_object (&self->unrefined_list);
+	finish_task (task, refined_list);
 }
 
 static void
@@ -480,60 +670,11 @@ finish_task (GTask     *task,
 	GsPluginJobListApps *self = g_task_get_source_object (task);
 	GsPluginLoader *plugin_loader = g_task_get_task_data (task);
 	GsPluginRefineRequireFlags refine_require_flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_NONE;
-	GsAppListFilterFlags dedupe_flags = GS_APP_LIST_FILTER_FLAG_NONE;
 	GsAppListSortFunc sort_func = NULL;
 	gpointer sort_func_data = NULL;
-	GsAppQueryLicenseType license_type = GS_APP_QUERY_LICENSE_ANY;
-	GsAppQueryDeveloperVerifiedType developer_verified_type = GS_APP_QUERY_DEVELOPER_VERIFIED_ANY;
-	GsAppQueryTristate is_for_update = GS_APP_QUERY_TRISTATE_UNSET;
-	const AsComponentKind *component_kinds = NULL;
-	GsAppListFilterFunc filter_func = NULL;
-	gpointer filter_func_data = NULL;
 	guint max_results = 0;
 	gboolean interactive;
 	g_autofree gchar *job_debug = NULL;
-
-	if (self->query != NULL) {
-		license_type = gs_app_query_get_license_type (self->query);
-		developer_verified_type = gs_app_query_get_developer_verified_type (self->query);
-		is_for_update = gs_app_query_get_is_for_update (self->query);
-		component_kinds = gs_app_query_get_component_kinds (self->query);
-	}
-
-	if (gs_component_kind_array_contains (component_kinds, AS_COMPONENT_KIND_REPOSITORY)) {
-		/* Filtering for sources/repositories. */
-		gs_app_list_filter (merged_list, filter_sources, self);
-	} else {
-		/* Standard filtering for apps.
-		 *
-		 * FIXME: It feels like this filter should be done in a different layer. */
-		gs_app_list_filter (merged_list, filter_valid_apps, self);
-		gs_app_list_filter (merged_list, app_filter_qt_for_gtk_and_compatible, plugin_loader);
-
-		if (license_type == GS_APP_QUERY_LICENSE_FOSS)
-			gs_app_list_filter (merged_list, filter_freely_licensed_apps, self);
-		if (developer_verified_type == GS_APP_QUERY_DEVELOPER_VERIFIED_ONLY)
-			gs_app_list_filter (merged_list, filter_developer_verified_apps, self);
-		if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE)
-			gs_app_list_filter (merged_list, filter_updatable_apps, self);
-		else if (is_for_update == GS_APP_QUERY_TRISTATE_FALSE)
-			gs_app_list_filter (merged_list, filter_nonupdatable_apps, self);
-	}
-
-	/* Caller-specified filtering. */
-	if (self->query != NULL)
-		filter_func = gs_app_query_get_filter_func (self->query, &filter_func_data);
-
-	if (filter_func != NULL)
-		gs_app_list_filter (merged_list, filter_func, filter_func_data);
-
-	/* Filter duplicates with priority, taking into account the source name
-	 * & version, so we combine available updates with the installed app */
-	if (self->query != NULL)
-		dedupe_flags = gs_app_query_get_dedupe_flags (self->query);
-
-	if (dedupe_flags != GS_APP_LIST_FILTER_FLAG_NONE)
-		gs_app_list_filter_duplicates (merged_list, dedupe_flags);
 
 	/* Sort the results. The refine may have added useful metadata. */
 	if (self->query != NULL)
@@ -672,6 +813,38 @@ gs_plugin_job_list_apps_new (GsAppQuery            *query,
 			     "query", query,
 			     "flags", flags,
 			     NULL);
+}
+
+/**
+ * gs_plugin_job_list_apps_set_presort_func:
+ * @self: a #GsPluginJobListApps
+ * @presort_func: (nullable) (scope forever): function to sort the apps before
+ *   they are refined, or %NULL to use the sort function of the query
+ * @user_data: data to pass to @presort_func
+ *
+ * Set a function to sort the apps with before they are refined, when only
+ * the apps needed are refined with %GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED.
+ *
+ * This lets a query use a sort function which needs refined data, such as
+ * the rating. @presort_func must only compare data which is known before
+ * refining, and sort the apps in the same order as the sort function of the
+ * query where it does not return 0. All the apps which compare equal to the
+ * last app needed are refined, so the results are the same as when refining
+ * all apps.
+ *
+ * This must be called before the job is run.
+ *
+ * Since: 51
+ */
+void
+gs_plugin_job_list_apps_set_presort_func (GsPluginJobListApps *self,
+                                          GsAppListSortFunc    presort_func,
+                                          gpointer             user_data)
+{
+	g_return_if_fail (GS_IS_PLUGIN_JOB_LIST_APPS (self));
+
+	self->presort_func = presort_func;
+	self->presort_func_data = user_data;
 }
 
 /**
