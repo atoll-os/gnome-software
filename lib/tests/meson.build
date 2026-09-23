@@ -6,6 +6,7 @@ libgnomesoftware_tests = {
   'app-permissions': {},
   'css': {},
   'utils': {},
+  'worker-thread': {},
 }
 
 test_env = environment()

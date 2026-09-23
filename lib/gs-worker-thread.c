@@ -337,16 +337,6 @@ gs_worker_thread_update_cpu_priority (GsWorkerThread  *self,
 	gs_set_thread_cpu_niceness (system_bus_connection, tid, new_niceness);
 }
 
-static gint
-gs_worker_thread_cmp (gconstpointer a,
-		      gconstpointer b,
-		      gpointer user_data)
-{
-	const WorkData *dta = a;
-	const WorkData *dtb = b;
-	return dta->priority - dtb->priority;
-}
-
 /**
  * gs_worker_thread_queue:
  * @self: a #GsWorkerThread
@@ -363,7 +353,8 @@ gs_worker_thread_cmp (gconstpointer a,
  * @priority sets the order of the task in the queue, and also affects the I/O
  * priority of the worker thread when the task is executed — high priorities
  * result in a high I/O priority, low priorities result in an idle I/O priority,
- * as per `ioprio_set()`.
+ * as per `ioprio_set()`. Tasks of the same priority are run in the order they
+ * were queued.
  *
  * When the task is run, @work_func will be executed and passed @task and the
  * source object, task data and cancellable set on @task.
@@ -388,6 +379,7 @@ gs_worker_thread_queue (GsWorkerThread  *self,
 {
 	g_autoptr(WorkData) data = NULL;
 	g_autoptr(GMutexLocker) locker = NULL;
+	GList *sibling;
 
 	g_return_if_fail (GS_IS_WORKER_THREAD (self));
 	g_return_if_fail (work_func != NULL);
@@ -402,7 +394,13 @@ gs_worker_thread_queue (GsWorkerThread  *self,
 	data->priority = priority;
 
 	locker = g_mutex_locker_new (&self->queue_mutex);
-	g_queue_insert_sorted (&self->queue, g_steal_pointer (&data), gs_worker_thread_cmp, NULL);
+
+	/* Queue after all tasks of the same or a higher priority, so tasks of
+	 * equal priority run in the order they were queued. */
+	for (sibling = self->queue.tail;
+	     sibling != NULL && ((WorkData *) sibling->data)->priority > priority;
+	     sibling = sibling->prev);
+	g_queue_insert_after (&self->queue, sibling, g_steal_pointer (&data));
 	g_main_context_wakeup (self->worker_context);
 }
 
