@@ -405,7 +405,10 @@ gs_remote_icon_ensure_cached (GsRemoteIcon  *self,
 		cached_pixbuf = gs_icon_download (soup_session, uri, cache_filename, maximum_icon_size * gs_icon_get_scale (icon), cancellable, error);
 		if (cached_pixbuf == NULL) {
 			g_autoptr(GError) local_error = NULL;
-			if (!g_file_set_contents_full (failed_filename, "", 0, G_FILE_SET_CONTENTS_NONE, 0600, &local_error))
+
+			/* a cancelled download did not fail, so try it again next time */
+			if (!g_cancellable_is_cancelled (cancellable) &&
+			    !g_file_set_contents_full (failed_filename, "", 0, G_FILE_SET_CONTENTS_NONE, 0600, &local_error))
 				g_debug ("%s: Failed to save '%s' for uri '%s': %s", G_STRFUNC, failed_filename, uri, local_error->message);
 			return FALSE;
 		}
