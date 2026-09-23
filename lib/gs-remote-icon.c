@@ -365,14 +365,8 @@ gs_remote_icon_save (GsRemoteIcon  *self,
 	const gchar *new_etag;
 
 	if (status_code == SOUP_STATUS_NOT_MODIFIED) {
-		g_autoptr(GError) local_error = NULL;
-
 		/* keep using the cached icon for another 30 days */
-		if (!g_file_set_attribute_uint64 (cache_file, G_FILE_ATTRIBUTE_TIME_MODIFIED,
-						  (guint64) (g_get_real_time () / G_USEC_PER_SEC),
-						  G_FILE_QUERY_INFO_NONE, NULL, &local_error))
-			g_debug ("Failed to update the age of '%s': %s", cache_filename, local_error->message);
-
+		gs_utils_touch_file (cache_file);
 		gs_remote_icon_update_size (self, cache_filename);
 		return TRUE;
 	} else if (status_code != SOUP_STATUS_OK) {

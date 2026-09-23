@@ -104,6 +104,32 @@ gs_utils_get_file_age (GFile *file)
 	return (guint) (now - mtime);
 }
 
+/**
+ * gs_utils_touch_file:
+ * @file: A #GFile
+ *
+ * Sets the modification time of @file to now, so gs_utils_get_file_age()
+ * starts again from zero. Use it when a cached file was found to be still
+ * valid. Failures are only logged.
+ *
+ * Since: 52
+ */
+void
+gs_utils_touch_file (GFile *file)
+{
+	g_autoptr(GError) local_error = NULL;
+
+	if (!g_file_set_attribute_uint64 (file,
+					  G_FILE_ATTRIBUTE_TIME_MODIFIED,
+					  (guint64) g_get_real_time () / G_USEC_PER_SEC,
+					  G_FILE_QUERY_INFO_NONE,
+					  NULL,
+					  &local_error)) {
+		g_autofree gchar *uri = g_file_get_uri (file);
+		g_debug ("Failed to update the age of %s: %s", uri, local_error->message);
+	}
+}
+
 static gchar *
 gs_utils_filename_array_return_newest (GPtrArray *array)
 {
