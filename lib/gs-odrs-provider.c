@@ -33,10 +33,12 @@
 
 #include <glib.h>
 #include <glib-object.h>
+#include <glib/gstdio.h>
 #include <glib/gi18n.h>
 #include <gnome-software.h>
 #include <json-glib/json-glib.h>
 #include <libsoup/soup.h>
+#include <errno.h>
 #include <locale.h>
 #include <math.h>
 #include <string.h>
@@ -45,12 +47,17 @@
 
 G_DEFINE_QUARK (gs-odrs-provider-error-quark, gs_odrs_provider_error)
 
-/* Element in self->ratings, all allocated in one big block and sorted
- * alphabetically to reduce the number of allocations and fragmentation. */
+/* Used while parsing the ratings. */
 typedef struct {
 	gchar *app_id;  /* (owned) */
 	guint32 n_star_ratings[6];
 } GsOdrsRating;
+
+/* The ratings are kept as the modification time and size of the file they were
+ * parsed from, and an array of the app IDs and their number of ratings for
+ * each number of stars, sorted by app ID. This is saved next to the file, so
+ * that it only needs to be parsed again when it changes. */
+#define RATINGS_TYPE "(tta(sau))"
 
 static void
 json_post_cb (GObject *source_object,
@@ -81,7 +88,8 @@ struct _GsOdrsProvider
 	gchar		*distro;  /* (not nullable) (owned) */
 	gchar		*user_hash;  /* (not nullable) (owned) */
 	gchar		*review_server;  /* (not nullable) (owned) */
-	GArray		*ratings;  /* (element-type GsOdrsRating) (mutex ratings_mutex) (owned) (nullable) */
+	GVariant	*ratings;  /* (mutex ratings_mutex) (owned) (nullable), a(sau) of RATINGS_TYPE */
+	GPtrArray	*rating_ids;  /* (mutex ratings_mutex) (owned) (nullable) (element-type utf8), the app IDs in @ratings */
 	GMutex		 ratings_mutex;
 	guint64		 max_cache_age_secs;
 	guint		 n_results_max;
@@ -121,10 +129,11 @@ gs_odrs_provider_load_ratings_for_app (JsonObject   *json_app,
 	return TRUE;
 }
 
-static gboolean
-gs_odrs_provider_load_ratings (GsOdrsProvider  *self,
-                               const gchar     *filename,
-                               GError         **error)
+static GVariant *
+gs_odrs_provider_parse_ratings (const gchar  *filename,
+                                guint64       mtime,
+                                guint64       size,
+                                GError      **error)
 {
 	JsonNode *json_root;
 	JsonObject *json_item;
@@ -133,8 +142,8 @@ gs_odrs_provider_load_ratings (GsOdrsProvider  *self,
 	JsonNode *json_app_node;
 	JsonObjectIter iter;
 	g_autoptr(GArray) new_ratings = NULL;
-	g_autoptr(GMutexLocker) locker = NULL;
 	g_autoptr(GError) local_error = NULL;
+	g_auto(GVariantBuilder) builder = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("a(sau)"));
 
 	/* parse the data and find the success */
 	json_parser = json_parser_new_immutable ();
@@ -143,7 +152,7 @@ gs_odrs_provider_load_ratings (GsOdrsProvider  *self,
 			     GS_ODRS_PROVIDER_ERROR,
 			     GS_ODRS_PROVIDER_ERROR_PARSING_DATA,
 			     "Error parsing ODRS data: %s", local_error->message);
-		return FALSE;
+		return NULL;
 	}
 	json_root = json_parser_get_root (json_parser);
 	if (json_root == NULL) {
@@ -151,14 +160,14 @@ gs_odrs_provider_load_ratings (GsOdrsProvider  *self,
 				     GS_ODRS_PROVIDER_ERROR,
 				     GS_ODRS_PROVIDER_ERROR_PARSING_DATA,
 				     "no ratings root");
-		return FALSE;
+		return NULL;
 	}
 	if (json_node_get_node_type (json_root) != JSON_NODE_OBJECT) {
 		g_set_error_literal (error,
 				     GS_ODRS_PROVIDER_ERROR,
 				     GS_ODRS_PROVIDER_ERROR_PARSING_DATA,
 				     "no ratings array");
-		return FALSE;
+		return NULL;
 	}
 
 	json_item = json_node_get_object (json_root);
@@ -186,11 +195,150 @@ gs_odrs_provider_load_ratings (GsOdrsProvider  *self,
 	/* Allow for binary searches later. */
 	g_array_sort (new_ratings, (GCompareFunc) rating_compare);
 
+	for (guint i = 0; i < new_ratings->len; i++) {
+		const GsOdrsRating *rating = &g_array_index (new_ratings, GsOdrsRating, i);
+
+		g_variant_builder_add (&builder, "(s@au)", rating->app_id,
+				       g_variant_new_fixed_array (G_VARIANT_TYPE_UINT32,
+								  rating->n_star_ratings,
+								  G_N_ELEMENTS (rating->n_star_ratings),
+								  sizeof (guint32)));
+	}
+
+	return g_variant_ref_sink (g_variant_new ("(tt@a(sau))", mtime, size,
+						  g_variant_builder_end (&builder)));
+}
+
+/* Returns the ratings saved in @variant_filename if they were parsed from the
+ * current contents of the ratings file, or %NULL otherwise. */
+static GVariant *
+gs_odrs_provider_load_saved_ratings (const gchar *variant_filename,
+                                     guint64      mtime,
+                                     guint64      size)
+{
+	g_autoptr(GMappedFile) mapped_file = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GVariant) ratings = NULL;
+	guint64 saved_mtime, saved_size;
+
+	mapped_file = g_mapped_file_new (variant_filename, FALSE, NULL);
+	if (mapped_file == NULL)
+		return NULL;
+
+	bytes = g_mapped_file_get_bytes (mapped_file);
+	ratings = g_variant_ref_sink (g_variant_new_from_bytes (G_VARIANT_TYPE (RATINGS_TYPE), bytes, FALSE));
+
+	g_variant_get (ratings, "(tt@a(sau))", &saved_mtime, &saved_size, NULL);
+	if (saved_mtime != mtime || saved_size != size)
+		return NULL;
+
+	/* Accessing untrusted data is much slower. This checks it once and
+	 * marks it as trusted. */
+	if (!g_variant_is_normal_form (ratings))
+		return NULL;
+
+	return g_steal_pointer (&ratings);
+}
+
+static gboolean
+gs_odrs_provider_load_ratings (GsOdrsProvider  *self,
+                               const gchar     *filename,
+                               GError         **error)
+{
+	g_autofree gchar *variant_filename = g_strconcat (filename, ".gvariant", NULL);
+	g_autoptr(GVariant) new_ratings = NULL;
+	g_autoptr(GVariant) array = NULL;
+	g_autoptr(GPtrArray) ids = NULL;
+	gsize n_ratings;
+	g_autoptr(GMutexLocker) locker = NULL;
+	GStatBuf stat_buf;
+	guint64 mtime, size;
+
+	if (g_stat (filename, &stat_buf) != 0) {
+		int errsv = errno;
+		g_set_error (error,
+			     GS_ODRS_PROVIDER_ERROR,
+			     GS_ODRS_PROVIDER_ERROR_PARSING_DATA,
+			     "Error reading ODRS data: %s", g_strerror (errsv));
+		return FALSE;
+	}
+
+	mtime = (guint64) stat_buf.st_mtim.tv_sec * G_USEC_PER_SEC + stat_buf.st_mtim.tv_nsec / 1000;
+	size = (guint64) stat_buf.st_size;
+
+	/* Parsing the ratings takes long, so use the saved ones if possible */
+	new_ratings = gs_odrs_provider_load_saved_ratings (variant_filename, mtime, size);
+	if (new_ratings == NULL) {
+		g_autoptr(GError) local_error = NULL;
+
+		new_ratings = gs_odrs_provider_parse_ratings (filename, mtime, size, error);
+		if (new_ratings == NULL)
+			return FALSE;
+
+		if (!g_file_set_contents_full (variant_filename,
+					       g_variant_get_data (new_ratings),
+					       g_variant_get_size (new_ratings),
+					       G_FILE_SET_CONTENTS_CONSISTENT, 0600,
+					       &local_error))
+			g_debug ("Failed to save ODRS ratings to ‘%s’: %s",
+				 variant_filename, local_error->message);
+	}
+
+	array = g_variant_get_child_value (new_ratings, 2);
+	n_ratings = g_variant_n_children (array);
+
+	/* Looking up the IDs in the variant is slow, so point to them */
+	ids = g_ptr_array_sized_new (n_ratings);
+	for (gsize i = 0; i < n_ratings; i++) {
+		g_autoptr(GVariant) rating = g_variant_get_child_value (array, i);
+		const gchar *app_id;
+
+		g_variant_get_child (rating, 0, "&s", &app_id);
+		g_ptr_array_add (ids, (gpointer) app_id);
+	}
+
 	/* Update the shared state */
 	locker = g_mutex_locker_new (&self->ratings_mutex);
-	g_clear_pointer (&self->ratings, g_array_unref);
-	self->ratings = g_steal_pointer (&new_ratings);
+	g_clear_pointer (&self->rating_ids, g_ptr_array_unref);
+	g_clear_pointer (&self->ratings, g_variant_unref);
+	self->ratings = g_steal_pointer (&array);
+	self->rating_ids = g_steal_pointer (&ids);
 
+	return TRUE;
+}
+
+static int
+compare_app_ids (gconstpointer a,
+                 gconstpointer b)
+{
+	return strcmp (*(const gchar * const *) a, *(const gchar * const *) b);
+}
+
+/* Binary search for @app_id in the ratings, which are sorted by app ID. */
+static gboolean
+gs_odrs_provider_lookup_rating (GVariant    *ratings,
+                                GPtrArray   *rating_ids,
+                                const gchar *app_id,
+                                guint32      n_star_ratings[6])
+{
+	g_autoptr(GVariant) rating = NULL;
+	g_autoptr(GVariant) counts = NULL;
+	const gchar **found;
+	const guint32 *counts_data;
+	gsize n_counts;
+
+	found = bsearch (&app_id, rating_ids->pdata, rating_ids->len,
+			 sizeof (gpointer), compare_app_ids);
+	if (found == NULL)
+		return FALSE;
+
+	rating = g_variant_get_child_value (ratings, found - (const gchar **) rating_ids->pdata);
+	counts = g_variant_get_child_value (rating, 1);
+	counts_data = g_variant_get_fixed_array (counts, &n_counts, sizeof (guint32));
+	if (n_counts != 6)
+		return FALSE;
+
+	memcpy (n_star_ratings, counts_data, sizeof (guint32) * 6);
 	return TRUE;
 }
 
@@ -704,19 +852,10 @@ gs_odrs_provider_refine_ratings (GsOdrsProvider  *self,
 
 	for (guint i = 0; i < reviewable_ids->len; i++) {
 		const gchar *id = g_ptr_array_index (reviewable_ids, i);
-		const GsOdrsRating search_rating = { (gchar *) id, { 0, }};
-		guint found_index;
-		const GsOdrsRating *found_rating;
 
-		if (!g_array_binary_search (self->ratings, &search_rating,
-					    (GCompareFunc) rating_compare, &found_index))
+		if (!gs_odrs_provider_lookup_rating (self->ratings, self->rating_ids, id, ratings_raw))
 			continue;
 
-		found_rating = &g_array_index (self->ratings, GsOdrsRating, found_index);
-
-		/* copy into accumulator array */
-		for (guint j = 0; j < 6; j++)
-			ratings_raw[j] = found_rating->n_star_ratings[j];
 		cnt++;
 		/* use the first rating found; the ODRS server mixes the ratings
 		   for all compat ids on its own, no need to re-mix them again */
@@ -1361,7 +1500,8 @@ gs_odrs_provider_finalize (GObject *object)
 	g_free (self->user_hash);
 	g_free (self->distro);
 	g_free (self->review_server);
-	g_clear_pointer (&self->ratings, g_array_unref);
+	g_clear_pointer (&self->rating_ids, g_ptr_array_unref);
+	g_clear_pointer (&self->ratings, g_variant_unref);
 	g_mutex_clear (&self->ratings_mutex);
 
 	G_OBJECT_CLASS (gs_odrs_provider_parent_class)->finalize (object);
