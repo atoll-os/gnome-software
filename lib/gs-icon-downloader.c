@@ -40,7 +40,22 @@ struct _GsIconDownloader
 
 	GsWorkerThread	*worker; /* (owned) */
 	GCancellable	*cancellable; /* (owned) */
+	guint		 n_active;  /* only accessed in @worker */
+
+	/* Apps which are queued or being downloaded, see QueuedFlags */
+	GMutex		 queued_mutex;
+	GHashTable	*queued;  /* (owned) (mutex queued_mutex) (element-type GsApp QueuedFlags) */
 };
+
+typedef enum {
+	QUEUED_FLAGS_NONE = 0,
+	QUEUED_FLAGS_INTERACTIVE = 1 << 0,
+	QUEUED_FLAGS_ACTIVE = 1 << 1,
+} QueuedFlags;
+
+/* Apps whose icons are downloaded at the same time. The others wait in the
+ * queue of the worker thread, where interactive requests come first. */
+#define MAX_ACTIVE_APPS 8
 
 G_DEFINE_FINAL_TYPE (GsIconDownloader, gs_icon_downloader, G_TYPE_OBJECT)
 
@@ -60,6 +75,8 @@ gs_icon_downloader_finalize (GObject *object)
 	g_cancellable_cancel (self->cancellable);
 	g_clear_object (&self->cancellable);
 	g_clear_object (&self->worker);
+	g_clear_pointer (&self->queued, g_hash_table_unref);
+	g_mutex_clear (&self->queued_mutex);
 	g_clear_object (&self->soup_session);
 
 	G_OBJECT_CLASS (gs_icon_downloader_parent_class)->finalize (object);
@@ -168,6 +185,9 @@ gs_icon_downloader_init (GsIconDownloader *self)
 {
 	self->scale = 1;
 	self->worker = gs_worker_thread_new ("gs-icon-downloader");
+	self->cancellable = g_cancellable_new ();
+	self->queued = g_hash_table_new_full (g_direct_hash, g_direct_equal, g_object_unref, NULL);
+	g_mutex_init (&self->queued_mutex);
 }
 
 /**
@@ -215,6 +235,18 @@ gs_icon_downloader_update_priority (GsIconDownloader *self,
 	gs_worker_thread_update_cpu_priority (self->worker, system_bus_connection, priority);
 }
 
+typedef struct {
+	GsApp *app;  /* (owned) */
+	guint n_pending;
+} DownloadData;
+
+static void
+download_data_free (DownloadData *data)
+{
+	g_clear_object (&data->app);
+	g_free (data);
+}
+
 static void download_remote_icons_of_the_app_cb (GTask        *task,
                                                  gpointer      source_object,
                                                  gpointer      task_data,
@@ -241,6 +273,9 @@ gs_icon_downloader_queue_app (GsIconDownloader *self,
 {
 	g_autoptr(GTask) task = NULL;
 	g_autoptr(GPtrArray) icons = NULL;
+	g_autoptr(GMutexLocker) locker = NULL;
+	DownloadData *data;
+	gpointer value;
 	gboolean has_remote_icon = FALSE;
 
 	g_return_if_fail (GS_IS_ICON_DOWNLOADER (self));
@@ -260,10 +295,27 @@ gs_icon_downloader_queue_app (GsIconDownloader *self,
 		return;
 	}
 
-	gs_app_set_icons_state (app, GS_APP_ICONS_STATE_PENDING_DOWNLOAD);
+	/* Queue each app only once, unless it is now needed interactively */
+	locker = g_mutex_locker_new (&self->queued_mutex);
+	if (g_hash_table_lookup_extended (self->queued, app, NULL, &value)) {
+		QueuedFlags flags = GPOINTER_TO_UINT (value);
+
+		if ((flags & QUEUED_FLAGS_ACTIVE) || (flags & QUEUED_FLAGS_INTERACTIVE) || !interactive)
+			return;
+	}
+	g_hash_table_replace (self->queued, g_object_ref (app),
+			      GUINT_TO_POINTER (interactive ? QUEUED_FLAGS_INTERACTIVE : QUEUED_FLAGS_NONE));
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	/* Keep showing icons which are already available while the cache is
+	 * checked again, which is quick unless something has to be downloaded. */
+	if (gs_app_get_icons_state (app) != GS_APP_ICONS_STATE_AVAILABLE)
+		gs_app_set_icons_state (app, GS_APP_ICONS_STATE_PENDING_DOWNLOAD);
 
 	task = g_task_new (self, self->cancellable, app_remote_icons_download_finished, NULL);
-	g_task_set_task_data (task, g_object_ref (app), g_object_unref);
+	data = g_new0 (DownloadData, 1);
+	data->app = g_object_ref (app);
+	g_task_set_task_data (task, data, (GDestroyNotify) download_data_free);
 	g_task_set_source_tag (task, gs_icon_downloader_queue_app);
 
 	gs_worker_thread_queue (self->worker, interactive ? G_PRIORITY_DEFAULT : G_PRIORITY_LOW,
@@ -294,7 +346,13 @@ gs_icon_downloader_queue_app_list (GsIconDownloader *self,
 	}
 }
 
-/* Run in @worker. */
+static void icon_cached_cb (GObject      *source_object,
+                            GAsyncResult *result,
+                            gpointer      user_data);
+
+/* Run in @worker. The icons are downloaded asynchronously, so the next app is
+ * started while they download, and apps with cached icons do not wait for the
+ * downloads of other apps. */
 static void
 download_remote_icons_of_the_app_cb (GTask        *task,
                                      gpointer      source_object,
@@ -302,52 +360,89 @@ download_remote_icons_of_the_app_cb (GTask        *task,
                                      GCancellable *cancellable)
 {
 	GsIconDownloader *self = GS_ICON_DOWNLOADER (source_object);
-	g_autoptr(GPtrArray) remote_icons = NULL;
+	DownloadData *data = task_data;
 	g_autoptr(GPtrArray) icons = NULL;
-	GsApp *app;
+	gpointer value;
+	gboolean handled;
 
 	g_assert (gs_worker_thread_is_in_worker_context (self->worker));
 
-	app = GS_APP (task_data);
-	icons = gs_app_dup_icons (app);
-	remote_icons = g_ptr_array_new_full (icons ? icons->len : 0, g_object_unref);
+	/* The app may have been queued again with a higher priority, and is
+	 * then already being handled, or was handled already */
+	g_mutex_lock (&self->queued_mutex);
+	handled = !g_hash_table_lookup_extended (self->queued, data->app, NULL, &value) ||
+		  (GPOINTER_TO_UINT (value) & QUEUED_FLAGS_ACTIVE);
+	if (!handled)
+		g_hash_table_replace (self->queued, g_object_ref (data->app), GUINT_TO_POINTER (QUEUED_FLAGS_ACTIVE));
+	g_mutex_unlock (&self->queued_mutex);
+	if (handled) {
+		g_task_return_boolean (task, TRUE);
+		return;
+	}
+
+	/* limit the downloads in progress, this will start the next app once
+	 * the downloads of another one are done */
+	while (self->n_active >= MAX_ACTIVE_APPS)
+		g_main_context_iteration (g_main_context_get_thread_default (), TRUE);
+
+	icons = gs_app_dup_icons (data->app);
+
+	g_debug ("Checking remote icons for app %s", gs_app_get_id (data->app));
+
+	/* Hold one reference so the task cannot complete before all
+	 * downloads have been started. */
+	data->n_pending = 1;
+	self->n_active++;
 
 	for (guint j = 0; icons && j < icons->len; j++) {
 		GObject *icon = g_ptr_array_index (icons, j);
 
-		if (GS_IS_REMOTE_ICON (icon))
-			g_ptr_array_add (remote_icons, g_object_ref (icon));
+		if (!GS_IS_REMOTE_ICON (icon))
+			continue;
+
+		data->n_pending++;
+		gs_remote_icon_ensure_cached_async (GS_REMOTE_ICON (icon),
+						    self->soup_session,
+						    self->maximum_size_px,
+						    self->scale,
+						    cancellable,
+						    icon_cached_cb,
+						    g_object_ref (task));
 	}
 
-	g_assert (remote_icons->len > 0);
+	icon_cached_cb (NULL, NULL, g_object_ref (task));
+}
 
-	g_debug ("Downloading %u icons for app %s", remote_icons->len, gs_app_get_id (app));
+static void
+icon_cached_cb (GObject      *source_object,
+                GAsyncResult *result,
+                gpointer      user_data)
+{
+	g_autoptr(GTask) task = G_TASK (user_data);
+	GsIconDownloader *self = g_task_get_source_object (task);
+	DownloadData *data = g_task_get_task_data (task);
 
-	gs_app_set_icons_state (app, GS_APP_ICONS_STATE_DOWNLOADING);
-
-	for (guint j = 0; j < remote_icons->len; j++) {
-		GObject *icon = g_ptr_array_index (remote_icons, j);
+	if (result != NULL) {
 		g_autoptr(GError) local_error = NULL;
 
-		gs_remote_icon_ensure_cached (GS_REMOTE_ICON (icon),
-					      self->soup_session,
-					      self->maximum_size_px,
-					      self->scale,
-					      cancellable,
-					      &local_error);
-
-		if (local_error)
+		if (!gs_remote_icon_ensure_cached_finish (GS_REMOTE_ICON (source_object), result, &local_error) &&
+		    !g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			g_debug ("Error downloading remote icon: %s", local_error->message);
-
-		if (g_task_return_error_if_cancelled (task)) {
-			gs_app_set_icons_state (app, GS_APP_ICONS_STATE_AVAILABLE);
-			return;
-		}
 	}
 
-	gs_app_set_icons_state (app, GS_APP_ICONS_STATE_AVAILABLE);
+	if (--data->n_pending > 0)
+		return;
 
-	g_task_return_boolean (task, TRUE);
+	self->n_active--;
+
+	g_mutex_lock (&self->queued_mutex);
+	g_hash_table_remove (self->queued, data->app);
+	g_mutex_unlock (&self->queued_mutex);
+
+	gs_app_set_icons_state (data->app, GS_APP_ICONS_STATE_AVAILABLE);
+
+	if (!g_task_return_error_if_cancelled (task))
+		g_task_return_boolean (task, TRUE);
 }
 
 static void
@@ -364,6 +459,13 @@ app_remote_icons_download_finished (GObject      *source_object,
 		g_warning ("Failed to download icons of one app: %s", error->message);
 }
 
+static void drain_thread_cb (GTask        *task,
+                             gpointer      source_object,
+                             gpointer      task_data,
+                             GCancellable *cancellable);
+static void drained_cb (GObject      *source_object,
+                        GAsyncResult *result,
+                        gpointer      user_data);
 static void shutdown_cb (GObject      *source_object,
                          GAsyncResult *result,
                          gpointer      user_data);
@@ -391,6 +493,7 @@ gs_icon_downloader_shutdown_async (GsIconDownloader    *self,
                                    gpointer             user_data)
 {
 	g_autoptr(GTask) task = NULL;
+	g_autoptr(GTask) drain_task = NULL;
 
 	g_return_if_fail (GS_IS_ICON_DOWNLOADER (self));
 	g_return_if_fail (cancellable == NULL || G_IS_CANCELLABLE (cancellable));
@@ -398,8 +501,47 @@ gs_icon_downloader_shutdown_async (GsIconDownloader    *self,
 	task = g_task_new (self, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_icon_downloader_shutdown_async);
 
-	gs_worker_thread_shutdown_async (self->worker, cancellable, shutdown_cb,
-					 g_steal_pointer (&task));
+	/* Already called? */
+	if (g_cancellable_is_cancelled (self->cancellable)) {
+		gs_worker_thread_shutdown_async (self->worker, cancellable, shutdown_cb,
+						 g_steal_pointer (&task));
+		return;
+	}
+
+	/* The worker thread stops iterating its main context when it is shut
+	 * down, so stop the downloads in progress and wait for them first. */
+	g_cancellable_cancel (self->cancellable);
+
+	drain_task = g_task_new (self, NULL, drained_cb, g_steal_pointer (&task));
+	g_task_set_source_tag (drain_task, drain_thread_cb);
+	gs_worker_thread_queue (self->worker, G_MAXINT  /* after all queued apps */,
+				drain_thread_cb, g_steal_pointer (&drain_task));
+}
+
+/* Run in @worker. */
+static void
+drain_thread_cb (GTask        *task,
+                 gpointer      source_object,
+                 gpointer      task_data,
+                 GCancellable *cancellable)
+{
+	GsIconDownloader *self = GS_ICON_DOWNLOADER (source_object);
+
+	while (self->n_active > 0)
+		g_main_context_iteration (g_main_context_get_thread_default (), TRUE);
+
+	g_task_return_boolean (task, TRUE);
+}
+
+static void
+drained_cb (GObject      *source_object,
+            GAsyncResult *result,
+            gpointer      user_data)
+{
+	GsIconDownloader *self = GS_ICON_DOWNLOADER (source_object);
+	GTask *task = G_TASK (user_data);
+
+	gs_worker_thread_shutdown_async (self->worker, g_task_get_cancellable (task), shutdown_cb, task);
 }
 
 static void

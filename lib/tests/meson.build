@@ -5,6 +5,7 @@
 libgnomesoftware_tests = {
   'app-permissions': {},
   'css': {},
+  'remote-icon': {},
   'utils': {},
   'worker-thread': {},
 }
