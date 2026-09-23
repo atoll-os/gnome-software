@@ -260,6 +260,18 @@
             ]
         },
         {
+            "name": "gnome-app-list",
+            "buildsystem": "meson",
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://gitlab.gnome.org/GNOME/gnome-app-list.git",
+                    "tag": "2026.08",
+                    "commit": "57cbd086f017a71699ebfa72e9ce3ef5042bc1f0"
+                }
+            ]
+        },
+        {
             "buildsystem": "meson",
             "builddir": true,
             "name": "gnome-software",
