@@ -254,7 +254,8 @@
                 {
                     "type": "git",
                     "url": "https://gitlab.gnome.org/pwithnall/libglib-testing.git",
-                    "tag": "0.1.1"
+                    "tag": "0.2.0",
+                    "commit": "3195a83d703acfaf93bc0663ec3d183e1c03cf8e"
                 }
             ]
         },
