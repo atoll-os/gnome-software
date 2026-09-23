@@ -23,6 +23,7 @@
         "--talk-name=ca.desrt.dconf",
         "--env=DCONF_USER_CONFIG_DIR=.config/dconf",
         "--filesystem=/var/lib/flatpak",
+        "--filesystem=/var/tmp",
         "--env=FLATPAK_SYSTEM_DIR=/var/lib/flatpak",
         "--filesystem=xdg-data/flatpak",
         "--filesystem=/usr/share/metainfo:ro",
@@ -208,13 +209,37 @@
             ]
         },
         {
+            "name": "polkit",
+            "buildsystem": "meson",
+            "cleanup": [
+                "/share/dbus-1"
+            ],
+            "config-opts": [
+                "-Dlibs-only=true",
+                "-Dauthfw=shadow",
+                "-Dintrospection=false",
+                "-Dtests=false",
+                "-Dexamples=false",
+                "-Dgtk_doc=false",
+                "-Dman=false"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://github.com/polkit-org/polkit.git",
+                    "tag": "127",
+                    "commit": "9e4894c969eecf26a3ba762f4f7a268aa0fb3e51"
+                }
+            ]
+        },
+        {
             "name" : "flatpak",
             "buildsystem" : "meson",
             "config-opts" : [
                 "-Ddocbook_docs=disabled",
                 "-Dseccomp=disabled",
                 "-Dsandboxed_triggers=false",
-                "-Dsystem_helper=disabled",
+                "-Dsystem_helper=enabled",
                 "-Dsystem_install_dir=/var/lib/flatpak",
                 "--sysconfdir=/var/run/host/etc",
                 "-Dman=disabled",
