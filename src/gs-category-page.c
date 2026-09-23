@@ -246,7 +246,9 @@ choose_top_carousel_apps (LoadCategoryData *data,
 
 		is_featured = (data->featured_app_ids != NULL &&
 			       g_hash_table_contains (data->featured_app_ids, gs_app_get_id (app)));
-		is_hi_res = app_has_hi_res_icon (data->page, app);
+
+		/* looking for the icon checks files, so only do it when needed */
+		is_hi_res = is_featured && app_has_hi_res_icon (data->page, app);
 
 		if (is_featured && is_hi_res)
 			g_ptr_array_add (candidates, app);
