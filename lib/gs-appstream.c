@@ -353,6 +353,57 @@ gs_appstream_build_icon_prefix (XbNode *component)
 	return g_strjoinv ("/", path);
 }
 
+/* The info of a set of components comes after all of them, so finding it walks
+ * through the whole set. It does not change, so remember the icon prefix of
+ * each set on its silo. */
+static gchar *
+gs_appstream_get_icon_prefix (XbNode *component)
+{
+	static GMutex mutex;
+	g_autoptr(XbNode) components = NULL;
+	g_autoptr(XbNode) first = NULL;
+	g_autoptr(GMutexLocker) locker = NULL;
+	g_autofree gchar *key = NULL;
+	g_autoptr(XbNode) child = NULL;
+	const gchar *origin;
+	const gchar *first_id = NULL;
+	XbSilo *silo;
+	GHashTable *prefixes;
+	gchar *prefix;
+
+	components = xb_node_get_parent (component);
+	if (components == NULL)
+		return NULL;
+
+	origin = xb_node_get_attr (components, "origin");
+	first = xb_node_get_child (components);
+	if (first != NULL)
+		child = xb_node_get_child (first);
+	for (; child != NULL && first_id == NULL; node_set_to_next (&child)) {
+		if (g_strcmp0 (xb_node_get_element (child), "id") == 0)
+			first_id = xb_node_get_text (child);
+	}
+	key = g_strdup_printf ("%s:%s",
+			       origin != NULL ? origin : "",
+			       first_id != NULL ? first_id : "");
+
+	silo = xb_node_get_silo (component);
+	locker = g_mutex_locker_new (&mutex);
+	prefixes = g_object_get_data (G_OBJECT (silo), "gs-appstream-icon-prefixes");
+	if (prefixes == NULL) {
+		prefixes = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+		g_object_set_data_full (G_OBJECT (silo), "gs-appstream-icon-prefixes",
+					prefixes, (GDestroyNotify) g_hash_table_unref);
+	}
+
+	if (!g_hash_table_lookup_extended (prefixes, key, NULL, (gpointer *) &prefix)) {
+		prefix = gs_appstream_build_icon_prefix (component);
+		g_hash_table_insert (prefixes, g_steal_pointer (&key), prefix);
+	}
+
+	return g_strdup (prefix);
+}
+
 /* This function is designed to do no disk or network I/O. */
 static AsIcon *
 gs_appstream_new_icon (XbNode *component, XbNode *n, AsIconKind icon_kind, guint sz)
@@ -388,7 +439,7 @@ gs_appstream_new_icon (XbNode *component, XbNode *n, AsIconKind icon_kind, guint
 
 	if (icon_kind != AS_ICON_KIND_LOCAL && icon_kind != AS_ICON_KIND_REMOTE) {
 		/* add partial filename for now, we will compose the full one later */
-		icon_path = gs_appstream_build_icon_prefix (component);
+		icon_path = gs_appstream_get_icon_prefix (component);
 		as_icon_set_filename (icon, icon_path);
 	}
 	return icon;
