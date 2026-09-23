@@ -2737,6 +2737,14 @@ gs_plugin_loader_pending_apps_refined_cb (GObject      *source,
 	for (guint i = 0; i < gs_app_list_length (refined_queue); i++) {
 		GsApp *app = gs_app_list_index (refined_queue, i);
 
+		/* The app is available while it is refined, so it may have
+		 * been installed from a page meanwhile. */
+		if (gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
+							     GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
+		    gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
+							     GS_TYPE_PLUGIN_JOB_MANAGE_REPOSITORY))
+			continue;
+
 		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_REPOSITORY) {
 			g_autoptr(GsPluginJob) plugin_job = NULL;
 			g_autoptr(GsAppList) single_element_app_list = gs_app_list_new ();
@@ -2798,6 +2806,15 @@ gs_plugin_loader_maybe_flush_pending_install_queue (GsPluginLoader *plugin_loade
 	g_mutex_lock (&plugin_loader->pending_apps_mutex);
 	for (guint i = 0; plugin_loader->pending_apps != NULL && i < gs_app_list_length (plugin_loader->pending_apps); i++) {
 		GsApp *app = gs_app_list_index (plugin_loader->pending_apps, i);
+
+		/* Apps are queued while their install job waits to run, so
+		 * leave them to that job. */
+		if (gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
+							     GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
+		    gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
+							     GS_TYPE_PLUGIN_JOB_MANAGE_REPOSITORY))
+			continue;
+
 		if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL) {
 			gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
 			gs_app_list_add (queue, app);
