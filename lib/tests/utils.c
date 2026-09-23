@@ -896,6 +896,33 @@ gs_app_list_related_func (void)
 	g_assert_cmpint (gs_app_list_get_progress (list), ==, 50);
 }
 
+static void
+gs_app_provided_items_func (void)
+{
+	g_autoptr(GsApp) app = gs_app_new ("test.desktop");
+	g_autoptr(GPtrArray) items = g_ptr_array_new ();
+	AsProvided *prov;
+	GPtrArray *result;
+
+	gs_app_add_provided_item (app, AS_PROVIDED_KIND_MEDIATYPE, "text/plain");
+
+	g_ptr_array_add (items, (gpointer) "image/png");
+	g_ptr_array_add (items, (gpointer) "text/plain");
+	g_ptr_array_add (items, (gpointer) "image/jpeg");
+	g_ptr_array_add (items, (gpointer) "image/png");
+	gs_app_add_provided_items (app, AS_PROVIDED_KIND_MEDIATYPE, items);
+
+	prov = gs_app_get_provided_for_kind (app, AS_PROVIDED_KIND_MEDIATYPE);
+	g_assert_nonnull (prov);
+	result = as_provided_get_items (prov);
+	g_assert_cmpuint (result->len, ==, 3);
+	g_assert_cmpstr (g_ptr_array_index (result, 0), ==, "text/plain");
+	g_assert_cmpstr (g_ptr_array_index (result, 1), ==, "image/png");
+	g_assert_cmpstr (g_ptr_array_index (result, 2), ==, "image/jpeg");
+
+	g_assert_null (gs_app_get_provided_for_kind (app, AS_PROVIDED_KIND_BINARY));
+}
+
 int
 main (int argc, char **argv)
 {
@@ -914,6 +941,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app/progress-clamping", gs_app_progress_clamping_func);
 	g_test_add_func ("/gnome-software/lib/app{addons}", gs_app_addons_func);
 	g_test_add_func ("/gnome-software/lib/app{unique-id}", gs_app_unique_id_func);
+	g_test_add_func ("/gnome-software/lib/app{provided-items}", gs_app_provided_items_func);
 	g_test_add_data_func ("/gnome-software/lib/app{thread}", debug, gs_app_thread_func);
 	g_test_add_func ("/gnome-software/lib/app{list}", gs_app_list_func);
 	g_test_add_func ("/gnome-software/lib/app{list-wildcard-dedupe}", gs_app_list_wildcard_dedupe_func);

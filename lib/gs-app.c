@@ -3671,12 +3671,38 @@ gs_app_get_provided_for_kind (GsApp *app, AsProvidedKind kind)
 void
 gs_app_add_provided_item (GsApp *app, AsProvidedKind kind, const gchar *item)
 {
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	AsProvided *prov;
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GPtrArray) items = g_ptr_array_new ();
 
 	g_return_if_fail (GS_IS_APP (app));
 	g_return_if_fail (item != NULL);
+	g_return_if_fail (kind != AS_PROVIDED_KIND_UNKNOWN && kind < AS_PROVIDED_KIND_LAST);
+
+	g_ptr_array_add (items, (gpointer) item);
+	gs_app_add_provided_items (app, kind, items);
+}
+
+/**
+ * gs_app_add_provided_items:
+ * @app: a #GsApp
+ * @kind: the kind of the provided items
+ * @items: (element-type utf8): the items to add
+ *
+ * Like gs_app_add_provided_item(), but faster for many items, as it does not
+ * look through all existing items for each of them.
+ */
+void
+gs_app_add_provided_items (GsApp          *app,
+                           AsProvidedKind  kind,
+                           GPtrArray      *items)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	AsProvided *prov;
+	GPtrArray *existing;
+	g_autoptr(GHashTable) seen = NULL;
+	g_autoptr(GMutexLocker) locker = NULL;
+
+	g_return_if_fail (GS_IS_APP (app));
+	g_return_if_fail (items != NULL);
 	g_return_if_fail (kind != AS_PROVIDED_KIND_UNKNOWN && kind < AS_PROVIDED_KIND_LAST);
 
 	locker = g_mutex_locker_new (&priv->mutex);
@@ -3685,16 +3711,21 @@ gs_app_add_provided_item (GsApp *app, AsProvidedKind kind, const gchar *item)
 		prov = as_provided_new ();
 		as_provided_set_kind (prov, kind);
 		g_ptr_array_add (priv->provided, prov);
-	} else {
-		/* avoid duplicity */
-		GPtrArray *items = as_provided_get_items (prov);
-		for (guint i = 0; i < items->len; i++) {
-			const gchar *value = g_ptr_array_index (items, i);
-			if (g_strcmp0 (value, item) == 0)
-				return;
-		}
 	}
-	as_provided_add_item (prov, item);
+
+	/* avoid duplicity */
+	existing = as_provided_get_items (prov);
+	seen = g_hash_table_new (g_str_hash, g_str_equal);
+	for (guint i = 0; i < existing->len; i++)
+		g_hash_table_add (seen, g_ptr_array_index (existing, i));
+
+	for (guint i = 0; i < items->len; i++) {
+		const gchar *item = g_ptr_array_index (items, i);
+
+		if (item == NULL || !g_hash_table_add (seen, (gpointer) item))
+			continue;
+		as_provided_add_item (prov, item);
+	}
 }
 
 /**

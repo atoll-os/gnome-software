@@ -15,6 +15,7 @@
 #include <locale.h>
 #include <malloc.h>
 
+#include "gs-app-private.h"
 #include "gs-external-appstream-utils.h"
 #include "gs-appstream.h"
 
@@ -1253,6 +1254,7 @@ gs_appstream_refine_app (GsPlugin *plugin,
 		case ELEMENT_KIND_PROVIDES: {
 			g_autoptr(XbNode) prov_child = NULL;
 			g_autoptr(XbNode) prov_next = NULL;
+			GPtrArray *items_by_kind[AS_PROVIDED_KIND_LAST] = { NULL, };
 			for (prov_child = xb_node_get_child (child); prov_child != NULL; g_object_unref (prov_child), prov_child = g_steal_pointer (&prov_next)) {
 				AsProvidedKind kind;
 				const gchar *element_name = xb_node_get_element (prov_child);
@@ -1291,7 +1293,17 @@ gs_appstream_refine_app (GsPlugin *plugin,
 					continue;
 				}
 
-				gs_app_add_provided_item (app, kind, xb_node_get_text (prov_child));
+				/* adding the items one by one checks all others each time */
+				if (items_by_kind[kind] == NULL)
+					items_by_kind[kind] = g_ptr_array_new ();
+				g_ptr_array_add (items_by_kind[kind], (gpointer) xb_node_get_text (prov_child));
+			}
+
+			for (guint k = 0; k < AS_PROVIDED_KIND_LAST; k++) {
+				if (items_by_kind[k] == NULL)
+					continue;
+				gs_app_add_provided_items (app, k, items_by_kind[k]);
+				g_ptr_array_unref (items_by_kind[k]);
 			}
 			} break;
 		case ELEMENT_KIND_RECOMMENDS:

@@ -25,5 +25,8 @@ gint		 gs_app_compare_priority	(GsApp		*app1,
 						 GsApp		*app2);
 void		 gs_app_set_icons_state		(GsApp		*app,
 						 GsAppIconsState icons_state);
+void		 gs_app_add_provided_items	(GsApp		*app,
+						 AsProvidedKind	 kind,
+						 GPtrArray	*items);
 
 G_END_DECLS
