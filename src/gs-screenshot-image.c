@@ -33,6 +33,7 @@ struct _GsScreenshotImage
 	SoupSession	*session;
 	SoupMessage	*message;
 	GCancellable	*cancellable;
+	GCancellable	*texture_cancellable;
 	gchar		*filename;
 	const gchar	*current_image;
 	guint		 width;
@@ -95,134 +96,302 @@ gs_screenshot_image_set_error (GsScreenshotImage *ssimg, const gchar *message)
 	gs_screenshot_image_stop_spinner (ssimg);
 }
 
-static void
-as_screenshot_show_image (GsScreenshotImage *ssimg)
+/* The texture is kept at the size it was downloaded at. This returns a
+ * paintable of the requested size which draws it scaled to fit, so the
+ * widget is as large as before and the scaling is done when rendering. */
+static GdkPaintable *
+gs_screenshot_image_fit_texture (GsScreenshotImage *ssimg,
+				 GdkTexture *texture)
 {
-	if (as_screenshot_get_media_kind (ssimg->screenshot) == AS_SCREENSHOT_MEDIA_KIND_VIDEO) {
-		gtk_video_set_filename (GTK_VIDEO (ssimg->video), ssimg->filename);
-		ssimg->current_image = "video";
+	g_autoptr(GtkSnapshot) snapshot = NULL;
+	float texture_width = (float) gdk_texture_get_width (texture);
+	float texture_height = (float) gdk_texture_get_height (texture);
+	float width, height, scale;
+
+	if (ssimg->width == G_MAXUINT || ssimg->height == G_MAXUINT)
+		return GDK_PAINTABLE (g_object_ref (texture));
+
+	width = (float) ssimg->width;
+	height = (float) ssimg->height;
+	scale = MIN (width / texture_width, height / texture_height);
+
+	snapshot = gtk_snapshot_new ();
+	gtk_snapshot_append_scaled_texture (snapshot, texture,
+					    GSK_SCALING_FILTER_LINEAR,
+					    &GRAPHENE_RECT_INIT ((width - texture_width * scale) / 2,
+								 (height - texture_height * scale) / 2,
+								 texture_width * scale,
+								 texture_height * scale));
+	return gtk_snapshot_free_to_paintable (g_steal_pointer (&snapshot),
+					       &GRAPHENE_SIZE_INIT (width, height));
+}
+
+static void
+gs_screenshot_image_set_texture (GsScreenshotImage *ssimg,
+				 GdkTexture *texture)
+{
+	g_autoptr(GdkPaintable) paintable = gs_screenshot_image_fit_texture (ssimg, texture);
+
+	/* switch between the two pictures, so the stack crossfades */
+	if (g_strcmp0 (ssimg->current_image, "image1") == 0) {
+		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), paintable);
+		ssimg->current_image = "image2";
 	} else {
-		g_autoptr(GdkPixbuf) pixbuf = NULL;
-		g_autoptr(GdkTexture) texture = NULL;
-
-		/* no need to composite */
-		if (ssimg->width == G_MAXUINT || ssimg->height == G_MAXUINT) {
-			pixbuf = gdk_pixbuf_new_from_file (ssimg->filename, NULL);
-		} else {
-			/* this is always going to have alpha */
-			pixbuf = gdk_pixbuf_new_from_file_at_scale (ssimg->filename,
-								    (gint) (ssimg->width * ssimg->scale),
-								    (gint) (ssimg->height * ssimg->scale),
-								    FALSE, NULL);
-		}
-
-		/* FIXME: https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2879 */
-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-		if (pixbuf != NULL)
-			texture = gdk_texture_new_for_pixbuf (pixbuf);
-G_GNUC_END_IGNORE_DEPRECATIONS
-
-		/* show icon */
-		if (g_strcmp0 (ssimg->current_image, "image1") == 0) {
-			if (texture != NULL)
-				gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), GDK_PAINTABLE (texture));
-			ssimg->current_image = "image2";
-		} else {
-			if (texture != NULL)
-				gtk_picture_set_paintable (GTK_PICTURE (ssimg->image1), GDK_PAINTABLE (texture));
-			ssimg->current_image = "image1";
-		}
+		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image1), paintable);
+		ssimg->current_image = "image1";
 	}
 
 	gtk_stack_set_visible_child_name (GTK_STACK (ssimg->stack), ssimg->current_image);
-
 	gtk_widget_set_visible (GTK_WIDGET (ssimg), TRUE);
-	ssimg->showing_image = TRUE;
-
 	gs_screenshot_image_stop_spinner (ssimg);
 }
 
-static GdkPixbuf *
-gs_pixbuf_resample (GdkPixbuf *original,
-		    guint width,
-		    guint height)
+typedef struct {
+	gchar *filename;
+	GBytes *bytes;  /* (nullable) */
+	guint max_width, max_height;  /* in pixels, both 0 if unknown */
+} LoadTextureData;
+
+static void
+load_texture_data_free (LoadTextureData *data)
 {
-	g_autoptr(GdkPixbuf) pixbuf = NULL;
-	guint tmp_height;
-	guint tmp_width;
-	guint pixbuf_height;
-	guint pixbuf_width;
-	g_autoptr(GdkPixbuf) pixbuf_tmp = NULL;
-
-	/* never set */
-	if (original == NULL)
-		return NULL;
-
-	/* 0 means 'default' */
-	if (width == 0)
-		width = (guint) gdk_pixbuf_get_width (original);
-	if (height == 0)
-		height = (guint) gdk_pixbuf_get_height (original);
-
-	/* don't do anything to an image with the correct size */
-	pixbuf_width = (guint) gdk_pixbuf_get_width (original);
-	pixbuf_height = (guint) gdk_pixbuf_get_height (original);
-	if (width == pixbuf_width && height == pixbuf_height)
-		return g_object_ref (original);
-
-	/* is the aspect ratio of the source perfectly 16:9 */
-	if ((pixbuf_width / 16) * 9 == pixbuf_height) {
-		pixbuf = gdk_pixbuf_scale_simple (original,
-						  (gint) width, (gint) height,
-						  GDK_INTERP_HYPER);
-		return g_steal_pointer (&pixbuf);
-	}
-
-	/* create new 16:9 pixbuf with alpha padding */
-	pixbuf = gdk_pixbuf_new (GDK_COLORSPACE_RGB,
-				 TRUE, 8,
-				 (gint) width,
-				 (gint) height);
-	gdk_pixbuf_fill (pixbuf, 0x00000000);
-	/* check the ratio to see which property needs to be fitted and which needs
-	 * to be reduced */
-	if (pixbuf_width * 9 > pixbuf_height * 16) {
-		tmp_width = width;
-		tmp_height = width * pixbuf_height / pixbuf_width;
-	} else {
-		tmp_width = height * pixbuf_width / pixbuf_height;
-		tmp_height = height;
-	}
-	pixbuf_tmp = gdk_pixbuf_scale_simple (original,
-					      (gint) tmp_width,
-					      (gint) tmp_height,
-					      GDK_INTERP_HYPER);
-	gdk_pixbuf_copy_area (pixbuf_tmp,
-			      0, 0, /* of src */
-			      (gint) tmp_width,
-			      (gint) tmp_height,
-			      pixbuf,
-			      (gint) (width - tmp_width) / 2,
-			      (gint) (height - tmp_height) / 2);
-	return g_steal_pointer (&pixbuf);
+	g_free (data->filename);
+	g_clear_pointer (&data->bytes, g_bytes_unref);
+	g_free (data);
 }
 
-static gboolean
-gs_pixbuf_save_filename (GdkPixbuf *pixbuf,
-			 const gchar *filename,
-			 guint width,
-			 guint height,
-			 GError **error)
-{
-	g_autoptr(GdkPixbuf) pb = NULL;
+/* Screenshots larger than this are refused rather than decoded, as a small file
+ * can claim a size which takes gigabytes of memory to decode. */
+#define SCREENSHOT_MAX_SIDE 16384
+#define SCREENSHOT_MAX_PIXELS (64 * 1024 * 1024)
 
-	/* resample & save pixbuf */
-	pb = gs_pixbuf_resample (pixbuf, width, height);
-	return gdk_pixbuf_save (pb,
-				filename,
-				"png",
-				error,
-				NULL);
+static void
+image_size_prepared_cb (GdkPixbufLoader *loader,
+                        gint             width,
+                        gint             height,
+                        gpointer         user_data)
+{
+	gint *size = user_data;
+
+	size[0] = width;
+	size[1] = height;
+}
+
+/* Reads the size of the image in @bytes from its header, without decoding it.
+ * Returns %FALSE if the size is not known, for example as the format is not
+ * supported by GdkPixbuf. */
+static gboolean
+gs_screenshot_image_get_size (GBytes *bytes,
+                              gint   *out_width,
+                              gint   *out_height)
+{
+	g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new ();
+	const guchar *data;
+	gsize size;
+	gint image_size[2] = { 0, 0 };
+
+	g_signal_connect (loader, "size-prepared",
+			  G_CALLBACK (image_size_prepared_cb), image_size);
+
+	data = g_bytes_get_data (bytes, &size);
+	for (gsize offset = 0; offset < size && image_size[0] == 0; offset += 4096) {
+		if (!gdk_pixbuf_loader_write (loader, data + offset, MIN (4096, size - offset), NULL))
+			break;
+	}
+
+	/* the loader complains about the image being incomplete */
+	gdk_pixbuf_loader_close (loader, NULL);
+
+	*out_width = image_size[0];
+	*out_height = image_size[1];
+
+	return image_size[0] > 0 && image_size[1] > 0;
+}
+
+/* Returns the image in @bytes scaled to fit @width by @height */
+static GdkPixbuf *
+gs_screenshot_image_shrink (GBytes *bytes,
+			    guint width,
+			    guint height,
+			    GError **error)
+{
+	g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_bytes (bytes);
+
+	return gdk_pixbuf_new_from_stream_at_scale (stream, (gint) width, (gint) height,
+						    TRUE, NULL, error);
+}
+
+/* Build a texture directly from @pixbuf’s own pixel data, avoiding an
+ * unnecessary PNG encode/decode round trip. */
+static GdkTexture *
+gs_screenshot_image_texture_new_from_pixbuf (GdkPixbuf *pixbuf)
+{
+	g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes (pixbuf);
+	GdkMemoryFormat format = gdk_pixbuf_get_has_alpha (pixbuf) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8;
+
+	return gdk_memory_texture_new (gdk_pixbuf_get_width (pixbuf),
+				       gdk_pixbuf_get_height (pixbuf),
+				       format,
+				       bytes,
+				       gdk_pixbuf_get_rowstride (pixbuf));
+}
+
+static void
+gs_screenshot_image_load_texture_thread (GTask *task,
+					 gpointer source_object,
+					 gpointer task_data,
+					 GCancellable *cancellable)
+{
+	LoadTextureData *data = task_data;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GdkPixbuf) shrunk_pixbuf = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autoptr(GError) error = NULL;
+	gint width, height;
+
+	if (data->bytes != NULL) {
+		bytes = g_bytes_ref (data->bytes);
+	} else {
+		g_autoptr(GFile) file = g_file_new_for_path (data->filename);
+		bytes = g_file_load_bytes (file, cancellable, NULL, &error);
+		if (bytes == NULL) {
+			g_task_return_error (task, g_steal_pointer (&error));
+			return;
+		}
+	}
+
+	if (gs_screenshot_image_get_size (bytes, &width, &height)) {
+		if (width > SCREENSHOT_MAX_SIDE || height > SCREENSHOT_MAX_SIDE ||
+		    (guint64) width * (guint64) height > SCREENSHOT_MAX_PIXELS) {
+			g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+						 "Screenshot is too large: %d×%d", width, height);
+			return;
+		}
+
+		/* if the image is larger than needed, show and cache a scaled
+		 * down copy instead, as the texture would take more memory */
+		if (data->max_width > 0 &&
+		    ((guint) width > data->max_width || (guint) height > data->max_height)) {
+			shrunk_pixbuf = gs_screenshot_image_shrink (bytes, data->max_width, data->max_height, &error);
+			if (shrunk_pixbuf == NULL) {
+				g_task_return_error (task, g_steal_pointer (&error));
+				return;
+			}
+		}
+	}
+
+	/* build the texture from the scaled pixbuf directly if there is one,
+	 * rather than round-tripping it through a PNG encode and decode */
+	if (shrunk_pixbuf != NULL) {
+		texture = gs_screenshot_image_texture_new_from_pixbuf (shrunk_pixbuf);
+	} else {
+		texture = gdk_texture_new_from_bytes (bytes, &error);
+		if (texture == NULL) {
+			g_task_return_error (task, g_steal_pointer (&error));
+			return;
+		}
+	}
+
+	/* only cache downloaded data which could be loaded */
+	if (data->bytes != NULL) {
+		gboolean saved;
+
+		if (shrunk_pixbuf != NULL) {
+			g_autofree gchar *buffer = NULL;
+			gsize buffer_size = 0;
+
+			saved = gdk_pixbuf_save_to_buffer (shrunk_pixbuf, &buffer, &buffer_size, "png", &error, NULL) &&
+				g_file_set_contents (data->filename, buffer, (gssize) buffer_size, &error);
+		} else {
+			saved = g_file_set_contents (data->filename,
+						     g_bytes_get_data (bytes, NULL),
+						     (gssize) g_bytes_get_size (bytes),
+						     &error);
+		}
+
+		if (!saved)
+			g_warning ("Failed to save screenshot '%s': %s",
+				   data->filename, error->message);
+	}
+
+	g_task_return_pointer (task, g_steal_pointer (&texture), g_object_unref);
+}
+
+static void
+gs_screenshot_image_load_texture_cb (GObject *source_object,
+				     GAsyncResult *result,
+				     gpointer user_data)
+{
+	GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (source_object);
+	LoadTextureData *data = g_task_get_task_data (G_TASK (result));
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autoptr(GError) error = NULL;
+
+	texture = g_task_propagate_pointer (G_TASK (result), &error);
+	if (texture == NULL) {
+		if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			return;
+		g_debug ("Failed to load screenshot for '%s': %s",
+			 data->filename, error->message);
+		/* TRANSLATORS: possibly image file corrupt or not an image */
+		gs_screenshot_image_set_error (ssimg, _("Failed to load image"));
+		return;
+	}
+
+	gs_screenshot_image_set_texture (ssimg, texture);
+}
+
+/* Decodes the image in a thread and shows it. If @bytes is set, it is the
+ * downloaded data, which is saved to the cache file once it could be
+ * decoded. Otherwise the cache file is loaded. */
+static void
+gs_screenshot_image_load_texture (GsScreenshotImage *ssimg,
+				  GBytes *bytes)
+{
+	g_autoptr(GTask) task = NULL;
+	LoadTextureData *data;
+
+	/* a new load replaces a running one */
+	if (ssimg->texture_cancellable != NULL) {
+		g_cancellable_cancel (ssimg->texture_cancellable);
+		g_clear_object (&ssimg->texture_cancellable);
+	}
+	ssimg->texture_cancellable = g_cancellable_new ();
+
+	data = g_new0 (LoadTextureData, 1);
+	data->filename = g_strdup (ssimg->filename);
+	if (bytes != NULL)
+		data->bytes = g_bytes_ref (bytes);
+	if (ssimg->width != G_MAXUINT && ssimg->height != G_MAXUINT) {
+		data->max_width = ssimg->width * ssimg->scale;
+		data->max_height = ssimg->height * ssimg->scale;
+	}
+
+	task = g_task_new (ssimg, ssimg->texture_cancellable,
+			   gs_screenshot_image_load_texture_cb, NULL);
+	g_task_set_source_tag (task, gs_screenshot_image_load_texture);
+	g_task_set_task_data (task, data, (GDestroyNotify) load_texture_data_free);
+	g_task_run_in_thread (task, gs_screenshot_image_load_texture_thread);
+
+	/* set before the load finishes, as the carousel checks it straight
+	 * after loading from the cache */
+	ssimg->showing_image = TRUE;
+}
+
+static void
+as_screenshot_show_image (GsScreenshotImage *ssimg)
+{
+	if (as_screenshot_get_media_kind (ssimg->screenshot) != AS_SCREENSHOT_MEDIA_KIND_VIDEO) {
+		gs_screenshot_image_load_texture (ssimg, NULL);
+		return;
+	}
+
+	gtk_video_set_filename (GTK_VIDEO (ssimg->video), ssimg->filename);
+	ssimg->current_image = "video";
+	gtk_stack_set_visible_child_name (GTK_STACK (ssimg->stack), ssimg->current_image);
+	gtk_widget_set_visible (GTK_WIDGET (ssimg), TRUE);
+	ssimg->showing_image = TRUE;
+	gs_screenshot_image_stop_spinner (ssimg);
 }
 
 static void
@@ -231,10 +400,7 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 				 gpointer user_data)
 {
 	g_autoptr(GsScreenshotImage) ssimg = GS_SCREENSHOT_IMAGE (user_data);
-	gboolean ret;
 	g_autoptr(GError) error = NULL;
-	g_autoptr(GdkPixbuf) pixbuf = NULL;
-	g_autoptr(GInputStream) stream = NULL;
 	guint status_code;
 	g_autoptr(GBytes) bytes = NULL;
 	g_autofree gchar *uri = NULL;
@@ -284,7 +450,7 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 			g_debug ("Failed to update mtime of '%s': %s",
 				 ssimg->filename, error_local->message);
 
-		as_screenshot_show_image (ssimg);
+		/* the cached file is already shown */
 		gs_screenshot_image_stop_spinner (ssimg);
 		return;
 	}
@@ -309,38 +475,7 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 		return;
 	}
 
-	stream = g_memory_input_stream_new_from_bytes (bytes);
-
-	/* load the image */
-	pixbuf = gdk_pixbuf_new_from_stream (stream, NULL, NULL);
-	if (pixbuf == NULL) {
-		/* TRANSLATORS: possibly image file corrupt or not an image */
-		gs_screenshot_image_set_error (ssimg, _("Failed to load image"));
-		return;
-	}
-
-	/* is image size destination size unknown or exactly the correct size */
-	if (ssimg->width == G_MAXUINT || ssimg->height == G_MAXUINT ||
-	    (ssimg->width * ssimg->scale == (guint) gdk_pixbuf_get_width (pixbuf) &&
-	     ssimg->height * ssimg->scale == (guint) gdk_pixbuf_get_height (pixbuf))) {
-		ret = gs_pixbuf_save_filename (pixbuf, ssimg->filename,
-					       gdk_pixbuf_get_width (pixbuf),
-					       gdk_pixbuf_get_height (pixbuf),
-					       &error);
-		if (!ret) {
-			gs_screenshot_image_set_error (ssimg, error->message);
-			return;
-		}
-	} else if (!gs_pixbuf_save_filename (pixbuf, ssimg->filename,
-					     ssimg->width * ssimg->scale,
-					     ssimg->height * ssimg->scale,
-					     &error)) {
-		gs_screenshot_image_set_error (ssimg, error->message);
-		return;
-	}
-
-	/* got image, so show */
-	as_screenshot_show_image (ssimg);
+	gs_screenshot_image_load_texture (ssimg, bytes);
 }
 
 void
@@ -695,6 +830,11 @@ gs_screenshot_image_dispose (GObject *object)
 	if (ssimg->cancellable != NULL) {
 		g_cancellable_cancel (ssimg->cancellable);
 		g_clear_object (&ssimg->cancellable);
+	}
+
+	if (ssimg->texture_cancellable != NULL) {
+		g_cancellable_cancel (ssimg->texture_cancellable);
+		g_clear_object (&ssimg->texture_cancellable);
 	}
 
 	if (ssimg->message != NULL) {
