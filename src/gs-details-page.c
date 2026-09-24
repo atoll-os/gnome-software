@@ -2244,11 +2244,25 @@ gs_details_page_url_to_app_cb (GObject *source,
 	}
 }
 
+/* Cancels the jobs which load the app shown so far, so that their results
+ * are not applied to the app loaded next */
+static void
+gs_details_page_cancel_loading (GsDetailsPage *self)
+{
+	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
+
+	g_cancellable_cancel (self->cancellable);
+	g_cancellable_cancel (self->slow_refine_cancellable);
+	g_set_object (&self->cancellable, cancellable);
+	g_cancellable_connect (self->cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
+}
+
 void
 gs_details_page_set_local_file (GsDetailsPage *self, GFile *file)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_LOADING);
+	gs_details_page_cancel_loading (self);
 	g_clear_object (&self->app_local_file);
 	_set_app (self, NULL);
 	self->origin_by_packaging_format = FALSE;
@@ -2265,6 +2279,7 @@ gs_details_page_set_url (GsDetailsPage *self, const gchar *url)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_LOADING);
+	gs_details_page_cancel_loading (self);
 	g_clear_object (&self->app_local_file);
 	_set_app (self, NULL);
 	self->origin_by_packaging_format = FALSE;
@@ -2285,7 +2300,6 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
                              gboolean       reload)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
-	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
 
 	/* update UI */
 	if (!reload) {
@@ -2297,10 +2311,7 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
 		gtk_widget_set_visible (self->origin_box, FALSE);
 	}
 
-	g_cancellable_cancel (self->cancellable);
-	g_cancellable_cancel (self->slow_refine_cancellable);
-	g_set_object (&self->cancellable, cancellable);
-	g_cancellable_connect (self->cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
+	gs_details_page_cancel_loading (self);
 
 	/* get extra details about the app */
 	plugin_job = gs_plugin_job_refine_new_for_app (self->app, GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
