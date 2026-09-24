@@ -45,6 +45,7 @@ struct _GsScreenshotCarousel
 
 	SoupSession		*session;  /* (owned) (not nullable) */
 	gboolean		 has_screenshots;
+	gchar			*screenshots_key;  /* (owned) (nullable) */
 
 	GtkWidget		*button_next;
 	GtkWidget		*button_next_revealer;
@@ -159,6 +160,30 @@ _sort_by_environment_cb (gconstpointer aa,
 	       (int) GPOINTER_TO_UINT (g_hash_table_lookup (sd->indexes, screenshot2));
 }
 
+/* Describes @screenshots by the addresses of their images and videos, so
+ * screenshots which are loaded again compare equal. */
+static gchar *
+get_screenshots_key (GPtrArray *screenshots,
+                     gboolean   is_online)
+{
+	g_autoptr(GString) key = g_string_new (is_online ? "online" : "offline");
+
+	for (guint i = 0; i < screenshots->len; i++) {
+		AsScreenshot *ss = g_ptr_array_index (screenshots, i);
+		GPtrArray *images = as_screenshot_get_images (ss);
+		GPtrArray *videos = as_screenshot_get_videos (ss);
+		const gchar *caption = as_screenshot_get_caption (ss);
+
+		g_string_append_printf (key, "\n%s", (caption != NULL) ? caption : "");
+		for (guint j = 0; images != NULL && j < images->len; j++)
+			g_string_append_printf (key, " %s", as_image_get_url (g_ptr_array_index (images, j)));
+		for (guint j = 0; videos != NULL && j < videos->len; j++)
+			g_string_append_printf (key, " %s", as_video_get_url (g_ptr_array_index (videos, j)));
+	}
+
+	return g_string_free (g_steal_pointer (&key), FALSE);
+}
+
 /**
  * gs_screenshot_carousel_load_screenshots:
  * @self: a #GsScreenshotCarousel
@@ -168,7 +193,8 @@ _sort_by_environment_cb (gconstpointer aa,
  * Clear the existing set of screenshot images, and load the
  * screenshots for @app instead. Display them, or display a
  * fallback if no screenshots could be loaded (and the fallback
- * is enabled).
+ * is enabled). If the same screenshots are shown already, they
+ * are kept.
  *
  * This will start some asynchronous network requests to download
  * screenshots. Those requests may continue after this function
@@ -184,6 +210,7 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self, GsApp *app,
 	gboolean allow_fallback;
 	guint num_screenshots_loaded = 0;
 	gboolean has_environment = FALSE;
+	g_autofree gchar *key = NULL;
 
 	g_return_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self));
 	g_return_if_fail (GS_IS_APP (app));
@@ -206,9 +233,6 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self, GsApp *app,
 		allow_fallback = TRUE;
 		break;
 	}
-
-	/* reset screenshots */
-	gs_widget_remove_all (self->carousel, (GsRemoveFunc) adw_carousel_remove);
 
 	for (guint i = 0; !has_environment && i < screenshots->len; i++) {
 		AsScreenshot *ss = g_ptr_array_index (screenshots, i);
@@ -246,6 +270,18 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self, GsApp *app,
 
 		g_free (sd.desktop);
 	}
+
+	/* the same screenshots are already shown, for example when the page
+	 * is reloaded, so keep them instead of downloading them again */
+	key = get_screenshots_key (screenshots, is_online);
+	if (screenshots->len > 0 && self->has_screenshots &&
+	    g_strcmp0 (key, self->screenshots_key) == 0)
+		return;
+	g_free (self->screenshots_key);
+	self->screenshots_key = g_steal_pointer (&key);
+
+	/* reset screenshots */
+	gs_widget_remove_all (self->carousel, (GsRemoveFunc) adw_carousel_remove);
 
 	for (guint i = 0; i < screenshots->len && !g_cancellable_is_cancelled (cancellable); i++) {
 		AsScreenshot *ss = g_ptr_array_index (screenshots, i);
@@ -401,6 +437,7 @@ gs_screenshot_carousel_dispose (GObject *object)
 	gs_widget_remove_all (GTK_WIDGET (self), NULL);
 
 	g_clear_object (&self->session);
+	g_clear_pointer (&self->screenshots_key, g_free);
 
 	G_OBJECT_CLASS (gs_screenshot_carousel_parent_class)->dispose (object);
 }
