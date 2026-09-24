@@ -746,11 +746,14 @@ cancelled_handler (GCancellable *cancellable,
                    gpointer user_data)
 {
 	GsRPMOSTreeTransaction *transaction = user_data;
-	gs_rpmostree_transaction_call_cancel_sync (transaction,
-						   /* never interactive */
-						   G_DBUS_CALL_FLAGS_NONE,
-						   -1  /* timeout */,
-						   NULL, NULL);
+
+	/* This is called in the thread which cancelled, which is usually the
+	 * main thread, so do not wait for the daemon to answer. */
+	gs_rpmostree_transaction_call_cancel (transaction,
+					      /* never interactive */
+					      G_DBUS_CALL_FLAGS_NONE,
+					      -1  /* timeout */,
+					      NULL, NULL, NULL);
 }
 
 static gboolean
