@@ -459,6 +459,8 @@ gs_updates_page_get_updates_cb (GsPluginLoader *plugin_loader,
 	/* get the results */
 	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
 		g_autofree gchar *escaped_text = NULL;
+		for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
+			gs_updates_section_remove_all (self->sections[i]);
 		gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
 		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
 		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
@@ -472,6 +474,10 @@ gs_updates_page_get_updates_cb (GsPluginLoader *plugin_loader,
 
 	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
 	self->last_loaded_time = g_get_real_time ();
+
+	/* replace the apps of the last load */
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
+		gs_updates_section_remove_all (self->sections[i]);
 
 	/* add the results */
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
@@ -644,6 +650,14 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
 					    helper);
 }
 
+/* Whether the page shows the result of a finished load, which it can keep
+ * showing while the updates are loaded again. */
+static gboolean
+gs_updates_page_shows_loaded_updates (GsUpdatesPage *self)
+{
+	return self->state == GS_UPDATES_PAGE_STATE_IDLE && self->last_loaded_time != 0;
+}
+
 static void
 gs_updates_page_load (GsUpdatesPage *self)
 {
@@ -660,15 +674,15 @@ gs_updates_page_load (GsUpdatesPage *self)
 	 * user is doing on another page */
 	interactive = gs_shell_get_mode (self->shell) == GS_SHELL_MODE_UPDATES;
 
-	/* remove all existing apps */
-	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
-		gs_updates_section_remove_all (self->sections[i]);
-
 	require_flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
 		        GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE |
 		        GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY |
 		        GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION;
-	gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES);
+
+	/* when reloading, keep showing the updates of the last load until
+	 * the new ones are there, rather than the spinner */
+	if (!gs_updates_page_shows_loaded_updates (self))
+		gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES);
 	self->action_cnt++;
 	query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
 				  "refine-require-flags", require_flags,
@@ -731,7 +745,8 @@ gs_updates_page_switch_to (GsPage *page)
 		return;
 	}
 
-	if (self->state == GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES) {
+	/* a load is already running, possibly in the background */
+	if (self->action_cnt > 0) {
 		gs_updates_page_update_ui_state (self);
 		return;
 	}
