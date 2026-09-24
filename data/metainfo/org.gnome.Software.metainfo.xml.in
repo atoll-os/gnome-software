@@ -3122,13 +3122,10 @@
     <color type="primary" scheme_preference="light">#90dbff</color>
     <color type="primary" scheme_preference="dark">#00699c</color>
   </branding>
-  <url type="bugtracker">https://gitlab.gnome.org/GNOME/gnome-software/-/issues</url>
-  <url type="contact">https://discourse.gnome.org/tag/gnome-software</url>
-  <url type="contribute">https://welcome.gnome.org/app/Software/</url>
+  <url type="bugtracker">https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues</url>
   <url type="donation">https://www.gnome.org/donate/</url>
-  <url type="homepage">https://apps.gnome.org/Software</url>
-  <url type="translate">https://l10n.gnome.org/module/gnome-software/</url>
-  <url type="vcs-browser">https://gitlab.gnome.org/GNOME/gnome-software/</url>
+  <url type="homepage">https://gitlab.gnome.org/user_c1a5830a/gnome-software-next</url>
+  <url type="vcs-browser">https://gitlab.gnome.org/user_c1a5830a/gnome-software-next</url>
   <update_contact>richard_at_hughsie.com</update_contact>
   <compulsory_for_desktop>GNOME</compulsory_for_desktop>
   <project_group>GNOME</project_group>
