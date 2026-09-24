@@ -694,21 +694,24 @@ gs_plugin_loader_pending_apps_remove (GsPluginLoader *plugin_loader,
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);
+		GsAppState state = gs_app_get_state (app);
+		gboolean left_in_helper;
 
-		/* check the app is not still in an action helper */
-		switch (gs_app_get_state (app)) {
-		case GS_APP_STATE_DOWNLOADING:
-		case GS_APP_STATE_INSTALLING:
-		case GS_APP_STATE_REMOVING:
-			g_warning ("application %s left in %s helper",
-				   gs_app_get_unique_id (app),
-				   gs_app_state_to_string (gs_app_get_state (app)));
-			gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
-			break;
-		default:
-			break;
-		}
+		/* check the app is not still in an action helper of this job;
+		 * the state of another job, such as an install started once
+		 * an uninstall was done, is not this job's to reset */
+		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
+			left_in_helper = (state == GS_APP_STATE_DOWNLOADING || state == GS_APP_STATE_INSTALLING);
+		else
+			left_in_helper = (state == GS_APP_STATE_REMOVING);
 
+		if (!left_in_helper)
+			continue;
+
+		g_warning ("application %s left in %s helper",
+			   gs_app_get_unique_id (app),
+			   gs_app_state_to_string (state));
+		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
 	}
 
 	gs_plugin_loader_queue_idle_callback (plugin_loader,
