@@ -66,9 +66,13 @@ typedef struct
 	GDBusConnection		*session_bus_connection;  /* (owned) (not nullable) */
 	GDBusConnection		*system_bus_connection;  /* (owned) (not nullable) */
 
+	/* The signal emissions can be scheduled from any thread, and a plugin
+	 * is shut down from the main thread, so these are locked by
+	 * emission_mutex */
+	GMutex			 emission_mutex;
 	GSource			*updates_changed_source;  /* (owned) (nullable) */
 	GSource			*reload_source;  /* (owned) (nullable) */
-	gboolean		 shut_down;  /* (atomic) */
+	gboolean		 shut_down;
 } GsPluginPrivate;
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (GsPlugin, gs_plugin, G_TYPE_OBJECT)
@@ -213,6 +217,7 @@ gs_plugin_finalize (GObject *object)
 	g_mutex_clear (&priv->cache_mutex);
 	g_mutex_clear (&priv->timer_mutex);
 	g_mutex_clear (&priv->vfuncs_mutex);
+	g_mutex_clear (&priv->emission_mutex);
 	if (priv->module != NULL)
 		g_module_close (priv->module);
 
@@ -589,13 +594,15 @@ gs_plugin_shutdown_async (GsPlugin            *plugin,
                           void                *user_data)
 {
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+	g_autoptr(GMutexLocker) locker = NULL;
 
 	g_return_if_fail (GS_IS_PLUGIN (plugin));
 	g_return_if_fail (cancellable == NULL || G_IS_CANCELLABLE (cancellable));
 
 	/* Clear any pending signal emissions, and do not schedule new ones,
 	 * as the plugin is disposed after shutting down */
-	g_atomic_int_set (&priv->shut_down, TRUE);
+	locker = g_mutex_locker_new (&priv->emission_mutex);
+	priv->shut_down = TRUE;
 
 	if (priv->updates_changed_source != NULL) {
 		g_source_destroy (priv->updates_changed_source);
@@ -606,6 +613,7 @@ gs_plugin_shutdown_async (GsPlugin            *plugin,
 		g_source_destroy (priv->reload_source);
 		g_clear_pointer (&priv->reload_source, g_source_unref);
 	}
+	g_clear_pointer (&locker, g_mutex_locker_free);
 
 	if (GS_PLUGIN_GET_CLASS (plugin)->shutdown_async != NULL) {
 		GS_PLUGIN_GET_CLASS (plugin)->shutdown_async (plugin, cancellable,
@@ -1088,8 +1096,11 @@ gs_plugin_updates_changed_cb (void *user_data)
 {
 	GsPlugin *plugin = GS_PLUGIN (user_data);
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+	g_autoptr(GMutexLocker) locker = NULL;
 
 	g_signal_emit (plugin, signals[SIGNAL_UPDATES_CHANGED], 0);
+
+	locker = g_mutex_locker_new (&priv->emission_mutex);
 	g_clear_pointer (&priv->updates_changed_source, g_source_unref);
 
 	return G_SOURCE_REMOVE;
@@ -1109,9 +1120,9 @@ gs_plugin_updates_changed (GsPlugin *plugin)
 {
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
 	g_autoptr(GSource) idle_source = NULL;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
 
-	if (priv->updates_changed_source != NULL ||
-	    g_atomic_int_get (&priv->shut_down))
+	if (priv->updates_changed_source != NULL || priv->shut_down)
 		return;
 
 	idle_source = g_idle_source_new ();
@@ -1127,8 +1138,11 @@ gs_plugin_reload_cb (gpointer user_data)
 {
 	GsPlugin *plugin = GS_PLUGIN (user_data);
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+	g_autoptr(GMutexLocker) locker = NULL;
 
 	g_signal_emit (plugin, signals[SIGNAL_RELOAD], 0);
+
+	locker = g_mutex_locker_new (&priv->emission_mutex);
 	g_clear_pointer (&priv->reload_source, g_source_unref);
 
 	return G_SOURCE_REMOVE;
@@ -1151,9 +1165,9 @@ gs_plugin_reload (GsPlugin *plugin)
 {
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
 	g_autoptr(GSource) idle_source = NULL;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
 
-	if (priv->reload_source != NULL ||
-	    g_atomic_int_get (&priv->shut_down))
+	if (priv->reload_source != NULL || priv->shut_down)
 		return;
 
 	g_debug ("emitting %s::reload in idle", gs_plugin_get_name (plugin));
@@ -1775,6 +1789,7 @@ gs_plugin_init (GsPlugin *plugin)
 	g_mutex_init (&priv->cache_mutex);
 	g_mutex_init (&priv->timer_mutex);
 	g_mutex_init (&priv->vfuncs_mutex);
+	g_mutex_init (&priv->emission_mutex);
 }
 
 typedef struct {
