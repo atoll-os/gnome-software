@@ -268,7 +268,6 @@ static gboolean
 gs_details_page_app_has_pending_action (GsDetailsPage *self)
 {
 	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
-	g_autoptr(GPtrArray) pending_jobs_for_app = NULL;  /* (element-type GsPluginJob) */
 	GsAppState app_state = gs_app_get_state (self->app);
 
 	/* sanitize the pending state change by verifying we're in one of the
@@ -279,10 +278,15 @@ gs_details_page_app_has_pending_action (GsDetailsPage *self)
 	    app_state != GS_APP_STATE_QUEUED_FOR_INSTALL)
 		return FALSE;
 
-	pending_jobs_for_app = gs_job_manager_get_pending_jobs_for_app (job_manager, self->app);
+	if (app_state == GS_APP_STATE_QUEUED_FOR_INSTALL)
+		return TRUE;
 
-	return (gs_app_get_state (self->app) == GS_APP_STATE_QUEUED_FOR_INSTALL) ||
-	       pending_jobs_for_app->len > 0;
+	/* Only a job which changes the app is an action the Cancel button
+	 * stands for. Other jobs, such as the refines of this page or of any
+	 * other page showing the app, are not. */
+	return gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
+	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS) ||
+	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE);
 }
 
 static void
