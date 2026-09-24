@@ -1639,6 +1639,10 @@ uninstall_apps_thread_cb (GTask        *task,
 		for (guint i = 0; i < gs_app_list_length (apps_for_installation); i++) {
 			GsApp *app = gs_app_list_index (apps_for_installation, i);
 
+			/* libflatpak reports no progress for an uninstall, so
+			 * do not keep showing the progress of an earlier
+			 * install, such as 100 % */
+			gs_app_set_progress (app, GS_APP_PROGRESS_UNKNOWN);
 			gs_app_set_state (app, GS_APP_STATE_REMOVING);
 		}
 	}
