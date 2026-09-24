@@ -727,6 +727,9 @@ gs_updates_page_load (GsUpdatesPage *self)
 	}
 }
 
+static gboolean
+gs_shell_update_are_updates_in_progress (GsUpdatesPage *self);
+
 static void
 gs_updates_page_reload (GsPage *page)
 {
@@ -734,6 +737,14 @@ gs_updates_page_reload (GsPage *page)
 
 	if (self->state == GS_UPDATES_PAGE_STATE_ACTION_REFRESH) {
 		g_debug ("ignoring reload as refresh is already in progress");
+		return;
+	}
+
+	/* do not replace the apps which are being updated; the page loads
+	 * again when it is reloaded or shown after the update */
+	if (gs_shell_update_are_updates_in_progress (self)) {
+		g_debug ("ignoring reload as updates are in progress");
+		gs_updates_page_invalidate (self);
 		return;
 	}
 
