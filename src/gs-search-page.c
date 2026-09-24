@@ -36,6 +36,7 @@ struct _GsSearchPage
 	guint			 max_results;
 	guint			 stamp;
 	gboolean		 changed;
+	gboolean		 stale;  /* the plugins were reloaded since the search */
 
 	GtkWidget		*list_box_search;
 	GtkWidget		*scrolledwindow_search;
@@ -99,6 +100,7 @@ gs_search_page_app_to_show_created_cb (GObject *source_object,
 typedef struct {
 	GsSearchPage *self;
 	guint stamp;
+	gboolean quiet;
 } GetSearchData;
 
 static void
@@ -130,6 +132,10 @@ gs_search_page_get_search_cb (GObject *source_object,
 			return;
 		}
 		g_warning ("failed to get search apps: %s", error->message);
+		/* keep showing the results from before */
+		if (search_data->quiet &&
+		    g_strcmp0 (gtk_stack_get_visible_child_name (GTK_STACK (self->stack_search)), "results") == 0)
+			return;
 		if (self->value && self->value[0])
 			gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "no-results");
 		else
@@ -138,6 +144,7 @@ gs_search_page_get_search_cb (GObject *source_object,
 	}
 
 	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
+	self->stale = FALSE;
 
 	/* no results */
 	if (gs_app_list_length (list) == 0) {
@@ -269,8 +276,11 @@ gs_search_page_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
 	return 0;
 }
 
+/* When @quiet is set, the search is done again for the shown results, and they
+ * are kept as they are until the new ones are ready. */
 static void
-gs_search_page_load (GsSearchPage *self)
+gs_search_page_load (GsSearchPage *self,
+                     gboolean      quiet)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	g_autoptr(GsAppQuery) query = NULL;
@@ -289,16 +299,19 @@ gs_search_page_load (GsSearchPage *self)
 	 * immediately show it if we’re already showing some search results, as
 	 * that could result in very briefly flashing the spinner before
 	 * switching to the new results, which is jarring. */
-	gs_search_page_waiting_cancel (self);
-	if (g_strcmp0 (gtk_stack_get_visible_child_name (GTK_STACK (self->stack_search)), "no-search") == 0)
-		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "spinner");
-	else
-		self->waiting_id = g_timeout_add (250, gs_search_page_waiting_show_cb, self);
+	if (!quiet) {
+		gs_search_page_waiting_cancel (self);
+		if (g_strcmp0 (gtk_stack_get_visible_child_name (GTK_STACK (self->stack_search)), "no-search") == 0)
+			gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "spinner");
+		else
+			self->waiting_id = g_timeout_add (250, gs_search_page_waiting_show_cb, self);
+	}
 
 	/* search for apps */
 	search_data = g_new0 (GetSearchData, 1);
 	search_data->self = self;
 	search_data->stamp = self->stamp;
+	search_data->quiet = quiet;
 
 	keywords[0] = self->value;
 	query = gs_app_query_new ("keywords", keywords,
@@ -338,7 +351,7 @@ gs_search_page_app_row_activated_cb (GtkListBox *list_box,
 	/* increase the maximum allowed, and re-request the search */
 	if (!GS_IS_APP_ROW (row)) {
 		self->max_results *= 4;
-		gs_search_page_load (self);
+		gs_search_page_load (self, FALSE);
 		return;
 	}
 
@@ -350,8 +363,14 @@ static void
 gs_search_page_reload (GsPage *page)
 {
 	GsSearchPage *self = GS_SEARCH_PAGE (page);
-	if (self->value != NULL)
-		gs_search_page_load (self);
+
+	if (self->value == NULL)
+		return;
+
+	/* search again only when the results are shown */
+	self->stale = TRUE;
+	if (gs_page_is_active (page))
+		gs_search_page_load (self, TRUE);
 }
 
 /**
@@ -390,7 +409,7 @@ gs_search_page_set_text (GsSearchPage *self, const gchar *value)
 
 	/* Load immediately, when the page is active */
 	if (self->value && gs_page_is_active (GS_PAGE (self)))
-		gs_search_page_load (self);
+		gs_search_page_load (self, FALSE);
 	else
 		self->changed = TRUE;
 }
@@ -432,7 +451,9 @@ gs_search_page_switch_to (GsPage *page)
 	}
 
 	if (self->value && self->changed)
-		gs_search_page_load (self);
+		gs_search_page_load (self, FALSE);
+	else if (self->value && self->stale)
+		gs_search_page_load (self, TRUE);
 }
 
 static void
