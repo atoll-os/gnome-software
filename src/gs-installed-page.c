@@ -75,6 +75,9 @@ static void gs_installed_page_reload (GsPage *page);
 static GQuark sort_key_quark;
 /* set on a row which is being removed, see gs_installed_page_unreveal_row() */
 static GQuark unrevealing_quark;
+/* set on a row which was kept although its app was missing from the list,
+ * see gs_installed_page_remove_other_rows() */
+static GQuark missing_quark;
 
 typedef enum {
 	GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING,
@@ -499,16 +502,29 @@ gs_installed_page_remove_other_rows (GsInstalledPage *self,
 	};
 
 	for (gsize i = 0; lists[i]; i++) {
-		GtkWidget *child = gtk_widget_get_first_child (lists[i]);
+		GtkWidget *next;
 
-		while (child != NULL) {
-			GtkWidget *next = gtk_widget_get_next_sibling (child);
+		for (GtkWidget *child = gtk_widget_get_first_child (lists[i]); child != NULL; child = next) {
+			GsApp *app = gs_app_row_get_app (GS_APP_ROW (child));
 
-			if (!g_hash_table_contains (kept_rows, child) &&
-			    g_object_get_qdata (G_OBJECT (child), unrevealing_quark) == NULL)
-				gs_installed_page_unreveal_row (GS_APP_ROW (child));
+			next = gtk_widget_get_next_sibling (child);
 
-			child = next;
+			if (g_hash_table_contains (kept_rows, child) ||
+			    g_object_get_qdata (G_OBJECT (child), unrevealing_quark) != NULL)
+				continue;
+
+			/* A list leaves out the apps whose state is unknown.
+			 * When a plugin reloads while the list is loaded, the
+			 * state of its apps becomes unknown until they are
+			 * refined again, and the page is loaded again after
+			 * the reload. Keep such a row until then. */
+			if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN &&
+			    g_object_get_qdata (G_OBJECT (child), missing_quark) == NULL) {
+				g_object_set_qdata (G_OBJECT (child), missing_quark, GINT_TO_POINTER (TRUE));
+				continue;
+			}
+
+			gs_installed_page_unreveal_row (GS_APP_ROW (child));
 		}
 	}
 }
@@ -570,6 +586,7 @@ gs_installed_page_get_installed_cb (GObject *source_object,
 		}
 
 		g_hash_table_add (kept_rows, app_row);
+		g_object_set_qdata (G_OBJECT (app_row), missing_quark, NULL);
 		gs_installed_page_update_row (self, app_row, app);
 	}
 
@@ -1039,6 +1056,7 @@ gs_installed_page_class_init (GsInstalledPageClass *klass)
 
 	sort_key_quark = g_quark_from_static_string ("gs-installed-page-sort-key");
 	unrevealing_quark = g_quark_from_static_string ("gs-installed-page-unrevealing");
+	missing_quark = g_quark_from_static_string ("gs-installed-page-missing");
 
 	page_class->app_removed = gs_installed_page_app_removed;
 	page_class->switch_to = gs_installed_page_switch_to;
