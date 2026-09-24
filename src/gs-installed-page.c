@@ -30,6 +30,7 @@ struct _GsInstalledPage
 	GtkSizeGroup		*sizegroup_button_image;
 	gboolean		 cache_valid;
 	gboolean		 waiting;
+	gboolean		 reload_pending;
 	GsShell			*shell;
 	GSettings		*settings;
 	guint			 pending_apps_counter;
@@ -68,6 +69,7 @@ static GsPluginRefineRequireFlags gs_installed_page_get_refine_require_flags (Gs
 static void gs_installed_page_notify_state_changed_cb (GsApp *app,
 						       GParamSpec *pspec,
 						       GsInstalledPage *self);
+static void gs_installed_page_reload (GsPage *page);
 
 /* the sort key kept on each row, see gs_installed_page_get_row_sort_key() */
 static GQuark sort_key_quark;
@@ -583,6 +585,15 @@ out:
 						    self);
 
 	}
+
+	/* the list may have been loaded before the change which reloaded the
+	 * page while it was loading */
+	if (!self->reload_pending)
+		return;
+	self->reload_pending = FALSE;
+	if (g_cancellable_is_cancelled (self->cancellable))
+		return;
+	gs_installed_page_reload (GS_PAGE (self));
 }
 
 static gboolean
@@ -661,6 +672,13 @@ gs_installed_page_reload (GsPage *page)
 {
 	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
 	gs_installed_page_invalidate (self);
+
+	/* load again once the list being loaded is shown */
+	if (self->waiting) {
+		self->reload_pending = TRUE;
+		return;
+	}
+
 	gs_installed_page_load (self);
 }
 
