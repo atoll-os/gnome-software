@@ -289,6 +289,22 @@ gs_details_page_app_has_pending_action (GsDetailsPage *self)
 	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE);
 }
 
+/* Returns whether the state of the app is unknown only for a moment, while
+ * an install, update or uninstall of it finishes: the plugin resets the state
+ * when the operation is done and looks it up again before the job ends. */
+static gboolean
+gs_details_page_app_state_is_settling (GsDetailsPage *self)
+{
+	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+
+	if (gs_app_get_state (self->app) != GS_APP_STATE_UNKNOWN)
+		return FALSE;
+
+	return gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
+	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS) ||
+	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS);
+}
+
 static void
 gs_details_page_update_origin_button (GsDetailsPage *self,
 				      gboolean sensitive)
@@ -360,6 +376,10 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
 	guint percentage;
 	GsAppState state;
+
+	/* keep showing the progress until the new state is known */
+	if (gs_details_page_app_state_is_settling (self))
+		return;
 
 	/* cancel button */
 	state = gs_app_get_state (self->app);
@@ -1065,6 +1085,11 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 	gboolean remove_is_destructive = TRUE;
 	gboolean is_mok_key_related = FALSE;
 	g_autoptr(GsAppPermissions) permissions = NULL;
+
+	/* keep the buttons until the new state is known, rather than hiding
+	 * them all for a moment */
+	if (gs_details_page_app_state_is_settling (self))
+		return;
 
 	state = gs_app_get_state (self->app);
 
