@@ -4,6 +4,7 @@
 
 libgnomesoftware_tests = {
   'app-permissions': {},
+  'appstream-search': {},
   'css': {},
   'remote-icon': {},
   'utils': {},
