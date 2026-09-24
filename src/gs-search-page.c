@@ -303,11 +303,8 @@ gs_search_page_load (GsSearchPage *self)
 	keywords[0] = self->value;
 	query = gs_app_query_new ("keywords", keywords,
 				  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
-							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_HISTORY |
 							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION |
 							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEW_RATINGS |
-							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION |
 							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE |
 							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING,
 				  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
