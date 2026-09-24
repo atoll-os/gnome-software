@@ -32,6 +32,16 @@ screenshot-carousel button,
 	margin-right: 6px;
 }
 
+gs-summary-tile image.icon-dropshadow {
+	/* Adwaita's icon shadow without its blurred layer. The blur was drawn
+	 * again for every tile shown on every frame, which made scrolling
+	 * through a category slow. */
+	-gtk-icon-shadow: 0 -1px rgba(0,0,0,0.05),
+	                  1px 0 rgba(0,0,0,0.1),
+	                  0 1px rgba(0,0,0,0.3),
+	                  -1px 0 rgba(0,0,0,0.1);
+}
+
 gs-summary-tile image.loading-icon {
   background-color: @borders;
   border-radius: 8px;
