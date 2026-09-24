@@ -49,6 +49,7 @@ gnome_software_sources = [
   'gs-feature-tile.c',
   'gs-featured-carousel.c',
   'gs-hardware-support-context-dialog.c',
+  'gs-header-scrollable.c',
   'gs-info-window.c',
   'gs-installed-page.c',
   'gs-installed-updates-dialog.c',
