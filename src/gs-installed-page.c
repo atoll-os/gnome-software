@@ -335,7 +335,7 @@ gs_installed_page_is_actual_app (GsApp *app)
 }
 
 static void
-gs_installed_page_add_app (GsInstalledPage *self, GsAppList *list, GsApp *app)
+gs_installed_page_add_app (GsInstalledPage *self, GsAppFuzzyIndex *fuzzy_index, GsApp *app)
 {
 	GtkWidget *app_row;
 
@@ -346,7 +346,7 @@ gs_installed_page_add_app (GsInstalledPage *self, GsAppList *list, GsApp *app)
 	app_row = g_object_new (GS_TYPE_APP_ROW,
 				"app", app,
 				"show-buttons", TRUE,
-				"show-origin", gs_utils_list_has_component_fuzzy (list, app),
+				"show-origin", gs_app_fuzzy_index_has_match (fuzzy_index, app),
 				"show-installed-size", !gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY) && should_show_installed_size (self),
 				NULL);
 
@@ -402,6 +402,7 @@ gs_installed_page_get_installed_cb (GObject *source_object,
 	GsAppList *list;
 	g_autoptr(GsAppList) pending = gs_plugin_loader_get_pending (plugin_loader);
 	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GsAppFuzzyIndex) fuzzy_index = NULL;
 
 	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "view");
 
@@ -416,10 +417,11 @@ gs_installed_page_get_installed_cb (GObject *source_object,
 	}
 
 	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
+	fuzzy_index = gs_app_fuzzy_index_new (list);
 
 	for (i = 0; i < gs_app_list_length (list); i++) {
 		app = gs_app_list_index (list, i);
-		gs_installed_page_add_app (self, list, app);
+		gs_installed_page_add_app (self, fuzzy_index, app);
 	}
 out:
 	if (gs_app_list_length (pending) > 0) {
@@ -694,6 +696,7 @@ gs_installed_page_add_pending_apps (GsInstalledPage *self,
 				    gboolean should_install)
 {
 	guint pending_apps_count = 0;
+	g_autoptr(GsAppFuzzyIndex) fuzzy_index = gs_app_fuzzy_index_new (list);
 
 	for (guint i = 0; i < gs_app_list_length (list); ++i) {
 		GsApp *app = gs_app_list_index (list, i);
@@ -720,7 +723,7 @@ gs_installed_page_add_pending_apps (GsInstalledPage *self,
 
 		++pending_apps_count;
 		if (!gs_installed_page_has_app (self, app))
-			gs_installed_page_add_app (self, list, app);
+			gs_installed_page_add_app (self, fuzzy_index, app);
 	}
 
 	/* update the number of on-going operations */
