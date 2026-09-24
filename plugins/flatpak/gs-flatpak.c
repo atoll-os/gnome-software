@@ -51,6 +51,7 @@ struct _GsFlatpak {
 	FlatpakInstallation	*installation_noninteractive;  /* (owned) */
 	FlatpakInstallation	*installation_interactive;  /* (owned) */
 	GPtrArray		*installed_refs;  /* must be entirely replaced rather than updated internally */
+	GHashTable		*installed_refs_by_key;  /* (owned) (nullable) (element-type InstalledRefKey FlatpakInstalledRef); cleared with installed_refs */
 	GHashTable		*remotes_by_name;
 	GMutex			 installed_refs_mutex;
 	GHashTable		*broken_remotes;
@@ -418,6 +419,16 @@ gs_flatpak_create_source (GsFlatpak *self, FlatpakRemote *xremote)
 	return g_steal_pointer (&app);
 }
 
+/* Drops the installed refs and the remotes, which are looked up together.
+ * Must be called with installed_refs_mutex held, or while finalizing. */
+static void
+gs_flatpak_drop_installed_refs_locked (GsFlatpak *self)
+{
+	g_clear_pointer (&self->installed_refs, g_ptr_array_unref);
+	g_clear_pointer (&self->installed_refs_by_key, g_hash_table_unref);
+	g_clear_pointer (&self->remotes_by_name, g_hash_table_unref);
+}
+
 static void
 gs_flatpak_invalidate_silo (GsFlatpak *self)
 {
@@ -431,8 +442,7 @@ gs_flatpak_internal_data_changed (GsFlatpak *self)
 
 	/* drop the installed refs cache */
 	locker = g_mutex_locker_new (&self->installed_refs_mutex);
-	g_clear_pointer (&self->installed_refs, g_ptr_array_unref);
-	g_clear_pointer (&self->remotes_by_name, g_hash_table_unref);
+	gs_flatpak_drop_installed_refs_locked (self);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
 	/* drop the remote title cache */
@@ -1909,8 +1919,7 @@ gs_flatpak_refresh (GsFlatpak *self,
 
 	/* drop the installed refs cache */
 	g_mutex_lock (&self->installed_refs_mutex);
-	g_clear_pointer (&self->installed_refs, g_ptr_array_unref);
-	g_clear_pointer (&self->remotes_by_name, g_hash_table_unref);
+	gs_flatpak_drop_installed_refs_locked (self);
 	g_mutex_unlock (&self->installed_refs_mutex);
 
 	/* manually do this in case we created the first appstream file */
@@ -2102,6 +2111,69 @@ gs_flatpak_create_fake_ref (GsApp *app, GError **error)
 	return xref;
 }
 
+/* The fields which identify an installed ref of an app. Any of them may be
+ * %NULL, which only matches %NULL, like with g_strcmp0(). */
+typedef struct {
+	const gchar *origin;
+	const gchar *name;
+	const gchar *arch;
+	const gchar *branch;
+} InstalledRefKey;
+
+static guint
+installed_ref_key_hash (gconstpointer key)
+{
+	const InstalledRefKey *k = key;
+	const gchar *fields[] = { k->origin, k->name, k->arch, k->branch };
+	guint hash = 0;
+
+	for (gsize i = 0; i < G_N_ELEMENTS (fields); i++)
+		hash = hash * 31 + (fields[i] != NULL ? g_str_hash (fields[i]) : 0);
+
+	return hash;
+}
+
+static gboolean
+installed_ref_key_equal (gconstpointer a,
+			 gconstpointer b)
+{
+	const InstalledRefKey *ka = a;
+	const InstalledRefKey *kb = b;
+
+	return g_strcmp0 (ka->origin, kb->origin) == 0 &&
+	       g_strcmp0 (ka->name, kb->name) == 0 &&
+	       g_strcmp0 (ka->arch, kb->arch) == 0 &&
+	       g_strcmp0 (ka->branch, kb->branch) == 0;
+}
+
+/* The keys point to strings of the refs, which the table owns. */
+static GHashTable *
+installed_refs_by_key_new (GPtrArray *installed_refs)
+{
+	GHashTable *by_key = g_hash_table_new_full (installed_ref_key_hash, installed_ref_key_equal,
+						    g_free, g_object_unref);
+
+	for (guint i = 0; i < installed_refs->len; i++) {
+		FlatpakInstalledRef *ref = g_ptr_array_index (installed_refs, i);
+		InstalledRefKey *key = g_new0 (InstalledRefKey, 1);
+
+		key->origin = flatpak_installed_ref_get_origin (ref);
+		key->name = flatpak_ref_get_name (FLATPAK_REF (ref));
+		key->arch = flatpak_ref_get_arch (FLATPAK_REF (ref));
+		key->branch = flatpak_ref_get_branch (FLATPAK_REF (ref));
+
+		/* the first one wins, like in a linear search */
+		if (g_hash_table_contains (by_key, key)) {
+			g_free (key);
+			continue;
+		}
+
+		g_hash_table_insert (by_key, key, g_object_ref (ref));
+	}
+
+	return by_key;
+}
+
 static gboolean
 gs_flatpak_refine_app_state_internal (GsFlatpak *self,
                                       GsApp *app,
@@ -2111,7 +2183,12 @@ gs_flatpak_refine_app_state_internal (GsFlatpak *self,
                                       GError **error)
 {
 	g_autoptr(FlatpakInstalledRef) ref = NULL;
-	g_autoptr(GPtrArray) installed_refs = NULL;
+	FlatpakInstalledRef *found_ref;
+	g_autofree gchar *origin = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *arch = NULL;
+	g_autofree gchar *branch = NULL;
+	InstalledRefKey key;
 	FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
 
 	/* already found */
@@ -2128,6 +2205,15 @@ gs_flatpak_refine_app_state_internal (GsFlatpak *self,
 		return FALSE;
 
 	/* find the app using the origin and the ID */
+	origin = g_strdup (gs_app_get_origin (app));
+	name = g_strdup (gs_flatpak_app_get_ref_name (app));
+	arch = g_strdup (gs_flatpak_app_get_ref_arch (app));
+	branch = g_strdup (gs_app_get_branch (app));
+	key.origin = origin;
+	key.name = name;
+	key.arch = arch;
+	key.branch = branch;
+
 	g_mutex_lock (&self->installed_refs_mutex);
 
 	if (self->installed_refs == NULL) {
@@ -2141,22 +2227,12 @@ gs_flatpak_refine_app_state_internal (GsFlatpak *self,
 		}
 	}
 
-	installed_refs = g_ptr_array_ref (self->installed_refs);
+	if (self->installed_refs_by_key == NULL)
+		self->installed_refs_by_key = installed_refs_by_key_new (self->installed_refs);
 
-	for (guint i = 0; i < installed_refs->len; i++) {
-		FlatpakInstalledRef *ref_tmp = g_ptr_array_index (installed_refs, i);
-		const gchar *origin = flatpak_installed_ref_get_origin (ref_tmp);
-		const gchar *name = flatpak_ref_get_name (FLATPAK_REF (ref_tmp));
-		const gchar *arch = flatpak_ref_get_arch (FLATPAK_REF (ref_tmp));
-		const gchar *branch = flatpak_ref_get_branch (FLATPAK_REF (ref_tmp));
-		if (g_strcmp0 (origin, gs_app_get_origin (app)) == 0 &&
-		    g_strcmp0 (name, gs_flatpak_app_get_ref_name (app)) == 0 &&
-		    g_strcmp0 (arch, gs_flatpak_app_get_ref_arch (app)) == 0 &&
-		    g_strcmp0 (branch, gs_app_get_branch (app)) == 0) {
-			ref = g_object_ref (ref_tmp);
-			break;
-		}
-	}
+	found_ref = g_hash_table_lookup (self->installed_refs_by_key, &key);
+	if (found_ref != NULL)
+		ref = g_object_ref (found_ref);
 	g_mutex_unlock (&self->installed_refs_mutex);
 	if (ref != NULL) {
 		g_debug ("marking %s as installed with flatpak",
@@ -4505,8 +4581,7 @@ gs_flatpak_finalize (GObject *object)
 	g_free (self->id);
 	g_object_unref (self->installation_noninteractive);
 	g_object_unref (self->installation_interactive);
-	g_clear_pointer (&self->installed_refs, g_ptr_array_unref);
-	g_clear_pointer (&self->remotes_by_name, g_hash_table_unref);
+	gs_flatpak_drop_installed_refs_locked (self);
 	g_mutex_clear (&self->installed_refs_mutex);
 	g_object_unref (self->plugin);
 	g_hash_table_unref (self->broken_remotes);
