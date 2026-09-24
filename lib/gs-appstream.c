@@ -2988,6 +2988,81 @@ gs_appstream_create_silo_index (XbSilo *silo,
 	return index;
 }
 
+/* Removes the merge silos of @kind in @cache_dir which were not written for
+ * a while, except @keep_fn, and the file shared by all the callers in older
+ * versions. A silo is left behind when the sources of its caller change. The
+ * silos of the other callers may still be in use, but they are written again
+ * whenever their sources change, and removing one which was not only means it
+ * is compiled again. */
+static void
+gs_appstream_prune_merge_cache (const gchar *cache_dir,
+				const gchar *kind,
+				const gchar *keep_fn)
+{
+	const gint64 max_age = 7 * 24 * 60 * 60;  /* seconds */
+	g_autofree gchar *prefix = g_strdup_printf ("merge-%s-", kind);
+	g_autofree gchar *legacy_name = g_strdup_printf ("merge-%s.xmlb", kind);
+	g_autoptr(GDir) dir = NULL;
+	gint64 now = g_get_real_time () / G_USEC_PER_SEC;
+	const gchar *name;
+
+	dir = g_dir_open (cache_dir, 0, NULL);
+	if (dir == NULL)
+		return;
+
+	while ((name = g_dir_read_name (dir)) != NULL) {
+		g_autofree gchar *fn = NULL;
+		gboolean is_legacy = g_str_equal (name, legacy_name);
+		GStatBuf st;
+
+		if (!is_legacy &&
+		    !(g_str_has_prefix (name, prefix) && g_str_has_suffix (name, ".xmlb")))
+			continue;
+
+		fn = g_build_filename (cache_dir, name, NULL);
+		if (g_strcmp0 (fn, keep_fn) == 0)
+			continue;
+		if (!is_legacy &&
+		    (g_stat (fn, &st) != 0 || now - st.st_mtime < max_age))
+			continue;
+
+		if (g_unlink (fn) == 0)
+			g_debug ("removed obsolete %s", fn);
+	}
+}
+
+/* The merge silos are built by several callers from different sources, for
+ * example the appstream plugin and each flatpak installation read different
+ * directories of .desktop files. With a single cache file per kind, each of
+ * them found the other's silo there and compiled its own again, so name the
+ * file after the sources it is built from. */
+static gchar *
+gs_appstream_get_merge_cache_filename (const gchar *kind,
+				       GString *sources,
+				       GError **error)
+{
+	g_autofree gchar *hash = NULL;
+	g_autofree gchar *resource = NULL;
+	g_autofree gchar *cache_fn = NULL;
+
+	hash = g_compute_checksum_for_string (G_CHECKSUM_SHA256, sources->str, sources->len);
+	resource = g_strdup_printf ("merge-%s-%.16s.xmlb", kind, hash);
+	cache_fn = gs_utils_get_cache_filename ("appstream", resource,
+						GS_UTILS_CACHE_FLAG_WRITEABLE |
+						GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
+						error);
+	if (cache_fn == NULL)
+		return NULL;
+
+	/* a new set of sources, so the silo of an old one may be left over */
+	if (!g_file_test (cache_fn, G_FILE_TEST_EXISTS)) {
+		g_autofree gchar *cache_dir = g_path_get_dirname (cache_fn);
+		gs_appstream_prune_merge_cache (cache_dir, kind, cache_fn);
+	}
+
+	return g_steal_pointer (&cache_fn);
+}
+
 static MergeData *
 gs_appstream_gather_merge_data (GPtrArray *appstream_paths,
 				GPtrArray *desktop_paths,
@@ -3000,10 +3075,12 @@ gs_appstream_gather_merge_data (GPtrArray *appstream_paths,
 		g_autoptr(XbBuilder) builder = xb_builder_new ();
 		g_autofree gchar *cache_fn = NULL;
 		g_autoptr(GFile) cache_file = NULL;
+		g_autoptr(GString) sources = g_string_new (NULL);
 		gboolean any_loaded = FALSE;
 		gs_appstream_add_current_locales (builder);
 		for (guint i = 0; i < appstream_paths->len && !g_cancellable_is_cancelled (cancellable); i++) {
 			const gchar *path = g_ptr_array_index (appstream_paths, i);
+			g_string_append_printf (sources, "%s\n", path);
 			if (g_file_test (path, G_FILE_TEST_IS_DIR))
 				any_loaded = gs_appstream_load_appstream_dir (builder, path, cancellable) || any_loaded;
 			else
@@ -3017,13 +3094,11 @@ gs_appstream_gather_merge_data (GPtrArray *appstream_paths,
 		}
 		for (guint i = 0; i < common_appstream_paths->len; i++) {
 			const gchar *path = g_ptr_array_index (common_appstream_paths, i);
+			g_string_append_printf (sources, "%s\n", path);
 			any_loaded = gs_appstream_load_appstream_dir (builder, path, cancellable) || any_loaded;
 		}
 		if (any_loaded && !g_cancellable_is_cancelled (cancellable)) {
-			cache_fn = gs_utils_get_cache_filename ("appstream", "merge-appstream.xmlb",
-								GS_UTILS_CACHE_FLAG_WRITEABLE |
-								GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
-								&local_error);
+			cache_fn = gs_appstream_get_merge_cache_filename ("appstream", sources, &local_error);
 			if (cache_fn != NULL) {
 				cache_file = g_file_new_for_path (cache_fn);
 				md->appstream_silo = xb_builder_ensure (builder, cache_file,
@@ -3047,17 +3122,16 @@ gs_appstream_gather_merge_data (GPtrArray *appstream_paths,
 		g_autoptr(XbBuilder) builder = xb_builder_new ();
 		g_autofree gchar *cache_fn = NULL;
 		g_autoptr(GFile) cache_file = NULL;
+		g_autoptr(GString) sources = g_string_new (NULL);
 		gboolean any_loaded = FALSE;
 		gs_appstream_add_current_locales (builder);
 		for (guint i = 0; i < common_appstream_paths->len && !g_cancellable_is_cancelled (cancellable); i++) {
 			const gchar *path = g_ptr_array_index (common_appstream_paths, i);
+			g_string_append_printf (sources, "%s\n", path);
 			any_loaded = gs_appstream_load_appstream_dir (builder, path, cancellable) || any_loaded;
 		}
 		if (any_loaded && !g_cancellable_is_cancelled (cancellable)) {
-			cache_fn = gs_utils_get_cache_filename ("appstream", "merge-appstream.xmlb",
-								GS_UTILS_CACHE_FLAG_WRITEABLE |
-								GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
-								&local_error);
+			cache_fn = gs_appstream_get_merge_cache_filename ("appstream", sources, &local_error);
 			if (cache_fn != NULL) {
 				cache_file = g_file_new_for_path (cache_fn);
 				md->appstream_silo = xb_builder_ensure (builder, cache_file,
@@ -3076,19 +3150,18 @@ gs_appstream_gather_merge_data (GPtrArray *appstream_paths,
 		g_autoptr(XbBuilder) builder = xb_builder_new ();
 		g_autofree gchar *cache_fn = NULL;
 		g_autoptr(GFile) cache_file = NULL;
+		g_autoptr(GString) sources = g_string_new (NULL);
 		gboolean any_loaded = FALSE;
 		gs_appstream_add_current_locales (builder);
 		for (guint i = 0; i < desktop_paths->len && !g_cancellable_is_cancelled (cancellable); i++) {
 			const gchar *path = g_ptr_array_index (desktop_paths, i);
 			gboolean this_loaded = FALSE;
+			g_string_append_printf (sources, "%s\n", path);
 			gs_appstream_load_desktop_files (builder, path, &this_loaded, NULL, cancellable, NULL);
 			any_loaded = any_loaded || this_loaded;
 		}
 		if (any_loaded && !g_cancellable_is_cancelled (cancellable)) {
-			cache_fn = gs_utils_get_cache_filename ("appstream", "merge-desktop.xmlb",
-								GS_UTILS_CACHE_FLAG_WRITEABLE |
-								GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
-								&local_error);
+			cache_fn = gs_appstream_get_merge_cache_filename ("desktop", sources, &local_error);
 			if (cache_fn != NULL) {
 				cache_file = g_file_new_for_path (cache_fn);
 				md->desktop_silo = xb_builder_ensure (builder, cache_file,
