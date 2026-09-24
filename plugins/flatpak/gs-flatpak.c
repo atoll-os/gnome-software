@@ -2607,6 +2607,7 @@ gs_flatpak_prune_addons_list (GsFlatpak *self,
 	g_autoptr(GPtrArray) installed_related_refs = NULL;
 	g_autoptr(GPtrArray) remote_related_refs = NULL;
 	g_autoptr(GPtrArray) remove_addons = NULL;
+	g_autoptr(GHashTable) related_refs = NULL;
 	g_autofree gchar *ref = NULL;
 	FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
 	g_autoptr(GError) error_local = NULL;
@@ -2691,6 +2692,17 @@ gs_flatpak_prune_addons_list (GsFlatpak *self,
 
 	g_clear_error (&error_local);
 
+	/* format each related ref once, rather than once per addon */
+	related_refs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	for (guint j = 0; installed_related_refs && j < installed_related_refs->len; j++) {
+		FlatpakRelatedRef *rel = g_ptr_array_index (installed_related_refs, j);
+		g_hash_table_add (related_refs, flatpak_ref_format_ref (FLATPAK_REF (rel)));
+	}
+	for (guint j = 0; remote_related_refs && j < remote_related_refs->len; j++) {
+		FlatpakRelatedRef *rel = g_ptr_array_index (remote_related_refs, j);
+		g_hash_table_add (related_refs, flatpak_ref_format_ref (FLATPAK_REF (rel)));
+	}
+
 	remove_addons = g_ptr_array_new_full (gs_app_list_length (addons_list), g_object_unref);
 	/* For each addon, if it is neither installed nor available, hide it
 	 * since it may be intended for a different version of the app. We
@@ -2700,7 +2712,6 @@ gs_flatpak_prune_addons_list (GsFlatpak *self,
 	 */
 	for (guint i = 0; i < gs_app_list_length (addons_list); i++) {
 		GsApp *app_addon = gs_app_list_index (addons_list, i);
-		gboolean found = FALSE;
 		g_autofree char *addon_ref = NULL;
 
 		addon_ref = g_strdup_printf ("%s/%s/%s/%s",
@@ -2708,20 +2719,8 @@ gs_flatpak_prune_addons_list (GsFlatpak *self,
 					     gs_flatpak_app_get_ref_name (app_addon),
 					     gs_flatpak_app_get_ref_arch (app_addon),
 					     gs_app_get_branch (app_addon));
-		for (guint j = 0; !found && installed_related_refs && j < installed_related_refs->len; j++) {
-			FlatpakRelatedRef *rel = g_ptr_array_index (installed_related_refs, j);
-			g_autofree char *rel_ref = flatpak_ref_format_ref (FLATPAK_REF (rel));
-			if (g_strcmp0 (addon_ref, rel_ref) == 0)
-				found = TRUE;
-		}
-		for (guint j = 0; !found && remote_related_refs && j < remote_related_refs->len; j++) {
-			FlatpakRelatedRef *rel = g_ptr_array_index (remote_related_refs, j);
-			g_autofree char *rel_ref = flatpak_ref_format_ref (FLATPAK_REF (rel));
-			if (g_strcmp0 (addon_ref, rel_ref) == 0)
-				found = TRUE;
-		}
 
-		if (!found)
+		if (!g_hash_table_contains (related_refs, addon_ref))
 			g_ptr_array_add (remove_addons, g_object_ref (app_addon));
 	}
 
