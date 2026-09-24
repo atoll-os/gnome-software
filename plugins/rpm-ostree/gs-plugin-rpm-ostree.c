@@ -67,6 +67,8 @@ struct _GsPluginRpmOstree {
 	GsRPMOSTreeSysroot	*sysroot_proxy;
 	OstreeRepo		*ot_repo;
 	OstreeSysroot		*ot_sysroot;
+	gchar			*pkglist_checksum;  /* (owned) (nullable) */
+	GPtrArray		*pkglist;  /* (owned) (nullable) (element-type RpmOstreePackage); packages of pkglist_checksum */
 	gboolean		 update_triggered;
 	guint			 inactive_timeout_id;
 
@@ -125,6 +127,8 @@ gs_plugin_rpm_ostree_dispose (GObject *object)
 	g_clear_object (&self->ot_sysroot);
 	g_clear_object (&self->ot_repo);
 	g_clear_object (&self->worker);
+	g_clear_pointer (&self->pkglist, g_ptr_array_unref);
+	g_clear_pointer (&self->pkglist_checksum, g_free);
 
 	if (self->cached_sources != NULL) {
 		GHashTableIter iter;
@@ -2426,10 +2430,26 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	                            "checksum", "s",
 	                            &checksum));
 
-	pkglist = rpm_ostree_db_query_all (ot_repo, checksum, cancellable, error);
+	/* Reading the package database of a deployment takes long, and it does
+	 * not change until there is a new deployment, so keep it. */
+	locker = g_mutex_locker_new (&self->mutex);
+	if (self->pkglist != NULL && g_strcmp0 (self->pkglist_checksum, checksum) == 0)
+		pkglist = g_ptr_array_ref (self->pkglist);
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
 	if (pkglist == NULL) {
-		gs_rpmostree_error_convert (error);
-		return FALSE;
+		pkglist = rpm_ostree_db_query_all (ot_repo, checksum, cancellable, error);
+		if (pkglist == NULL) {
+			gs_rpmostree_error_convert (error);
+			return FALSE;
+		}
+
+		locker = g_mutex_locker_new (&self->mutex);
+		g_clear_pointer (&self->pkglist, g_ptr_array_unref);
+		self->pkglist = g_ptr_array_ref (pkglist);
+		g_free (self->pkglist_checksum);
+		self->pkglist_checksum = g_strdup (checksum);
+		g_clear_pointer (&locker, g_mutex_locker_free);
 	}
 
 	packages = g_hash_table_new (g_str_hash, g_str_equal);
