@@ -1755,14 +1755,16 @@ gs_appstream_silo_search_component2 (GPtrArray *array, XbNode *component, const 
 	return match_value;
 }
 
+/* @parent_matches holds the match value of each keyword for the queries which
+ * only depend on the parent node of @component */
 static guint16
-gs_appstream_silo_search_component (GPtrArray *array, XbNode *component, const gchar * const *search)
+gs_appstream_silo_search_component (GPtrArray *array, const guint16 *parent_matches, XbNode *component, const gchar * const *search)
 {
 	guint16 matches_sum = 0;
 
 	/* do *all* search keywords match */
 	for (guint i = 0; search[i] != NULL; i++) {
-		guint tmp = gs_appstream_silo_search_component2 (array, component, search[i]);
+		guint tmp = parent_matches[i] | gs_appstream_silo_search_component2 (array, component, search[i]);
 		if (tmp == 0)
 			return 0;
 		matches_sum |= tmp;
@@ -1788,7 +1790,12 @@ gs_appstream_do_search (GsPlugin *plugin,
 	g_autofree gchar *silo_filename = NULL;
 	g_autoptr(GError) error_local = NULL;
 	g_autoptr(GPtrArray) array = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_appstream_search_helper_free);
-	g_autoptr(GPtrArray) components = NULL;
+	g_autoptr(GPtrArray) parent_array = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_appstream_search_helper_free);
+	g_autoptr(GPtrArray) parents = NULL;
+	g_autoptr(GPtrArray) components = g_ptr_array_new_with_free_func (g_object_unref);
+	g_autoptr(GArray) parent_starts = g_array_new (FALSE, FALSE, sizeof (guint));
+	g_autofree guint16 *parent_matches = NULL;
+	guint parent_idx = 0;
 	g_autoptr(GTimer) timer = g_timer_new ();
 	g_autoptr(XbQuery) extends_query = NULL;
 #if AS_CHECK_VERSION(1, 0, 0)
@@ -1810,22 +1817,45 @@ gs_appstream_do_search (GsPlugin *plugin,
 			GsAppstreamSearchHelper *helper = g_new0 (GsAppstreamSearchHelper, 1);
 			helper->match_value = queries[i].match_value;
 			helper->query = g_steal_pointer (&query);
-			g_ptr_array_add (array, helper);
+
+			/* a query which starts at the parent node gives the same
+			 * result for all the components of that parent, so it is
+			 * only run once per parent */
+			if (g_str_has_prefix (queries[i].xpath, "../"))
+				g_ptr_array_add (parent_array, helper);
+			else
+				g_ptr_array_add (array, helper);
 		} else {
 			g_debug ("ignoring: %s", error_query->message);
 		}
 	}
 
-	/* get all components */
-	components = xb_silo_query (silo, "components/component", 0, &error_local);
-	if (components == NULL) {
+	/* get all components, remembering where the ones of each parent start */
+	parents = xb_silo_query (silo, "components", 0, &error_local);
+	if (parents == NULL) {
 		if (g_error_matches (error_local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
 			return TRUE;
 		g_propagate_error (error, g_steal_pointer (&error_local));
 		return FALSE;
 	}
-	if (components->len > 0)
-		gs_appstream_read_silo_info_from_component (g_ptr_array_index (components, 0), &silo_filename, &default_scope);
+	for (guint i = 0; i < parents->len; i++) {
+		g_autoptr(GPtrArray) children = NULL;
+
+		children = xb_node_query (g_ptr_array_index (parents, i), "component", 0, &error_local);
+		if (children == NULL) {
+			if (g_error_matches (error_local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+				g_clear_error (&error_local);
+				continue;
+			}
+			g_propagate_error (error, g_steal_pointer (&error_local));
+			return FALSE;
+		}
+		g_array_append_val (parent_starts, components->len);
+		g_ptr_array_extend_and_steal (components, g_steal_pointer (&children));
+	}
+	if (components->len == 0)
+		return TRUE;
+	gs_appstream_read_silo_info_from_component (g_ptr_array_index (components, 0), &silo_filename, &default_scope);
 
 #if LIBXMLB_CHECK_VERSION(0, 3, 27)
 	extends_query = xb_silo_lookup_query_full (silo, "extends", error);
@@ -1835,9 +1865,21 @@ gs_appstream_do_search (GsPlugin *plugin,
 	extends_query = xb_silo_lookup_query (silo, "extends");
 #endif
 
+	parent_matches = g_new0 (guint16, g_strv_length ((gchar **) values));
+
 	for (guint i = 0; i < components->len; i++) {
 		XbNode *component = g_ptr_array_index (components, i);
-		guint16 match_value = gs_appstream_silo_search_component (array, component, values);
+		guint16 match_value;
+
+		/* first component of a new parent */
+		if (parent_idx < parent_starts->len &&
+		    i == g_array_index (parent_starts, guint, parent_idx)) {
+			for (guint j = 0; values[j] != NULL; j++)
+				parent_matches[j] = gs_appstream_silo_search_component2 (parent_array, component, values[j]);
+			parent_idx++;
+		}
+
+		match_value = gs_appstream_silo_search_component (array, parent_matches, component, values);
 		if (match_value != 0) {
 			g_autoptr(GsApp) app = gs_appstream_create_app (plugin, silo, component, silo_filename ? silo_filename : "", default_scope, error);
 			if (app == NULL)
