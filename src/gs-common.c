@@ -417,23 +417,30 @@ gs_utils_widget_set_css (GtkWidget *widget, GtkCssProvider **provider, const gch
 		widget_name = gtk_widget_get_name (widget);
 	}
 
+	/* loading CSS makes GTK validate the style of every widget, so do not
+	 * load the same CSS again */
+	if (*provider != NULL &&
+	    g_strcmp0 (g_object_get_data (G_OBJECT (*provider), "gs-css"), css) == 0)
+		return;
+
 	/* prepare the CSS code */
 	str = g_string_sized_new (1024);
 	g_string_append_printf (str, "#%s {\n", widget_name);
 	g_string_append_printf (str, "%s\n", css);
 	g_string_append (str, "}");
 
-	/* create a new provider if needed */
+	/* create a new provider if needed, an existing one is already added
+	 * to the display and only needs to load the new CSS */
 	if (*provider == NULL) {
 		*provider = gtk_css_provider_new ();
 		g_signal_connect (*provider, "parsing-error",
 				  G_CALLBACK (gs_utils_widget_css_parsing_error_cb), NULL);
+		gtk_style_context_add_provider_for_display (display, GTK_STYLE_PROVIDER (*provider),
+							    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 	}
 
-	/* set up custom provider and store on the widget */
 	gtk_css_provider_load_from_string (*provider, str->str);
-	gtk_style_context_add_provider_for_display (display, GTK_STYLE_PROVIDER (*provider),
-						    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+	g_object_set_data_full (G_OBJECT (*provider), "gs-css", g_strdup (css), g_free);
 }
 
 static void
