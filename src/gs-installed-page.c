@@ -69,6 +69,9 @@ static void gs_installed_page_notify_state_changed_cb (GsApp *app,
 						       GParamSpec *pspec,
 						       GsInstalledPage *self);
 
+/* the sort key kept on each row, see gs_installed_page_get_row_sort_key() */
+static GQuark sort_key_quark;
+
 typedef enum {
 	GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING,
 	GS_UPDATE_LIST_SECTION_REMOVABLE_APPS,
@@ -293,6 +296,8 @@ gs_installed_page_notify_state_changed_cb (GsApp *app,
 
 	g_assert (app_row != NULL);
 
+	/* the sort key includes the app’s state, so it’s stale now */
+	g_object_set_qdata (G_OBJECT (app_row), sort_key_quark, NULL);
 	gtk_list_box_row_changed (GTK_LIST_BOX_ROW (app_row));
 
 	/* Filter which apps can be shown in the installed page */
@@ -646,19 +651,32 @@ gs_installed_page_get_app_sort_key (GsApp *app)
 	return g_string_free (key, FALSE);
 }
 
+/* Building the sort key casefolds and collates the app name, which is too
+ * costly to do on every comparison, so the key is kept on the row. Of the
+ * fields it is built from, only the state is expected to change for an app
+ * shown on this page, and gs_installed_page_notify_state_changed_cb() drops
+ * the key then. */
+static const gchar *
+gs_installed_page_get_row_sort_key (GsAppRow *app_row)
+{
+	gchar *key = g_object_get_qdata (G_OBJECT (app_row), sort_key_quark);
+
+	if (key == NULL) {
+		key = gs_installed_page_get_app_sort_key (gs_app_row_get_app (app_row));
+		g_object_set_qdata_full (G_OBJECT (app_row), sort_key_quark,
+					 key, g_free);
+	}
+
+	return key;
+}
+
 static gint
 gs_installed_page_sort_func (GtkListBoxRow *a,
                              GtkListBoxRow *b,
                              gpointer user_data)
 {
-	GsApp *a1, *a2;
-	g_autofree gchar *key1 = NULL;
-	g_autofree gchar *key2 = NULL;
-
-	a1 = gs_app_row_get_app (GS_APP_ROW (a));
-	a2 = gs_app_row_get_app (GS_APP_ROW (b));
-	key1 = gs_installed_page_get_app_sort_key (a1);
-	key2 = gs_installed_page_get_app_sort_key (a2);
+	const gchar *key1 = gs_installed_page_get_row_sort_key (GS_APP_ROW (a));
+	const gchar *key2 = gs_installed_page_get_row_sort_key (GS_APP_ROW (b));
 
 	/* compare the keys according to the algorithm above */
 	return g_strcmp0 (key1, key2);
@@ -878,6 +896,8 @@ gs_installed_page_class_init (GsInstalledPageClass *klass)
 	object_class->get_property = gs_installed_page_get_property;
 	object_class->set_property = gs_installed_page_set_property;
 	object_class->dispose = gs_installed_page_dispose;
+
+	sort_key_quark = g_quark_from_static_string ("gs-installed-page-sort-key");
 
 	page_class->app_removed = gs_installed_page_app_removed;
 	page_class->switch_to = gs_installed_page_switch_to;
