@@ -88,6 +88,7 @@ void		 gs_utils_error_add_origin_id	(GError		**error,
 						 GsApp		*origin);
 gchar		*gs_utils_error_strip_app_id	(GError		*error);
 gchar		*gs_utils_error_strip_origin_id	(GError		*error);
+gboolean	 gs_utils_error_is_cancelled	(const GError	*error);
 gboolean	 gs_utils_error_convert_gio	(GError		**perror);
 gboolean	 gs_utils_error_convert_gresolver (GError	**perror);
 gboolean	 gs_utils_error_convert_gdbus	(GError		**perror);

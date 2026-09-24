@@ -993,6 +993,24 @@ gs_utils_error_convert_gdbus (GError **perror)
 }
 
 /**
+ * gs_utils_error_is_cancelled:
+ * @error: (nullable): a #GError
+ *
+ * Checks whether @error says an operation was cancelled, in the #GIOError
+ * or the #GsPluginError domain.
+ *
+ * Returns: %TRUE if @error is a cancellation error
+ *
+ * Since: 52
+ **/
+gboolean
+gs_utils_error_is_cancelled (const GError *error)
+{
+	return g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+	       g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED);
+}
+
+/**
  * gs_utils_error_convert_gio:
  * @perror: a pointer to a #GError, or %NULL
  *

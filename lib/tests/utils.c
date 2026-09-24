@@ -213,6 +213,16 @@ gs_utils_error_func (void)
 	g_assert_cmpstr (app_id, ==, "*/*/*/gimp.desktop/*");
 	g_assert_cmpstr (origin_id, ==, "*/*/*/gimp-repo/*");
 	g_assert_cmpstr (error->message, ==, "failed");
+
+	/* cancellation errors of both domains */
+	g_assert_false (gs_utils_error_is_cancelled (NULL));
+	g_assert_false (gs_utils_error_is_cancelled (error));
+	g_clear_error (&error);
+	g_set_error_literal (&error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+	g_assert_true (gs_utils_error_is_cancelled (error));
+	g_clear_error (&error);
+	g_set_error_literal (&error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED, "cancelled");
+	g_assert_true (gs_utils_error_is_cancelled (error));
 }
 
 static void
