@@ -12,6 +12,7 @@
 
 #include <glib/gi18n.h>
 
+#include "gs-download-utils.h"
 #include "gs-screenshot-image.h"
 #include "gs-common.h"
 
@@ -434,7 +435,9 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 	/* Reset the width request, thus the image shrinks when the window width is small */
 	gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
 
-	if (status_code == SOUP_STATUS_NOT_MODIFIED) {
+	/* only a conditional request, sent when the screenshot is cached, can
+	 * be answered with 304 */
+	if (gs_download_message_is_not_modified (msg)) {
 		g_autoptr(GFile) file = g_file_new_for_path (ssimg->filename);
 
 		g_debug ("screenshot has not been modified");

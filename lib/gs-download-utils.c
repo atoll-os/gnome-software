@@ -65,6 +65,35 @@ date_time_from_rfc7231 (const gchar *rfc7231_str)
 	return soup_date_time_new_from_http_string (rfc7231_str);
 }
 
+/**
+ * gs_download_message_is_not_modified:
+ * @msg: a #SoupMessage which has already been sent
+ *
+ * Check whether @msg completed with a %SOUP_STATUS_NOT_MODIFIED response,
+ * and whether that response is actually valid — a server may only reply with
+ * a 304 if the request was conditional, using an `If-None-Match` or
+ * `If-Modified-Since` header.
+ *
+ * Returns: %TRUE if @msg got a genuine ‘not modified’ response to a
+ *    conditional request, %FALSE otherwise
+ * Since: 52
+ */
+gboolean
+gs_download_message_is_not_modified (SoupMessage *msg)
+{
+	SoupMessageHeaders *request_headers;
+
+	g_return_val_if_fail (SOUP_IS_MESSAGE (msg), FALSE);
+
+	if (soup_message_get_status (msg) != SOUP_STATUS_NOT_MODIFIED)
+		return FALSE;
+
+	request_headers = soup_message_get_request_headers (msg);
+
+	return soup_message_headers_get_one (request_headers, "If-None-Match") != NULL ||
+	       soup_message_headers_get_one (request_headers, "If-Modified-Since") != NULL;
+}
+
 typedef struct {
 	/* Input data. */
 	gchar *uri;  /* (not nullable) (owned) */
@@ -286,7 +315,7 @@ open_input_stream_cb (GObject      *source_object,
 			data->close_input_stream = TRUE;
 		}
 
-		if (status_code == SOUP_STATUS_NOT_MODIFIED) {
+		if (gs_download_message_is_not_modified (data->message)) {
 			/* If the file has not been modified from the ETag or
 			 * Last-Modified date we have, finish the download
 			 * early. Ensure to close the output stream so that its
@@ -302,7 +331,9 @@ open_input_stream_cb (GObject      *source_object,
 						      "Skipped downloading ‘%s’: %s",
 						      data->uri, soup_status_get_phrase (status_code)));
 			return;
-		} else if (status_code != SOUP_STATUS_OK) {
+		}
+
+		if (status_code != SOUP_STATUS_OK) {
 			g_autoptr(GString) str = g_string_new (NULL);
 			g_string_append (str, soup_status_get_phrase (status_code));
 
@@ -317,7 +348,9 @@ open_input_stream_cb (GObject      *source_object,
 						      "Failed to download ‘%s’: %s",
 						      data->uri, str->str));
 			return;
-		} else if (local_error != NULL) {
+		}
+
+		if (local_error != NULL) {
 			g_prefix_error (&local_error, "Failed to download ‘%s’: ", data->uri);
 			finish_download (task, g_steal_pointer (&local_error));
 			return;

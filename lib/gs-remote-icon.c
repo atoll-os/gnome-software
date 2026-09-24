@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 #include <libsoup/soup.h>
 
+#include "gs-download-utils.h"
 #include "gs-icon.h"
 #include "gs-remote-icon.h"
 #include "gs-utils.h"
@@ -362,14 +363,28 @@ gs_remote_icon_save (GsRemoteIcon  *self,
 	g_autoptr(GInputStream) stream = NULL;
 	g_autoptr(GdkPixbuf) pixbuf = NULL;
 	g_autoptr(GdkPixbuf) scaled_pixbuf = NULL;
+	g_autofree gchar *png_data = NULL;
+	gsize png_size = 0;
 	const gchar *new_etag;
 
 	if (status_code == SOUP_STATUS_NOT_MODIFIED) {
+		/* only a conditional request can be answered with 304, and only
+		 * if the icon was cached already */
+		if (!gs_download_message_is_not_modified (msg)) {
+			g_set_error_literal (error,
+					     G_IO_ERROR,
+					     G_IO_ERROR_FAILED,
+					     "Unexpected “Not Modified” response");
+			return FALSE;
+		}
+
 		/* keep using the cached icon for another 30 days */
 		gs_utils_touch_file (cache_file);
 		gs_remote_icon_update_size (self, cache_filename);
 		return TRUE;
-	} else if (status_code != SOUP_STATUS_OK) {
+	}
+
+	if (status_code != SOUP_STATUS_OK) {
 		g_set_error_literal (error,
 				     G_IO_ERROR,
 				     G_IO_ERROR_FAILED,
@@ -393,7 +408,10 @@ gs_remote_icon_save (GsRemoteIcon  *self,
 							 GDK_INTERP_BILINEAR);
 	}
 
-	if (!gdk_pixbuf_save (scaled_pixbuf, cache_filename, "png", error, NULL))
+	/* write it to a new file which replaces the old one, so no partly
+	 * written icon is left behind */
+	if (!gdk_pixbuf_save_to_buffer (scaled_pixbuf, &png_data, &png_size, "png", error, NULL) ||
+	    !g_file_set_contents (cache_filename, png_data, png_size, error))
 		return FALSE;
 
 	new_etag = soup_message_headers_get_one (soup_message_get_response_headers (msg), "ETag");

@@ -55,6 +55,8 @@ typedef enum {
 #define GS_DOWNLOAD_ERROR gs_download_error_quark ()
 GQuark		 gs_download_error_quark (void);
 
+gboolean	 gs_download_message_is_not_modified	(SoupMessage *msg);
+
 void		gs_download_stream_async	(SoupSession                *soup_session,
 						 const gchar                *uri,
 						 GOutputStream              *output_stream,
