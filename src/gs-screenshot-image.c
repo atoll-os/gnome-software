@@ -762,8 +762,11 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 		ssimg->cancellable = g_cancellable_new ();
 		output_file = g_file_new_for_path (ssimg->filename);
 
-		/* Make sure the spinner takes approximately the size the screenshot will use */
-		gtk_widget_set_size_request (ssimg->stack, (gint) ssimg->width, (gint) ssimg->height);
+		/* Make sure the spinner takes approximately the height the
+		 * screenshot will use. Do not request the width: nothing resets
+		 * it once the video is shown, and it would make the details
+		 * page wider than a narrow window. */
+		gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
 
 		gs_download_file_async (ssimg->session, uri_str, output_file, G_PRIORITY_DEFAULT, NULL, NULL,
 					ssimg->cancellable, gs_screenshot_video_downloaded_cb, g_object_ref (ssimg));
