@@ -66,7 +66,7 @@ struct _GsFlatpak {
 	GMutex			 app_silos_mutex;
 	GHashTable		*remote_title; /* gchar *remote name ~> gchar *remote title */
 	GMutex			 remote_title_mutex;
-	gboolean		 requires_full_rescan;
+	gint			 requires_full_rescan; /* (atomic) */
 	gint			 busy; /* (atomic) */
 	gboolean		 changed_while_busy;
 };
@@ -457,7 +457,7 @@ gs_flatpak_internal_data_changed (GsFlatpak *self)
 
 	gs_flatpak_invalidate_silo (self);
 
-	self->requires_full_rescan = TRUE;
+	g_atomic_int_set (&self->requires_full_rescan, TRUE);
 }
 
 static gboolean
@@ -974,16 +974,15 @@ gs_flatpak_rescan_app_data (GsFlatpak *self,
 {
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (self->requires_full_rescan) {
+	/* This runs on more than one worker. The flag is cleared before
+	 * refreshing, so that a change while refreshing is not lost. */
+	if (g_atomic_int_compare_and_exchange (&self->requires_full_rescan, TRUE, FALSE)) {
 		/* Only download the metadata of new remotes. Anything else is
 		 * kept up to date by the periodic refresh, and downloading it
 		 * here would block all queries until it is done. */
-		gboolean res = gs_flatpak_refresh (self, G_MAXUINT, interactive, event_callback, event_user_data, cancellable, error);
-		if (res) {
-			self->requires_full_rescan = FALSE;
-		} else {
+		if (!gs_flatpak_refresh (self, G_MAXUINT, interactive, event_callback, event_user_data, cancellable, error)) {
 			gs_flatpak_internal_data_changed (self);
-			return res;
+			return FALSE;
 		}
 	}
 
