@@ -323,7 +323,7 @@ proof, its size, what it deletes and what it leaves untouched. In short:
 
 | Stage | Content | Main effect |
 |---|---|---|
-| 0 | Test harness (the Flatpak `TESTDATADIR` fix, the UI trace hook, the dummy catalog mode, flows F1 to F11) and the drop set of 23 commits | Every later stage is proven; the history loses its dead ends |
+| 0 | Test harness (the Flatpak `TESTDATADIR` fix, the UI trace hook, the dummy catalog mode, flows F1 to F11) and the drop set (21 commits; c1059d105 and 9ce3b3533 stay until stage 3) | Every later stage is proven; the history loses its dead ends |
 | 1 | Visible work first, for the slow details pages: worker priorities (niceness 0 for every priority up to `G_PRIORITY_DEFAULT`), the Installed page's load non-interactive while hidden, a refine flag that puts the details page's first refine ahead | Faster details pages after start and after installs, if the measurement shows it; dropped otherwise |
 | 2 | The store and the adapter: keys, immutable records, messages, the reducer, frame-tied commits; the plugins' objects are snapshotted into it | Nothing visible; reducer tests and replays of the flows' message logs |
 | 3 | Operations, intents, handles, one result model, and the details page as a view of one handle (the smallest core, with stage 2) | The remaining state races and the stuck Cancel closed; the details page without reloads and flicker; the riskiest fork chain deleted |
@@ -344,17 +344,16 @@ or split instead; there is no "within noise".
 
 ## Open decisions
 
-The design carries the open questions now, in ARCHITECTURE.md, section
-15.2. The questions this audit raised went there or were settled:
+The design carries the decisions and the remaining open questions, in
+ARCHITECTURE.md, section 15. The owner decided:
 
-- c1059d105 and 9ce3b3533 are in stage 0's drop set. The owner reported
-  that the buttons work well with them. The design keeps what they aim for
-  as derived state in stage 3 (ARCHITECTURE.md, section 8.4): a lookup is
-  posted when the operation is done and Install shows in the frame it
-  lands, and Open is derived from the app info monitor. Neither needs state
-  lookups on the transaction worker. Between stage 0 and stage 3 the
-  buttons behave as before those two commits.
-- Whether to keep the category prefetch is question 5 there.
+- c1059d105 and 9ce3b3533 stay until stage 3 replaces what they do with
+  derived state, because the buttons work well with them. They are not
+  part of stage 0's drop set.
+- The category prefetch stays, as background work.
+- The Installed page keeps its "In progress" group.
+- Install no longer waits for the permissions.
+- Upstream is followed until stage 3, then the fork freezes at a release.
 - How far to diverge is answered by the Direction above.
 
 ## Links
