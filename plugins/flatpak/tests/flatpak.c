@@ -25,6 +25,19 @@ const gchar * const allowlist[] = {
 	NULL
 };
 
+/* Returns the path of a file or directory of the test data, which meson
+ * extracts into the build directory. A missing one means the build is
+ * broken, so the test fails instead of passing without testing anything. */
+static gchar *
+gs_flatpak_test_get_filename (const gchar *filename)
+{
+	gchar *path = gs_test_get_filename (TESTDATADIR, filename);
+
+	if (path == NULL)
+		g_test_fail_printf ("test data ‘%s’ not found in %s", filename, TESTDATADIR);
+	return path;
+}
+
 static gboolean
 gs_flatpak_test_write_repo_file (const gchar *fn, const gchar *testdir, GFile **file_out, GError **error)
 {
@@ -90,7 +103,7 @@ gs_plugins_flatpak_repo_non_ascii_func (GsPluginLoader *plugin_loader)
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 
 	/* get a resolvable  */
-	testdir = gs_test_get_filename (TESTDATADIR, "app-with-runtime");
+	testdir = gs_flatpak_test_get_filename ("app-with-runtime");
 	if (testdir == NULL)
 		return;
 
@@ -140,7 +153,7 @@ gs_plugins_flatpak_repo_func (GsPluginLoader *plugin_loader)
 		return;
 
 	/* get a resolvable  */
-	testdir = gs_test_get_filename (TESTDATADIR, "app-with-runtime");
+	testdir = gs_flatpak_test_get_filename ("app-with-runtime");
 	if (testdir == NULL)
 		return;
 	testdir_repourl = g_strdup_printf ("file://%s/repo", testdir);
@@ -308,12 +321,9 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 		return;
 
 	/* no files to use */
-	repodir_fn = gs_test_get_filename (TESTDATADIR, "app-with-runtime/repo");
-	if (repodir_fn == NULL ||
-	    !g_file_test (repodir_fn, G_FILE_TEST_EXISTS)) {
-		g_test_skip ("no flatpak test repo");
+	repodir_fn = gs_flatpak_test_get_filename ("app-with-runtime/repo");
+	if (repodir_fn == NULL)
 		return;
-	}
 
 	/* check changed file exists */
 	root = g_getenv ("GS_TEST_FLATPAK_DATADIR");
@@ -331,7 +341,7 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 
 	/* add a remote */
 	app_source = gs_flatpak_app_new ("test");
-	testdir = gs_test_get_filename (TESTDATADIR, "app-with-runtime");
+	testdir = gs_flatpak_test_get_filename ("app-with-runtime");
 	if (testdir == NULL)
 		return;
 	testdir_repourl = g_strdup_printf ("file://%s/repo", testdir);
@@ -610,16 +620,13 @@ gs_plugins_flatpak_app_missing_runtime_func (GsPluginLoader *plugin_loader)
 		return;
 
 	/* no files to use */
-	repodir_fn = gs_test_get_filename (TESTDATADIR, "app-missing-runtime/repo");
-	if (repodir_fn == NULL ||
-	    !g_file_test (repodir_fn, G_FILE_TEST_EXISTS)) {
-		g_test_skip ("no flatpak test repo");
+	repodir_fn = gs_flatpak_test_get_filename ("app-missing-runtime/repo");
+	if (repodir_fn == NULL)
 		return;
-	}
 
 	/* add a remote */
 	app_source = gs_flatpak_app_new ("test");
-	testdir = gs_test_get_filename (TESTDATADIR, "app-missing-runtime");
+	testdir = gs_flatpak_test_get_filename ("app-missing-runtime");
 	if (testdir == NULL)
 		return;
 	testdir_repourl = g_strdup_printf ("file://%s/repo", testdir);
@@ -763,7 +770,7 @@ gs_plugins_flatpak_runtime_repo_func (GsPluginLoader *plugin_loader)
 	gs_test_reinitialise_plugin_loader (plugin_loader, allowlist, NULL);
 
 	/* write a flatpakrepo file */
-	testdir = gs_test_get_filename (TESTDATADIR, "only-runtime");
+	testdir = gs_flatpak_test_get_filename ("only-runtime");
 	if (testdir == NULL)
 		return;
 	ret = gs_flatpak_test_write_repo_file (fn_repo, testdir, &fn_repo_file, &error);
@@ -772,7 +779,7 @@ gs_plugins_flatpak_runtime_repo_func (GsPluginLoader *plugin_loader)
 
 	/* write a flatpakref file */
 	fn_repourl = g_file_get_uri (fn_repo_file);
-	testdir2 = gs_test_get_filename (TESTDATADIR, "app-missing-runtime");
+	testdir2 = gs_flatpak_test_get_filename ("app-missing-runtime");
 	if (testdir2 == NULL)
 		return;
 	testdir2_repourl = g_strdup_printf ("file://%s/repo", testdir2);
@@ -904,7 +911,7 @@ gs_plugins_flatpak_runtime_repo_redundant_func (GsPluginLoader *plugin_loader)
 	gs_test_reinitialise_plugin_loader (plugin_loader, allowlist, NULL);
 
 	/* write a flatpakrepo file */
-	testdir = gs_test_get_filename (TESTDATADIR, "only-runtime");
+	testdir = gs_flatpak_test_get_filename ("only-runtime");
 	if (testdir == NULL)
 		return;
 	ret = gs_flatpak_test_write_repo_file (fn_repo, testdir, &file_repo, &error);
@@ -938,7 +945,7 @@ gs_plugins_flatpak_runtime_repo_redundant_func (GsPluginLoader *plugin_loader)
 
 	/* write a flatpakref file */
 	fn_repourl = g_file_get_uri (file_repo);
-	testdir2 = gs_test_get_filename (TESTDATADIR, "app-missing-runtime");
+	testdir2 = gs_flatpak_test_get_filename ("app-missing-runtime");
 	if (testdir2 == NULL)
 		return;
 	testdir2_repourl = g_strdup_printf ("file://%s/repo", testdir2);
@@ -1060,7 +1067,7 @@ gs_plugins_flatpak_broken_remote_func (GsPluginLoader *plugin_loader)
 
 	/* add a remote with only the runtime in */
 	app_source = gs_flatpak_app_new ("test");
-	testdir = gs_test_get_filename (TESTDATADIR, "only-runtime");
+	testdir = gs_flatpak_test_get_filename ("only-runtime");
 	if (testdir == NULL)
 		return;
 	gs_app_set_kind (app_source, AS_COMPONENT_KIND_REPOSITORY);
@@ -1076,7 +1083,7 @@ gs_plugins_flatpak_broken_remote_func (GsPluginLoader *plugin_loader)
 
 	/* write a flatpakrepo file (the flatpakref below must have a RuntimeRepo=
 	 * to avoid a warning) */
-	testdir2 = gs_test_get_filename (TESTDATADIR, "app-with-runtime");
+	testdir2 = gs_flatpak_test_get_filename ("app-with-runtime");
 	if (testdir2 == NULL)
 		return;
 	ret = gs_flatpak_test_write_repo_file (fn_repo, testdir2, &fn_repo_file, &error);
@@ -1168,7 +1175,7 @@ flatpak_bundle_or_ref_helper (GsPluginLoader *plugin_loader,
 
 	/* add a remote with only the runtime in */
 	app_source = gs_flatpak_app_new ("test");
-	testdir = gs_test_get_filename (TESTDATADIR, "only-runtime");
+	testdir = gs_flatpak_test_get_filename ("only-runtime");
 	if (testdir == NULL)
 		return;
 	testdir_repourl = g_strdup_printf ("file://%s/repo", testdir);
@@ -1222,8 +1229,9 @@ flatpak_bundle_or_ref_helper (GsPluginLoader *plugin_loader,
 
 	if (is_bundle) {
 		/* find the flatpak bundle file */
-		fn = gs_test_get_filename (TESTDATADIR, "chiron.flatpak");
-		g_assert_true (fn != NULL);
+		fn = gs_flatpak_test_get_filename ("chiron.flatpak");
+		if (fn == NULL)
+			return;
 		file = g_file_new_for_path (fn);
 		require_flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_RUNTIME;
 	} else {
@@ -1235,7 +1243,7 @@ flatpak_bundle_or_ref_helper (GsPluginLoader *plugin_loader,
 
 		/* write a flatpakrepo file (the flatpakref below must have a RuntimeRepo=
 		 * to avoid a warning) */
-		testdir2 = gs_test_get_filename (TESTDATADIR, "app-with-runtime");
+		testdir2 = gs_flatpak_test_get_filename ("app-with-runtime");
 		if (testdir2 == NULL)
 			return;
 		ret = gs_flatpak_test_write_repo_file (fn_repo, testdir2, &fn_repo_file, &error);
@@ -1481,18 +1489,12 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 		return;
 
 	/* no files to use */
-	repodir1_fn = gs_test_get_filename (TESTDATADIR, "app-with-runtime/repo");
-	if (repodir1_fn == NULL ||
-	    !g_file_test (repodir1_fn, G_FILE_TEST_EXISTS)) {
-		g_test_skip ("no flatpak test repo");
+	repodir1_fn = gs_flatpak_test_get_filename ("app-with-runtime/repo");
+	if (repodir1_fn == NULL)
 		return;
-	}
-	repodir2_fn = gs_test_get_filename (TESTDATADIR, "app-update/repo");
-	if (repodir2_fn == NULL ||
-	    !g_file_test (repodir2_fn, G_FILE_TEST_EXISTS)) {
-		g_test_skip ("no flatpak test repo");
+	repodir2_fn = gs_flatpak_test_get_filename ("app-update/repo");
+	if (repodir2_fn == NULL)
 		return;
-	}
 
 	/* add indirection so we can switch this after install */
 	repo_path = g_build_filename (g_getenv ("GS_TEST_FLATPAK_DATADIR"), "repo", NULL);
@@ -1746,18 +1748,12 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	g_assert_true (gs_plugin_loader_get_enabled (plugin_loader, "flatpak"));
 
 	/* no files to use */
-	repodir1_fn = gs_test_get_filename (TESTDATADIR, "app-extension/repo");
-	if (repodir1_fn == NULL ||
-	    !g_file_test (repodir1_fn, G_FILE_TEST_EXISTS)) {
-		g_test_skip ("no flatpak test repo");
+	repodir1_fn = gs_flatpak_test_get_filename ("app-extension/repo");
+	if (repodir1_fn == NULL)
 		return;
-	}
-	repodir2_fn = gs_test_get_filename (TESTDATADIR, "app-extension-update/repo");
-	if (repodir2_fn == NULL ||
-	    !g_file_test (repodir2_fn, G_FILE_TEST_EXISTS)) {
-		g_test_skip ("no flatpak test repo");
+	repodir2_fn = gs_flatpak_test_get_filename ("app-extension-update/repo");
+	if (repodir2_fn == NULL)
 		return;
-	}
 
 	/* add indirection so we can switch this after install */
 	repo_path = g_build_filename (g_getenv ("GS_TEST_FLATPAK_DATADIR"), "repo", NULL);
