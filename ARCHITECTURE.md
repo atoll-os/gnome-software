@@ -853,8 +853,9 @@ model of 763 keys creates handles only for the items GTK asks for.
   outside the app.
 - Sections (the Installed page's groups, the Updates page's sections) are
   `GtkFilterListModel`s over the one model, filtered by stable facts: kind,
-  special kind, live or offline update. State is not a section criterion
-  unless the owner keeps the "In progress" group (15.2, question 2).
+  special kind, live or offline update. State is not a section criterion,
+  except for the "In progress" group, which the owner keeps (15.2): it is
+  derived from the job table.
 
 ### 9.2 The keyed diff
 
@@ -982,7 +983,7 @@ failure, not that a guard catches it. The stage column refers to section
 | R14 refine behind a remote listing | stays fixed by 96d48a266; the listing's bound is plugin-internal (14.2) | none |
 | Cancel after an object switch (unfixed) | cancel by job id | 3 |
 | 01-S1 unlocked `state_recover` | failed operations change no record; the function goes | 6 |
-| 01-S2, S3, S4 check-then-act, forced lookups mid-transaction | generations; b78d85802's correction goes (c1059d105 is in the drop set) | 0, 6 |
+| 01-S2, S3, S4 check-then-act, forced lookups mid-transaction | generations; b78d85802's correction goes, and c1059d105 with it in stage 3 | 0, 6 |
 | 01-S5 lost `changed_while_busy` | made atomic, as audit 01 B2 proposes; plugin-internal | 2 |
 | 01-S6 borrowed unique ID pointers | keys are refcounted, immutable strings | 2 |
 | 01-S7 AppStream reset to `UNKNOWN` | reset removed | 6 |
@@ -1041,7 +1042,7 @@ These are estimates; the merge gate measures the real ones.
 | `REFINE_AS_NEEDED`, search presort (07d8019c3, 6d74b9c0a, 7f1d14d8b) | kept as they are; lists keep their refine flags |
 | Remote refs cache (eba8a58cd, 12222545d, 19687a381, 96d48a266) | kept in Flatpak; its staleness fixes are 14.2 |
 | Early details page (9694eb927) | its effect becomes the default: the page shows from the record, slow fields at `FOCUS` |
-| Category prefetch (65ff7bef8) | kept until the benchmark decides (15.2, question 5) |
+| Category prefetch (65ff7bef8) | kept, as background work (15.2) |
 | Category cache (8966314ab) | replaced by result sets in the store |
 | Icon downloader (da1e73d0f, cd14cd05b, 542cfcdbb) | kept; completion posts `ICON_READY` |
 | Silo indices, merge silos, ODRS cache, rpm-ostree caches | kept |
@@ -1108,13 +1109,14 @@ pages whose point fixes can be deleted.
   fixes, UI trace hook, per-page describe functions, script runner, dummy
   catalog mode with the Flatpak profile, checker, flows F1 to F11). The
   swipe and scroll benches added to the gate's routine run. Audit 03's
-  drop set (23 commits, including c1059d105, 9ce3b3533, 8cbd08f17, the app
-  list watching chain and f513f9ada).
+  drop set (21 commits, including 8cbd08f17, the app list watching chain
+  and f513f9ada). c1059d105 and 9ce3b3533 stay until stage 3 (section
+  15.2).
 - **Proof:** each flow fails on the commit before its fix and passes after
   (audit 04, step 11). F7 to F9 pass on today's `wip/next` (B4 and B5 are
   point-fixed); they are the baseline the later stages keep green.
 - **Size:** about +3,500 lines of tests and tooling, 8 to 9 days.
-- **Deletes:** the dead dogtail scripts; the 23 dropped commits.
+- **Deletes:** the dead dogtail scripts; the 21 dropped commits.
 - **Untouched:** all production code outside the dropped commits and the
   `#ifdef` trace hooks.
 
@@ -1220,7 +1222,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   emissions.
 - **Untouched:** the grid view and header scrollable, tiles, the carousel,
   the search sort functions, the category tree code, the category
-  prefetch (15.2, question 5).
+  prefetch (kept, 15.2).
 
 ### Stage 6: delete the legacy paths
 
@@ -1238,7 +1240,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
 
 ### Stage 7: names and documentation
 
-- **Do:** the naming decision (15.2, question 1), `README.md`,
+- **Do:** the naming decision (15.3, question 1), `README.md`,
   `UPSTREAM-BUGS.md`, a short guide in `doc/` (when to use a result model
   and when a plain `GListStore`).
 - **Size:** 2 days.
@@ -1247,7 +1249,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
 
 | Stage | Content | Lines (+/−) | Days | Proves | Visible change |
 |---|---|---|---|---|---|
-| 0 | harness, drop set | +3,500 / −(23 commits) | 8 to 9 | F1 to F11 baseline | none |
+| 0 | harness, drop set | +3,500 / −(21 commits) | 8 to 9 | F1 to F11 baseline | none |
 | 1 | visible work first | +60 / −10 | 2 | details timing scenario | faster details page after start and after installs (B6), if measured |
 | 2 | store and adapter | +2,500 / 0 | 10 | reducer tests, log replays | none |
 | 3 | operations, details page | +2,500 / −3,000 | 15 | F1 to F6, F2b, F3b, new R6 and Cancel flows | R6 and the unfixed Cancel closed; B1 to B3 by construction; details page without reloads and flicker |
@@ -1337,33 +1339,35 @@ measure before planning it; about +500 lines, 4 days.
   in the observer (a second thread reporting a transient state for the same
   job).
 
-### 15.2 Open questions for the owner
+### 15.2 Decided by the owner
+
+- **The Installed page's "In progress" group stays,** as a section derived
+  from the job table. A row moves in once when its operation starts and
+  out once when it ends.
+- **Install is sensitive at once.** The page no longer waits for the
+  permissions before allowing an install (52ad14f35 goes); the
+  permissions show when they are known.
+- **The category prefetch stays,** as background work that fills the
+  store.
+- **Upstream:** keep rebasing onto upstream `main` until stage 3, then
+  freeze at a release and cherry-pick plugin and security fixes by hand.
+- **c1059d105 and 9ce3b3533 stay until stage 3** replaces what they do
+  with derived state. The owner reported that the buttons work well with
+  them, so they are not part of stage 0's drop set.
+
+### 15.3 Open questions for the owner
 
 1. **Names.** Keep `GsApp` for the plugins' working object and call the UI
    type `GsAppHandle`, or rename in stage 7 (`GsApp` for the handle,
    `GsAppBuilder` for the plugin side)? The rename is mechanical but
    touches every plugin.
-2. **The Installed page's "In progress" group.** Drop it and show progress
-   in place (no rows move), or keep it as a section derived from the job
-   table (each row moves once when its operation starts and once when it
-   ends; each move is a row creation in a `GtkListBox`)?
-3. **Install insensitive until the permissions are known** (52ad14f35).
-   Keep the policy (one derived value), or allow installing at once and
-   show the permissions in the confirmation?
-4. **Stale while revalidate.** After a metadata refresh, old descriptions
+2. **Stale while revalidate.** After a metadata refresh, old descriptions
    and screenshots stay on screen until the new ones arrive. Acceptable, or
    should the details page show a subtle refreshing state?
-5. **The category prefetch.** Keep it (it carries "Games first time" as
-   measured 25 s after launch), or drop it and accept a slower first open
-   shortly after startup? Audit 03 estimates 0.5 to 0.7 s for tiles without
-   it.
-6. **Upstream sync.** Continue rebasing onto upstream `main` after stage 3
-   and port page changes by hand, or freeze at a release and cherry-pick
-   plugin fixes?
-7. **COPR.** Keep shipping the 51.0 series on the old core while the new
+3. **COPR.** Keep shipping the 51.0 series on the old core while the new
    core matures, or switch the COPR build once stage 5 is in?
 
-### 15.3 Cut from the first version of this design
+### 15.4 Cut from the first version of this design
 
 | Concept | Why cut |
 |---|---|
