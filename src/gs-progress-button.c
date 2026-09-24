@@ -274,7 +274,7 @@ gs_progress_button_dispose (GObject *object)
 {
 	GsProgressButton *button = GS_PROGRESS_BUTTON (object);
 
-	g_clear_object (&button->css_provider);
+	gs_utils_widget_set_css (GTK_WIDGET (button), &button->css_provider, NULL);
 
 	G_OBJECT_CLASS (gs_progress_button_parent_class)->dispose (object);
 }
