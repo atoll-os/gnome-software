@@ -648,11 +648,17 @@ static void
 gs_updates_page_load (GsUpdatesPage *self)
 {
 	guint64 require_flags;
+	gboolean interactive;
 	g_autoptr(GsAppQuery) query = NULL;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 
 	if (self->action_cnt > 0)
 		return;
+
+	/* the page is also loaded in the background, for example at startup
+	 * to show the updates counter; don't let that get ahead of what the
+	 * user is doing on another page */
+	interactive = gs_shell_get_mode (self->shell) == GS_SHELL_MODE_UPDATES;
 
 	/* remove all existing apps */
 	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
@@ -667,7 +673,8 @@ gs_updates_page_load (GsUpdatesPage *self)
 	query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
 				  "refine-require-flags", require_flags,
 				  NULL);
-	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
+	plugin_job = gs_plugin_job_list_apps_new (query, interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE :
+								       GS_PLUGIN_LIST_APPS_FLAGS_NONE);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 					    self->cancellable,
 					    (GAsyncReadyCallback) gs_updates_page_get_updates_cb,
@@ -681,7 +688,8 @@ gs_updates_page_load (GsUpdatesPage *self)
 	if ((self->result_flags & GS_UPDATES_PAGE_FLAG_HAS_UPGRADES) == 0) {
 		require_flags |= GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPGRADE_REMOVED;
 		g_object_unref (plugin_job);
-		plugin_job = gs_plugin_job_list_distro_upgrades_new (GS_PLUGIN_LIST_DISTRO_UPGRADES_FLAGS_INTERACTIVE,
+		plugin_job = gs_plugin_job_list_distro_upgrades_new (interactive ? GS_PLUGIN_LIST_DISTRO_UPGRADES_FLAGS_INTERACTIVE :
+										   GS_PLUGIN_LIST_DISTRO_UPGRADES_FLAGS_NONE,
 								     require_flags);
 		gs_plugin_loader_job_process_async (self->plugin_loader,
 						    plugin_job,
