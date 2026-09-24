@@ -60,6 +60,7 @@ struct _GsUpdatesPage
 	GSettings		*desktop_settings;
 	gboolean		 cache_valid;
 	guint			 action_cnt;
+	gboolean		 load_again;
 	GsShell			*shell;
 	GsUpdatesPageState	 state;
 	GsUpdatesPageFlags	 result_flags;
@@ -148,6 +149,10 @@ static void
 gs_updates_page_invalidate (GsUpdatesPage *self)
 {
 	self->cache_valid = FALSE;
+
+	/* a running load may have missed the change, so load again after it */
+	if (self->action_cnt > 0)
+		self->load_again = TRUE;
 }
 
 static GsUpdatesSectionKind
@@ -423,6 +428,9 @@ gs_updates_page_set_state (GsUpdatesPage *self, GsUpdatesPageState state)
 }
 
 static void
+gs_updates_page_load (GsUpdatesPage *self);
+
+static void
 gs_updates_page_decrement_refresh_count (GsUpdatesPage *self)
 {
 	/* every job increments this */
@@ -435,6 +443,11 @@ gs_updates_page_decrement_refresh_count (GsUpdatesPage *self)
 
 	/* all done */
 	gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_IDLE);
+
+	if (!self->load_again)
+		return;
+	self->load_again = FALSE;
+	gs_updates_page_load (self);
 }
 
 static void
