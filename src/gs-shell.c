@@ -113,6 +113,8 @@ struct _GsShell
 	gboolean		 activate_after_setup;
 	gboolean		 is_narrow;
 	gint			 allocation_width;
+	gboolean		 changing_mode;
+	gboolean		 page_switch_pending;
 	guint			 allocation_changed_cb_id;
 	guint			 save_window_state_id;
 
@@ -621,11 +623,8 @@ update_header_widgets (GsShell *shell)
 }
 
 static void
-stack_notify_visible_child_cb (GObject    *object,
-                               GParamSpec *pspec,
-                               gpointer    user_data)
+gs_shell_switch_page (GsShell *shell)
 {
-	GsShell *shell = GS_SHELL (user_data);
 	GsPage *page;
 	GtkWidget *widget;
 	GsShellMode mode = gs_shell_get_mode (shell);
@@ -706,6 +705,31 @@ stack_notify_visible_child_cb (GObject    *object,
 		gs_shell_refresh_auto_updates_ui (shell);
 }
 
+static void
+stack_notify_visible_child_cb (GObject    *object,
+                               GParamSpec *pspec,
+                               gpointer    user_data)
+{
+	GsShell *shell = GS_SHELL (user_data);
+	gboolean swiping;
+
+	/* A leaflet shows the previous page as soon as a swipe back starts,
+	 * and shows the page again when the swipe is cancelled, which happens
+	 * whenever a drag turns out to scroll the page instead. Only switch
+	 * pages once the swipe finished, so a cancelled swipe does not switch
+	 * away from the page and back, which scrolls it to the top. */
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+	swiping = ADW_IS_LEAFLET (object) && !shell->changing_mode &&
+		  adw_leaflet_get_child_transition_running (ADW_LEAFLET (object));
+G_GNUC_END_IGNORE_DEPRECATIONS
+	if (swiping) {
+		shell->page_switch_pending = TRUE;
+		return;
+	}
+
+	gs_shell_switch_page (shell);
+}
+
 void
 gs_shell_change_mode (GsShell *shell,
 		      GsShellMode mode,
@@ -729,6 +753,7 @@ gs_shell_change_mode (GsShell *shell,
 	}
 
 	adw_view_stack_set_visible_child_name (shell->stack_loading, "main");
+	shell->changing_mode = TRUE;
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 	if (mode == GS_SHELL_MODE_DETAILS) {
 		adw_leaflet_set_visible_child_name (shell->details_leaflet, "details");
@@ -742,6 +767,7 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 		adw_leaflet_set_visible_child_name (shell->main_leaflet, mode_is_main ? "main" : "sub");
 	}
 G_GNUC_END_IGNORE_DEPRECATIONS
+	shell->changing_mode = FALSE;
 
 	/* do any mode-specific actions */
 	page = shell->pages[mode];
@@ -2677,6 +2703,17 @@ gs_shell_leaflet_transition_running_cb (GObject    *leaflet,
 	GsShell *shell = GS_SHELL (user_data);
 
 	g_object_notify_by_pspec (G_OBJECT (shell), obj_props[PROP_TRANSITION_RUNNING]);
+
+	if (!shell->page_switch_pending || gs_shell_get_transition_running (shell))
+		return;
+
+	shell->page_switch_pending = FALSE;
+
+	/* the swipe was cancelled */
+	if (shell->pages[gs_shell_get_mode (shell)] == shell->page)
+		return;
+
+	gs_shell_switch_page (shell);
 }
 
 static void
