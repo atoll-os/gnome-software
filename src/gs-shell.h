@@ -87,6 +87,7 @@ void		 gs_shell_show_notification	(GsShell	*shell,
 void		 gs_shell_show_toast		(GsShell *shell,
 						 AdwToast *toast);
 gboolean	 gs_shell_get_is_narrow		(GsShell	*shell);
+gboolean	 gs_shell_get_transition_running	(GsShell	*shell);
 void		 gs_shell_show_metainfo		(GsShell	*shell,
 						 GFile		*file);
 GsAppQueryLicenseType gs_shell_get_query_license_type (GsShell	*self);

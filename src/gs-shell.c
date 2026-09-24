@@ -129,6 +129,7 @@ G_DEFINE_TYPE (GsShell, gs_shell, ADW_TYPE_APPLICATION_WINDOW)
 typedef enum {
 	PROP_IS_NARROW = 1,
 	PROP_ALLOCATION_WIDTH,
+	PROP_TRANSITION_RUNNING,
 } GsShellProperty;
 
 enum {
@@ -136,7 +137,7 @@ enum {
 	SIGNAL_LAST
 };
 
-static GParamSpec *obj_props[PROP_ALLOCATION_WIDTH + 1] = { NULL, };
+static GParamSpec *obj_props[PROP_TRANSITION_RUNNING + 1] = { NULL, };
 
 static guint signals [SIGNAL_LAST] = { 0 };
 
@@ -2642,6 +2643,42 @@ gs_shell_get_allocation_width (GsShell *self)
 	return self->allocation_width;
 }
 
+/**
+ * gs_shell_get_transition_running:
+ * @shell: a #GsShell
+ *
+ * Get whether a page is sliding in or out, so pages can put off expensive
+ * work until the animation finished.
+ *
+ * Returns: %TRUE if a page transition is running
+ *
+ * Since: 52
+ */
+gboolean
+gs_shell_get_transition_running (GsShell *shell)
+{
+	gboolean running;
+
+	g_return_val_if_fail (GS_IS_SHELL (shell), FALSE);
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+	running = adw_leaflet_get_child_transition_running (shell->main_leaflet) ||
+		  adw_leaflet_get_child_transition_running (shell->details_leaflet);
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+	return running;
+}
+
+static void
+gs_shell_leaflet_transition_running_cb (GObject    *leaflet,
+                                        GParamSpec *pspec,
+                                        gpointer    user_data)
+{
+	GsShell *shell = GS_SHELL (user_data);
+
+	g_object_notify_by_pspec (G_OBJECT (shell), obj_props[PROP_TRANSITION_RUNNING]);
+}
+
 static void
 gs_shell_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
 {
@@ -2653,6 +2690,9 @@ gs_shell_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec
 		break;
 	case PROP_ALLOCATION_WIDTH:
 		g_value_set_int (value, gs_shell_get_allocation_width (shell));
+		break;
+	case PROP_TRANSITION_RUNNING:
+		g_value_set_boolean (value, gs_shell_get_transition_running (shell));
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -2666,6 +2706,7 @@ gs_shell_set_property (GObject *object, guint prop_id, const GValue *value, GPar
 	switch ((GsShellProperty) prop_id) {
 	case PROP_IS_NARROW:
 	case PROP_ALLOCATION_WIDTH:
+	case PROP_TRANSITION_RUNNING:
 		/* Read only. */
 		g_assert_not_reached ();
 		break;
@@ -2870,6 +2911,18 @@ gs_shell_class_init (GsShellClass *klass)
 				  G_MININT, G_MAXINT, 0,
 				  G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
+	/**
+	 * GsShell:transition-running:
+	 *
+	 * Whether a page is sliding in or out.
+	 *
+	 * Since: 52
+	 */
+	obj_props[PROP_TRANSITION_RUNNING] =
+		g_param_spec_boolean ("transition-running", NULL, NULL,
+				      FALSE,
+				      G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 
 	signals [SIGNAL_LOADED] =
@@ -2943,6 +2996,11 @@ gs_shell_init (GsShell *shell)
 	g_type_ensure (GS_TYPE_UPDATES_PAUSED_BANNER);
 
 	gtk_widget_init_template (GTK_WIDGET (shell));
+
+	g_signal_connect_object (shell->main_leaflet, "notify::child-transition-running",
+				 G_CALLBACK (gs_shell_leaflet_transition_running_cb), shell, 0);
+	g_signal_connect_object (shell->details_leaflet, "notify::child-transition-running",
+				 G_CALLBACK (gs_shell_leaflet_transition_running_cb), shell, 0);
 
 	gtk_search_bar_connect_entry (GTK_SEARCH_BAR (shell->search_bar), GTK_EDITABLE (shell->entry_search));
 
