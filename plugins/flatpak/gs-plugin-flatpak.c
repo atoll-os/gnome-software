@@ -1616,6 +1616,11 @@ uninstall_apps_thread_cb (GTask        *task,
 
 	assert_in_worker (self);
 
+	/* The job may have been cancelled while it was queued behind another
+	 * one. Do not mark the apps as being removed then. */
+	if (g_task_return_error_if_cancelled (task))
+		return;
+
 	/* Mark all the apps as pending uninstallation. While the op/progress
 	 * handling code in #GsFlatpakTransaction does this more accurately and
 	 * in more detail, we need to pre-emptively do it here, since multiple
