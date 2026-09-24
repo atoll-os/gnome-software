@@ -798,12 +798,37 @@ gs_app_row_notify_props_changed_cb (GsApp *app,
 	gs_app_row_schedule_refresh (app_row);
 }
 
-static void
+/**
+ * gs_app_row_set_app:
+ * @app_row: a #GsAppRow
+ * @app: (nullable): the #GsApp to show
+ *
+ * Set the #GsApp shown in the row, for example another instance of the same
+ * app after the list it comes from was loaded again. Showing it in the same
+ * row, rather than in a new one, keeps the row where it is.
+ *
+ * Since: 51
+ */
+void
 gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
 {
-	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+	GsAppRowPrivate *priv;
 
-	priv->app = g_object_ref (app);
+	g_return_if_fail (GS_IS_APP_ROW (app_row));
+	g_return_if_fail (app == NULL || GS_IS_APP (app));
+
+	priv = gs_app_row_get_instance_private (app_row);
+	if (priv->app == app)
+		return;
+
+	if (priv->app != NULL)
+		g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
+	g_set_object (&priv->app, app);
+
+	g_object_notify_by_pspec (G_OBJECT (app_row), obj_props[PROP_APP]);
+
+	if (priv->app == NULL)
+		return;
 
 	g_signal_connect_object (priv->app, "notify::state",
 				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
@@ -822,7 +847,6 @@ gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
 				 app_row, 0);
 
 	gs_app_row_schedule_refresh (app_row);
-	g_object_notify_by_pspec (G_OBJECT (app_row), obj_props[PROP_APP]);
 }
 
 static void
@@ -946,7 +970,7 @@ gs_app_row_class_init (GsAppRowClass *klass)
 	obj_props[PROP_APP] =
 		g_param_spec_object ("app", NULL, NULL,
 				     GS_TYPE_APP,
-				     G_PARAM_CONSTRUCT_ONLY | G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
 	 * GsAppRow:colorful:
