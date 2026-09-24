@@ -87,6 +87,7 @@ static void gs_details_page_refresh_addons (GsDetailsPage *self);
 static void gs_details_page_refresh_all (GsDetailsPage *self);
 static void gs_details_page_refresh_progress (GsDetailsPage *self);
 static void gs_details_page_refresh_buttons (GsDetailsPage *self);
+static gboolean gs_details_page_can_launch_app (GsDetailsPage *self);
 static void gs_details_page_app_refine_cb (GObject *source, GAsyncResult *res, gpointer user_data);
 static void gs_details_page_refine_slow (GsDetailsPage *self);
 
@@ -289,13 +290,36 @@ gs_details_page_app_has_pending_action (GsDetailsPage *self)
 	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE);
 }
 
-/* Returns whether the state of the app is unknown only for a moment, while
- * an install, update or uninstall of it finishes: the plugin resets the state
- * when the operation is done and looks it up again before the job ends. */
+/* Returns whether an app which was just installed will be launchable in a
+ * moment: its desktop file is exported, but GLib's index of the desktop files
+ * only learns about it from a file monitor, a little later. */
+static gboolean
+gs_details_page_app_launcher_is_pending (GsDetailsPage *self)
+{
+	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+
+	if (gs_app_get_state (self->app) != GS_APP_STATE_INSTALLED)
+		return FALSE;
+	if (gs_app_get_launchable (self->app, AS_LAUNCHABLE_KIND_DESKTOP_ID) == NULL)
+		return FALSE;
+	if (!gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS))
+		return FALSE;
+
+	return !gs_details_page_can_launch_app (self);
+}
+
+/* Returns whether the buttons would only show an intermediate state for a
+ * moment, while an install, update or uninstall of the app finishes: the
+ * plugin can reset the state to unknown when the operation is done and look
+ * it up again before the job ends, and the Open button of an app which was
+ * just installed comes a little after the state. */
 static gboolean
 gs_details_page_app_state_is_settling (GsDetailsPage *self)
 {
 	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+
+	if (gs_details_page_app_launcher_is_pending (self))
+		return TRUE;
 
 	if (gs_app_get_state (self->app) != GS_APP_STATE_UNKNOWN)
 		return FALSE;
@@ -2403,6 +2427,8 @@ gs_details_page_app_info_changed_cb (GAppInfoMonitor *monitor,
 	if (!self->app || !gs_page_is_active (GS_PAGE (self)))
 		return;
 
+	/* the Cancel button may have been kept until the app is launchable */
+	gs_details_page_refresh_progress (self);
 	gs_details_page_refresh_buttons (self);
 }
 
