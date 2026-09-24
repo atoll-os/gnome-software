@@ -1705,6 +1705,10 @@ uninstall_apps_thread_cb (GTask        *task,
 				if (g_error_matches (local_error, FLATPAK_ERROR,
 						     FLATPAK_ERROR_NOT_INSTALLED)) {
 					g_clear_error (&local_error);
+
+					/* Set the app back to UNKNOWN so that refining it gets all the right details. */
+					g_debug ("App %s is already uninstalled", gs_app_get_unique_id (app));
+					gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
 				}
 			}
 
