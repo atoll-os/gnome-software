@@ -63,6 +63,45 @@ gs_plugins_dummy_install_func (GsPluginLoader *plugin_loader)
 }
 
 static void
+gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
+{
+	gboolean ret;
+	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (plugin_loader);
+	g_autoptr(GsApp) app = NULL;
+	g_autoptr(GsAppList) app_list = NULL;
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GError) error = NULL;
+	GsPlugin *plugin;
+
+	/* the dummy plugin does not install this app, so it stays in the
+	 * install queue, as when there is no network */
+	app = gs_app_new ("queued.desktop");
+	plugin = gs_plugin_loader_find_plugin (plugin_loader, "dummy");
+	gs_app_set_management_plugin (app, plugin);
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+	app_list = gs_app_list_new ();
+	gs_app_list_add (app_list, app);
+	plugin_job = gs_plugin_job_install_apps_new (app_list,
+						     GS_PLUGIN_INSTALL_APPS_FLAGS_NONE);
+	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	gs_test_flush_main_context ();
+	g_assert_no_error (error);
+	g_assert_true (ret);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
+
+	/* removing it from the queue does not leave a pending job behind */
+	g_object_unref (plugin_job);
+	plugin_job = gs_plugin_job_uninstall_apps_new (app_list,
+						       GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE);
+	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	gs_test_flush_main_context ();
+	g_assert_no_error (error);
+	g_assert_true (ret);
+	g_assert_cmpint (gs_app_get_state (app), !=, GS_APP_STATE_QUEUED_FOR_INSTALL);
+	g_assert_false (gs_job_manager_app_has_pending_job_type (job_manager, app, GS_TYPE_PLUGIN_JOB));
+}
+
+static void
 gs_plugins_dummy_error_func (GsPluginLoader *plugin_loader)
 {
 	const GError *app_error;
@@ -907,6 +946,9 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/plugins/dummy/install",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_install_func);
+	g_test_add_data_func ("/gnome-software/plugins/dummy/install-queue",
+			      plugin_loader,
+			      (GTestDataFunc) gs_plugins_dummy_install_queue_func);
 	g_test_add_data_func ("/gnome-software/plugins/dummy/error",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_error_func);

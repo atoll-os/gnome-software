@@ -3105,6 +3105,10 @@ job_process_cb (GTask *task)
 		gs_plugin_loader_pending_apps_add (plugin_loader, plugin_job);
 	else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
 		if (gs_plugin_loader_pending_apps_add (plugin_loader, plugin_job)) {
+			/* The job only took the apps out of the install queue,
+			 * so it never runs and never signals that it completed.
+			 * Stop tracking it here instead. */
+			gs_job_manager_remove_job (plugin_loader->job_manager, plugin_job);
 			g_task_return_boolean (task, TRUE);
 			return;
 		}
