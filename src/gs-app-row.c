@@ -53,6 +53,7 @@ typedef struct
 	guint		 pending_refresh_id;
 	guint		 unreveal_in_idle_id;
 	gboolean	 is_narrow;
+	gboolean	 button_shows_state;
 } GsAppRowPrivate;
 
 G_DEFINE_TYPE_WITH_PRIVATE (GsAppRow, gs_app_row, GTK_TYPE_LIST_BOX_ROW)
@@ -143,6 +144,14 @@ gs_app_row_refresh_button (GsAppRow *app_row, gboolean missing_search_result)
 		gtk_widget_set_visible (priv->button, FALSE);
 		return;
 	}
+
+	/* The state is being looked up again, for example because a plugin
+	 * reloaded. Keep the button of the last known state until the new one
+	 * is known, rather than hiding it in between. */
+	if (gs_app_get_state (priv->app) == GS_APP_STATE_UNKNOWN &&
+	    priv->button_shows_state)
+		return;
+	priv->button_shows_state = (gs_app_get_state (priv->app) != GS_APP_STATE_UNKNOWN);
 
 	gtk_widget_set_sensitive (priv->button, TRUE);
 
