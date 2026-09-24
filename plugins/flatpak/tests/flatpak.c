@@ -274,8 +274,10 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	g_autoptr(GKeyFile) kf1 = g_key_file_new ();
 	g_autoptr(GKeyFile) kf2 = g_key_file_new ();
 	g_autoptr(GsApp) app_source = NULL;
+	GsApp *app2;
 	GsAppList *list_all;
 	GsAppList *list;
+	GsAppList *list2;
 	GsAppList *sources;
 	g_autoptr(GsAppList) runtime_list = NULL;
 	g_autoptr(GsPluginJob) plugin_job_manage_repository = NULL;
@@ -283,6 +285,7 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	g_autoptr(GsPluginJob) plugin_job_refresh_metadata = NULL;
 	g_autoptr(GsPluginJob) plugin_job_list_apps2 = NULL;
 	g_autoptr(GsPluginJob) plugin_job_list_apps3 = NULL;
+	g_autoptr(GsPluginJob) plugin_job_list_apps4 = NULL;
 	g_autoptr(GsPluginJob) plugin_job_install_apps = NULL;
 	g_autoptr(GsPluginJob) plugin_job_uninstall_apps = NULL;
 	g_autoptr(GsPluginJob) plugin_job_install_apps2 = NULL;
@@ -483,6 +486,25 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 					NULL);
 	g_assert_true (g_file_test (runtime_fn, G_FILE_TEST_IS_REGULAR));
 
+	/* get a second instance of the application, as a page would after
+	 * the plugin cache was invalidated */
+	gs_plugin_cache_invalidate (plugin);
+	keywords[0] = "Bingo";
+	query = gs_app_query_new ("keywords", keywords,
+				  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+				  "dedupe-flags", GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT,
+				  NULL);
+	plugin_job_list_apps4 = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+	g_clear_object (&query);
+	gs_plugin_loader_job_process (plugin_loader, plugin_job_list_apps4, NULL, &error);
+	list2 = gs_plugin_job_list_apps_get_result_list (GS_PLUGIN_JOB_LIST_APPS (plugin_job_list_apps4));
+	g_assert_no_error (error);
+	g_assert_nonnull (list2);
+	app2 = gs_app_list_lookup (list2, gs_app_get_unique_id (app));
+	g_assert_nonnull (app2);
+	g_assert_true (app2 != app);
+	g_assert_cmpint (gs_app_get_state (app2), ==, GS_APP_STATE_INSTALLED);
+
 	/* remove the application */
 	plugin_job_uninstall_apps = gs_plugin_job_uninstall_apps_new (list, GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE);
 	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job_uninstall_apps, NULL, &error);
@@ -490,6 +512,10 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	g_assert_true (ret);
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
 	g_assert_cmpint (gs_app_get_state (runtime), ==, GS_APP_STATE_INSTALLED);
+
+	/* the cached instance is not shown as installed either */
+	g_assert_cmpint (gs_app_get_state (app2), ==, GS_APP_STATE_AVAILABLE);
+
 	g_assert_true (!g_file_test (metadata_fn, G_FILE_TEST_IS_REGULAR));
 	g_assert_true (!g_file_test (desktop_fn, G_FILE_TEST_IS_REGULAR));
 
