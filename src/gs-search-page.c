@@ -318,7 +318,8 @@ gs_search_page_load (GsSearchPage *self)
 
 	/* only refine the apps which are shown, as there can be hundreds of
 	 * them for short search terms */
-	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED);
+	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE |
+						  GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED);
 	gs_plugin_job_list_apps_set_presort_func (GS_PLUGIN_JOB_LIST_APPS (plugin_job),
 						  gs_search_page_presort_cb, self);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
