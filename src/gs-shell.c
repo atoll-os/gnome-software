@@ -2701,6 +2701,17 @@ gs_shell_leaflet_transition_running_cb (GObject    *leaflet,
                                         gpointer    user_data)
 {
 	GsShell *shell = GS_SHELL (user_data);
+	gboolean details_running;
+
+	/* While the details page slides away, the page revealed under the
+	 * pointer does not consume horizontal scrolling, so the rest of the
+	 * gesture would start a second back swipe on the main leaflet and
+	 * leave the user on the overview. Only one leaflet may swipe at a
+	 * time. */
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+	details_running = adw_leaflet_get_child_transition_running (shell->details_leaflet);
+	adw_leaflet_set_can_navigate_back (shell->main_leaflet, !details_running);
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 	g_object_notify_by_pspec (G_OBJECT (shell), obj_props[PROP_TRANSITION_RUNNING]);
 
