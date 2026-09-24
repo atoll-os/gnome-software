@@ -219,14 +219,13 @@ gs_search_page_waiting_show_cb (gpointer user_data)
 	return FALSE;
 }
 
+/* Sorts by the data known before the apps are refined, in the same order as
+ * gs_search_page_sort_cb() */
 static gint
-gs_search_page_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
+gs_search_page_presort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
 {
 	gboolean is_desktop_app1, is_desktop_app2;
 	gboolean is_unavailable1, is_unavailable2;
-	gint rating1, rating2;
-	guint kudos1, kudos2;
-	gint rc;
 
 	/* sort apps before runtimes and extensions */
 	is_desktop_app1 = (gs_app_get_kind (app1) == AS_COMPONENT_KIND_DESKTOP_APP);
@@ -241,7 +240,17 @@ gs_search_page_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
 		return is_unavailable1 ? -1 : 1;
 
 	/* sort by the search key */
-	rc = gs_utils_app_sort_match_value (app1, app2, user_data);
+	return gs_utils_app_sort_match_value (app1, app2, user_data);
+}
+
+static gint
+gs_search_page_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
+{
+	gint rating1, rating2;
+	guint kudos1, kudos2;
+	gint rc;
+
+	rc = gs_search_page_presort_cb (app1, app2, user_data);
 	if (rc != 0)
 		return rc;
 
@@ -309,7 +318,12 @@ gs_search_page_load (GsSearchPage *self)
 				  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
 				  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
 				  NULL);
-	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+
+	/* only refine the apps which are shown, as there can be hundreds of
+	 * them for short search terms */
+	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED);
+	gs_plugin_job_list_apps_set_presort_func (GS_PLUGIN_JOB_LIST_APPS (plugin_job),
+						  gs_search_page_presort_cb, self);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 					    self->search_cancellable,
 					    gs_search_page_get_search_cb,
