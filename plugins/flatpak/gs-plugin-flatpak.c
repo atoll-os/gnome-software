@@ -1803,8 +1803,10 @@ uninstall_apps_thread_cb (GTask        *task,
 		}
 
 		/* Refine all the uninstalled apps to make sure they’re up to date
-		 * in the UI. Ignore failure since it’s not an entirely
-		 * necessary part of the uninstall operation. */
+		 * in the UI. Force the state to be checked again, whatever it
+		 * was left at while the transaction ran. Ignore failure since
+		 * it’s not an entirely necessary part of the uninstall
+		 * operation. */
 		for (guint i = 0; i < gs_app_list_length (list_tmp); i++) {
 			GsApp *app = gs_app_list_index (list_tmp, i);
 			g_autofree gchar *ref = NULL;
@@ -1817,7 +1819,7 @@ uninstall_apps_thread_cb (GTask        *task,
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID |
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN |
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION,
-						    interactive, FALSE,
+						    interactive, TRUE,
 						    data->event_callback, data->event_user_data,
 						    cancellable, &local_error)) {
 				gs_flatpak_error_convert (&local_error);
