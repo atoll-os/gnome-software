@@ -66,6 +66,10 @@ struct _GsFlatpak {
 	GMutex			 app_silos_mutex;
 	GHashTable		*remote_title; /* gchar *remote name ~> gchar *remote title */
 	GMutex			 remote_title_mutex;
+	GHashTable		*remote_refs; /* (owned) (element-type utf8 RemoteRefs); by origin, see gs_flatpak_fetch_remote_ref() */
+	guint			 remote_refs_generation; /* incremented whenever remote_refs are dropped */
+	GMutex			 remote_refs_mutex;
+	GCond			 remote_refs_cond; /* signalled when a listing finished or remote_refs were dropped */
 	gint			 requires_full_rescan; /* (atomic) */
 	gint			 busy; /* (atomic) */
 	gboolean		 changed_while_busy;
@@ -429,10 +433,138 @@ gs_flatpak_drop_installed_refs_locked (GsFlatpak *self)
 	g_clear_pointer (&self->remotes_by_name, g_hash_table_unref);
 }
 
+typedef enum {
+	REMOTE_REFS_NOT_LISTED,
+	REMOTE_REFS_LISTING,
+	REMOTE_REFS_LISTED,  /* all the refs of the default arch are known */
+	REMOTE_REFS_UNLISTABLE,  /* not listed again until the refs are dropped */
+} RemoteRefsState;
+
+/* The refs of a remote which were listed or looked up. */
+typedef struct {
+	RemoteRefsState	 state;
+	GHashTable	*refs;  /* (owned) (element-type RemoteRefEntry RemoteRefEntry) */
+} RemoteRefs;
+
+/* The key points into the strings of @ref, so that no string is allocated
+ * for each of the many listed refs. @arch and @branch are %NULL if the ref
+ * was looked up without them. */
+typedef struct {
+	FlatpakRefKind		 kind;
+	const gchar		*name;
+	const gchar		*arch;
+	const gchar		*branch;
+	FlatpakRemoteRef	*ref;  /* (owned) (nullable); %NULL in a key to look up */
+} RemoteRefEntry;
+
+static guint
+remote_ref_entry_hash (gconstpointer key)
+{
+	const RemoteRefEntry *entry = key;
+	const gchar *fields[] = { entry->name, entry->arch, entry->branch };
+	guint hash = entry->kind;
+
+	for (gsize i = 0; i < G_N_ELEMENTS (fields); i++)
+		hash = hash * 31 + (fields[i] != NULL ? g_str_hash (fields[i]) : 0);
+
+	return hash;
+}
+
+static gboolean
+remote_ref_entry_equal (gconstpointer a,
+			gconstpointer b)
+{
+	const RemoteRefEntry *ea = a;
+	const RemoteRefEntry *eb = b;
+
+	return ea->kind == eb->kind &&
+	       g_strcmp0 (ea->name, eb->name) == 0 &&
+	       g_strcmp0 (ea->arch, eb->arch) == 0 &&
+	       g_strcmp0 (ea->branch, eb->branch) == 0;
+}
+
+static void
+remote_ref_entry_free (gpointer data)
+{
+	RemoteRefEntry *entry = data;
+
+	g_clear_object (&entry->ref);
+	g_free (entry);
+}
+
+static void
+remote_refs_free (gpointer data)
+{
+	RemoteRefs *remote = data;
+
+	g_hash_table_unref (remote->refs);
+	g_free (remote);
+}
+
+static void
+remote_refs_add (RemoteRefs       *remote,
+		 FlatpakRemoteRef *ref,
+		 gboolean          with_arch,
+		 gboolean          with_branch)
+{
+	RemoteRefEntry *entry = g_new0 (RemoteRefEntry, 1);
+
+	entry->kind = flatpak_ref_get_kind (FLATPAK_REF (ref));
+	entry->name = flatpak_ref_get_name (FLATPAK_REF (ref));
+	entry->arch = with_arch ? flatpak_ref_get_arch (FLATPAK_REF (ref)) : NULL;
+	entry->branch = with_branch ? flatpak_ref_get_branch (FLATPAK_REF (ref)) : NULL;
+	entry->ref = g_object_ref (ref);
+	g_hash_table_add (remote->refs, entry);
+}
+
+static FlatpakRemoteRef *
+remote_refs_lookup (RemoteRefs     *remote,
+		    FlatpakRefKind  kind,
+		    const gchar    *name,
+		    const gchar    *arch,
+		    const gchar    *branch)
+{
+	RemoteRefEntry key = { kind, name, arch, branch, NULL };
+	RemoteRefEntry *entry = g_hash_table_lookup (remote->refs, &key);
+
+	return (entry != NULL) ? g_object_ref (entry->ref) : NULL;
+}
+
+/* Must be called with remote_refs_mutex held. */
+static RemoteRefs *
+gs_flatpak_get_remote_refs_locked (GsFlatpak   *self,
+				   const gchar *origin)
+{
+	RemoteRefs *remote = g_hash_table_lookup (self->remote_refs, origin);
+
+	if (remote != NULL)
+		return remote;
+
+	remote = g_new0 (RemoteRefs, 1);
+	remote->refs = g_hash_table_new_full (remote_ref_entry_hash, remote_ref_entry_equal,
+					      remote_ref_entry_free, NULL);
+	g_hash_table_insert (self->remote_refs, g_strdup (origin), remote);
+
+	return remote;
+}
+
+static void
+gs_flatpak_drop_remote_refs (GsFlatpak *self)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->remote_refs_mutex);
+
+	g_hash_table_remove_all (self->remote_refs);
+	self->remote_refs_generation++;
+	g_cond_broadcast (&self->remote_refs_cond);
+}
+
 static void
 gs_flatpak_invalidate_silo (GsFlatpak *self)
 {
 	gs_silo_wrapper_invalidate (self->silo_wrapper);
+
+	/* the remote refs come from the same metadata as the silo */
+	gs_flatpak_drop_remote_refs (self);
 }
 
 static void
@@ -458,6 +590,184 @@ gs_flatpak_internal_data_changed (GsFlatpak *self)
 	gs_flatpak_invalidate_silo (self);
 
 	g_atomic_int_set (&self->requires_full_rescan, TRUE);
+}
+
+static void
+remote_refs_wait_cancelled_cb (GCancellable *cancellable,
+			       GsFlatpak    *self)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->remote_refs_mutex);
+
+	g_cond_broadcast (&self->remote_refs_cond);
+}
+
+/* Waits until no listing of @origin is running any more. Returns %FALSE if
+ * @cancellable was cancelled meanwhile. Must be called without
+ * remote_refs_mutex held. */
+static gboolean
+gs_flatpak_wait_for_remote_listing (GsFlatpak    *self,
+				    const gchar  *origin,
+				    GCancellable *cancellable)
+{
+	gulong handler_id = 0;
+
+	/* connected before taking the lock, as the handler takes it, and
+	 * runs right away if @cancellable is cancelled already */
+	if (cancellable != NULL)
+		handler_id = g_cancellable_connect (cancellable, G_CALLBACK (remote_refs_wait_cancelled_cb), self, NULL);
+
+	g_mutex_lock (&self->remote_refs_mutex);
+	while (gs_flatpak_get_remote_refs_locked (self, origin)->state == REMOTE_REFS_LISTING &&
+	       !g_cancellable_is_cancelled (cancellable))
+		g_cond_wait (&self->remote_refs_cond, &self->remote_refs_mutex);
+	g_mutex_unlock (&self->remote_refs_mutex);
+
+	g_cancellable_disconnect (cancellable, handler_id);
+
+	return !g_cancellable_is_cancelled (cancellable);
+}
+
+/* Lists all the refs of @origin, once until the refs are dropped. A listing
+ * of @origin which is already running is waited for, until @cancellable is
+ * cancelled. */
+static void
+gs_flatpak_ensure_remote_listed (GsFlatpak           *self,
+				 FlatpakInstallation *installation,
+				 const gchar         *origin,
+				 GCancellable        *cancellable)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GPtrArray) xrefs = NULL;
+	g_autoptr(FlatpakRemote) xremote = NULL;
+	g_autoptr(GError) error_local = NULL;
+	RemoteRefs *remote;
+	guint generation;
+
+	locker = g_mutex_locker_new (&self->remote_refs_mutex);
+	remote = gs_flatpak_get_remote_refs_locked (self, origin);
+	while (remote->state == REMOTE_REFS_LISTING) {
+		g_clear_pointer (&locker, g_mutex_locker_free);
+
+		/* the caller is not interested any more, for example as the
+		 * page it refines for shows another app now */
+		if (!gs_flatpak_wait_for_remote_listing (self, origin, cancellable))
+			return;
+
+		/* the refs may have been dropped meanwhile */
+		locker = g_mutex_locker_new (&self->remote_refs_mutex);
+		remote = gs_flatpak_get_remote_refs_locked (self, origin);
+	}
+	if (remote->state != REMOTE_REFS_NOT_LISTED)
+		return;
+
+	remote->state = REMOTE_REFS_LISTING;
+	generation = self->remote_refs_generation;
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	xrefs = flatpak_installation_list_remote_refs_sync (installation, origin,
+							    cancellable, &error_local);
+	if (xrefs != NULL)
+		xremote = flatpak_installation_get_remote_by_name (installation, origin,
+								   cancellable, &error_local);
+
+	locker = g_mutex_locker_new (&self->remote_refs_mutex);
+
+	/* the refs were dropped while listing them, so these may be
+	 * outdated; the waiters were woken up when they were dropped */
+	if (generation != self->remote_refs_generation)
+		return;
+
+	remote = gs_flatpak_get_remote_refs_locked (self, origin);
+	g_cond_broadcast (&self->remote_refs_cond);
+
+	if (g_error_matches (error_local, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+		remote->state = REMOTE_REFS_NOT_LISTED;
+		return;
+	}
+
+	if (xrefs == NULL) {
+		g_debug ("failed to list the refs of %s: %s", origin, error_local->message);
+		remote->state = REMOTE_REFS_UNLISTABLE;
+		return;
+	}
+
+	for (guint i = 0; i < xrefs->len; i++)
+		remote_refs_add (remote, g_ptr_array_index (xrefs, i), TRUE, TRUE);
+
+	/* a remote which does not enumerate its refs only lists some of them */
+	if (xremote == NULL || flatpak_remote_get_noenumerate (xremote)) {
+		remote->state = REMOTE_REFS_UNLISTABLE;
+		return;
+	}
+
+	remote->state = REMOTE_REFS_LISTED;
+}
+
+/* Returns the ref @name of @origin. Every lookup in libflatpak loads and
+ * validates the summary of the remote and lists all of its refs, which takes
+ * long for large remotes. So all the refs of a remote are listed at once, and
+ * kept until the silo is invalidated. A ref of the default arch which is
+ * not in the listing does not exist in the remote, as libflatpak uses the
+ * same summary for both. Other refs are looked up one at a time. */
+static FlatpakRemoteRef *
+gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
+                             FlatpakInstallation  *installation,
+                             const gchar          *origin,
+                             FlatpakRefKind        kind,
+                             const gchar          *name,
+                             const gchar          *arch,
+                             const gchar          *branch,
+                             GCancellable         *cancellable,
+                             GError              **error)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
+	RemoteRefs *remote;
+	gboolean listable = (branch != NULL && g_strcmp0 (arch, flatpak_get_default_arch ()) == 0);
+	guint generation;
+
+	locker = g_mutex_locker_new (&self->remote_refs_mutex);
+	remote = gs_flatpak_get_remote_refs_locked (self, origin);
+	remote_ref = remote_refs_lookup (remote, kind, name, arch, branch);
+	if (remote_ref != NULL)
+		return g_steal_pointer (&remote_ref);
+
+	if (listable &&
+	    (remote->state == REMOTE_REFS_NOT_LISTED || remote->state == REMOTE_REFS_LISTING)) {
+		g_clear_pointer (&locker, g_mutex_locker_free);
+		gs_flatpak_ensure_remote_listed (self, installation, origin, cancellable);
+
+		locker = g_mutex_locker_new (&self->remote_refs_mutex);
+		remote = gs_flatpak_get_remote_refs_locked (self, origin);
+		remote_ref = remote_refs_lookup (remote, kind, name, arch, branch);
+		if (remote_ref != NULL)
+			return g_steal_pointer (&remote_ref);
+	}
+
+	if (listable && remote->state == REMOTE_REFS_LISTED) {
+		g_set_error (error, FLATPAK_ERROR, FLATPAK_ERROR_REF_NOT_FOUND,
+			     "Reference %s/%s/%s/%s doesn't exist in remote %s",
+			     (kind == FLATPAK_REF_KIND_APP) ? "app" : "runtime",
+			     name, arch, branch, origin);
+		return NULL;
+	}
+
+	generation = self->remote_refs_generation;
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	remote_ref = flatpak_installation_fetch_remote_ref_sync (installation, origin, kind,
+								 name, arch, branch,
+								 cancellable, error);
+	if (remote_ref == NULL)
+		return NULL;
+
+	/* do not keep a ref which may be outdated */
+	locker = g_mutex_locker_new (&self->remote_refs_mutex);
+	if (generation == self->remote_refs_generation)
+		remote_refs_add (gs_flatpak_get_remote_refs_locked (self, origin), remote_ref,
+				 arch != NULL, branch != NULL);
+
+	return g_steal_pointer (&remote_ref);
 }
 
 static gboolean
@@ -1449,6 +1759,7 @@ gs_flatpak_ref_to_app (GsFlatpak *self,
 		       GError **error)
 {
 	g_autoptr(GPtrArray) xremotes = NULL;
+	g_autoptr(FlatpakRef) parsed_ref = NULL;
 	FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
 
 	g_return_val_if_fail (ref != NULL, NULL);
@@ -1477,7 +1788,16 @@ gs_flatpak_ref_to_app (GsFlatpak *self,
 
 	g_mutex_unlock (&self->installed_refs_mutex);
 
-	/* look at each remote xref */
+	/* look it up in each remote */
+	parsed_ref = flatpak_ref_parse (ref, NULL);
+	if (parsed_ref == NULL) {
+		g_set_error (error,
+			     GS_PLUGIN_ERROR,
+			     GS_PLUGIN_ERROR_NOT_SUPPORTED,
+			     "cannot find %s", ref);
+		return NULL;
+	}
+
 	xremotes = flatpak_installation_list_remotes (installation,
 						      cancellable, error);
 	if (xremotes == NULL) {
@@ -1486,30 +1806,26 @@ gs_flatpak_ref_to_app (GsFlatpak *self,
 	}
 	for (guint i = 0; i < xremotes->len; i++) {
 		FlatpakRemote *xremote = g_ptr_array_index (xremotes, i);
+		const gchar *origin = flatpak_remote_get_name (xremote);
 		g_autoptr(GError) error_local = NULL;
-		g_autoptr(GPtrArray) refs_remote = NULL;
+		g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
 
 		/* disabled */
 		if (flatpak_remote_get_disabled (xremote))
 			continue;
-		refs_remote = flatpak_installation_list_remote_refs_sync (installation,
-									  flatpak_remote_get_name (xremote),
-									  cancellable,
-									  &error_local);
-		if (refs_remote == NULL) {
-			g_debug ("failed to list refs in '%s': %s",
-				 flatpak_remote_get_name (xremote),
-				 error_local->message);
+
+		remote_ref = gs_flatpak_fetch_remote_ref (self, installation, origin,
+							  flatpak_ref_get_kind (parsed_ref),
+							  flatpak_ref_get_name (parsed_ref),
+							  flatpak_ref_get_arch (parsed_ref),
+							  flatpak_ref_get_branch (parsed_ref),
+							  cancellable, &error_local);
+		if (remote_ref == NULL) {
+			g_debug ("failed to find %s in '%s': %s", ref, origin, error_local->message);
 			continue;
 		}
-		for (guint j = 0; j < refs_remote->len; j++) {
-			FlatpakRef *xref = g_ptr_array_index (refs_remote, j);
-			g_autofree gchar *ref_tmp = flatpak_ref_format_ref (xref);
-			if (g_strcmp0 (ref, ref_tmp) == 0) {
-				const gchar *origin = flatpak_remote_get_name (xremote);
-				return gs_flatpak_create_app (self, origin, xref, xremote, interactive, TRUE, cancellable);
-			}
-		}
+
+		return gs_flatpak_create_app (self, origin, FLATPAK_REF (remote_ref), xremote, interactive, TRUE, cancellable);
 	}
 
 	/* nothing found */
@@ -1856,25 +2172,29 @@ gs_flatpak_add_updates (GsFlatpak *self,
 
 		/* needs download */
 		} else {
-			guint64 download_size = 0;
 			g_debug ("%s needs update",
 				 flatpak_ref_get_name (FLATPAK_REF (xref)));
 
 			/* get the current download size */
 			if (gs_app_get_size_download (main_app, NULL) != GS_SIZE_TYPE_VALID) {
-				if (!flatpak_installation_fetch_remote_size_sync (installation,
-										  gs_app_get_origin (app),
-										  FLATPAK_REF (xref),
-										  &download_size,
-										  NULL,
-										  cancellable,
-										  &error_local)) {
+				g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
+
+				remote_ref = gs_flatpak_fetch_remote_ref (self, installation,
+									  gs_app_get_origin (app),
+									  flatpak_ref_get_kind (FLATPAK_REF (xref)),
+									  flatpak_ref_get_name (FLATPAK_REF (xref)),
+									  flatpak_ref_get_arch (FLATPAK_REF (xref)),
+									  flatpak_ref_get_branch (FLATPAK_REF (xref)),
+									  cancellable,
+									  &error_local);
+				if (remote_ref == NULL) {
 					g_warning ("failed to get download size: %s",
 						   error_local->message);
 					g_clear_error (&error_local);
 					gs_app_set_size_download (main_app, GS_SIZE_TYPE_UNKNOWABLE, 0);
 				} else {
-					gs_app_set_size_download (main_app, GS_SIZE_TYPE_VALID, download_size);
+					gs_app_set_size_download (main_app, GS_SIZE_TYPE_VALID,
+								  flatpak_remote_ref_get_download_size (remote_ref));
 				}
 			}
 		}
@@ -2063,14 +2383,14 @@ gs_plugin_refine_item_origin (GsFlatpak *self,
 		/* sync */
 		remote_name = flatpak_remote_get_name (xremote);
 		g_debug ("looking at remote %s", remote_name);
-		xref = flatpak_installation_fetch_remote_ref_sync (installation,
-								   remote_name,
-								   gs_flatpak_app_get_ref_kind (app),
-								   gs_flatpak_app_get_ref_name (app),
-								   gs_flatpak_app_get_ref_arch (app),
-								   gs_app_get_branch (app),
-								   cancellable,
-								   &error_local);
+		xref = gs_flatpak_fetch_remote_ref (self, installation,
+						    remote_name,
+						    gs_flatpak_app_get_ref_kind (app),
+						    gs_flatpak_app_get_ref_name (app),
+						    gs_flatpak_app_get_ref_arch (app),
+						    gs_app_get_branch (app),
+						    cancellable,
+						    &error_local);
 		if (xref != NULL) {
 			g_debug ("found remote %s", remote_name);
 			gs_flatpak_set_app_origin (self, app, remote_name, xremote, interactive, cancellable);
@@ -2330,14 +2650,14 @@ gs_flatpak_create_runtime (GsFlatpak   *self,
 	if (origin != NULL) {
 		g_autoptr(FlatpakRemoteRef) xref = NULL;
 
-		xref = flatpak_installation_fetch_remote_ref_sync (gs_flatpak_get_installation (self, interactive),
-								   origin,
-								   FLATPAK_REF_KIND_RUNTIME,
-								   gs_app_get_id (app),
-								   gs_flatpak_app_get_ref_arch (parent),
-								   gs_app_get_branch (app),
-								   cancellable,
-								   NULL);
+		xref = gs_flatpak_fetch_remote_ref (self, gs_flatpak_get_installation (self, interactive),
+						    origin,
+						    FLATPAK_REF_KIND_RUNTIME,
+						    gs_app_get_id (app),
+						    gs_flatpak_app_get_ref_arch (parent),
+						    gs_app_get_branch (app),
+						    cancellable,
+						    NULL);
 
 		/* Prefer runtime from the same origin as the parent application */
 		if (xref)
@@ -2750,7 +3070,6 @@ gs_plugin_refine_item_size (GsFlatpak *self,
 			    GCancellable *cancellable,
 			    GError **error)
 {
-	gboolean ret;
 	guint64 download_size = 0;
 	guint64 installed_size = 0;
 	GsSizeType size_type = GS_SIZE_TYPE_UNKNOWABLE;
@@ -2818,7 +3137,7 @@ gs_plugin_refine_item_size (GsFlatpak *self,
 		installed_size = flatpak_installed_ref_get_installed_size (xref);
 		size_type = (installed_size > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWABLE;
 	} else {
-		g_autoptr(FlatpakRef) xref = NULL;
+		g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
 		g_autoptr(GError) error_local = NULL;
 
 		/* no origin */
@@ -2830,22 +3149,25 @@ gs_plugin_refine_item_size (GsFlatpak *self,
 				     gs_app_get_unique_id (app));
 			return FALSE;
 		}
-		xref = gs_flatpak_create_fake_ref (app, error);
-		if (xref == NULL)
-			return FALSE;
-		ret = flatpak_installation_fetch_remote_size_sync (gs_flatpak_get_installation (self, interactive),
-								   gs_app_get_origin (app),
-								   xref,
-								   &download_size,
-								   &installed_size,
-								   cancellable,
-								   &error_local);
 
-		if (!ret) {
+		/* the remote ref has the sizes, and it is likely looked up
+		 * already, which is faster than flatpak_installation_fetch_remote_size_sync() */
+		remote_ref = gs_flatpak_fetch_remote_ref (self,
+							  gs_flatpak_get_installation (self, interactive),
+							  gs_app_get_origin (app),
+							  gs_flatpak_app_get_ref_kind (app),
+							  gs_flatpak_app_get_ref_name (app),
+							  gs_flatpak_app_get_ref_arch (app),
+							  gs_app_get_branch (app),
+							  cancellable,
+							  &error_local);
+		if (remote_ref == NULL) {
 			/* This can happen when the remote is filtered */
 			g_debug ("libflatpak failed to return application size: %s", error_local->message);
 			g_clear_error (&error_local);
 		} else {
+			download_size = flatpak_remote_ref_get_download_size (remote_ref);
+			installed_size = flatpak_remote_ref_get_installed_size (remote_ref);
 			size_type = GS_SIZE_TYPE_VALID;
 		}
 	}
@@ -3067,13 +3389,13 @@ get_renamed_component (GsFlatpak *self,
 	g_autoptr(XbNode) component = NULL;
 	FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
 
-	remote_ref = flatpak_installation_fetch_remote_ref_sync (installation,
-								 origin,
-								 gs_flatpak_app_get_ref_kind (app),
-								 gs_flatpak_app_get_ref_name (app),
-								 gs_flatpak_app_get_ref_arch (app),
-								 gs_app_get_branch (app),
-								 cancellable, error);
+	remote_ref = gs_flatpak_fetch_remote_ref (self, installation,
+						  origin,
+						  gs_flatpak_app_get_ref_kind (app),
+						  gs_flatpak_app_get_ref_name (app),
+						  gs_flatpak_app_get_ref_arch (app),
+						  gs_app_get_branch (app),
+						  cancellable, error);
 	if (remote_ref == NULL)
 		return NULL;
 
@@ -3409,13 +3731,13 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
 		g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
 		FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
 
-		remote_ref = flatpak_installation_fetch_remote_ref_sync (installation,
-									 gs_app_get_origin (app),
-									 gs_flatpak_app_get_ref_kind (app),
-									 gs_flatpak_app_get_ref_name (app),
-									 gs_flatpak_app_get_ref_arch (app),
-									 gs_app_get_branch (app),
-									 cancellable, error);
+		remote_ref = gs_flatpak_fetch_remote_ref (self, installation,
+							  gs_app_get_origin (app),
+							  gs_flatpak_app_get_ref_kind (app),
+							  gs_flatpak_app_get_ref_name (app),
+							  gs_flatpak_app_get_ref_arch (app),
+							  gs_app_get_branch (app),
+							  cancellable, error);
 		if (remote_ref == NULL)
 			return FALSE;
 
@@ -4080,14 +4402,14 @@ gs_flatpak_file_to_app_ref (GsFlatpak *self,
 #if FLATPAK_CHECK_VERSION(1,13,1)
 	/* fetch remote ref */
 	g_assert (remote_name != NULL);
-	remote_ref = flatpak_installation_fetch_remote_ref_sync (installation,
-							   remote_name,
-							   flatpak_ref_get_kind (parsed_ref),
-							   flatpak_ref_get_name (parsed_ref),
-							   flatpak_ref_get_arch (parsed_ref),
-							   flatpak_ref_get_branch (parsed_ref),
-							   cancellable,
-							   error);
+	remote_ref = gs_flatpak_fetch_remote_ref (self, installation,
+						  remote_name,
+						  flatpak_ref_get_kind (parsed_ref),
+						  flatpak_ref_get_name (parsed_ref),
+						  flatpak_ref_get_arch (parsed_ref),
+						  flatpak_ref_get_branch (parsed_ref),
+						  cancellable,
+						  error);
 	if (remote_ref == NULL) {
 		gs_flatpak_error_convert (error);
 		return NULL;
@@ -4624,6 +4946,9 @@ gs_flatpak_finalize (GObject *object)
 	g_mutex_clear (&self->app_silos_mutex);
 	g_clear_pointer (&self->remote_title, g_hash_table_unref);
 	g_mutex_clear (&self->remote_title_mutex);
+	g_clear_pointer (&self->remote_refs, g_hash_table_unref);
+	g_mutex_clear (&self->remote_refs_mutex);
+	g_cond_clear (&self->remote_refs_cond);
 
 	G_OBJECT_CLASS (gs_flatpak_parent_class)->finalize (object);
 }
@@ -4650,6 +4975,9 @@ gs_flatpak_init (GsFlatpak *self)
 	g_mutex_init (&self->app_silos_mutex);
 	self->remote_title = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
 	g_mutex_init (&self->remote_title_mutex);
+	self->remote_refs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, remote_refs_free);
+	g_mutex_init (&self->remote_refs_mutex);
+	g_cond_init (&self->remote_refs_cond);
 }
 
 GsFlatpak *
