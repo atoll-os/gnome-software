@@ -4228,6 +4228,11 @@ gs_flatpak_search (GsFlatpak *self,
 	GHashTableIter iter;
 	gpointer key, value;
 
+	/* a failed rescan drops the cached data, so do not let a search
+	 * which was cancelled before it started get that far */
+	if (g_cancellable_set_error_if_cancelled (cancellable, error))
+		return FALSE;
+
 	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
 		return FALSE;
 
@@ -4301,6 +4306,11 @@ gs_flatpak_search_developer_apps (GsFlatpak *self,
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 	GHashTableIter iter;
 	gpointer key, value;
+
+	/* a failed rescan drops the cached data, so do not let a search
+	 * which was cancelled before it started get that far */
+	if (g_cancellable_set_error_if_cancelled (cancellable, error))
+		return FALSE;
 
 	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
 		return FALSE;
