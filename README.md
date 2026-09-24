@@ -13,6 +13,9 @@
 > and each one has an [issue in this fork](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/?label_name%5B%5D=upstream-main)
 > with the proposed fix, in case someone wants to check them and take them
 > upstream themselves.
+>
+> The current state of the fork and the plan for it are in
+> [FORK-AUDIT.md](./FORK-AUDIT.md).
 
 ## How to use this fork
 
