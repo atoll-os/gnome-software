@@ -2148,24 +2148,29 @@ gs_details_page_set_url (GsDetailsPage *self, const gchar *url)
 					    self);
 }
 
-/* refines a GsApp */
+/* Refines a GsApp. When @reload is set, the page already shows the app, so it
+ * is kept as it is until the refine finished, to not make it flicker. */
 static void
-gs_details_page_load_stage1 (GsDetailsPage *self)
+gs_details_page_load_stage1 (GsDetailsPage *self,
+                             gboolean       reload)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
 
 	/* update UI */
-	gs_page_switch_to (GS_PAGE (self));
-	gs_page_scroll_up (GS_PAGE (self));
-	gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_LOADING);
+	if (!reload) {
+		gs_page_switch_to (GS_PAGE (self));
+		gs_page_scroll_up (GS_PAGE (self));
+		gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_LOADING);
+	}
 
 	g_cancellable_cancel (self->cancellable);
 	g_set_object (&self->cancellable, cancellable);
 	g_cancellable_connect (self->cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
 
 	/* hide the alternates for now until the query is complete */
-	gtk_widget_set_visible (self->origin_box, FALSE);
+	if (!reload)
+		gtk_widget_set_visible (self->origin_box, FALSE);
 
 	/* get extra details about the app */
 	plugin_job = gs_plugin_job_refine_new_for_app (self->app, GS_PLUGIN_REFINE_FLAGS_INTERACTIVE, GS_DETAILS_PAGE_REFINE_REQUIRE_FLAGS);
@@ -2190,7 +2195,7 @@ gs_details_page_reload (GsPage *page)
 		    state == GS_APP_STATE_DOWNLOADING ||
 		    state == GS_APP_STATE_PURCHASING)
 			return;
-		gs_details_page_load_stage1 (self);
+		gs_details_page_load_stage1 (self, TRUE);
 	}
 }
 
@@ -2207,7 +2212,7 @@ origin_popover_row_activated_cb (GtkListBox *list_box,
 	app = gs_origin_popover_row_get_app (GS_ORIGIN_POPOVER_ROW (row));
 	if (app != self->app) {
 		_set_app (self, app);
-		gs_details_page_load_stage1 (self);
+		gs_details_page_load_stage1 (self, FALSE);
 	}
 }
 
@@ -2269,7 +2274,7 @@ gs_details_page_set_app (GsDetailsPage *self, GsApp *app)
 	/* save GsApp */
 	_set_app (self, app);
 	self->origin_by_packaging_format = TRUE;
-	gs_details_page_load_stage1 (self);
+	gs_details_page_load_stage1 (self, FALSE);
 }
 
 GsApp *
