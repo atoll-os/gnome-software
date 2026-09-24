@@ -1,5 +1,10 @@
 [![Build Status](https://gitlab.gnome.org/GNOME/gnome-software/badges/main/pipeline.svg)](https://gitlab.gnome.org/GNOME/gnome-software/pipelines)
 
+> **This is an unofficial and experimental fork of GNOME Software.** It is not
+> made or supported by the GNOME Software developers. Please report problems
+> with it [here](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues),
+> not upstream.
+
 # Software
 
 [Software](https://apps.gnome.org/Software) allows users to easily find,

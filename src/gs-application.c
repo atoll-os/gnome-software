@@ -401,6 +401,8 @@ about_activated (GSimpleAction *action,
 			       "application-icon", APPLICATION_ID,
 			       "developer-name", _("The GNOME Project"),
 			       "version", get_version(),
+			       "comments", "This is an unofficial and experimental build of GNOME Software. "
+			                   "Please report problems to this project, not to the GNOME Software developers.",
 			       "website", "https://gitlab.gnome.org/user_c1a5830a/gnome-software-next",
 			       "issue-url", "https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues",
 			       "developers", developers,
