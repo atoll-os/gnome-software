@@ -299,6 +299,12 @@ gs_installed_page_notify_state_changed_cb (GsApp *app,
 
 	g_assert (app_row != NULL);
 
+	/* The state is being looked up again, for example because a plugin
+	 * reloaded. The page is loaded again after that, which removes the
+	 * row if the app is gone, so keep it until then. */
+	if (state == GS_APP_STATE_UNKNOWN)
+		return;
+
 	/* the sort key includes the app’s state, so it’s stale now */
 	g_object_set_qdata (G_OBJECT (app_row), sort_key_quark, NULL);
 	gtk_list_box_row_changed (GTK_LIST_BOX_ROW (app_row));
