@@ -2320,11 +2320,14 @@ gs_details_page_reload (GsPage *page)
 	GsDetailsPage *self = GS_DETAILS_PAGE (page);
 	if (self->app != NULL && gs_shell_get_mode (self->shell) == GS_SHELL_MODE_DETAILS) {
 		GsAppState state = gs_app_get_state (self->app);
-		/* Do not reload the page when the app is "doing something" */
+		/* Do not reload the page when the app is "doing something",
+		 * or waits to: the reload can switch the page to another
+		 * instance of the app, which the job does not update */
 		if (state == GS_APP_STATE_INSTALLING ||
 		    state == GS_APP_STATE_REMOVING ||
 		    state == GS_APP_STATE_DOWNLOADING ||
-		    state == GS_APP_STATE_PURCHASING)
+		    state == GS_APP_STATE_PURCHASING ||
+		    state == GS_APP_STATE_QUEUED_FOR_INSTALL)
 			return;
 		gs_details_page_load_stage1 (self, TRUE);
 	}
