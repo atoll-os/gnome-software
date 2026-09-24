@@ -71,11 +71,24 @@
 						GS_PLUGIN_REFINE_REQUIRE_FLAGS_URL | \
 						GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION
 
+/* These take long to refine, for example as the metadata of the app or the
+ * size of its data have to be read, so the page is shown before they are
+ * known and updated when they are */
+#define GS_DETAILS_PAGE_SLOW_REFINE_REQUIRE_FLAGS	(GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS | \
+							GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS | \
+							GS_PLUGIN_REFINE_REQUIRE_FLAGS_RELATED | \
+							GS_PLUGIN_REFINE_REQUIRE_FLAGS_RUNTIME | \
+							GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION | \
+							GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE | \
+							GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE_DATA)
+#define GS_DETAILS_PAGE_FAST_REFINE_REQUIRE_FLAGS	((GS_DETAILS_PAGE_REFINE_REQUIRE_FLAGS) & ~GS_DETAILS_PAGE_SLOW_REFINE_REQUIRE_FLAGS)
+
 static void gs_details_page_refresh_addons (GsDetailsPage *self);
 static void gs_details_page_refresh_all (GsDetailsPage *self);
 static void gs_details_page_refresh_progress (GsDetailsPage *self);
 static void gs_details_page_refresh_buttons (GsDetailsPage *self);
 static void gs_details_page_app_refine_cb (GObject *source, GAsyncResult *res, gpointer user_data);
+static void gs_details_page_refine_slow (GsDetailsPage *self);
 
 typedef enum {
 	GS_DETAILS_PAGE_STATE_LOADING,
@@ -132,6 +145,9 @@ struct _GsDetailsPage
 	AdwActionRow		*help_row;
 	AdwActionRow		*contact_row;
 	GtkWidget		*button_install;
+	gboolean		 slow_refine_pending;
+	GCancellable		*slow_refine_cancellable;  /* (nullable) (owned), of the latest slow refine */
+	GsApp			*slow_refined_app;  /* (nullable) (owned), whose slow details were refined last */
 	GtkWidget		*button_update;
 	GtkWidget		*button_remove;
 	GsProgressButton	*button_cancel;
@@ -964,13 +980,14 @@ gs_details_page_get_alternates_cb (GObject *source_object,
 	if (instance_changed) {
 		g_autoptr(GsPluginJob) plugin_job = NULL;
 
-		/* Make sure the changed instance contains the reviews and such */
+		/* Make sure the changed instance contains the reviews and such,
+		 * the alternates are only refined with what is quick to get */
+		gs_details_page_refine_slow (self);
 		plugin_job = gs_plugin_job_refine_new_for_app (self->app,
 							       GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
 							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
 							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEW_RATINGS |
-							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS |
-							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE);
+							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS);
 		gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 						    self->cancellable,
 						    gs_details_page_app_refine_cb,
@@ -1043,6 +1060,7 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 	GtkWidget *highlighted_button = NULL;
 	gboolean remove_is_destructive = TRUE;
 	gboolean is_mok_key_related = FALSE;
+	g_autoptr(GsAppPermissions) permissions = NULL;
 
 	state = gs_app_get_state (self->app);
 
@@ -1161,6 +1179,18 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 			g_assert_not_reached ();
 		}
 	}
+
+	/* the permissions are only known once the slow refine finished, so
+	 * do not allow installing before the user can see them; an instance
+	 * which was refined before, for example when the page reloads, knows
+	 * them already, or does not have any */
+	permissions = gs_app_dup_permissions (self->app);
+	gtk_widget_set_sensitive (self->button_install,
+				  !self->slow_refine_pending ||
+				  permissions != NULL ||
+				  (self->slow_refined_app != NULL &&
+				   g_strcmp0 (gs_app_get_unique_id (self->app),
+					      gs_app_get_unique_id (self->slow_refined_app)) == 0));
 
 	if (gs_details_page_app_has_pending_action (self)) {
 		gtk_widget_set_visible (self->button_install, FALSE);
@@ -1838,26 +1868,95 @@ gs_details_page_refresh_reviews (GsDetailsPage *self)
 				gtk_widget_get_visible (self->list_box_reviews_summary));
 }
 
+/* Returns whether a refine of the app finished, warning if it failed.
+ * @out_cancelled is set if it was cancelled, for example because another app
+ * is shown now. */
+static gboolean
+gs_details_page_refine_finish (GsDetailsPage *self,
+                               GObject       *source,
+                               GAsyncResult  *res,
+                               gboolean      *out_cancelled)
+{
+	g_autoptr(GError) error = NULL;
+	gboolean cancelled;
+
+	if (out_cancelled != NULL)
+		*out_cancelled = FALSE;
+
+	if (gs_plugin_loader_job_process_finish (GS_PLUGIN_LOADER (source), res, NULL, &error))
+		return TRUE;
+
+	cancelled = gs_utils_error_is_cancelled (error);
+	if (out_cancelled != NULL)
+		*out_cancelled = cancelled;
+	if (!cancelled)
+		g_warning ("failed to refine %s: %s", gs_app_get_id (self->app), error->message);
+
+	return FALSE;
+}
+
 static void
 gs_details_page_app_refine_cb (GObject *source,
 				GAsyncResult *res,
 				gpointer user_data)
 {
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
-	g_autoptr(GError) error = NULL;
 
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error)) {
-		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
-		    !g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED)) {
-			g_warning ("failed to refine %s: %s",
-				   gs_app_get_id (self->app),
-				   error->message);
-		}
+	if (!gs_details_page_refine_finish (self, source, res, NULL))
 		return;
-	}
 	gs_details_page_refresh_reviews (self);
 	gs_details_page_refresh_addons (self);
+}
+
+static void
+gs_details_page_app_slow_refine_cb (GObject      *source,
+                                    GAsyncResult *res,
+                                    gpointer      user_data)
+{
+	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
+	gboolean cancelled;
+	gboolean finished;
+
+	finished = gs_details_page_refine_finish (self, source, res, &cancelled);
+
+	/* a newer refine is pending then, possibly of another instance whose
+	 * permissions are not known yet */
+	if (cancelled ||
+	    g_task_get_cancellable (G_TASK (res)) != self->slow_refine_cancellable)
+		return;
+
+	self->slow_refine_pending = FALSE;
+
+	if (!finished) {
+		gs_details_page_refresh_buttons (self);
+		return;
+	}
+
+	g_set_object (&self->slow_refined_app, self->app);
+	gs_details_page_refresh_all (self);
+}
+
+/* Refines what takes long to refine, once the page is shown */
+static void
+gs_details_page_refine_slow (GsDetailsPage *self)
+{
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+
+	/* the result of an older slow refine is not needed anymore */
+	g_cancellable_cancel (self->slow_refine_cancellable);
+	g_clear_object (&self->slow_refine_cancellable);
+	self->slow_refine_cancellable = g_cancellable_new ();
+
+	self->slow_refine_pending = TRUE;
+	gs_details_page_refresh_buttons (self);
+
+	plugin_job = gs_plugin_job_refine_new_for_app (self->app,
+						       GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
+						       GS_DETAILS_PAGE_SLOW_REFINE_REQUIRE_FLAGS);
+	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
+					    self->slow_refine_cancellable,
+					    gs_details_page_app_slow_refine_cb,
+					    self);
 }
 
 static void
@@ -1962,6 +2061,7 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 	g_debug ("%s", tmp);
 
 	/* update UI */
+	self->slow_refine_pending = FALSE;
 	gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_READY);
 	gs_details_page_refresh_screenshots (self);
 	gs_details_page_refresh_reviews (self);
@@ -1977,11 +2077,10 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 							GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
 							GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
 							GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEW_RATINGS |
-							GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS |
-							GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE);
+							GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS);
 
 	query = gs_app_query_new ("alternate-of", self->app,
-				  "refine-require-flags", GS_DETAILS_PAGE_REFINE_REQUIRE_FLAGS,
+				  "refine-require-flags", GS_DETAILS_PAGE_FAST_REFINE_REQUIRE_FLAGS,
 				  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_NONE,
 				  "filter-func", gs_details_page_filter_origin,
 				  "sort-func", gs_utils_app_sort_priority,
@@ -1991,6 +2090,8 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 	plugin_job2 = gs_plugin_job_list_apps_new (query,
 						   GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
 
+	/* the page is shown already, fill in what takes long to refine */
+	gs_details_page_refine_slow (self);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job1,
 					    self->cancellable,
 					    gs_details_page_app_refine_cb,
@@ -2162,18 +2263,19 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
 		gs_page_switch_to (GS_PAGE (self));
 		gs_page_scroll_up (GS_PAGE (self));
 		gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_LOADING);
+
+		/* hide the alternates for now until the query is complete */
+		gtk_widget_set_visible (self->origin_box, FALSE);
 	}
 
 	g_cancellable_cancel (self->cancellable);
+	g_cancellable_cancel (self->slow_refine_cancellable);
 	g_set_object (&self->cancellable, cancellable);
 	g_cancellable_connect (self->cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
 
-	/* hide the alternates for now until the query is complete */
-	if (!reload)
-		gtk_widget_set_visible (self->origin_box, FALSE);
-
 	/* get extra details about the app */
-	plugin_job = gs_plugin_job_refine_new_for_app (self->app, GS_PLUGIN_REFINE_FLAGS_INTERACTIVE, GS_DETAILS_PAGE_REFINE_REQUIRE_FLAGS);
+	plugin_job = gs_plugin_job_refine_new_for_app (self->app, GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
+						       GS_DETAILS_PAGE_FAST_REFINE_REQUIRE_FLAGS);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 					    self->cancellable,
 					    gs_details_page_load_stage1_cb,
@@ -2699,6 +2801,9 @@ gs_details_page_dispose (GObject *object)
 	g_clear_object (&self->app_reviews_dialog);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
+	g_cancellable_cancel (self->slow_refine_cancellable);
+	g_clear_object (&self->slow_refine_cancellable);
+	g_clear_object (&self->slow_refined_app);
 	g_clear_object (&self->app_cancellable);
 	g_clear_object (&self->odrs_provider);
 	g_clear_object (&self->app_info_monitor);
