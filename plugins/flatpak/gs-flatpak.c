@@ -5033,6 +5033,20 @@ gs_flatpak_get_busy (GsFlatpak *self)
 	return g_atomic_int_get (&self->busy) > 0;
 }
 
+/* Drops the cached installed refs, so that the next lookup lists them again.
+ * Use this when the installed refs are known to have changed while the file
+ * monitor is held back, because the installation is busy. */
+void
+gs_flatpak_drop_installed_refs (GsFlatpak *self)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+
+	g_return_if_fail (GS_IS_FLATPAK (self));
+
+	locker = g_mutex_locker_new (&self->installed_refs_mutex);
+	gs_flatpak_drop_installed_refs_locked (self);
+}
+
 gboolean
 gs_flatpak_purge_sync (GsFlatpak    *self,
 		       GCancellable *cancellable,

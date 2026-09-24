@@ -1119,6 +1119,22 @@ _webflow_done (FlatpakTransaction *transaction,
 	g_debug ("Browser done");
 }
 
+static void
+_operation_done (FlatpakTransaction          *transaction,
+                 FlatpakTransactionOperation *operation,
+                 const gchar                 *commit,
+                 FlatpakTransactionResult     details,
+                 GsFlatpak                   *flatpak)
+{
+	/* The operation changed the installed refs. The file monitor does not
+	 * drop the cached ones while the installation is busy, which is until
+	 * the whole transaction and the refresh after it are done. Drop them
+	 * now, before the #GsFlatpakTransaction handler resets the state of the
+	 * app, so that a refine of the app in the meantime does not find the
+	 * old refs and mark an uninstalled app as installed again. */
+	gs_flatpak_drop_installed_refs (flatpak);
+}
+
 /* This can only fail if flatpak_dir_ensure_repo() fails, for example if the
  * repo is configured but doesn’t exist and can’t be created on disk. */
 static FlatpakTransaction *
@@ -1170,6 +1186,10 @@ _build_transaction (GsPluginFlatpak        *plugin,
 			       G_CONNECT_DEFAULT);
 	g_signal_connect (transaction, "webflow-done",
 			  G_CALLBACK (_webflow_done), plugin);
+	/* this runs before the class handler of #GsFlatpakTransaction, as the
+	 * signal is %G_SIGNAL_RUN_LAST */
+	g_signal_connect (transaction, "operation-done",
+			  G_CALLBACK (_operation_done), flatpak);
 
 	/* use system installations as dependency sources for user installations */
 	flatpak_transaction_add_default_dependency_sources (transaction);
