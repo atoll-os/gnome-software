@@ -823,6 +823,15 @@ gs_updates_page_refresh_cb (GsPluginLoader *plugin_loader,
 
 	/* get the results */
 	ret = gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error);
+
+	/* a newer check replaced this one, and shows its own state */
+	if (self->cancellable_refresh != NULL &&
+	    g_task_get_cancellable (G_TASK (res)) != self->cancellable_refresh)
+		return;
+
+	/* the check is done, so the refresh button can start another one */
+	g_clear_object (&self->cancellable_refresh);
+
 	if (!ret) {
 		g_autofree gchar *escaped_text = NULL;
 		/* user cancel */
