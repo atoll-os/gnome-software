@@ -108,6 +108,13 @@ gnome_software_dependencies = [
   libxmlb,
 ]
 
+if get_option('ui_trace')
+  gnome_software_sources += [
+    'gs-ui-trace.h',
+    'gs-ui-trace.c',
+  ]
+endif
+
 if get_option('dkms')
   gnome_software_sources += [
     'gs-dkms-dialog.h',

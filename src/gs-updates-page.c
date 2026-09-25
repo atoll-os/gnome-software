@@ -22,6 +22,7 @@
 #include "gs-updates-section.h"
 #include "gs-upgrade-banner.h"
 #include "gs-application.h"
+#include "gs-ui-trace.h"
 #include "gtk/gtk.h"
 #include "gtk/gtkshortcut.h"
 
@@ -470,6 +471,8 @@ gs_updates_page_decrement_refresh_count (GsUpdatesPage *self)
 	if (--self->action_cnt > 0)
 		return;
 
+	GS_UI_TRACE_EVENT ("load-done", "updates");
+
 	/* all done */
 	gs_updates_page_set_state (self, self->load_failed ? GS_UPDATES_PAGE_STATE_FAILED :
 							     GS_UPDATES_PAGE_STATE_IDLE);
@@ -713,6 +716,8 @@ gs_updates_page_load (GsUpdatesPage *self)
 
 	if (self->action_cnt > 0)
 		return;
+
+	GS_UI_TRACE_EVENT ("load-start", "updates");
 
 	/* the page is also loaded in the background, for example at startup
 	 * to show the updates counter; don't let that get ahead of what the
@@ -1585,3 +1590,54 @@ gs_updates_page_new (void)
 {
 	return GS_UPDATES_PAGE (g_object_new (GS_TYPE_UPDATES_PAGE, NULL));
 }
+
+#ifdef ENABLE_UI_TRACE
+/* Adds what the page shows to the object being built, for the UI trace of
+ * the flow tests: the stack, the header spinner and each visible section */
+void
+gs_updates_page_describe_ui (GsUpdatesPage *self,
+                             JsonBuilder   *builder)
+{
+	guint n_rows = 0;
+
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+		if (self->sections[i] != NULL)
+			n_rows += gs_app_list_length (gs_updates_section_get_list (self->sections[i]));
+	}
+
+	json_builder_set_member_name (builder, "stack");
+	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_updates)));
+	json_builder_set_member_name (builder, "header_spinner");
+	json_builder_add_boolean_value (builder, gtk_widget_get_visible (self->header_spinner_start));
+	json_builder_set_member_name (builder, "n_rows");
+	json_builder_add_int_value (builder, n_rows);
+	json_builder_set_member_name (builder, "sections");
+	json_builder_begin_array (builder);
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+		if (self->sections[i] == NULL)
+			continue;
+		json_builder_begin_object (builder);
+		gs_updates_section_describe_ui (self->sections[i], builder);
+		json_builder_end_object (builder);
+	}
+	json_builder_end_array (builder);
+}
+
+gboolean
+gs_updates_page_click_ui (GsUpdatesPage *self,
+                          const gchar   *button)
+{
+	if (g_strcmp0 (button, "refresh") == 0)
+		return gs_ui_trace_click (self->button_refresh);
+	if (g_strcmp0 (button, "update-all") != 0)
+		return FALSE;
+
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+		if (self->sections[i] != NULL &&
+		    gs_updates_section_click_update_ui (self->sections[i]))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+#endif  /* ENABLE_UI_TRACE */

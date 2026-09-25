@@ -3089,3 +3089,124 @@ gs_shell_get_query_developer_verified_type (GsShell *self)
 		return GS_APP_QUERY_DEVELOPER_VERIFIED_ONLY;
 	return GS_APP_QUERY_DEVELOPER_VERIFIED_ANY;
 }
+
+#ifdef ENABLE_UI_TRACE
+static void
+gs_shell_describe_page_ui (GsShell     *self,
+                           GsShellMode  mode,
+                           JsonBuilder *builder)
+{
+	GsPage *page = self->pages[mode];
+
+	switch (mode) {
+	case GS_SHELL_MODE_DETAILS:
+		json_builder_set_member_name (builder, "details");
+		json_builder_begin_object (builder);
+		gs_details_page_describe_ui (GS_DETAILS_PAGE (page), builder);
+		json_builder_end_object (builder);
+		return;
+	case GS_SHELL_MODE_INSTALLED:
+		json_builder_set_member_name (builder, "installed");
+		json_builder_begin_object (builder);
+		gs_installed_page_describe_ui (GS_INSTALLED_PAGE (page), builder);
+		json_builder_end_object (builder);
+		return;
+	case GS_SHELL_MODE_UPDATES:
+		json_builder_set_member_name (builder, "updates");
+		json_builder_begin_object (builder);
+		gs_updates_page_describe_ui (GS_UPDATES_PAGE (page), builder);
+		json_builder_end_object (builder);
+		return;
+	case GS_SHELL_MODE_SEARCH:
+		json_builder_set_member_name (builder, "search");
+		json_builder_begin_object (builder);
+		gs_search_page_describe_ui (GS_SEARCH_PAGE (page), builder);
+		json_builder_end_object (builder);
+		return;
+	default:
+		return;
+	}
+}
+
+/* Adds the mode and what the visible page shows to the object being built,
+ * for the UI trace of the flow tests */
+void
+gs_shell_describe_ui (GsShell     *self,
+                      JsonBuilder *builder)
+{
+	GsShellMode mode = gs_shell_get_mode (self);
+
+	json_builder_set_member_name (builder, "mode");
+	json_builder_add_string_value (builder, page_name[mode]);
+	json_builder_set_member_name (builder, "dialog");
+	json_builder_add_boolean_value (builder, adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL);
+	gs_shell_describe_page_ui (self, mode, builder);
+}
+
+/* Adds what every page with apps holds, visible or not */
+void
+gs_shell_describe_all_ui (GsShell     *self,
+                          JsonBuilder *builder)
+{
+	const GsShellMode modes[] = {
+		GS_SHELL_MODE_DETAILS,
+		GS_SHELL_MODE_INSTALLED,
+		GS_SHELL_MODE_UPDATES,
+		GS_SHELL_MODE_SEARCH,
+	};
+
+	for (gsize i = 0; i < G_N_ELEMENTS (modes); i++)
+		gs_shell_describe_page_ui (self, modes[i], builder);
+}
+
+/* Clicks a button of the visible page, as long as a user could */
+gboolean
+gs_shell_click_ui (GsShell     *self,
+                   const gchar *page,
+                   const gchar *button)
+{
+	GsShellMode mode = gs_shell_get_mode (self);
+
+	if (g_strcmp0 (page, page_name[mode]) != 0)
+		return FALSE;
+
+	switch (mode) {
+	case GS_SHELL_MODE_DETAILS:
+		return gs_details_page_click_ui (GS_DETAILS_PAGE (self->pages[mode]), button);
+	case GS_SHELL_MODE_UPDATES:
+		return gs_updates_page_click_ui (GS_UPDATES_PAGE (self->pages[mode]), button);
+	default:
+		return FALSE;
+	}
+}
+
+gboolean
+gs_shell_scroll_ui (GsShell     *self,
+                    const gchar *page,
+                    gdouble      value)
+{
+	GsShellMode mode = gs_shell_get_mode (self);
+	GtkAdjustment *adjustment;
+
+	if (g_strcmp0 (page, page_name[mode]) != 0)
+		return FALSE;
+
+	adjustment = gs_page_get_vadjustment (self->pages[mode]);
+	if (adjustment == NULL)
+		return FALSE;
+
+	gtk_adjustment_set_value (adjustment, value);
+	return TRUE;
+}
+
+/* Returns the app of a row of the search page, if it shows one for @id */
+GsApp *
+gs_shell_find_app_ui (GsShell     *self,
+                      const gchar *id)
+{
+	if (gs_shell_get_mode (self) != GS_SHELL_MODE_SEARCH)
+		return NULL;
+
+	return gs_search_page_find_app_ui (GS_SEARCH_PAGE (self->pages[GS_SHELL_MODE_SEARCH]), id);
+}
+#endif  /* ENABLE_UI_TRACE */

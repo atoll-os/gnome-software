@@ -41,4 +41,11 @@ void		 gs_details_page_set_vscroll_position
 						(GsDetailsPage *self,
 						 gdouble value);
 
+#ifdef ENABLE_UI_TRACE
+void		 gs_details_page_describe_ui	(GsDetailsPage	*self,
+						 JsonBuilder	*builder);
+gboolean	 gs_details_page_click_ui	(GsDetailsPage	*self,
+						 const gchar	*button);
+#endif
+
 G_END_DECLS

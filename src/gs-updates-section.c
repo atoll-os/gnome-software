@@ -21,6 +21,7 @@
 #include "gs-progress-button.h"
 #include "gs-updates-section.h"
 #include "gs-utils.h"
+#include "gs-ui-trace.h"
 
 struct _GsUpdatesSection
 {
@@ -853,3 +854,52 @@ gs_updates_section_new (GsUpdatesSectionKind kind,
 
 	return self;
 }
+
+#ifdef ENABLE_UI_TRACE
+static const gchar *
+gs_updates_section_get_button_ui (GsUpdatesSection *self)
+{
+	if (!gtk_widget_get_visible (self->button_stack))
+		return NULL;
+	if (gtk_widget_get_visible (self->button_cancel))
+		return gtk_widget_get_sensitive (self->button_cancel) ? "cancel" : "cancel(off)";
+	if (gtk_widget_get_visible (self->button_download))
+		return gtk_widget_get_sensitive (self->button_download) ? "download" : "download(off)";
+	if (gtk_widget_get_visible (self->button_update))
+		return gtk_widget_get_sensitive (self->button_update) ? "update" : "update(off)";
+	return NULL;
+}
+
+/* Adds what the section shows to the object being built, for the UI trace
+ * of the flow tests */
+void
+gs_updates_section_describe_ui (GsUpdatesSection *self,
+                                JsonBuilder      *builder)
+{
+	const gchar *kinds[] = { "offline-firmware", "offline", "online", "online-firmware" };
+
+	json_builder_set_member_name (builder, "kind");
+	json_builder_add_string_value (builder, kinds[self->kind]);
+	json_builder_set_member_name (builder, "visible");
+	json_builder_add_boolean_value (builder, gtk_widget_get_visible (GTK_WIDGET (self)));
+	json_builder_set_member_name (builder, "button");
+	json_builder_add_string_value (builder, gs_updates_section_get_button_ui (self));
+	json_builder_set_member_name (builder, "rows");
+	json_builder_begin_array (builder);
+	for (GtkWidget *row = gtk_widget_get_first_child (self->listbox);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row))
+		gs_ui_trace_add_app_row (builder, row);
+	json_builder_end_array (builder);
+}
+
+gboolean
+gs_updates_section_click_update_ui (GsUpdatesSection *self)
+{
+	if (!gtk_widget_get_visible (GTK_WIDGET (self)) ||
+	    !gtk_widget_get_visible (self->button_stack))
+		return FALSE;
+
+	return gs_ui_trace_click (self->button_update);
+}
+#endif  /* ENABLE_UI_TRACE */

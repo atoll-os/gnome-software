@@ -25,4 +25,11 @@ gboolean	 gs_updates_page_get_is_narrow	(GsUpdatesPage	*self);
 void		 gs_updates_page_set_is_narrow	(GsUpdatesPage	*self,
 						 gboolean	 is_narrow);
 
+#ifdef ENABLE_UI_TRACE
+void		 gs_updates_page_describe_ui	(GsUpdatesPage	*self,
+						 JsonBuilder	*builder);
+gboolean	 gs_updates_page_click_ui	(GsUpdatesPage	*self,
+						 const gchar	*button);
+#endif
+
 G_END_DECLS

@@ -16,6 +16,7 @@
 #include "gs-shell.h"
 #include "gs-common.h"
 #include "gs-app-row.h"
+#include "gs-ui-trace.h"
 
 #define GS_SEARCH_PAGE_MAX_RESULTS	50
 
@@ -619,3 +620,43 @@ gs_search_page_new (void)
 	self = g_object_new (GS_TYPE_SEARCH_PAGE, NULL);
 	return GS_SEARCH_PAGE (self);
 }
+
+#ifdef ENABLE_UI_TRACE
+/* Adds what the page shows to the object being built, for the UI trace of
+ * the flow tests */
+void
+gs_search_page_describe_ui (GsSearchPage *self,
+                            JsonBuilder  *builder)
+{
+	json_builder_set_member_name (builder, "stack");
+	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_search)));
+	json_builder_set_member_name (builder, "rows");
+	json_builder_begin_array (builder);
+	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_search);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row))
+		gs_ui_trace_add_app_row (builder, row);
+	json_builder_end_array (builder);
+}
+
+/* Returns the app of the result row for @id, which a click on the row
+ * shows */
+GsApp *
+gs_search_page_find_app_ui (GsSearchPage *self,
+                            const gchar  *id)
+{
+	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_search);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row)) {
+		GsApp *app;
+
+		if (!GS_IS_APP_ROW (row))
+			continue;
+		app = gs_app_row_get_app (GS_APP_ROW (row));
+		if (g_strcmp0 (gs_app_get_id (app), id) == 0)
+			return app;
+	}
+
+	return NULL;
+}
+#endif  /* ENABLE_UI_TRACE */

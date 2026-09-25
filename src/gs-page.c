@@ -17,6 +17,7 @@
 #include "gs-page.h"
 #include "gs-common.h"
 #include "gs-screenshot-image.h"
+#include "gs-ui-trace.h"
 
 typedef struct
 {
@@ -680,6 +681,14 @@ gs_page_remove_app (GsPage *page, GsApp *app, GCancellable *cancellable)
 	/* handle this async */
 	g_signal_connect (dialog, "response",
 			  G_CALLBACK (gs_page_remove_app_response_cb), helper);
+
+#ifdef ENABLE_UI_TRACE
+	/* a flow script answers for the user */
+	if (gs_ui_trace_take_confirmation ()) {
+		gs_page_remove_app_response_cb (ADW_ALERT_DIALOG (dialog), "uninstall", helper);
+		return;
+	}
+#endif
 
 	adw_dialog_present (dialog, GTK_WIDGET (priv->shell));
 }

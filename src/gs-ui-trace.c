@@ -1,0 +1,1120 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * Copyright (C) 2026 Jake White
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+/*
+ * The UI trace of the flow tests, see tests/flows/README.md.
+ *
+ * With GS_UI_TRACE=<file> set, this writes one JSON object per line to the
+ * file:
+ *
+ *  - "frame": the visible state of the UI, from a tick callback of the main
+ *    window, whenever it differs from the previous frame; so every state in
+ *    the trace was on screen for at least one frame;
+ *  - "event": jobs added to and removed from the job manager, the reload,
+ *    updates-changed and pending-apps-changed signals of the plugin loader,
+ *    and what the pages report through GS_UI_TRACE_EVENT();
+ *  - "step", "checkpoint" and "end": the progress of the flow script.
+ *
+ * With GS_UI_SCRIPT=<file> set as well, it runs the steps of a flow script
+ * inside the main loop once the shell is loaded, and quits the application
+ * at the end. The script also replaces the default network monitor, so a
+ * step can take the network away.
+ *
+ * None of this is built without the meson option ui_trace.
+ */
+
+#include "config.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "gs-shell.h"
+#include "gs-app-row.h"
+#include "gs-progress-button.h"
+#include "gs-ui-trace.h"
+
+/* A network monitor the script can switch off and on. */
+
+#define GS_TYPE_UI_TRACE_NETWORK_MONITOR (gs_ui_trace_network_monitor_get_type ())
+
+typedef struct {
+	GObject		 parent_instance;
+	gboolean	 available;
+} GsUiTraceNetworkMonitor;
+
+typedef struct {
+	GObjectClass	 parent_class;
+} GsUiTraceNetworkMonitorClass;
+
+typedef enum {
+	PROP_NETWORK_AVAILABLE = 1,
+	PROP_NETWORK_METERED,
+	PROP_CONNECTIVITY,
+} GsUiTraceNetworkMonitorProperty;
+
+GType gs_ui_trace_network_monitor_get_type (void);
+static void gs_ui_trace_network_monitor_iface_init (GNetworkMonitorInterface *iface);
+static void gs_ui_trace_network_monitor_initable_iface_init (GInitableIface *iface);
+
+G_DEFINE_TYPE_WITH_CODE (GsUiTraceNetworkMonitor, gs_ui_trace_network_monitor, G_TYPE_OBJECT,
+			 G_IMPLEMENT_INTERFACE (G_TYPE_INITABLE,
+						gs_ui_trace_network_monitor_initable_iface_init)
+			 G_IMPLEMENT_INTERFACE (G_TYPE_NETWORK_MONITOR,
+						gs_ui_trace_network_monitor_iface_init))
+
+static void
+gs_ui_trace_network_monitor_set_online (GsUiTraceNetworkMonitor *self,
+                                        gboolean                 online)
+{
+	if (self->available == online)
+		return;
+
+	self->available = online;
+	g_object_notify (G_OBJECT (self), "network-available");
+	g_object_notify (G_OBJECT (self), "connectivity");
+	g_signal_emit_by_name (self, "network-changed", online);
+}
+
+static gboolean
+gs_ui_trace_network_monitor_can_reach (GNetworkMonitor     *monitor,
+                                       GSocketConnectable  *connectable,
+                                       GCancellable        *cancellable,
+                                       GError             **error)
+{
+	GsUiTraceNetworkMonitor *self = (GsUiTraceNetworkMonitor *) monitor;
+
+	if (self->available)
+		return TRUE;
+
+	g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NETWORK_UNREACHABLE,
+			     "The flow script took the network away");
+	return FALSE;
+}
+
+static gboolean
+gs_ui_trace_network_monitor_initable_init (GInitable     *initable,
+                                           GCancellable  *cancellable,
+                                           GError       **error)
+{
+	return TRUE;
+}
+
+static void
+gs_ui_trace_network_monitor_get_property (GObject    *object,
+                                          guint       prop_id,
+                                          GValue     *value,
+                                          GParamSpec *pspec)
+{
+	GsUiTraceNetworkMonitor *self = (GsUiTraceNetworkMonitor *) object;
+
+	switch ((GsUiTraceNetworkMonitorProperty) prop_id) {
+	case PROP_NETWORK_AVAILABLE:
+		g_value_set_boolean (value, self->available);
+		break;
+	case PROP_NETWORK_METERED:
+		g_value_set_boolean (value, FALSE);
+		break;
+	case PROP_CONNECTIVITY:
+		g_value_set_enum (value, self->available ? G_NETWORK_CONNECTIVITY_FULL : G_NETWORK_CONNECTIVITY_LOCAL);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+		break;
+	}
+}
+
+static void
+gs_ui_trace_network_monitor_class_init (GsUiTraceNetworkMonitorClass *klass)
+{
+	GObjectClass *object_class = G_OBJECT_CLASS (klass);
+
+	object_class->get_property = gs_ui_trace_network_monitor_get_property;
+	g_object_class_override_property (object_class, PROP_NETWORK_AVAILABLE, "network-available");
+	g_object_class_override_property (object_class, PROP_NETWORK_METERED, "network-metered");
+	g_object_class_override_property (object_class, PROP_CONNECTIVITY, "connectivity");
+}
+
+static void
+gs_ui_trace_network_monitor_iface_init (GNetworkMonitorInterface *iface)
+{
+	iface->can_reach = gs_ui_trace_network_monitor_can_reach;
+}
+
+static void
+gs_ui_trace_network_monitor_initable_iface_init (GInitableIface *iface)
+{
+	iface->init = gs_ui_trace_network_monitor_initable_init;
+}
+
+static void
+gs_ui_trace_network_monitor_init (GsUiTraceNetworkMonitor *self)
+{
+	self->available = TRUE;
+}
+
+/* The trace itself */
+
+typedef enum {
+	STEP_DONE,
+	STEP_PENDING,
+	STEP_FAILED,
+} StepResult;
+
+typedef struct {
+	guint		 line;
+	gchar		*cmd;
+	gchar		*arg;  /* (nullable) */
+} Step;
+
+typedef struct {
+	FILE		*out;
+	gint64		 t0;
+	gchar		*mark;
+	gchar		*last_frame;
+	JsonNode	*state;
+	GsShell		*shell;  /* (unowned) */
+	GsPluginLoader	*plugin_loader;
+	guint		 watch_id;
+	GHashTable	*jobs;  /* (element-type GsPluginJob) */
+	guint		 n_ops;
+	gboolean	 confirm_once;
+	gboolean	 confirm_always;
+
+	/* the script */
+	GPtrArray	*steps;  /* (element-type Step) (nullable) */
+	guint		 step_index;
+	gboolean	 script_started;
+	gboolean	 script_finished;
+	gboolean	 failed;
+	gdouble		 time_scale;
+	gchar		*wait_predicate;  /* (nullable) */
+	gint64		 wait_deadline;
+	GCancellable	*cancellable;
+} GsUiTrace;
+
+static GsUiTrace *trace = NULL;
+
+static void script_step_done (StepResult result, const gchar *message);
+
+static void
+step_free (Step *step)
+{
+	g_free (step->cmd);
+	g_free (step->arg);
+	g_free (step);
+}
+
+static gdouble
+trace_ms (void)
+{
+	return (g_get_monotonic_time () - trace->t0) / 1000.0;
+}
+
+static gchar *
+json_quote (const gchar *str)
+{
+	g_autoptr(JsonNode) node = json_node_new (JSON_NODE_VALUE);
+
+	if (str == NULL)
+		return g_strdup ("null");
+	json_node_set_string (node, str);
+	return json_to_string (node, FALSE);
+}
+
+static void
+write_raw_line (const gchar *line)
+{
+	fputs (line, trace->out);
+	fputc ('\n', trace->out);
+	fflush (trace->out);
+}
+
+static JsonBuilder *
+line_begin (const gchar *kind)
+{
+	JsonBuilder *builder = json_builder_new ();
+
+	json_builder_begin_object (builder);
+	json_builder_set_member_name (builder, "k");
+	json_builder_add_string_value (builder, kind);
+	json_builder_set_member_name (builder, "t");
+	json_builder_add_double_value (builder, trace_ms ());
+	json_builder_set_member_name (builder, "mark");
+	json_builder_add_string_value (builder, trace->mark);
+	return builder;
+}
+
+static void
+line_end (JsonBuilder *builder)
+{
+	g_autoptr(JsonNode) root = NULL;
+	g_autofree gchar *line = NULL;
+
+	json_builder_end_object (builder);
+	root = json_builder_get_root (builder);
+	line = json_to_string (root, FALSE);
+	write_raw_line (line);
+	g_object_unref (builder);
+}
+
+gboolean
+gs_ui_trace_is_active (void)
+{
+	return trace != NULL;
+}
+
+void
+gs_ui_trace_event (const gchar *event,
+                   const gchar *detail)
+{
+	JsonBuilder *builder;
+
+	if (trace == NULL)
+		return;
+
+	builder = line_begin ("event");
+	json_builder_set_member_name (builder, "e");
+	json_builder_add_string_value (builder, event);
+	json_builder_set_member_name (builder, "detail");
+	json_builder_add_string_value (builder, detail);
+	line_end (builder);
+}
+
+gboolean
+gs_ui_trace_take_confirmation (void)
+{
+	gboolean confirm;
+
+	if (trace == NULL)
+		return FALSE;
+
+	confirm = trace->confirm_once || trace->confirm_always;
+	trace->confirm_once = FALSE;
+	return confirm;
+}
+
+static void
+add_progress (JsonBuilder *builder,
+              guint        progress)
+{
+	if (progress == GS_APP_PROGRESS_UNKNOWN) {
+		json_builder_add_null_value (builder);
+		return;
+	}
+
+	json_builder_add_int_value (builder, progress);
+}
+
+void
+gs_ui_trace_add_app (JsonBuilder *builder,
+                     const gchar *member,
+                     GsApp       *app)
+{
+	g_autofree gchar *ptr = NULL;
+
+	json_builder_set_member_name (builder, member);
+	if (app == NULL) {
+		json_builder_add_null_value (builder);
+		return;
+	}
+
+	ptr = g_strdup_printf ("%p", (void *) app);
+	json_builder_begin_object (builder);
+	json_builder_set_member_name (builder, "id");
+	json_builder_add_string_value (builder, gs_app_get_id (app));
+	json_builder_set_member_name (builder, "ptr");
+	json_builder_add_string_value (builder, ptr);
+	json_builder_set_member_name (builder, "state");
+	json_builder_add_string_value (builder, gs_app_state_to_string (gs_app_get_state (app)));
+	json_builder_set_member_name (builder, "progress");
+	add_progress (builder, gs_app_get_progress (app));
+	json_builder_end_object (builder);
+}
+
+static GtkWidget *
+find_progress_button (GtkWidget *widget)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		GtkWidget *found;
+
+		if (GS_IS_PROGRESS_BUTTON (child))
+			return child;
+		found = find_progress_button (child);
+		if (found != NULL)
+			return found;
+	}
+
+	return NULL;
+}
+
+static const gchar *
+describe_button (GtkWidget *button)
+{
+	if (button == NULL)
+		return "none";
+	if (!gtk_widget_get_visible (button))
+		return "hidden";
+	if (!gtk_widget_get_sensitive (button))
+		return "off";
+	return "on";
+}
+
+void
+gs_ui_trace_add_app_row (JsonBuilder *builder,
+                         GtkWidget   *row)
+{
+	g_autofree gchar *row_ptr = NULL;
+
+	if (!GS_IS_APP_ROW (row))
+		return;
+
+	row_ptr = g_strdup_printf ("%p", (void *) row);
+	json_builder_begin_object (builder);
+	json_builder_set_member_name (builder, "row");
+	json_builder_add_string_value (builder, row_ptr);
+	gs_ui_trace_add_app (builder, "app", gs_app_row_get_app (GS_APP_ROW (row)));
+	json_builder_set_member_name (builder, "visible");
+	json_builder_add_boolean_value (builder, gtk_widget_get_visible (row) && gtk_widget_get_child_visible (row));
+	json_builder_set_member_name (builder, "button");
+	json_builder_add_string_value (builder, describe_button (find_progress_button (row)));
+	json_builder_end_object (builder);
+}
+
+void
+gs_ui_trace_add_button (JsonBuilder *builder,
+                        GtkWidget   *button,
+                        const gchar *name)
+{
+	g_autofree gchar *off = NULL;
+
+	if (!gtk_widget_get_visible (button))
+		return;
+	if (gtk_widget_get_sensitive (button)) {
+		json_builder_add_string_value (builder, name);
+		return;
+	}
+
+	off = g_strconcat (name, "(off)", NULL);
+	json_builder_add_string_value (builder, off);
+}
+
+gboolean
+gs_ui_trace_click (GtkWidget *button)
+{
+	if (!gtk_widget_get_visible (button) ||
+	    !gtk_widget_get_sensitive (button))
+		return FALSE;
+
+	g_signal_emit_by_name (button, "clicked");
+	return TRUE;
+}
+
+/* Events from the job manager and the plugin loader */
+
+static gboolean
+job_is_operation (GsPluginJob *job)
+{
+	return GS_IS_PLUGIN_JOB_INSTALL_APPS (job) ||
+	       GS_IS_PLUGIN_JOB_UNINSTALL_APPS (job) ||
+	       GS_IS_PLUGIN_JOB_UPDATE_APPS (job) ||
+	       GS_IS_PLUGIN_JOB_DOWNLOAD_UPGRADE (job);
+}
+
+static GsAppList *
+job_get_apps (GsPluginJob *job)
+{
+	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (job))
+		return gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (job));
+	if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (job))
+		return gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (job));
+	if (GS_IS_PLUGIN_JOB_UPDATE_APPS (job))
+		return gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (job));
+	if (GS_IS_PLUGIN_JOB_REFINE (job))
+		return gs_plugin_job_refine_get_app_list (GS_PLUGIN_JOB_REFINE (job));
+	return NULL;
+}
+
+static void
+write_job_event (const gchar *event,
+                 GsPluginJob *job)
+{
+	JsonBuilder *builder = line_begin ("event");
+	GsAppList *apps = job_get_apps (job);
+	g_autofree gchar *ptr = g_strdup_printf ("%p", (void *) job);
+
+	json_builder_set_member_name (builder, "e");
+	json_builder_add_string_value (builder, event);
+	json_builder_set_member_name (builder, "job");
+	json_builder_add_string_value (builder, G_OBJECT_TYPE_NAME (job));
+	json_builder_set_member_name (builder, "ptr");
+	json_builder_add_string_value (builder, ptr);
+	json_builder_set_member_name (builder, "apps");
+	json_builder_begin_array (builder);
+	for (guint i = 0; apps != NULL && i < gs_app_list_length (apps); i++) {
+		GsApp *app = gs_app_list_index (apps, i);
+		g_autofree gchar *app_ptr = g_strdup_printf ("%p", (void *) app);
+
+		json_builder_begin_object (builder);
+		json_builder_set_member_name (builder, "id");
+		json_builder_add_string_value (builder, gs_app_get_id (app));
+		json_builder_set_member_name (builder, "ptr");
+		json_builder_add_string_value (builder, app_ptr);
+		json_builder_end_object (builder);
+	}
+	json_builder_end_array (builder);
+	json_builder_set_member_name (builder, "jobs");
+	json_builder_add_int_value (builder, g_hash_table_size (trace->jobs));
+	json_builder_set_member_name (builder, "ops");
+	json_builder_add_int_value (builder, trace->n_ops);
+	line_end (builder);
+}
+
+static void
+job_added_cb (GsJobManager *job_manager,
+              GsPluginJob  *job,
+              gpointer      user_data)
+{
+	if (!g_hash_table_add (trace->jobs, g_object_ref (job)))
+		return;
+	if (job_is_operation (job))
+		trace->n_ops++;
+	write_job_event ("job-added", job);
+}
+
+static void
+job_removed_cb (GsJobManager *job_manager,
+                GsPluginJob  *job,
+                gpointer      user_data)
+{
+	/* a job added before the trace started */
+	if (!g_hash_table_contains (trace->jobs, job))
+		return;
+	if (job_is_operation (job))
+		trace->n_ops--;
+	g_hash_table_remove (trace->jobs, job);
+	write_job_event ("job-removed", job);
+}
+
+static void
+plugin_loader_signal_cb (GsPluginLoader *plugin_loader,
+                         gpointer        user_data)
+{
+	gs_ui_trace_event (user_data, "plugin-loader");
+}
+
+/* Frames */
+
+static void
+write_frame (void)
+{
+	g_autoptr(JsonBuilder) builder = json_builder_new ();
+	g_autofree gchar *frame = NULL;
+	g_autofree gchar *mark = NULL;
+	g_autofree gchar *line = NULL;
+
+	json_builder_begin_object (builder);
+	gs_shell_describe_ui (trace->shell, builder);
+	json_builder_end_object (builder);
+
+	g_clear_pointer (&trace->state, json_node_unref);
+	trace->state = json_builder_get_root (builder);
+	frame = json_to_string (trace->state, FALSE);
+	if (g_strcmp0 (frame, trace->last_frame) == 0)
+		return;
+
+	/* the state always has a mode, so it is never empty */
+	mark = json_quote (trace->mark);
+	line = g_strdup_printf ("{\"k\":\"frame\",\"t\":%.1f,\"mark\":%s,%s",
+				trace_ms (), mark, frame + 1);
+	write_raw_line (line);
+	g_free (trace->last_frame);
+	trace->last_frame = g_steal_pointer (&frame);
+}
+
+/* The script */
+
+static gchar *
+node_to_value (JsonNode *node)
+{
+	g_autoptr(GString) str = NULL;
+	JsonArray *array;
+
+	if (node == NULL)
+		return g_strdup ("");
+	if (JSON_NODE_HOLDS_NULL (node))
+		return g_strdup ("null");
+	if (JSON_NODE_HOLDS_OBJECT (node))
+		return g_strdup ("object");
+	if (JSON_NODE_HOLDS_VALUE (node) && json_node_get_value_type (node) == G_TYPE_STRING)
+		return g_strdup (json_node_get_string (node));
+	if (JSON_NODE_HOLDS_VALUE (node) && json_node_get_value_type (node) == G_TYPE_BOOLEAN)
+		return g_strdup (json_node_get_boolean (node) ? "true" : "false");
+	if (JSON_NODE_HOLDS_VALUE (node))
+		return g_strdup_printf ("%" G_GINT64_FORMAT, json_node_get_int (node));
+
+	/* an array of strings, joined with commas */
+	str = g_string_new (NULL);
+	array = json_node_get_array (node);
+	for (guint i = 0; i < json_array_get_length (array); i++) {
+		g_autofree gchar *value = node_to_value (json_array_get_element (array, i));
+		if (i > 0)
+			g_string_append_c (str, ',');
+		g_string_append (str, value);
+	}
+	return g_string_free (g_steal_pointer (&str), FALSE);
+}
+
+static gchar *
+state_lookup (const gchar *path)
+{
+	g_auto(GStrv) parts = NULL;
+	JsonNode *node = trace->state;
+
+	if (g_str_equal (path, "jobs"))
+		return g_strdup_printf ("%u", g_hash_table_size (trace->jobs));
+	if (g_str_equal (path, "ops"))
+		return g_strdup_printf ("%u", trace->n_ops);
+	if (g_str_equal (path, "network"))
+		return g_strdup (gs_plugin_loader_get_network_available (trace->plugin_loader) ? "on" : "off");
+
+	parts = g_strsplit (path, ".", -1);
+	for (guint i = 0; parts[i] != NULL; i++) {
+		JsonObject *object;
+
+		if (node == NULL || !JSON_NODE_HOLDS_OBJECT (node))
+			return g_strdup ("");
+		object = json_node_get_object (node);
+		node = json_object_get_member (object, parts[i]);
+	}
+
+	return node_to_value (node);
+}
+
+/* A predicate is <path>=<value>, <path>!=<value> or <path>~<value> (the
+ * value contains the text). */
+static gboolean
+predicate_holds (const gchar *predicate)
+{
+	const gchar *op;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *value = NULL;
+	const gchar *expected;
+
+	op = strpbrk (predicate, "!=~");
+	if (op == NULL)
+		return FALSE;
+
+	path = g_strndup (predicate, op - predicate);
+	value = state_lookup (path);
+
+	if (g_str_has_prefix (op, "!=")) {
+		expected = op + 2;
+		return g_strcmp0 (value, expected) != 0;
+	}
+
+	expected = op + 1;
+	if (*op == '~')
+		return strstr (value, expected) != NULL;
+	return g_strcmp0 (value, expected) == 0;
+}
+
+static GsShellMode
+mode_from_string (const gchar *mode)
+{
+	if (g_strcmp0 (mode, "overview") == 0)
+		return GS_SHELL_MODE_OVERVIEW;
+	if (g_strcmp0 (mode, "installed") == 0)
+		return GS_SHELL_MODE_INSTALLED;
+	if (g_strcmp0 (mode, "updates") == 0)
+		return GS_SHELL_MODE_UPDATES;
+	return GS_SHELL_MODE_UNKNOWN;
+}
+
+static void
+details_list_apps_cb (GObject      *source_object,
+                      GAsyncResult *result,
+                      gpointer      user_data)
+{
+	g_autofree gchar *id = user_data;
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GError) local_error = NULL;
+	GsAppList *list;
+
+	if (!gs_plugin_loader_job_process_finish (GS_PLUGIN_LOADER (source_object), result,
+						  &plugin_job, &local_error)) {
+		script_step_done (STEP_FAILED, local_error->message);
+		return;
+	}
+
+	list = gs_plugin_job_list_apps_get_result_list (GS_PLUGIN_JOB_LIST_APPS (plugin_job));
+	for (guint i = 0; list != NULL && i < gs_app_list_length (list); i++) {
+		GsApp *app = gs_app_list_index (list, i);
+
+		if (g_strcmp0 (gs_app_get_id (app), id) != 0)
+			continue;
+
+		gs_shell_show_app (trace->shell, app);
+		script_step_done (STEP_DONE, NULL);
+		return;
+	}
+
+	script_step_done (STEP_FAILED, "no such app");
+}
+
+/* Open the details page of an app the way a user does: from its row when
+ * the search page shows it, otherwise from what a search for its ID finds. */
+static StepResult
+step_details (const gchar *id)
+{
+	const gchar *keywords[] = { id, NULL };
+	g_autoptr(GsAppQuery) query = NULL;
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	GsApp *app = gs_shell_find_app_ui (trace->shell, id);
+
+	if (app != NULL) {
+		gs_shell_show_app (trace->shell, app);
+		return STEP_DONE;
+	}
+
+	query = gs_app_query_new ("keywords", keywords,
+				  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+				  NULL);
+	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
+	gs_plugin_loader_job_process_async (trace->plugin_loader, plugin_job,
+					    trace->cancellable,
+					    details_list_apps_cb,
+					    g_strdup (id));
+	return STEP_PENDING;
+}
+
+static void
+refresh_metadata_cb (GObject      *source_object,
+                     GAsyncResult *result,
+                     gpointer      user_data)
+{
+	g_autoptr(GError) local_error = NULL;
+
+	if (!gs_plugin_loader_job_process_finish (GS_PLUGIN_LOADER (source_object), result,
+						  NULL, &local_error)) {
+		gs_ui_trace_event ("refresh-failed", local_error->message);
+		return;
+	}
+
+	gs_ui_trace_event ("refresh-done", NULL);
+}
+
+static StepResult
+step_fake (const gchar *what)
+{
+	GNetworkMonitor *network_monitor = g_network_monitor_get_default ();
+	GActionGroup *actions;
+	GsPlugin *plugin;
+
+	if (g_strcmp0 (what, "updates-changed") == 0) {
+		gs_plugin_loader_emit_updates_changed (trace->plugin_loader);
+		return STEP_DONE;
+	}
+	if (g_strcmp0 (what, "reload") == 0) {
+		g_signal_emit_by_name (trace->plugin_loader, "reload");
+		return STEP_DONE;
+	}
+	if (g_strcmp0 (what, "network off") == 0 || g_strcmp0 (what, "network on") == 0) {
+		if (!G_TYPE_CHECK_INSTANCE_TYPE (network_monitor, GS_TYPE_UI_TRACE_NETWORK_MONITOR))
+			return STEP_FAILED;
+		gs_ui_trace_network_monitor_set_online ((GsUiTraceNetworkMonitor *) network_monitor,
+							g_str_equal (what, "network on"));
+		return STEP_DONE;
+	}
+	if (g_strcmp0 (what, "refresh") == 0) {
+		g_autoptr(GsPluginJob) plugin_job = NULL;
+
+		/* a background check, as GsUpdateMonitor runs it */
+		plugin_job = gs_plugin_job_refresh_metadata_new (0, GS_PLUGIN_REFRESH_METADATA_FLAGS_NONE);
+		gs_plugin_loader_job_process_async (trace->plugin_loader, plugin_job,
+						    trace->cancellable,
+						    refresh_metadata_cb, NULL);
+		return STEP_DONE;
+	}
+
+	/* everything else is for the dummy-catalog plugin */
+	plugin = gs_plugin_loader_find_plugin (trace->plugin_loader, "dummy-catalog");
+	actions = (plugin != NULL) ? g_object_get_data (G_OBJECT (plugin), "gs-ui-trace-fake") : NULL;
+	if (actions == NULL)
+		return STEP_FAILED;
+
+	g_action_group_activate_action (actions, "fake", g_variant_new_string (what));
+	return STEP_DONE;
+}
+
+static StepResult
+step_scroll (const gchar *arg)
+{
+	g_auto(GStrv) args = g_strsplit (arg, " ", 2);
+
+	if (args[0] == NULL || args[1] == NULL)
+		return STEP_FAILED;
+	if (!gs_shell_scroll_ui (trace->shell, args[0], g_ascii_strtod (args[1], NULL)))
+		return STEP_FAILED;
+	return STEP_DONE;
+}
+
+static StepResult
+step_remote (const gchar *arg)
+{
+	g_autofree gchar *command = g_strconcat ("gnome-software ", arg, NULL);
+	g_auto(GStrv) argv = NULL;
+
+	if (!g_shell_parse_argv (command, NULL, &argv, NULL))
+		return STEP_FAILED;
+	if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL))
+		return STEP_FAILED;
+	return STEP_DONE;
+}
+
+static StepResult
+step_wait (const gchar *arg)
+{
+	g_auto(GStrv) args = g_strsplit (arg, " ", 2);
+	gdouble timeout_s = 10.0;
+
+	if (args[0] == NULL)
+		return STEP_FAILED;
+	if (args[1] != NULL)
+		timeout_s = g_ascii_strtod (args[1], NULL);
+
+	g_free (trace->wait_predicate);
+	trace->wait_predicate = g_strdup (args[0]);
+	trace->wait_deadline = g_get_monotonic_time () +
+			       (gint64) (timeout_s * trace->time_scale * G_USEC_PER_SEC);
+	return STEP_PENDING;
+}
+
+static gboolean
+sleep_done_cb (gpointer user_data)
+{
+	script_step_done (STEP_DONE, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+/* Describes every page with apps, so the checker can compare the objects
+ * of @pages (space separated page names), or of the visible page and the
+ * details page when NULL */
+static void
+write_checkpoint (const gchar *pages)
+{
+	JsonBuilder *builder = line_begin ("checkpoint");
+
+	json_builder_set_member_name (builder, "check");
+	json_builder_add_string_value (builder, pages);
+
+	json_builder_set_member_name (builder, "pages");
+	json_builder_begin_object (builder);
+	gs_shell_describe_all_ui (trace->shell, builder);
+	json_builder_end_object (builder);
+	line_end (builder);
+}
+
+static void
+script_finish (void)
+{
+	JsonBuilder *builder;
+	GApplication *application = g_application_get_default ();
+
+	if (trace->script_finished)
+		return;
+	trace->script_finished = TRUE;
+
+	write_checkpoint (NULL);
+	builder = line_begin ("end");
+	json_builder_set_member_name (builder, "result");
+	json_builder_add_string_value (builder, trace->failed ? "fail" : "ok");
+	line_end (builder);
+
+	g_action_group_activate_action (G_ACTION_GROUP (application), "quit", NULL);
+}
+
+static StepResult
+script_run_step (Step *step)
+{
+	if (g_str_equal (step->cmd, "mark")) {
+		g_free (trace->mark);
+		trace->mark = g_strdup (step->arg);
+		return STEP_DONE;
+	}
+	if (g_str_equal (step->cmd, "mode")) {
+		GsShellMode mode = mode_from_string (step->arg);
+		if (mode == GS_SHELL_MODE_UNKNOWN)
+			return STEP_FAILED;
+		gs_shell_reset_state (trace->shell);
+		gs_shell_set_mode (trace->shell, mode);
+		return STEP_DONE;
+	}
+	if (g_str_equal (step->cmd, "search")) {
+		gs_shell_reset_state (trace->shell);
+		gs_shell_show_search (trace->shell, step->arg);
+		return STEP_DONE;
+	}
+	if (g_str_equal (step->cmd, "details"))
+		return step_details (step->arg);
+	if (g_str_equal (step->cmd, "click")) {
+		g_auto(GStrv) parts = g_strsplit (step->arg, ".", 2);
+		if (parts[0] == NULL || parts[1] == NULL)
+			return STEP_FAILED;
+		return gs_shell_click_ui (trace->shell, parts[0], parts[1]) ? STEP_DONE : STEP_FAILED;
+	}
+	if (g_str_equal (step->cmd, "confirm")) {
+		trace->confirm_once = TRUE;
+		return STEP_DONE;
+	}
+	if (g_str_equal (step->cmd, "auto-confirm")) {
+		trace->confirm_always = g_strcmp0 (step->arg, "off") != 0;
+		return STEP_DONE;
+	}
+	if (g_str_equal (step->cmd, "wait"))
+		return step_wait (step->arg);
+	if (g_str_equal (step->cmd, "sleep")) {
+		g_timeout_add ((guint) g_ascii_strtoull (step->arg, NULL, 10), sleep_done_cb, NULL);
+		return STEP_PENDING;
+	}
+	if (g_str_equal (step->cmd, "fake"))
+		return step_fake (step->arg);
+	if (g_str_equal (step->cmd, "scroll"))
+		return step_scroll (step->arg);
+	if (g_str_equal (step->cmd, "remote"))
+		return step_remote (step->arg);
+	if (g_str_equal (step->cmd, "checkpoint")) {
+		write_checkpoint (step->arg);
+		return STEP_DONE;
+	}
+	if (g_str_equal (step->cmd, "quit")) {
+		script_finish ();
+		return STEP_PENDING;
+	}
+
+	return STEP_FAILED;
+}
+
+static void
+write_step (Step        *step,
+            const gchar *result,
+            const gchar *message)
+{
+	JsonBuilder *builder = line_begin ("step");
+
+	json_builder_set_member_name (builder, "i");
+	json_builder_add_int_value (builder, trace->step_index);
+	json_builder_set_member_name (builder, "line");
+	json_builder_add_int_value (builder, step->line);
+	json_builder_set_member_name (builder, "cmd");
+	json_builder_add_string_value (builder, step->cmd);
+	json_builder_set_member_name (builder, "arg");
+	json_builder_add_string_value (builder, step->arg);
+	json_builder_set_member_name (builder, "result");
+	json_builder_add_string_value (builder, result);
+	if (message != NULL) {
+		json_builder_set_member_name (builder, "message");
+		json_builder_add_string_value (builder, message);
+	}
+	line_end (builder);
+}
+
+static gboolean
+script_next_cb (gpointer user_data)
+{
+	Step *step;
+	StepResult result;
+
+	if (trace->script_finished)
+		return G_SOURCE_REMOVE;
+	if (trace->step_index >= trace->steps->len) {
+		script_finish ();
+		return G_SOURCE_REMOVE;
+	}
+
+	step = g_ptr_array_index (trace->steps, trace->step_index);
+	write_step (step, "start", NULL);
+	result = script_run_step (step);
+	if (result != STEP_PENDING)
+		script_step_done (result, result == STEP_FAILED ? "cannot run the step" : NULL);
+
+	return G_SOURCE_REMOVE;
+}
+
+static void
+script_step_done (StepResult   result,
+                  const gchar *message)
+{
+	Step *step = g_ptr_array_index (trace->steps, trace->step_index);
+
+	g_clear_pointer (&trace->wait_predicate, g_free);
+
+	if (result == STEP_FAILED) {
+		write_step (step, "fail", message);
+		trace->failed = TRUE;
+		script_finish ();
+		return;
+	}
+
+	write_step (step, "ok", NULL);
+	trace->step_index++;
+	g_idle_add (script_next_cb, NULL);
+}
+
+static void
+script_tick (void)
+{
+	if (trace->steps == NULL || trace->script_finished)
+		return;
+
+	/* start once the shell has loaded and shows a page */
+	if (!trace->script_started) {
+		GsShellMode mode = gs_shell_get_mode (trace->shell);
+		if (mode == GS_SHELL_MODE_UNKNOWN || mode == GS_SHELL_MODE_LOADING)
+			return;
+		trace->script_started = TRUE;
+		g_idle_add (script_next_cb, NULL);
+		return;
+	}
+
+	if (trace->wait_predicate == NULL)
+		return;
+	if (predicate_holds (trace->wait_predicate)) {
+		script_step_done (STEP_DONE, NULL);
+		return;
+	}
+	if (g_get_monotonic_time () > trace->wait_deadline)
+		script_step_done (STEP_FAILED, "timed out");
+}
+
+static GPtrArray *
+script_load (const gchar  *filename,
+             GError      **error)
+{
+	g_autofree gchar *contents = NULL;
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(GPtrArray) steps = g_ptr_array_new_with_free_func ((GDestroyNotify) step_free);
+
+	if (!g_file_get_contents (filename, &contents, NULL, error))
+		return NULL;
+
+	lines = g_strsplit (contents, "\n", -1);
+	for (guint i = 0; lines[i] != NULL; i++) {
+		g_autofree gchar *line = g_strstrip (g_strdup (lines[i]));
+		Step *step;
+		gchar *space;
+
+		/* the expectations for the checker follow the steps */
+		if (g_str_has_prefix (line, "["))
+			break;
+		if (line[0] == '\0' || line[0] == '#')
+			continue;
+
+		step = g_new0 (Step, 1);
+		step->line = i + 1;
+		space = strchr (line, ' ');
+		if (space != NULL) {
+			*space = '\0';
+			step->arg = g_strstrip (g_strdup (space + 1));
+		}
+		step->cmd = g_strdup (line);
+		g_ptr_array_add (steps, step);
+	}
+
+	return g_steal_pointer (&steps);
+}
+
+static gboolean
+tick_cb (GtkWidget     *widget,
+         GdkFrameClock *frame_clock,
+         gpointer       user_data)
+{
+	write_frame ();
+	script_tick ();
+	return G_SOURCE_CONTINUE;
+}
+
+/**
+ * gs_ui_trace_early_init:
+ *
+ * Replaces the default network monitor when a flow script runs, so its
+ * steps can take the network away. Call before anything asks for the
+ * default network monitor.
+ */
+void
+gs_ui_trace_early_init (void)
+{
+	if (g_getenv ("GS_UI_SCRIPT") == NULL)
+		return;
+
+	g_io_extension_point_implement (G_NETWORK_MONITOR_EXTENSION_POINT_NAME,
+					GS_TYPE_UI_TRACE_NETWORK_MONITOR,
+					"gs-ui-trace", 1000);
+}
+
+/**
+ * gs_ui_trace_start:
+ * @shell: the shell, after its setup
+ * @plugin_loader: the plugin loader
+ *
+ * Starts the trace if GS_UI_TRACE is set, and the flow script if
+ * GS_UI_SCRIPT is set too.
+ */
+void
+gs_ui_trace_start (GsShell        *shell,
+                   GsPluginLoader *plugin_loader)
+{
+	const gchar *filename = g_getenv ("GS_UI_TRACE");
+	const gchar *script = g_getenv ("GS_UI_SCRIPT");
+	const gchar *time_scale = g_getenv ("FLOW_TIME_SCALE");
+	g_autoptr(GError) local_error = NULL;
+	FILE *out;
+
+	if (filename == NULL || trace != NULL)
+		return;
+
+	out = fopen (filename, "w");
+	if (out == NULL) {
+		g_warning ("Failed to open the UI trace %s", filename);
+		return;
+	}
+
+	trace = g_new0 (GsUiTrace, 1);
+	trace->out = out;
+	trace->t0 = g_get_monotonic_time ();
+	trace->mark = g_strdup ("start");
+	trace->shell = shell;
+	trace->plugin_loader = g_object_ref (plugin_loader);
+	trace->jobs = g_hash_table_new_full (g_direct_hash, g_direct_equal, g_object_unref, NULL);
+	trace->cancellable = g_cancellable_new ();
+	trace->time_scale = (time_scale != NULL) ? g_ascii_strtod (time_scale, NULL) : 1.0;
+	if (trace->time_scale <= 0.0)
+		trace->time_scale = 1.0;
+
+	gs_ui_trace_event ("network-monitor", G_OBJECT_TYPE_NAME (g_network_monitor_get_default ()));
+
+	trace->watch_id = gs_job_manager_add_watch (gs_plugin_loader_get_job_manager (plugin_loader),
+						    NULL, G_TYPE_INVALID,
+						    job_added_cb, job_removed_cb,
+						    NULL, NULL);
+	g_signal_connect (plugin_loader, "reload",
+			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "reload");
+	g_signal_connect (plugin_loader, "updates-changed",
+			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "updates-changed");
+	g_signal_connect (plugin_loader, "pending-apps-changed",
+			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "pending-apps-changed");
+
+	if (script != NULL) {
+		trace->steps = script_load (script, &local_error);
+		if (trace->steps == NULL)
+			g_warning ("Failed to load the flow script %s: %s", script, local_error->message);
+	}
+
+	gtk_widget_add_tick_callback (GTK_WIDGET (shell), tick_cb, NULL, NULL);
+}

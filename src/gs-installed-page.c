@@ -18,6 +18,7 @@
 #include "gs-common.h"
 #include "gs-app-row.h"
 #include "gs-utils.h"
+#include "gs-ui-trace.h"
 
 struct _GsInstalledPage
 {
@@ -362,6 +363,8 @@ gs_installed_page_add_app (GsInstalledPage *self, GsAppFuzzyIndex *fuzzy_index, 
 	if (!gs_installed_page_is_actual_app (app))
 		return NULL;
 
+	GS_UI_TRACE_EVENT ("row-created", "installed");
+
 	app_row = g_object_new (GS_TYPE_APP_ROW,
 				"app", app,
 				"show-buttons", TRUE,
@@ -548,6 +551,7 @@ gs_installed_page_get_installed_cb (GObject *source_object,
 	g_autoptr(GHashTable) kept_rows = NULL;
 
 	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "view");
+	GS_UI_TRACE_EVENT ("load-done", "installed");
 
 	self->waiting = FALSE;
 	self->cache_valid = TRUE;
@@ -666,6 +670,7 @@ gs_installed_page_load (GsInstalledPage *self)
 	if (self->waiting)
 		return;
 	self->waiting = TRUE;
+	GS_UI_TRACE_EVENT ("load-start", "installed");
 
 	/* get installed apps */
 	query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
@@ -1162,3 +1167,48 @@ gs_installed_page_new (void)
 	self = g_object_new (GS_TYPE_INSTALLED_PAGE, NULL);
 	return GS_INSTALLED_PAGE (self);
 }
+
+#ifdef ENABLE_UI_TRACE
+static void
+gs_installed_page_describe_section_ui (JsonBuilder *builder,
+                                       const gchar *name,
+                                       GtkWidget   *group,
+                                       GtkWidget   *list_box)
+{
+	json_builder_set_member_name (builder, name);
+	json_builder_begin_object (builder);
+	json_builder_set_member_name (builder, "visible");
+	json_builder_add_boolean_value (builder, gtk_widget_get_visible (group));
+	json_builder_set_member_name (builder, "rows");
+	json_builder_begin_array (builder);
+	for (GtkWidget *row = gtk_widget_get_first_child (list_box);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row))
+		gs_ui_trace_add_app_row (builder, row);
+	json_builder_end_array (builder);
+	json_builder_end_object (builder);
+}
+
+/* Adds what the page shows to the object being built, for the UI trace of
+ * the flow tests: the stack, the rows of each section and the scroll
+ * position */
+void
+gs_installed_page_describe_ui (GsInstalledPage *self,
+                               JsonBuilder     *builder)
+{
+	GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (self->scrolledwindow_install));
+
+	json_builder_set_member_name (builder, "stack");
+	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_install)));
+	json_builder_set_member_name (builder, "scroll");
+	json_builder_add_int_value (builder, (gint64) gtk_adjustment_get_value (adjustment));
+	json_builder_set_member_name (builder, "sections");
+	json_builder_begin_object (builder);
+	gs_installed_page_describe_section_ui (builder, "progress", self->group_install_in_progress, self->list_box_install_in_progress);
+	gs_installed_page_describe_section_ui (builder, "apps", self->group_install_apps, self->list_box_install_apps);
+	gs_installed_page_describe_section_ui (builder, "system", self->group_install_system_apps, self->list_box_install_system_apps);
+	gs_installed_page_describe_section_ui (builder, "addons", self->group_install_addons, self->list_box_install_addons);
+	gs_installed_page_describe_section_ui (builder, "web", self->group_install_web_apps, self->list_box_install_web_apps);
+	json_builder_end_object (builder);
+}
+#endif  /* ENABLE_UI_TRACE */

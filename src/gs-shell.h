@@ -14,6 +14,10 @@
 
 #include "gnome-software-private.h"
 
+#ifdef ENABLE_UI_TRACE
+#include <json-glib/json-glib.h>
+#endif
+
 G_BEGIN_DECLS
 
 #define GS_TYPE_SHELL (gs_shell_get_type ())
@@ -99,5 +103,20 @@ void		 gs_shell_set_restore_after_restart
 						 gboolean	 restore);
 gboolean	 gs_shell_get_and_clear_restore_after_restart
 						(GsShell	*shell);
+
+#ifdef ENABLE_UI_TRACE
+void		 gs_shell_describe_ui		(GsShell	*shell,
+						 JsonBuilder	*builder);
+void		 gs_shell_describe_all_ui	(GsShell	*shell,
+						 JsonBuilder	*builder);
+gboolean	 gs_shell_click_ui		(GsShell	*shell,
+						 const gchar	*page,
+						 const gchar	*button);
+gboolean	 gs_shell_scroll_ui		(GsShell	*shell,
+						 const gchar	*page,
+						 gdouble	 value);
+GsApp		*gs_shell_find_app_ui		(GsShell	*shell,
+						 const gchar	*id);
+#endif  /* ENABLE_UI_TRACE */
 
 G_END_DECLS

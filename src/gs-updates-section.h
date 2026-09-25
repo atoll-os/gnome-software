@@ -47,4 +47,10 @@ void			 gs_updates_section_set_is_narrow	(GsUpdatesSection	*self,
 
 unsigned int		 gs_updates_section_get_counter		(GsUpdatesSection	*self);
 
+#ifdef ENABLE_UI_TRACE
+void			 gs_updates_section_describe_ui		(GsUpdatesSection	*self,
+								 JsonBuilder		*builder);
+gboolean		 gs_updates_section_click_update_ui	(GsUpdatesSection	*self);
+#endif
+
 G_END_DECLS

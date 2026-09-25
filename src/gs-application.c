@@ -28,6 +28,7 @@
 #include "gs-update-monitor.h"
 #include "gs-shell-search-provider.h"
 #include "gs-software-offline-updates-provider.h"
+#include "gs-ui-trace.h"
 
 #define CODE_COPYRIGHT_YEAR 2026
 
@@ -1251,6 +1252,10 @@ gs_application_startup (GApplication *application)
 	if (tmp != NULL)
 		plugin_allowlist = g_strsplit (tmp, ",", -1);
 
+#ifdef ENABLE_UI_TRACE
+	gs_ui_trace_early_init ();
+#endif
+
 	app->plugin_loader = gs_plugin_loader_new (g_application_get_dbus_connection (application), NULL);
 	if (g_file_test (LOCALPLUGINDIR, G_FILE_TEST_EXISTS))
 		gs_plugin_loader_add_location (app->plugin_loader, LOCALPLUGINDIR);
@@ -1333,6 +1338,10 @@ startup_cb (GObject      *source_object,
 	/* Setup the shell only after the plugin loader finished its setup,
 	   thus all plugins are loaded and ready for the jobs. */
 	gs_shell_setup (app->shell, app->plugin_loader, app->cancellable);
+
+#ifdef ENABLE_UI_TRACE
+	gs_ui_trace_start (app->shell, app->plugin_loader);
+#endif
 }
 
 static void

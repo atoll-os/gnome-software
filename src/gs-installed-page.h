@@ -23,4 +23,9 @@ gboolean	 gs_installed_page_get_is_narrow	(GsInstalledPage	*self);
 void		 gs_installed_page_set_is_narrow	(GsInstalledPage	*self,
 							 gboolean		 is_narrow);
 
+#ifdef ENABLE_UI_TRACE
+void		 gs_installed_page_describe_ui	(GsInstalledPage	*self,
+						 JsonBuilder		*builder);
+#endif
+
 G_END_DECLS

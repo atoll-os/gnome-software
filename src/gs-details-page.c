@@ -37,6 +37,7 @@
 #include "gs-review-dialog.h"
 #include "gs-review-row.h"
 #include "gs-toast.h"
+#include "gs-ui-trace.h"
 
 #ifdef ENABLE_DKMS
 #include "gs-dkms-private.h"
@@ -2113,6 +2114,8 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 	tmp = gs_app_to_string (self->app);
 	g_debug ("%s", tmp);
 
+	GS_UI_TRACE_EVENT ("load-done", "details");
+
 	/* update UI */
 	self->slow_refine_pending = FALSE;
 	gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_READY);
@@ -2324,6 +2327,8 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
                              gboolean       reload)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
+
+	GS_UI_TRACE_EVENT (reload ? "reload" : "load-start", "details");
 
 	/* update UI */
 	if (!reload) {
@@ -3418,3 +3423,102 @@ gs_details_page_set_vscroll_position (GsDetailsPage *self,
 		gtk_adjustment_set_value (adj, value);
 }
 
+
+#ifdef ENABLE_UI_TRACE
+static void
+gs_details_page_describe_buttons_ui (GsDetailsPage *self,
+                                    JsonBuilder   *builder)
+{
+	const gchar *remove_name;
+
+	if (gs_details_page_get_state (self) != GS_DETAILS_PAGE_STATE_READY)
+		return;
+
+	remove_name = (gtk_button_get_icon_name (GTK_BUTTON (self->button_remove)) != NULL) ? "trash" : "uninstall";
+	gs_ui_trace_add_button (builder, self->button_details_launch, "open");
+	gs_ui_trace_add_button (builder, self->button_install, "install");
+	gs_ui_trace_add_button (builder, self->button_update, "update");
+	gs_ui_trace_add_button (builder, self->button_remove, remove_name);
+	gs_ui_trace_add_button (builder, GTK_WIDGET (self->button_cancel), "cancel");
+}
+
+static void
+gs_details_page_describe_label_ui (GtkWidget   *label,
+                                   const gchar *member,
+                                   JsonBuilder *builder)
+{
+	json_builder_set_member_name (builder, member);
+	if (!gtk_widget_get_visible (label)) {
+		json_builder_add_null_value (builder);
+		return;
+	}
+	json_builder_add_string_value (builder, gtk_label_get_label (GTK_LABEL (label)));
+}
+
+static void
+gs_details_page_describe_pending_ui (GsDetailsPage *self,
+                                     JsonBuilder   *builder)
+{
+	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+
+	if (self->app == NULL)
+		return;
+	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS))
+		json_builder_add_string_value (builder, "install");
+	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS))
+		json_builder_add_string_value (builder, "update");
+	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS))
+		json_builder_add_string_value (builder, "uninstall");
+	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE))
+		json_builder_add_string_value (builder, "download-upgrade");
+}
+
+/* Adds what the page shows to the object being built, for the UI trace of
+ * the flow tests: the stack, the header buttons in the order they appear,
+ * the progress, and the jobs pending for the app */
+void
+gs_details_page_describe_ui (GsDetailsPage *self,
+                             JsonBuilder   *builder)
+{
+	json_builder_set_member_name (builder, "stack");
+	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_details)));
+	gs_ui_trace_add_app (builder, "app", self->app);
+
+	json_builder_set_member_name (builder, "buttons");
+	json_builder_begin_array (builder);
+	gs_details_page_describe_buttons_ui (self, builder);
+	json_builder_end_array (builder);
+
+	json_builder_set_member_name (builder, "progress");
+	json_builder_begin_object (builder);
+	gs_details_page_describe_label_ui (self->label_progress_status, "status", builder);
+	gs_details_page_describe_label_ui (self->label_progress_percentage, "percent", builder);
+	json_builder_end_object (builder);
+
+	json_builder_set_member_name (builder, "pending");
+	json_builder_begin_array (builder);
+	gs_details_page_describe_pending_ui (self, builder);
+	json_builder_end_array (builder);
+}
+
+gboolean
+gs_details_page_click_ui (GsDetailsPage *self,
+                          const gchar   *button)
+{
+	if (gs_details_page_get_state (self) != GS_DETAILS_PAGE_STATE_READY)
+		return FALSE;
+
+	if (g_strcmp0 (button, "install") == 0)
+		return gs_ui_trace_click (self->button_install);
+	if (g_strcmp0 (button, "update") == 0)
+		return gs_ui_trace_click (self->button_update);
+	if (g_strcmp0 (button, "remove") == 0)
+		return gs_ui_trace_click (self->button_remove);
+	if (g_strcmp0 (button, "cancel") == 0)
+		return gs_ui_trace_click (GTK_WIDGET (self->button_cancel));
+	if (g_strcmp0 (button, "open") == 0)
+		return gs_ui_trace_click (self->button_details_launch);
+
+	return FALSE;
+}
+#endif  /* ENABLE_UI_TRACE */

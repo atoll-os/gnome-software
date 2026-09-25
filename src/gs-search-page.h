@@ -25,4 +25,11 @@ void		 gs_search_page_set_text		(GsSearchPage		*self,
 							 const gchar		*value);
 void		 gs_search_page_clear			(GsSearchPage		*self);
 
+#ifdef ENABLE_UI_TRACE
+void		 gs_search_page_describe_ui	(GsSearchPage	*self,
+						 JsonBuilder	*builder);
+GsApp		*gs_search_page_find_app_ui	(GsSearchPage	*self,
+						 const gchar	*id);
+#endif
+
 G_END_DECLS
