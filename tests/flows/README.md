@@ -34,7 +34,8 @@ How it works
 - `src/gs-ui-trace.c`, active when `GS_UI_TRACE=<file>` is set, writes one
   JSON object per line: a `frame` whenever the visible state differs from
   the previous frame (so every recorded state was on screen), job manager and
-  plugin loader `event`s, and the `step`s of the script. The pages describe
+  plugin loader `event`s, a `toast` event with the title of each in-app
+  notification, such as an error, and the `step`s of the script. The pages describe
   themselves in `gs_*_page_describe_ui()`.
 - With `GS_UI_SCRIPT=<flow file>`, the same module runs the flow's steps in
   the main loop and quits the application at the end.

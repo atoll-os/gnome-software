@@ -34,6 +34,7 @@
 #include "gs-repos-dialog.h"
 #include "gs-prefs-dialog.h"
 #include "gs-toast.h"
+#include "gs-ui-trace.h"
 #include "gs-update-monitor.h"
 #include "gs-utils.h"
 
@@ -1296,6 +1297,7 @@ gs_shell_show_event_app_notify (GsShell *shell,
 {
 	g_autoptr(AdwToast) toast = NULL;
 
+	GS_UI_TRACE_EVENT ("toast", title);
 	toast = gs_toast_new (title, button, details_message, details_text);
 
 	if (details_text != NULL)
