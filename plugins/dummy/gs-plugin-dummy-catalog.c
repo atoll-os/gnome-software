@@ -1,0 +1,1263 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * Copyright (C) 2026 Jake White
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include <config.h>
+
+#include <string.h>
+#include <glib/gstdio.h>
+#include <gnome-software.h>
+
+#include "gs-plugin-dummy-catalog.h"
+
+/*
+ * SECTION:
+ * A fake backend for the flow tests in tests/flows: a small, coherent
+ * catalogue of apps read from the key file GS_TEST_DUMMY_CATALOG, which can
+ * behave the way the Flatpak plugin does.
+ *
+ * The [catalog] group sets the timing of each operation and the Flatpak
+ * profile, every other group is an app. See tests/flows/README.md for the
+ * keys. The plugin disables itself when GS_TEST_DUMMY_CATALOG is not set.
+ *
+ * With profile=flatpak (each switch can also be set on its own):
+ *  - uninstall_progress=none: no progress while removing, as libflatpak;
+ *  - job_tail_ms: the job goes on after the operation is done (triggers,
+ *    pruning, refresh), and state_at=op-done|job-end sets when the new
+ *    state is known;
+ *  - new_object_after_op: the plugin cache is emptied at the end of each
+ *    operation, so later lookups create a second GsApp for the same app;
+ *  - installed_changed_after_op: a reload is requested after each
+ *    operation, as the file monitor of the installation does;
+ *  - export_desktop_ms: the desktop file of an app is exported this long
+ *    before its install is done;
+ *  - serial_ops: one operation runs at a time, the others wait for it, as
+ *    in the long running worker of the Flatpak plugin;
+ *  - refresh_cached_after_op: when an operation is done, the state of the
+ *    app's object in the plugin cache is looked up too, if it is not the
+ *    job's object; without it, only the job's object changes state.
+ *
+ * It runs entirely in the main thread, so it needs no locking. A flow can
+ * inject failures and changes through the "fake" action of the action
+ * group set as the "gs-ui-trace-fake" data of the plugin.
+ */
+
+typedef enum {
+	CATALOG_STATE_AVAILABLE,
+	CATALOG_STATE_INSTALLED,
+	CATALOG_STATE_UPDATABLE,
+} CatalogState;
+
+typedef struct {
+	gchar		*id;
+	gchar		*name;
+	gchar		*summary;
+	AsComponentKind	 kind;
+	CatalogState	 state;
+	gboolean	 desktop;
+} CatalogEntry;
+
+struct _GsPluginDummyCatalog {
+	GsPlugin		 parent;
+
+	GHashTable		*entries;  /* (element-type utf8 CatalogEntry) */
+	GPtrArray		*order;  /* (element-type utf8), the IDs in file order */
+	GSimpleActionGroup	*fake_actions;
+
+	guint			 install_ms;
+	guint			 uninstall_ms;
+	guint			 update_ms;
+	guint			 refine_ms;
+	guint			 slow_refine_ms;
+	guint			 list_updates_ms;
+	guint			 refresh_ms;
+	guint			 job_tail_ms;
+	gint			 export_desktop_ms;  /* < 0 to export when done */
+	gboolean		 state_at_job_end;
+	gboolean		 uninstall_progress;
+	gboolean		 new_object_after_op;
+	gboolean		 installed_changed_after_op;
+	gboolean		 serial_ops;
+	gboolean		 refresh_cached_after_op;
+	GQueue			 waiting_ops;  /* (element-type GTask) */
+	gboolean		 op_running;
+
+	gboolean		 fail_next_install;
+	gboolean		 fail_next_uninstall;
+	gboolean		 fail_next_update;
+	gchar			*refresh_makes_updatable;  /* (nullable) */
+};
+
+G_DEFINE_TYPE (GsPluginDummyCatalog, gs_plugin_dummy_catalog, GS_TYPE_PLUGIN)
+
+static void
+catalog_entry_free (CatalogEntry *entry)
+{
+	g_free (entry->id);
+	g_free (entry->name);
+	g_free (entry->summary);
+	g_free (entry);
+}
+
+static void
+gs_plugin_dummy_catalog_init (GsPluginDummyCatalog *self)
+{
+	GsPlugin *plugin = GS_PLUGIN (self);
+
+	if (g_getenv ("GS_TEST_DUMMY_CATALOG") == NULL) {
+		gs_plugin_set_enabled (plugin, FALSE);
+		return;
+	}
+
+	gs_plugin_add_rule (plugin, GS_PLUGIN_RULE_RUN_AFTER, "appstream");
+	self->entries = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, (GDestroyNotify) catalog_entry_free);
+	self->order = g_ptr_array_new ();
+}
+
+static void
+gs_plugin_dummy_catalog_dispose (GObject *object)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (object);
+
+	g_clear_pointer (&self->order, g_ptr_array_unref);
+	g_clear_pointer (&self->entries, g_hash_table_unref);
+	g_clear_object (&self->fake_actions);
+	g_clear_pointer (&self->refresh_makes_updatable, g_free);
+	g_queue_clear_full (&self->waiting_ops, g_object_unref);
+
+	G_OBJECT_CLASS (gs_plugin_dummy_catalog_parent_class)->dispose (object);
+}
+
+/* The catalogue */
+
+static guint
+get_ms (GKeyFile    *key_file,
+        const gchar *key,
+        guint        default_value)
+{
+	g_autoptr(GError) local_error = NULL;
+	gint value = g_key_file_get_integer (key_file, "catalog", key, &local_error);
+
+	if (local_error != NULL || value < 0)
+		return default_value;
+	return (guint) value;
+}
+
+static gboolean
+get_switch (GKeyFile    *key_file,
+            const gchar *key,
+            gboolean     default_value)
+{
+	g_autoptr(GError) local_error = NULL;
+	gboolean value = g_key_file_get_boolean (key_file, "catalog", key, &local_error);
+
+	if (local_error != NULL)
+		return default_value;
+	return value;
+}
+
+static CatalogState
+catalog_state_from_string (const gchar *state)
+{
+	if (g_strcmp0 (state, "installed") == 0)
+		return CATALOG_STATE_INSTALLED;
+	if (g_strcmp0 (state, "updatable") == 0)
+		return CATALOG_STATE_UPDATABLE;
+	return CATALOG_STATE_AVAILABLE;
+}
+
+static AsComponentKind
+catalog_kind_from_string (const gchar *kind)
+{
+	if (g_strcmp0 (kind, "addon") == 0)
+		return AS_COMPONENT_KIND_ADDON;
+	if (g_strcmp0 (kind, "runtime") == 0)
+		return AS_COMPONENT_KIND_RUNTIME;
+	return AS_COMPONENT_KIND_DESKTOP_APP;
+}
+
+static gchar *
+get_desktop_file_path (const gchar *id)
+{
+	g_autofree gchar *basename = g_strconcat (id, ".desktop", NULL);
+	return g_build_filename (g_get_user_data_dir (), "applications", basename, NULL);
+}
+
+static void
+export_desktop_file (CatalogEntry *entry)
+{
+	g_autofree gchar *path = get_desktop_file_path (entry->id);
+	g_autofree gchar *contents = NULL;
+	g_autoptr(GError) local_error = NULL;
+
+	if (!entry->desktop)
+		return;
+
+	contents = g_strdup_printf ("[Desktop Entry]\n"
+				    "Type=Application\n"
+				    "Name=%s\n"
+				    "Exec=true\n",
+				    entry->name);
+	if (!gs_mkdir_parent (path, &local_error) ||
+	    !g_file_set_contents (path, contents, -1, &local_error))
+		g_warning ("Failed to export %s: %s", path, local_error->message);
+}
+
+static void
+unexport_desktop_file (CatalogEntry *entry)
+{
+	g_autofree gchar *path = get_desktop_file_path (entry->id);
+
+	g_unlink (path);
+}
+
+static gboolean
+catalog_load (GsPluginDummyCatalog  *self,
+              const gchar           *filename,
+              GError               **error)
+{
+	g_autoptr(GKeyFile) key_file = g_key_file_new ();
+	g_auto(GStrv) groups = NULL;
+	g_autofree gchar *profile = NULL;
+	g_autofree gchar *state_at = NULL;
+	g_autofree gchar *uninstall_progress = NULL;
+	gboolean flatpak;
+
+	if (!g_key_file_load_from_file (key_file, filename, G_KEY_FILE_NONE, error))
+		return FALSE;
+
+	profile = g_key_file_get_string (key_file, "catalog", "profile", NULL);
+	flatpak = g_strcmp0 (profile, "flatpak") == 0;
+
+	self->install_ms = get_ms (key_file, "install_ms", 1000);
+	self->uninstall_ms = get_ms (key_file, "uninstall_ms", 1000);
+	self->update_ms = get_ms (key_file, "update_ms", 1000);
+	self->refine_ms = get_ms (key_file, "refine_ms", 0);
+	self->slow_refine_ms = get_ms (key_file, "slow_refine_ms", 0);
+	self->list_updates_ms = get_ms (key_file, "list_updates_ms", 0);
+	self->refresh_ms = get_ms (key_file, "refresh_ms", 1000);
+	self->job_tail_ms = get_ms (key_file, "job_tail_ms", flatpak ? 1000 : 0);
+	self->export_desktop_ms = (gint) get_ms (key_file, "export_desktop_ms", flatpak ? 200 : 0);
+	self->new_object_after_op = get_switch (key_file, "new_object_after_op", flatpak);
+	self->installed_changed_after_op = get_switch (key_file, "installed_changed_after_op", flatpak);
+	self->serial_ops = get_switch (key_file, "serial_ops", flatpak);
+	self->refresh_cached_after_op = get_switch (key_file, "refresh_cached_after_op", TRUE);
+	state_at = g_key_file_get_string (key_file, "catalog", "state_at", NULL);
+	self->state_at_job_end = g_strcmp0 (state_at, "job-end") == 0;
+	uninstall_progress = g_key_file_get_string (key_file, "catalog", "uninstall_progress", NULL);
+	self->uninstall_progress = (uninstall_progress != NULL) ? g_strcmp0 (uninstall_progress, "none") != 0 : !flatpak;
+	self->refresh_makes_updatable = g_key_file_get_string (key_file, "catalog", "refresh_makes_updatable", NULL);
+
+	groups = g_key_file_get_groups (key_file, NULL);
+	for (guint i = 0; groups[i] != NULL; i++) {
+		CatalogEntry *entry;
+		g_autofree gchar *state = NULL;
+		g_autofree gchar *kind = NULL;
+
+		if (!g_str_has_prefix (groups[i], "app "))
+			continue;
+
+		entry = g_new0 (CatalogEntry, 1);
+		entry->id = g_strdup (groups[i] + strlen ("app "));
+		entry->name = g_key_file_get_string (key_file, groups[i], "name", NULL);
+		if (entry->name == NULL)
+			entry->name = g_strdup (entry->id);
+		entry->summary = g_key_file_get_string (key_file, groups[i], "summary", NULL);
+		if (entry->summary == NULL)
+			entry->summary = g_strdup_printf ("The %s app of the flow tests", entry->name);
+		state = g_key_file_get_string (key_file, groups[i], "state", NULL);
+		entry->state = catalog_state_from_string (state);
+		kind = g_key_file_get_string (key_file, groups[i], "kind", NULL);
+		entry->kind = catalog_kind_from_string (kind);
+		entry->desktop = entry->kind == AS_COMPONENT_KIND_DESKTOP_APP &&
+				 !g_key_file_has_key (key_file, groups[i], "desktop", NULL);
+		if (g_key_file_has_key (key_file, groups[i], "desktop", NULL))
+			entry->desktop = g_key_file_get_boolean (key_file, groups[i], "desktop", NULL);
+
+		g_hash_table_insert (self->entries, entry->id, entry);
+		g_ptr_array_add (self->order, entry->id);
+
+		if (entry->state != CATALOG_STATE_AVAILABLE)
+			export_desktop_file (entry);
+	}
+
+	return TRUE;
+}
+
+static GsAppState
+catalog_entry_get_app_state (CatalogEntry *entry)
+{
+	switch (entry->state) {
+	case CATALOG_STATE_INSTALLED:
+		return GS_APP_STATE_INSTALLED;
+	case CATALOG_STATE_UPDATABLE:
+		return GS_APP_STATE_UPDATABLE_LIVE;
+	case CATALOG_STATE_AVAILABLE:
+	default:
+		return GS_APP_STATE_AVAILABLE;
+	}
+}
+
+static CatalogEntry *
+lookup_entry (GsPluginDummyCatalog *self,
+              GsApp                *app)
+{
+	if (gs_app_get_id (app) == NULL)
+		return NULL;
+	return g_hash_table_lookup (self->entries, gs_app_get_id (app));
+}
+
+/* Returns the plugin's object for the app, creating it when the cache has
+ * none, as the Flatpak plugin does */
+static GsApp *
+get_app (GsPluginDummyCatalog *self,
+         CatalogEntry         *entry)
+{
+	GsPlugin *plugin = GS_PLUGIN (self);
+	g_autoptr(GsApp) app = gs_plugin_cache_lookup (plugin, entry->id);
+	g_autoptr(GIcon) icon = NULL;
+
+	if (app != NULL)
+		return g_steal_pointer (&app);
+
+	app = gs_app_new (entry->id);
+	gs_app_set_kind (app, entry->kind);
+	gs_app_set_scope (app, AS_COMPONENT_SCOPE_USER);
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, entry->name);
+	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, entry->summary);
+	gs_app_set_description (app, GS_APP_QUALITY_NORMAL, entry->summary);
+	gs_app_set_origin (app, "dummy-catalog");
+	gs_app_set_version (app, "1.0");
+	gs_app_set_license (app, GS_APP_QUALITY_NORMAL, "GPL-2.0-or-later");
+	gs_app_set_metadata (app, "GnomeSoftware::Creator", gs_plugin_get_name (plugin));
+	gs_app_set_management_plugin (app, plugin);
+	if (entry->desktop) {
+		g_autofree gchar *desktop_id = g_strconcat (entry->id, ".desktop", NULL);
+		gs_app_set_launchable (app, AS_LAUNCHABLE_KIND_DESKTOP_ID, desktop_id);
+	}
+	icon = g_themed_icon_new ("application-x-executable");
+	gs_app_add_icon (app, icon);
+	if (entry->state == CATALOG_STATE_UPDATABLE)
+		gs_app_set_update_details_text (app, "Fixes from the flow tests.");
+	gs_app_set_state (app, catalog_entry_get_app_state (entry));
+
+	gs_plugin_cache_add (plugin, entry->id, app);
+	return g_steal_pointer (&app);
+}
+
+static void
+refine_app (GsPluginDummyCatalog       *self,
+            GsApp                      *app,
+            GsPluginRefineRequireFlags  require_flags)
+{
+	CatalogEntry *entry = lookup_entry (self, app);
+
+	if (entry == NULL || !gs_app_has_management_plugin (app, GS_PLUGIN (self)))
+		return;
+
+	/* the state is only looked up when unknown, as with Flatpak */
+	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
+		gs_app_set_state (app, catalog_entry_get_app_state (entry));
+
+	if (require_flags & (GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE | GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE_DATA)) {
+		gs_app_set_size_installed (app, GS_SIZE_TYPE_VALID, 10 * 1024 * 1024);
+		gs_app_set_size_download (app, GS_SIZE_TYPE_VALID, 5 * 1024 * 1024);
+		gs_app_set_size_user_data (app, GS_SIZE_TYPE_VALID, 0);
+		gs_app_set_size_cache_data (app, GS_SIZE_TYPE_VALID, 0);
+	}
+
+	if ((require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS) != 0) {
+		g_autoptr(GsAppPermissions) permissions = gs_app_permissions_new ();
+		gs_app_permissions_seal (permissions);
+		gs_app_set_permissions (app, permissions);
+	}
+}
+
+/* A GTask done after a delay, or at once without one */
+
+static gboolean
+delay_done_cb (gpointer user_data)
+{
+	GTask *task = G_TASK (user_data);
+
+	if (!g_task_return_error_if_cancelled (task))
+		g_task_return_boolean (task, TRUE);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+return_after (GTask *task,
+              guint  delay_ms)
+{
+	g_autoptr(GSource) source = NULL;
+
+	if (delay_ms == 0) {
+		g_task_return_boolean (task, TRUE);
+		return;
+	}
+
+	source = g_timeout_source_new (delay_ms);
+	g_task_attach_source (task, source, delay_done_cb);
+}
+
+/* The plugin interface */
+
+static void
+gs_plugin_dummy_catalog_setup_async (GsPlugin            *plugin,
+                                     GCancellable        *cancellable,
+                                     GAsyncReadyCallback  callback,
+                                     gpointer             user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
+	g_autoptr(GError) local_error = NULL;
+
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_setup_async);
+
+	if (!catalog_load (self, g_getenv ("GS_TEST_DUMMY_CATALOG"), &local_error)) {
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+
+	g_task_return_boolean (task, TRUE);
+}
+
+static gboolean
+gs_plugin_dummy_catalog_setup_finish (GsPlugin      *plugin,
+                                      GAsyncResult  *result,
+                                      GError       **error)
+{
+	return g_task_propagate_boolean (G_TASK (result), error);
+}
+
+static void
+gs_plugin_dummy_catalog_adopt_app (GsPlugin *plugin,
+                                   GsApp    *app)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+
+	if (lookup_entry (self, app) != NULL)
+		gs_app_set_management_plugin (app, plugin);
+}
+
+typedef struct {
+	GsAppList			*list;
+	GsPluginRefineRequireFlags	 require_flags;
+} RefineData;
+
+static void
+refine_data_free (RefineData *data)
+{
+	g_object_unref (data->list);
+	g_free (data);
+}
+
+static void
+refine_delay_cb (GObject      *source_object,
+                 GAsyncResult *result,
+                 gpointer      user_data);
+
+static void
+gs_plugin_dummy_catalog_refine_async (GsPlugin                   *plugin,
+                                      GsAppList                  *list,
+                                      GsPluginRefineFlags         job_flags,
+                                      GsPluginRefineRequireFlags  require_flags,
+                                      GsPluginEventCallback       event_callback,
+                                      void                       *event_user_data,
+                                      GCancellable               *cancellable,
+                                      GAsyncReadyCallback         callback,
+                                      gpointer                    user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
+	g_autoptr(GTask) delay = NULL;
+	RefineData *data;
+	guint delay_ms = self->refine_ms;
+
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_refine_async);
+
+	/* the permissions and the size of the data take long to find out
+	 * for an app which is not installed, as with Flatpak */
+	if ((require_flags & (GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS | GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE_DATA)) != 0)
+		delay_ms += self->slow_refine_ms;
+
+	data = g_new0 (RefineData, 1);
+	data->list = g_object_ref (list);
+	data->require_flags = require_flags;
+	g_task_set_task_data (task, data, (GDestroyNotify) refine_data_free);
+
+	delay = g_task_new (plugin, cancellable, refine_delay_cb, g_steal_pointer (&task));
+	return_after (delay, delay_ms);
+}
+
+static void
+refine_delay_cb (GObject      *source_object,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (source_object);
+	g_autoptr(GTask) task = G_TASK (user_data);
+	RefineData *data = g_task_get_task_data (task);
+	g_autoptr(GError) local_error = NULL;
+
+	if (!g_task_propagate_boolean (G_TASK (result), &local_error)) {
+		gs_utils_error_convert_gio (&local_error);
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+
+	for (guint i = 0; i < gs_app_list_length (data->list); i++)
+		refine_app (self, gs_app_list_index (data->list, i), data->require_flags);
+
+	g_task_return_boolean (task, TRUE);
+}
+
+static gboolean
+gs_plugin_dummy_catalog_refine_finish (GsPlugin      *plugin,
+                                       GAsyncResult  *result,
+                                       GError       **error)
+{
+	return g_task_propagate_boolean (G_TASK (result), error);
+}
+
+static gboolean
+entry_matches_keywords (CatalogEntry        *entry,
+                        const gchar * const *keywords)
+{
+	for (guint i = 0; keywords[i] != NULL; i++) {
+		g_autofree gchar *keyword = g_utf8_strdown (keywords[i], -1);
+		g_autofree gchar *id = g_utf8_strdown (entry->id, -1);
+		g_autofree gchar *name = g_utf8_strdown (entry->name, -1);
+
+		if (strstr (id, keyword) == NULL && strstr (name, keyword) == NULL)
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
+/* Answers from the catalogue as it is when asked, as a backend which lists
+ * what it has and then takes a while to return it */
+static GsAppList *
+list_apps (GsPluginDummyCatalog *self,
+           GsAppQuery           *query)
+{
+	g_autoptr(GsAppList) list = gs_app_list_new ();
+	const gchar * const *keywords = NULL;
+	GsApp *alternate_of = NULL;
+	GsAppQueryTristate is_installed = GS_APP_QUERY_TRISTATE_UNSET;
+	GsAppQueryTristate is_for_update = GS_APP_QUERY_TRISTATE_UNSET;
+
+	if (query != NULL) {
+		keywords = gs_app_query_get_keywords (query);
+		alternate_of = gs_app_query_get_alternate_of (query);
+		is_installed = gs_app_query_get_is_installed (query);
+		is_for_update = gs_app_query_get_is_for_update (query);
+	}
+
+	/* anything else, such as categories or curated apps, finds nothing */
+	if (keywords == NULL && alternate_of == NULL &&
+	    is_installed == GS_APP_QUERY_TRISTATE_UNSET &&
+	    is_for_update == GS_APP_QUERY_TRISTATE_UNSET)
+		return g_steal_pointer (&list);
+
+	for (guint i = 0; i < self->order->len; i++) {
+		CatalogEntry *entry = g_hash_table_lookup (self->entries, g_ptr_array_index (self->order, i));
+		g_autoptr(GsApp) app = NULL;
+
+		if (keywords != NULL && !entry_matches_keywords (entry, keywords))
+			continue;
+		if (alternate_of != NULL && g_strcmp0 (gs_app_get_id (alternate_of), entry->id) != 0)
+			continue;
+		if (is_installed == GS_APP_QUERY_TRISTATE_TRUE && entry->state == CATALOG_STATE_AVAILABLE)
+			continue;
+		if (is_installed == GS_APP_QUERY_TRISTATE_FALSE && entry->state != CATALOG_STATE_AVAILABLE)
+			continue;
+		if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE && entry->state != CATALOG_STATE_UPDATABLE)
+			continue;
+
+		app = get_app (self, entry);
+		gs_app_list_add (list, app);
+	}
+
+	return g_steal_pointer (&list);
+}
+
+static gboolean
+list_apps_done_cb (gpointer user_data)
+{
+	GTask *task = G_TASK (user_data);
+	GsAppList *list = g_object_get_data (G_OBJECT (task), "list");
+
+	if (!g_task_return_error_if_cancelled (task))
+		g_task_return_pointer (task, g_object_ref (list), g_object_unref);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+gs_plugin_dummy_catalog_list_apps_async (GsPlugin              *plugin,
+                                         GsAppQuery            *query,
+                                         GsPluginListAppsFlags  flags,
+                                         GsPluginEventCallback  event_callback,
+                                         void                  *event_user_data,
+                                         GCancellable          *cancellable,
+                                         GAsyncReadyCallback    callback,
+                                         gpointer               user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GSource) source = NULL;
+	guint delay_ms = 0;
+
+	task = gs_plugin_list_apps_data_new_task (plugin, query, flags, event_callback, event_user_data,
+						  cancellable, callback, user_data);
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_list_apps_async);
+	g_object_set_data_full (G_OBJECT (task), "list", list_apps (self, query), g_object_unref);
+
+	if (query != NULL && gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE)
+		delay_ms = self->list_updates_ms;
+
+	source = g_timeout_source_new (delay_ms);
+	g_task_attach_source (task, source, list_apps_done_cb);
+}
+
+static GsAppList *
+gs_plugin_dummy_catalog_list_apps_finish (GsPlugin      *plugin,
+                                          GAsyncResult  *result,
+                                          GError       **error)
+{
+	return g_task_propagate_pointer (G_TASK (result), error);
+}
+
+/* Operations: install, uninstall and update run one app at a time, each in
+ * steps of a timer, followed by the job tail */
+
+typedef enum {
+	OPERATION_INSTALL,
+	OPERATION_UNINSTALL,
+	OPERATION_UPDATE,
+} OperationKind;
+
+typedef struct {
+	GsPluginDummyCatalog	*self;  /* (unowned) */
+	OperationKind		 kind;
+	GsAppList		*apps;  /* (owned) */
+	guint			 index;
+	guint			 step;
+	guint			 n_steps;
+	gboolean		 exported;
+	gboolean		 download_only;
+	gboolean		 interactive;
+	GsPluginProgressCallback progress_callback;
+	gpointer		 progress_user_data;
+	GsPluginEventCallback	 event_callback;
+	void			*event_user_data;
+} Operation;
+
+static void
+operation_free (Operation *op)
+{
+	g_object_unref (op->apps);
+	g_free (op);
+}
+
+static const guint n_steps = 20;
+
+static guint
+operation_duration (Operation *op)
+{
+	switch (op->kind) {
+	case OPERATION_INSTALL:
+		return op->self->install_ms;
+	case OPERATION_UNINSTALL:
+		return op->self->uninstall_ms;
+	case OPERATION_UPDATE:
+	default:
+		return op->self->update_ms;
+	}
+}
+
+static GsAppState
+operation_running_state (Operation *op)
+{
+	switch (op->kind) {
+	case OPERATION_INSTALL:
+		return GS_APP_STATE_INSTALLING;
+	case OPERATION_UNINSTALL:
+		return GS_APP_STATE_REMOVING;
+	case OPERATION_UPDATE:
+	default:
+		return op->download_only ? GS_APP_STATE_DOWNLOADING : GS_APP_STATE_INSTALLING;
+	}
+}
+
+static gboolean
+operation_take_failure (Operation *op)
+{
+	GsPluginDummyCatalog *self = op->self;
+	gboolean *fail;
+
+	switch (op->kind) {
+	case OPERATION_INSTALL:
+		fail = &self->fail_next_install;
+		break;
+	case OPERATION_UNINSTALL:
+		fail = &self->fail_next_uninstall;
+		break;
+	case OPERATION_UPDATE:
+	default:
+		fail = &self->fail_next_update;
+		break;
+	}
+
+	if (!*fail)
+		return FALSE;
+	*fail = FALSE;
+	return TRUE;
+}
+
+static gboolean operation_step_cb (gpointer user_data);
+
+static void
+operation_finish (GTask *task)
+{
+	Operation *op = g_task_get_task_data (task);
+	GsPluginDummyCatalog *self = op->self;
+
+	/* the state is only known once the job ends */
+	if (self->state_at_job_end) {
+		for (guint i = 0; i < gs_app_list_length (op->apps); i++) {
+			GsApp *app = gs_app_list_index (op->apps, i);
+			CatalogEntry *entry = lookup_entry (self, app);
+			if (entry != NULL && gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
+				gs_app_set_state (app, catalog_entry_get_app_state (entry));
+		}
+	}
+
+	if (self->new_object_after_op)
+		gs_plugin_cache_invalidate (GS_PLUGIN (self));
+	if (self->installed_changed_after_op) {
+		gs_plugin_reload (GS_PLUGIN (self));
+		if (op->kind == OPERATION_UPDATE)
+			gs_plugin_updates_changed (GS_PLUGIN (self));
+	}
+
+	if (!g_task_return_error_if_cancelled (task))
+		g_task_return_boolean (task, TRUE);
+}
+
+static gboolean
+operation_tail_cb (gpointer user_data)
+{
+	GTask *task = G_TASK (user_data);
+
+	operation_finish (task);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+operation_done (GTask *task)
+{
+	Operation *op = g_task_get_task_data (task);
+	g_autoptr(GSource) source = NULL;
+
+	if (op->self->job_tail_ms == 0) {
+		operation_finish (task);
+		return;
+	}
+
+	source = g_timeout_source_new (op->self->job_tail_ms);
+	g_task_attach_source (task, source, operation_tail_cb);
+}
+
+/* The operation of the app is done: record its new state, and tell the
+ * UI either at once or at the end of the job */
+static void
+operation_app_done (Operation *op,
+                    GsApp     *app)
+{
+	GsPluginDummyCatalog *self = op->self;
+	CatalogEntry *entry = lookup_entry (self, app);
+
+	if (op->download_only) {
+		gs_app_set_state (app, GS_APP_STATE_UPDATABLE_LIVE);
+		return;
+	}
+
+	switch (op->kind) {
+	case OPERATION_INSTALL:
+	case OPERATION_UPDATE:
+		entry->state = CATALOG_STATE_INSTALLED;
+		if (!op->exported)
+			export_desktop_file (entry);
+		break;
+	case OPERATION_UNINSTALL:
+	default:
+		entry->state = CATALOG_STATE_AVAILABLE;
+		unexport_desktop_file (entry);
+		break;
+	}
+
+	gs_app_set_progress (app, GS_APP_PROGRESS_UNKNOWN);
+	gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
+	if (!self->state_at_job_end)
+		gs_app_set_state (app, catalog_entry_get_app_state (entry));
+
+	if (self->refresh_cached_after_op) {
+		g_autoptr(GsApp) cached = gs_plugin_cache_lookup (GS_PLUGIN (self), entry->id);
+		if (cached != NULL && cached != app) {
+			gs_app_set_state (cached, GS_APP_STATE_UNKNOWN);
+			gs_app_set_state (cached, catalog_entry_get_app_state (entry));
+		}
+	}
+}
+
+static void
+operation_fail (GTask *task,
+                GsApp *app)
+{
+	Operation *op = g_task_get_task_data (task);
+	g_autoptr(GError) local_error = NULL;
+	g_autoptr(GsPluginEvent) event = NULL;
+
+	gs_app_set_state_recover (app);
+	g_set_error (&local_error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_DOWNLOAD_FAILED,
+		     "The flow script made %s fail", gs_app_get_id (app));
+	event = gs_plugin_event_new ("app", app, "error", local_error, NULL);
+	if (op->interactive)
+		gs_plugin_event_add_flag (event, GS_PLUGIN_EVENT_FLAG_INTERACTIVE);
+	if (op->event_callback != NULL)
+		op->event_callback (GS_PLUGIN (op->self), event, op->event_user_data);
+	g_task_return_error (task, g_steal_pointer (&local_error));
+}
+
+static void
+operation_start_app (GTask *task)
+{
+	Operation *op = g_task_get_task_data (task);
+	GsPluginDummyCatalog *self = op->self;
+	g_autoptr(GSource) source = NULL;
+	GsApp *app;
+
+	/* all apps done */
+	if (op->index >= gs_app_list_length (op->apps)) {
+		operation_done (task);
+		return;
+	}
+
+	app = gs_app_list_index (op->apps, op->index);
+	if (lookup_entry (self, app) == NULL) {
+		op->index++;
+		operation_start_app (task);
+		return;
+	}
+
+	/* queue for install if installation needs the network, as the
+	 * Flatpak plugin does */
+	if (op->kind == OPERATION_INSTALL && !gs_plugin_get_network_available (GS_PLUGIN (self))) {
+		gs_app_set_state (app, GS_APP_STATE_QUEUED_FOR_INSTALL);
+		op->index++;
+		operation_start_app (task);
+		return;
+	}
+
+	if (operation_take_failure (op)) {
+		operation_fail (task, app);
+		return;
+	}
+
+	op->step = 0;
+	op->exported = FALSE;
+	gs_app_set_state (app, operation_running_state (op));
+	gs_app_set_progress (app, (op->kind == OPERATION_UNINSTALL && !self->uninstall_progress) ?
+				  GS_APP_PROGRESS_UNKNOWN : 0);
+
+	source = g_timeout_source_new (MAX (operation_duration (op) / op->n_steps, 1));
+	g_task_attach_source (task, source, operation_step_cb);
+}
+
+static gboolean
+operation_step_cb (gpointer user_data)
+{
+	GTask *task = G_TASK (user_data);
+	Operation *op = g_task_get_task_data (task);
+	GsPluginDummyCatalog *self = op->self;
+	GsApp *app = gs_app_list_index (op->apps, op->index);
+	CatalogEntry *entry = lookup_entry (self, app);
+	guint remaining_ms;
+	g_autoptr(GError) local_error = NULL;
+
+	if (g_cancellable_set_error_if_cancelled (g_task_get_cancellable (task), &local_error)) {
+		gs_app_set_state_recover (app);
+		if (op->exported)
+			unexport_desktop_file (entry);
+		gs_utils_error_convert_gio (&local_error);
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return G_SOURCE_REMOVE;
+	}
+
+	op->step++;
+	remaining_ms = (op->n_steps - op->step) * operation_duration (op) / op->n_steps;
+
+	if (op->kind != OPERATION_UNINSTALL || self->uninstall_progress) {
+		gs_app_set_progress (app, op->step * 100 / op->n_steps);
+		if (op->progress_callback != NULL)
+			op->progress_callback (GS_PLUGIN (self), op->step * 100 / op->n_steps, op->progress_user_data);
+	}
+
+	/* the desktop file is exported before the operation is done */
+	if (op->kind != OPERATION_UNINSTALL && !op->download_only && !op->exported &&
+	    self->export_desktop_ms >= 0 && remaining_ms <= (guint) self->export_desktop_ms) {
+		export_desktop_file (entry);
+		op->exported = TRUE;
+	}
+
+	if (op->step < op->n_steps)
+		return G_SOURCE_CONTINUE;
+
+	operation_app_done (op, app);
+	op->index++;
+	operation_start_app (task);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+operation_run (GsPluginDummyCatalog     *self,
+               OperationKind             kind,
+               GsAppList                *apps,
+               gboolean                  download_only,
+               gboolean                  interactive,
+               GsPluginProgressCallback  progress_callback,
+               gpointer                  progress_user_data,
+               GsPluginEventCallback     event_callback,
+               void                     *event_user_data,
+               GTask                    *task)
+{
+	Operation *op = g_new0 (Operation, 1);
+
+	op->self = self;
+	op->kind = kind;
+	op->apps = g_object_ref (apps);
+	op->n_steps = n_steps;
+	op->download_only = download_only;
+	op->interactive = interactive;
+	op->progress_callback = progress_callback;
+	op->progress_user_data = progress_user_data;
+	op->event_callback = event_callback;
+	op->event_user_data = event_user_data;
+
+	/* an update may carry task data of its own, so keep the operation
+	 * on a task of its own */
+	g_task_set_task_data (task, op, (GDestroyNotify) operation_free);
+
+	if (self->serial_ops && self->op_running) {
+		g_queue_push_tail (&self->waiting_ops, g_object_ref (task));
+		return;
+	}
+
+	self->op_running = TRUE;
+	operation_start_app (task);
+}
+
+static void
+operation_run_next (GsPluginDummyCatalog *self)
+{
+	g_autoptr(GTask) task = g_queue_pop_head (&self->waiting_ops);
+
+	self->op_running = FALSE;
+	if (task == NULL)
+		return;
+
+	self->op_running = TRUE;
+	operation_start_app (task);
+}
+
+static void
+operation_task_done_cb (GObject      *source_object,
+                        GAsyncResult *result,
+                        gpointer      user_data)
+{
+	g_autoptr(GTask) task = G_TASK (user_data);
+	g_autoptr(GError) local_error = NULL;
+
+	operation_run_next (GS_PLUGIN_DUMMY_CATALOG (source_object));
+
+	if (!g_task_propagate_boolean (G_TASK (result), &local_error)) {
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+
+	g_task_return_boolean (task, TRUE);
+}
+
+static void
+gs_plugin_dummy_catalog_install_apps_async (GsPlugin                           *plugin,
+                                            GsAppList                          *apps,
+                                            GsPluginInstallAppsFlags            flags,
+                                            GsPluginProgressCallback            progress_callback,
+                                            gpointer                            progress_user_data,
+                                            GsPluginEventCallback               event_callback,
+                                            void                               *event_user_data,
+                                            GsPluginAppNeedsUserActionCallback  app_needs_user_action_callback,
+                                            gpointer                            app_needs_user_action_data,
+                                            GCancellable                       *cancellable,
+                                            GAsyncReadyCallback                 callback,
+                                            gpointer                            user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
+	GTask *op_task;
+
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_install_apps_async);
+	op_task = g_task_new (plugin, cancellable, operation_task_done_cb, g_steal_pointer (&task));
+	operation_run (self, OPERATION_INSTALL, apps, FALSE,
+		       (flags & GS_PLUGIN_INSTALL_APPS_FLAGS_INTERACTIVE) != 0,
+		       progress_callback, progress_user_data,
+		       event_callback, event_user_data, op_task);
+	g_object_unref (op_task);
+}
+
+static gboolean
+gs_plugin_dummy_catalog_install_apps_finish (GsPlugin      *plugin,
+                                             GAsyncResult  *result,
+                                             GError       **error)
+{
+	return g_task_propagate_boolean (G_TASK (result), error);
+}
+
+static void
+gs_plugin_dummy_catalog_uninstall_apps_async (GsPlugin                           *plugin,
+                                              GsAppList                          *apps,
+                                              GsPluginUninstallAppsFlags          flags,
+                                              GsPluginProgressCallback            progress_callback,
+                                              gpointer                            progress_user_data,
+                                              GsPluginEventCallback               event_callback,
+                                              void                               *event_user_data,
+                                              GsPluginAppNeedsUserActionCallback  app_needs_user_action_callback,
+                                              gpointer                            app_needs_user_action_data,
+                                              GCancellable                       *cancellable,
+                                              GAsyncReadyCallback                 callback,
+                                              gpointer                            user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
+	GTask *op_task;
+
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_uninstall_apps_async);
+	op_task = g_task_new (plugin, cancellable, operation_task_done_cb, g_steal_pointer (&task));
+
+	/* no progress callback while removing, as libflatpak reports none */
+	operation_run (self, OPERATION_UNINSTALL, apps, FALSE,
+		       (flags & GS_PLUGIN_UNINSTALL_APPS_FLAGS_INTERACTIVE) != 0,
+		       self->uninstall_progress ? progress_callback : NULL, progress_user_data,
+		       event_callback, event_user_data, op_task);
+	g_object_unref (op_task);
+}
+
+static gboolean
+gs_plugin_dummy_catalog_uninstall_apps_finish (GsPlugin      *plugin,
+                                               GAsyncResult  *result,
+                                               GError       **error)
+{
+	return g_task_propagate_boolean (G_TASK (result), error);
+}
+
+static void
+gs_plugin_dummy_catalog_update_apps_async (GsPlugin                           *plugin,
+                                           GsAppList                          *apps,
+                                           GsPluginUpdateAppsFlags             flags,
+                                           GsPluginProgressCallback            progress_callback,
+                                           gpointer                            progress_user_data,
+                                           GsPluginEventCallback               event_callback,
+                                           void                               *event_user_data,
+                                           GsPluginAppNeedsUserActionCallback  app_needs_user_action_callback,
+                                           gpointer                            app_needs_user_action_data,
+                                           GCancellable                       *cancellable,
+                                           GAsyncReadyCallback                 callback,
+                                           gpointer                            user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
+	GTask *op_task;
+
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_update_apps_async);
+
+	/* applying what was downloaded already takes no time here */
+	if (flags & GS_PLUGIN_UPDATE_APPS_FLAGS_NO_DOWNLOAD) {
+		g_task_return_boolean (task, TRUE);
+		return;
+	}
+
+	op_task = g_task_new (plugin, cancellable, operation_task_done_cb, g_steal_pointer (&task));
+	operation_run (self, OPERATION_UPDATE, apps,
+		       (flags & GS_PLUGIN_UPDATE_APPS_FLAGS_NO_APPLY) != 0,
+		       (flags & GS_PLUGIN_UPDATE_APPS_FLAGS_INTERACTIVE) != 0,
+		       progress_callback, progress_user_data,
+		       event_callback, event_user_data, op_task);
+	g_object_unref (op_task);
+}
+
+static gboolean
+gs_plugin_dummy_catalog_update_apps_finish (GsPlugin      *plugin,
+                                            GAsyncResult  *result,
+                                            GError       **error)
+{
+	return g_task_propagate_boolean (G_TASK (result), error);
+}
+
+/* A background check for updates: after refresh_ms, the app named by
+ * refresh_makes_updatable gets an update, and the plugin says that the
+ * updates changed */
+
+static void
+make_updatable (GsPluginDummyCatalog *self,
+                const gchar          *id)
+{
+	CatalogEntry *entry = g_hash_table_lookup (self->entries, id);
+	g_autoptr(GsApp) app = NULL;
+
+	if (entry == NULL || entry->state == CATALOG_STATE_AVAILABLE)
+		return;
+
+	entry->state = CATALOG_STATE_UPDATABLE;
+	app = gs_plugin_cache_lookup (GS_PLUGIN (self), id);
+	if (app != NULL && gs_app_get_state (app) == GS_APP_STATE_INSTALLED)
+		gs_app_set_state (app, GS_APP_STATE_UPDATABLE_LIVE);
+}
+
+static void
+refresh_delay_cb (GObject      *source_object,
+                  GAsyncResult *result,
+                  gpointer      user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (source_object);
+	g_autoptr(GTask) task = G_TASK (user_data);
+	g_autoptr(GError) local_error = NULL;
+
+	if (!g_task_propagate_boolean (G_TASK (result), &local_error)) {
+		gs_utils_error_convert_gio (&local_error);
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+
+	if (self->refresh_makes_updatable != NULL)
+		make_updatable (self, self->refresh_makes_updatable);
+	gs_plugin_updates_changed (GS_PLUGIN (self));
+	g_task_return_boolean (task, TRUE);
+}
+
+static void
+gs_plugin_dummy_catalog_refresh_metadata_async (GsPlugin                     *plugin,
+                                                guint64                       cache_age_secs,
+                                                GsPluginRefreshMetadataFlags  flags,
+                                                GsPluginEventCallback         event_callback,
+                                                void                         *event_user_data,
+                                                GCancellable                 *cancellable,
+                                                GAsyncReadyCallback           callback,
+                                                gpointer                      user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
+	g_autoptr(GTask) delay = NULL;
+
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_refresh_metadata_async);
+	delay = g_task_new (plugin, cancellable, refresh_delay_cb, g_steal_pointer (&task));
+	return_after (delay, self->refresh_ms);
+}
+
+static gboolean
+gs_plugin_dummy_catalog_refresh_metadata_finish (GsPlugin      *plugin,
+                                                 GAsyncResult  *result,
+                                                 GError       **error)
+{
+	return g_task_propagate_boolean (G_TASK (result), error);
+}
+
+/* The "fake" action: "fail next install|uninstall|update",
+ * "invalidate-cache" or "updatable <id>" */
+static void
+fake_activate_cb (GSimpleAction *action,
+                  GVariant      *parameter,
+                  gpointer       user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (user_data);
+	const gchar *what = g_variant_get_string (parameter, NULL);
+
+	if (g_str_equal (what, "fail next install")) {
+		self->fail_next_install = TRUE;
+		return;
+	}
+	if (g_str_equal (what, "fail next uninstall")) {
+		self->fail_next_uninstall = TRUE;
+		return;
+	}
+	if (g_str_equal (what, "fail next update")) {
+		self->fail_next_update = TRUE;
+		return;
+	}
+	if (g_str_equal (what, "invalidate-cache")) {
+		gs_plugin_cache_invalidate (GS_PLUGIN (self));
+		return;
+	}
+	/* the flow says when the UI learns about it */
+	if (g_str_has_prefix (what, "updatable ")) {
+		make_updatable (self, what + strlen ("updatable "));
+		return;
+	}
+
+	g_warning ("Unknown fake event ‘%s’", what);
+}
+
+static void
+gs_plugin_dummy_catalog_constructed (GObject *object)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (object);
+	g_autoptr(GSimpleAction) action = NULL;
+
+	G_OBJECT_CLASS (gs_plugin_dummy_catalog_parent_class)->constructed (object);
+
+	if (!gs_plugin_get_enabled (GS_PLUGIN (self)))
+		return;
+
+	self->fake_actions = g_simple_action_group_new ();
+	action = g_simple_action_new ("fake", G_VARIANT_TYPE_STRING);
+	g_signal_connect (action, "activate", G_CALLBACK (fake_activate_cb), self);
+	g_action_map_add_action (G_ACTION_MAP (self->fake_actions), G_ACTION (action));
+	g_object_set_data (object, "gs-ui-trace-fake", self->fake_actions);
+}
+
+static void
+gs_plugin_dummy_catalog_class_init (GsPluginDummyCatalogClass *klass)
+{
+	GObjectClass *object_class = G_OBJECT_CLASS (klass);
+	GsPluginClass *plugin_class = GS_PLUGIN_CLASS (klass);
+
+	object_class->constructed = gs_plugin_dummy_catalog_constructed;
+	object_class->dispose = gs_plugin_dummy_catalog_dispose;
+
+	plugin_class->adopt_app = gs_plugin_dummy_catalog_adopt_app;
+	plugin_class->setup_async = gs_plugin_dummy_catalog_setup_async;
+	plugin_class->setup_finish = gs_plugin_dummy_catalog_setup_finish;
+	plugin_class->refine_async = gs_plugin_dummy_catalog_refine_async;
+	plugin_class->refine_finish = gs_plugin_dummy_catalog_refine_finish;
+	plugin_class->list_apps_async = gs_plugin_dummy_catalog_list_apps_async;
+	plugin_class->list_apps_finish = gs_plugin_dummy_catalog_list_apps_finish;
+	plugin_class->install_apps_async = gs_plugin_dummy_catalog_install_apps_async;
+	plugin_class->install_apps_finish = gs_plugin_dummy_catalog_install_apps_finish;
+	plugin_class->uninstall_apps_async = gs_plugin_dummy_catalog_uninstall_apps_async;
+	plugin_class->uninstall_apps_finish = gs_plugin_dummy_catalog_uninstall_apps_finish;
+	plugin_class->update_apps_async = gs_plugin_dummy_catalog_update_apps_async;
+	plugin_class->update_apps_finish = gs_plugin_dummy_catalog_update_apps_finish;
+	plugin_class->refresh_metadata_async = gs_plugin_dummy_catalog_refresh_metadata_async;
+	plugin_class->refresh_metadata_finish = gs_plugin_dummy_catalog_refresh_metadata_finish;
+}
+
+GType
+gs_plugin_query_type (void)
+{
+	return GS_TYPE_PLUGIN_DUMMY_CATALOG;
+}
