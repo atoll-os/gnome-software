@@ -1090,46 +1090,36 @@ static gboolean refine_wildcard (GsPluginAppstream           *self,
                                  GCancellable                *cancellable,
                                  GError                     **error);
 
-/* Run in @worker. */
+/* Index of the components of a silo, keyed by component ID and by
+ * "origin\nID", used by gs_plugin_refine_from_id() and refine_wildcard() to
+ * look apps up without walking the whole silo. Building it means querying
+ * every component, so it is built once per silo and cached on it with
+ * gs_appstream_silo_get_data().
+ *
+ * The silo can be replaced at any time (see GsSiloWrapper); the index is
+ * attached to the XbSilo object and never outlives it, so the IDs which
+ * apps_by_id borrows as keys are valid for as long as the index is. */
+typedef struct {
+	GHashTable *apps_by_id;             /* (owned) (element-type utf8 GPtrArray<XbNode>), keys owned by the silo */
+	GHashTable *apps_by_origin_and_id;  /* (owned) (element-type utf8 GPtrArray<XbNode>) */
+} GsAppstreamAppsByIdIndex;
+
 static void
-refine_thread_cb (GTask        *task,
-                  gpointer      source_object,
-                  gpointer      task_data,
-                  GCancellable *cancellable)
+gs_appstream_apps_by_id_index_free (GsAppstreamAppsByIdIndex *index)
 {
-	GsPluginAppstream *self = GS_PLUGIN_APPSTREAM (source_object);
-	GsPluginRefineData *data = task_data;
-	GsAppList *list = data->list;
-	GsPluginRefineRequireFlags require_flags = data->require_flags;
-	g_autoptr(GsAppList) app_list = NULL;
-	g_autoptr(GHashTable) apps_by_id = NULL;
-	g_autoptr(GHashTable) apps_by_origin_and_id = NULL;
+	g_hash_table_unref (index->apps_by_id);
+	g_hash_table_unref (index->apps_by_origin_and_id);
+	g_free (index);
+}
+
+static GsAppstreamAppsByIdIndex *
+gs_appstream_apps_by_id_index_new (XbSilo *silo)
+{
+	GsAppstreamAppsByIdIndex *index = g_new0 (GsAppstreamAppsByIdIndex, 1);
 	g_autoptr(GPtrArray) components = NULL;
-	g_autoptr(GsSiloHandle) silo_handle = NULL;
-	XbSilo *silo;
-	const gchar *silo_filename;
-	GHashTable *silo_installed_by_desktopid;
-	GHashTable *silo_installed_by_id;
-	AsComponentScope default_scope;
-	g_autoptr(GError) local_error = NULL;
 
-	assert_in_worker (self);
-
-	/* check silo is valid */
-	silo_handle = gs_plugin_appstream_acquire_silo_wrapper (self, cancellable, &local_error);
-	if (silo_handle == NULL) {
-		g_task_return_error (task, g_steal_pointer (&local_error));
-		return;
-	}
-
-	silo = gs_silo_wrapper_get_silo (silo_handle);
-	silo_filename = gs_silo_wrapper_get_filename (silo_handle);
-	silo_installed_by_desktopid = gs_silo_wrapper_get_installed_by_desktopid (silo_handle);
-	silo_installed_by_id = self->silo_installed_by_id;
-	default_scope = gs_silo_wrapper_get_scope (silo_handle);
-
-	apps_by_id = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
-	apps_by_origin_and_id = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
+	index->apps_by_id = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, (GDestroyNotify) g_ptr_array_unref);
+	index->apps_by_origin_and_id = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
 
 	components = xb_silo_query (silo, "components/component/id", 0, NULL);
 	for (guint i = 0; components != NULL && i < components->len; i++) {
@@ -1158,20 +1148,20 @@ refine_thread_cb (GTask        *task,
 				continue;
 		}
 
-		comps = g_hash_table_lookup (apps_by_id, comp_id);
+		comps = g_hash_table_lookup (index->apps_by_id, comp_id);
 		if (comps == NULL) {
 			comps = g_ptr_array_new_with_free_func (g_object_unref);
-			g_hash_table_insert (apps_by_id, g_strdup (comp_id), comps);
+			g_hash_table_insert (index->apps_by_id, (gpointer) comp_id, comps);
 		}
 		g_ptr_array_add (comps, g_object_ref (component_node));
 
 		origin = xb_node_get_attr (components_node, "origin");
 		if (origin != NULL) {
 			g_autofree gchar *key = g_strconcat (origin, "\n", comp_id, NULL);
-			comps = g_hash_table_lookup (apps_by_origin_and_id, key);
+			comps = g_hash_table_lookup (index->apps_by_origin_and_id, key);
 			if (comps == NULL) {
 				comps = g_ptr_array_new_with_free_func (g_object_unref);
-				g_hash_table_insert (apps_by_origin_and_id, g_steal_pointer (&key), comps);
+				g_hash_table_insert (index->apps_by_origin_and_id, g_steal_pointer (&key), comps);
 			}
 			g_ptr_array_add (comps, g_object_ref (component_node));
 		}
@@ -1185,13 +1175,67 @@ refine_thread_cb (GTask        *task,
 		GPtrArray *comps;
 		const gchar *comp_id = xb_node_get_text (node);
 
-		comps = g_hash_table_lookup (apps_by_id, comp_id);
+		comps = g_hash_table_lookup (index->apps_by_id, comp_id);
 		if (comps == NULL) {
 			comps = g_ptr_array_new_with_free_func (g_object_unref);
-			g_hash_table_insert (apps_by_id, g_strdup (comp_id), comps);
+			g_hash_table_insert (index->apps_by_id, (gpointer) comp_id, comps);
 		}
 		g_ptr_array_add (comps, g_object_ref (component_node));
 	}
+
+	return index;
+}
+
+/* Returns the index for @silo, which stays valid as long as @silo does. */
+static GsAppstreamAppsByIdIndex *
+gs_appstream_get_apps_by_id_index (XbSilo *silo)
+{
+	return gs_appstream_silo_get_data (silo, "gs-appstream-apps-by-id-index",
+					   (GsAppstreamSiloDataFunc) gs_appstream_apps_by_id_index_new,
+					   (GDestroyNotify) gs_appstream_apps_by_id_index_free);
+}
+
+/* Run in @worker. */
+static void
+refine_thread_cb (GTask        *task,
+                  gpointer      source_object,
+                  gpointer      task_data,
+                  GCancellable *cancellable)
+{
+	GsPluginAppstream *self = GS_PLUGIN_APPSTREAM (source_object);
+	GsPluginRefineData *data = task_data;
+	GsAppList *list = data->list;
+	GsPluginRefineRequireFlags require_flags = data->require_flags;
+	g_autoptr(GsAppList) app_list = NULL;
+	GHashTable *apps_by_id; /* (unowned) */
+	GHashTable *apps_by_origin_and_id; /* (unowned) */
+	GsAppstreamAppsByIdIndex *apps_by_id_index;
+	g_autoptr(GsSiloHandle) silo_handle = NULL;
+	XbSilo *silo;
+	const gchar *silo_filename;
+	GHashTable *silo_installed_by_desktopid;
+	GHashTable *silo_installed_by_id;
+	AsComponentScope default_scope;
+	g_autoptr(GError) local_error = NULL;
+
+	assert_in_worker (self);
+
+	/* check silo is valid */
+	silo_handle = gs_plugin_appstream_acquire_silo_wrapper (self, cancellable, &local_error);
+	if (silo_handle == NULL) {
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+
+	silo = gs_silo_wrapper_get_silo (silo_handle);
+	silo_filename = gs_silo_wrapper_get_filename (silo_handle);
+	silo_installed_by_desktopid = gs_silo_wrapper_get_installed_by_desktopid (silo_handle);
+	silo_installed_by_id = self->silo_installed_by_id;
+	default_scope = gs_silo_wrapper_get_scope (silo_handle);
+
+	apps_by_id_index = gs_appstream_get_apps_by_id_index (silo);
+	apps_by_id = apps_by_id_index->apps_by_id;
+	apps_by_origin_and_id = apps_by_id_index->apps_by_origin_and_id;
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		gboolean found = FALSE;
