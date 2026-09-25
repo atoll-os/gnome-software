@@ -270,6 +270,14 @@ gs_details_page_app_has_pending_action (GsDetailsPage *self)
 	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
 	GsAppState app_state = gs_app_get_state (self->app);
 
+	/* an uninstall can wait for another job of the app to end, such as
+	 * its install, whose operation is done already */
+	if ((app_state == GS_APP_STATE_INSTALLED ||
+	     app_state == GS_APP_STATE_UPDATABLE ||
+	     app_state == GS_APP_STATE_UPDATABLE_LIVE) &&
+	    gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS))
+		return TRUE;
+
 	/* sanitize the pending state change by verifying we're in one of the
 	 * expected states */
 	if (app_state != GS_APP_STATE_AVAILABLE &&
@@ -470,7 +478,11 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 	if (gs_details_page_app_has_pending_action (self)) {
 		gtk_widget_set_visible (self->label_progress_status, TRUE);
 
-		if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS)) {
+		/* an uninstall can wait for the end of the install */
+		if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS)) {
+			/* Translators: This string is shown when uninstalling an app. */
+			gtk_label_set_label (GTK_LABEL (self->label_progress_status), _("Uninstalling…"));
+		} else if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS)) {
 			gtk_label_set_label (GTK_LABEL (self->label_progress_status),
 					     /* TRANSLATORS: This is a label on top of the app's progress
 					      * bar to inform the user that the app should be installed soon */
@@ -2337,7 +2349,8 @@ gs_details_page_reload (GsPage *page)
 		    state == GS_APP_STATE_REMOVING ||
 		    state == GS_APP_STATE_DOWNLOADING ||
 		    state == GS_APP_STATE_PURCHASING ||
-		    state == GS_APP_STATE_QUEUED_FOR_INSTALL)
+		    state == GS_APP_STATE_QUEUED_FOR_INSTALL ||
+		    gs_details_page_app_has_pending_action (self))
 			return;
 		gs_details_page_load_stage1 (self, TRUE);
 	}
