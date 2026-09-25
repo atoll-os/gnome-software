@@ -26,6 +26,7 @@ struct _GsCategoryPage
 	GsPage		 parent_instance;
 
 	GsPluginLoader	*plugin_loader;
+	GsShell		*shell;  /* (unowned) (nullable), owns the page */
 	GCancellable	*cancellable;
 	GsCategory	*category;
 	GsCategory	*subcategory;
@@ -160,6 +161,7 @@ typedef struct {
 	GsAppList *apps;  /* (owned) (nullable) */
 	gboolean get_main_apps_finished;
 	gboolean cancelled;
+	GCancellable *cancellable;  /* (owned) (nullable), set when shown from the cache */
 } LoadCategoryData;
 
 static void
@@ -167,6 +169,7 @@ load_category_data_free (LoadCategoryData *data)
 {
 	g_clear_object (&data->page);
 	g_clear_object (&data->subcategory);
+	g_clear_object (&data->cancellable);
 	g_clear_pointer (&data->featured_app_ids, g_hash_table_unref);
 	g_clear_object (&data->apps);
 	g_free (data);
@@ -943,6 +946,49 @@ query_category (GsCategoryPage *self,
 }
 
 static void
+load_category_from_cache (LoadCategoryData *data)
+{
+	/* another category may have been opened in the meantime */
+	if (g_cancellable_is_cancelled (data->cancellable))
+		data->cancelled = TRUE;
+
+	load_category_finish (data);
+}
+
+static void
+load_category_transition_running_cb (GObject    *shell,
+                                     GParamSpec *pspec,
+                                     gpointer    user_data)
+{
+	LoadCategoryData *data = user_data;
+
+	if (gs_shell_get_transition_running (GS_SHELL (shell)))
+		return;
+
+	g_signal_handlers_disconnect_by_func (shell, load_category_transition_running_cb, data);
+	load_category_from_cache (data);
+}
+
+static gboolean
+load_category_from_cache_cb (gpointer user_data)
+{
+	LoadCategoryData *data = user_data;
+	GsShell *shell = data->page->shell;
+
+	/* adding the tiles takes a moment, so wait until the page has slid in
+	 * rather than making the animation stutter */
+	if (shell == NULL || !gs_shell_get_transition_running (shell)) {
+		load_category_from_cache (data);
+		return G_SOURCE_REMOVE;
+	}
+
+	g_signal_connect (shell, "notify::transition-running",
+			  G_CALLBACK (load_category_transition_running_cb), data);
+
+	return G_SOURCE_REMOVE;
+}
+
+static void
 gs_category_page_load_category (GsCategoryPage *self,
                                 gboolean        use_cache)
 {
@@ -1013,8 +1059,12 @@ gs_category_page_load_category (GsCategoryPage *self,
 			load_data->featured_app_ids = g_hash_table_ref (cached->featured_app_ids);
 		load_data->get_featured_apps_finished = TRUE;
 		load_data->get_main_apps_finished = TRUE;
+		load_data->cancellable = g_object_ref (self->cancellable);
 
-		load_category_finish (load_data);
+		/* Show the page with the placeholders first, and add the
+		 * tiles once it is shown, so opening it responds straight
+		 * away. */
+		g_idle_add (load_category_from_cache_cb, load_data);
 		return;
 	}
 
@@ -1208,6 +1258,7 @@ gs_category_page_setup (GsPage *page,
 	GsCategoryPage *self = GS_CATEGORY_PAGE (page);
 
 	self->plugin_loader = g_object_ref (plugin_loader);
+	self->shell = shell;
 
 	return TRUE;
 }
