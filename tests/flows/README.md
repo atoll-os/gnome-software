@@ -177,6 +177,8 @@ The flows
 | F15 refresh during a load | a check lost in a background load |
 | F16 refresh after a load done again | a load done again leaving the page stuck |
 | F17 leave the page during a check | the page stuck in the checking state, the badge of the Updates tab not counting what the check found |
+| F18 install before the permissions are known (real Flatpak) | an Install button which does nothing while the permissions are fetched |
+| F19 uninstall right after an install (real Flatpak) | an uninstall during the end of the install job taken for leaving the install queue, so never run, and no sign of it on the page |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -200,6 +202,8 @@ all six fail before the first:
 | F12, F14, F15, F16 | gs-updates-page: Allow checking for updates again after a check | its parent: FAIL, the second press of the refresh button starts no check and no load | PASS |
 | F13 | gs-updates-page: Finish a load whose list of updates failed | its parent: FAIL, the refresh button after the failed list leaves the page on the spinner | PASS |
 | F17 | gs-updates-page: Load the updates after a check on any page | its parent: FAIL, the badge stays at 1 after the check and a reload | PASS |
+| F18 | gs-details-page: Allow installing before the permissions are known | its parent: FAIL, `install(off)` for the 3 s of the metadata fetch, the click refused | PASS |
+| F19 | gs-plugin-loader: Uninstall an app whose install job has not ended yet, and gs-details-page: Show an uninstall which waits for another job | before both: FAIL, the uninstall job leaves the job manager at once without running, the app stays installed, `open,trash` for good; with the first only: FAIL, `cancel` 3 s after the click | PASS |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was

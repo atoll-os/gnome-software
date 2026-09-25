@@ -1,0 +1,36 @@
+# F19: install an app with the real Flatpak plugin, then uninstall it as
+# soon as the Uninstall button shows. The plugin knows the app is installed
+# once the operation is done, but the job goes on for a while (3 s here, as
+# flatpak prunes the repository and runs the triggers). The uninstall must
+# not be taken for taking the app out of the install queue, where the apps
+# of a running install job are too: it runs once the install job ends, the
+# page shows it pending meanwhile, and the app ends up uninstalled.
+
+auto-confirm on
+mark open
+details org.test.Chiron
+wait details.stack=ready
+wait jobs=0 15
+
+mark install
+click details.install
+wait details.buttons~trash 10
+
+mark remove
+click details.remove
+wait details.buttons=install 15
+wait jobs=0 15
+sleep 500
+checkpoint
+quit
+
+[expect]
+sequence details.buttons @remove open,trash( cancel)+ install
+time details.buttons=cancel @remove < 1000
+count job-added:GsPluginJobUninstallApps @remove == 1
+eventually details.progress.status~Uninstalling @remove
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+install_tail_ms=3000

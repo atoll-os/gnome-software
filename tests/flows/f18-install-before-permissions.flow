@@ -1,0 +1,27 @@
+# F18: install an app from its details page right when the page shows, with
+# the real Flatpak plugin, while its permissions are still being fetched from
+# the remote (3 s here, the network on a real remote). The Install button
+# works from the first frame: a click then is not lost, the install starts
+# at once and nothing reports an error.
+
+mark open
+details org.test.Chiron
+wait details.stack=ready
+
+mark install
+click details.install
+wait details.app.state=installed 10
+wait jobs=0 15
+sleep 500
+checkpoint
+quit
+
+[expect]
+never details.buttons~install(off) @open
+time details.app.state=installing @install < 1000
+count job-added:GsPluginJobInstallApps @install == 1
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+metadata_delay_ms=3000
