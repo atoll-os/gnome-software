@@ -264,37 +264,73 @@ gs_details_page_set_state (GsDetailsPage *self,
 	g_object_notify (G_OBJECT (self), "title");
 }
 
+/* The action the page shows as pending, with Cancel standing for it */
+typedef enum {
+	PENDING_ACTION_NONE,
+	PENDING_ACTION_INSTALL,
+	PENDING_ACTION_UNINSTALL,
+	PENDING_ACTION_UPDATE,
+	PENDING_ACTION_QUEUED,	/* queued for install, without a job */
+} PendingAction;
+
+/* Picks the pending action from the app's state and the kinds of job the
+ * app has. Several jobs of one app can be pending at once, because a job
+ * goes on after its operation is done (the end of the transaction, a
+ * refine), and the next one waits for it. A job whose effect the state
+ * shows already is only ending: it is not what the page waits for. So an
+ * uninstall counts for an app which is still installed, and an install for
+ * one which is not; an available app with a pending uninstall has been
+ * uninstalled, and its install, clicked meanwhile, is the pending action.
+ *
+ * Only a job which changes the app is an action. Other jobs, such as the
+ * refines of this page or of any other page showing the app, are not. */
+static PendingAction
+pending_action_for_state (GsAppState state,
+			  gboolean   installing,
+			  gboolean   uninstalling,
+			  gboolean   updating)
+{
+	switch (state) {
+	case GS_APP_STATE_INSTALLED:
+		return uninstalling ? PENDING_ACTION_UNINSTALL : PENDING_ACTION_NONE;
+	case GS_APP_STATE_UPDATABLE:
+	case GS_APP_STATE_UPDATABLE_LIVE:
+		if (uninstalling)
+			return PENDING_ACTION_UNINSTALL;
+		if (installing)
+			return PENDING_ACTION_INSTALL;
+		return updating ? PENDING_ACTION_UPDATE : PENDING_ACTION_NONE;
+	case GS_APP_STATE_AVAILABLE:
+		if (installing)
+			return PENDING_ACTION_INSTALL;
+		/* the download of an OS upgrade */
+		return updating ? PENDING_ACTION_UPDATE : PENDING_ACTION_NONE;
+	case GS_APP_STATE_QUEUED_FOR_INSTALL:
+		if (installing)
+			return PENDING_ACTION_INSTALL;
+		return updating ? PENDING_ACTION_UPDATE : PENDING_ACTION_QUEUED;
+	default:
+		/* the state shows the operation running, or no action */
+		return PENDING_ACTION_NONE;
+	}
+}
+
+static PendingAction
+gs_details_page_get_pending_action (GsDetailsPage *self)
+{
+	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+
+	return pending_action_for_state (gs_app_get_state (self->app),
+					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS),
+					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS),
+					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS) ||
+					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE));
+}
+
 static gboolean
 gs_details_page_app_has_pending_action (GsDetailsPage *self)
 {
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
-	GsAppState app_state = gs_app_get_state (self->app);
-
-	/* an uninstall can wait for another job of the app to end, such as
-	 * its install, whose operation is done already */
-	if ((app_state == GS_APP_STATE_INSTALLED ||
-	     app_state == GS_APP_STATE_UPDATABLE ||
-	     app_state == GS_APP_STATE_UPDATABLE_LIVE) &&
-	    gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS))
-		return TRUE;
-
-	/* sanitize the pending state change by verifying we're in one of the
-	 * expected states */
-	if (app_state != GS_APP_STATE_AVAILABLE &&
-	    app_state != GS_APP_STATE_UPDATABLE_LIVE &&
-	    app_state != GS_APP_STATE_UPDATABLE &&
-	    app_state != GS_APP_STATE_QUEUED_FOR_INSTALL)
-		return FALSE;
-
-	if (app_state == GS_APP_STATE_QUEUED_FOR_INSTALL)
-		return TRUE;
-
-	/* Only a job which changes the app is an action the Cancel button
-	 * stands for. Other jobs, such as the refines of this page or of any
-	 * other page showing the app, are not. */
-	return gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
-	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS) ||
-	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE);
+	return gs_details_page_get_pending_action (self) != PENDING_ACTION_NONE;
 }
 
 /* Returns whether an app which was just installed will be launchable in a
@@ -404,7 +440,6 @@ gs_details_page_switch_to (GsPage *page)
 static void
 gs_details_page_refresh_progress (GsDetailsPage *self)
 {
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
 	guint percentage;
 	GsAppState state;
 
@@ -475,27 +510,33 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 		gtk_widget_set_visible (self->label_progress_status, FALSE);
 		break;
 	}
-	if (gs_details_page_app_has_pending_action (self)) {
-		gtk_widget_set_visible (self->label_progress_status, TRUE);
-
+	switch (gs_details_page_get_pending_action (self)) {
+	case PENDING_ACTION_UNINSTALL:
 		/* an uninstall can wait for the end of the install */
-		if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS)) {
-			/* Translators: This string is shown when uninstalling an app. */
-			gtk_label_set_label (GTK_LABEL (self->label_progress_status), _("Uninstalling…"));
-		} else if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS)) {
-			gtk_label_set_label (GTK_LABEL (self->label_progress_status),
-					     /* TRANSLATORS: This is a label on top of the app's progress
-					      * bar to inform the user that the app should be installed soon */
-					     _("Pending installation…"));
-		} else if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS) ||
-			   gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE)) {
-			gtk_label_set_label (GTK_LABEL (self->label_progress_status),
-					     /* TRANSLATORS: This is a label on top of the app's progress
-					      * bar to inform the user that the app should be updated soon */
-					     _("Pending update…"));
-		} else {
-			gtk_widget_set_visible (self->label_progress_status, FALSE);
-		}
+		gtk_widget_set_visible (self->label_progress_status, TRUE);
+		/* Translators: This string is shown when uninstalling an app. */
+		gtk_label_set_label (GTK_LABEL (self->label_progress_status), _("Uninstalling…"));
+		break;
+	case PENDING_ACTION_INSTALL:
+		gtk_widget_set_visible (self->label_progress_status, TRUE);
+		gtk_label_set_label (GTK_LABEL (self->label_progress_status),
+				     /* TRANSLATORS: This is a label on top of the app's progress
+				      * bar to inform the user that the app should be installed soon */
+				     _("Pending installation…"));
+		break;
+	case PENDING_ACTION_UPDATE:
+		gtk_widget_set_visible (self->label_progress_status, TRUE);
+		gtk_label_set_label (GTK_LABEL (self->label_progress_status),
+				     /* TRANSLATORS: This is a label on top of the app's progress
+				      * bar to inform the user that the app should be updated soon */
+				     _("Pending update…"));
+		break;
+	case PENDING_ACTION_QUEUED:
+		gtk_widget_set_visible (self->label_progress_status, FALSE);
+		break;
+	case PENDING_ACTION_NONE:
+	default:
+		break;
 	}
 
 	/* percentage bar */
