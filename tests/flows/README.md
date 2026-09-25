@@ -117,8 +117,9 @@ Invariants checked in every flow:
   state (the pages named, or the visible page and the details page);
 - I5: no frame comes more than `FLOW_FRAME_BUDGET_MS` (times
   `FLOW_TIME_SCALE`) after the previous one once the script runs. The
-  trace records every frame which took over 50 ms; without the variable,
-  the longest one is only reported.
+  trace records every frame which took over 50 ms. `run.sh` sets the
+  budget to 250 ms unless it is set; set it empty to only report the
+  longest frame (see "The frame budget" below).
 
 Catalogue keys (`[catalog]`): `profile=flatpak` turns on the Flatpak-like
 behaviour of the switches below; `install_ms`, `uninstall_ms`, `update_ms`
@@ -153,3 +154,19 @@ The flows
 | F9 Updates during a background check | Updates spinner twice (B5), list kept stale (8873ddeaf) |
 | F10 category open and scroll | a second load or a rebuild of the tiles, apps missing or shown twice, the scroll position lost on the way back |
 | F11 search | results of an earlier term overwriting the last one, rows rebuilt for an unchanged term, the result row and the details page disagreeing after an install |
+
+The frame budget
+----------------
+
+I5 is meant to catch a blocked main loop, such as the one-second sleeps the
+dummy plugin used to do in the main thread, not to measure smoothness: that
+is the job of the scroll bench on the GPU. Under software rendering in the
+test container (headless mutter, all cores of an 8 core machine), the
+longest frame after the start of the script was 121 ms in 63 flow traces
+from 7 runs (2026-09-25), and 46 of them had no frame over 60 ms. The
+slowest frames come when a page is first built (the details page in F1,
+the category page in F10). The budget of 250 ms leaves twice that margin
+and still fails any blocking call of a quarter second or more; with
+`FLOW_TIME_SCALE=3`, as in CI, it is 750 ms. If a slower machine fails I5
+alone, raise the time scale rather than the budget.
+

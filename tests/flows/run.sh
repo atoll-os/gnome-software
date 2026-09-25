@@ -11,6 +11,8 @@
 #                              display already)
 #        FLOW_TIME_SCALE       multiplies the time bounds (default: 1)
 #        FLOWS                 comma separated names, instead of arguments
+#        FLOW_FRAME_BUDGET_MS  the longest a frame may take (default: 250;
+#                              empty to only report the longest)
 # exit:  0 all flows passed or failed as expected, 1 otherwise
 set -u
 here=$(dirname "$(readlink -f "$0")")
@@ -30,6 +32,7 @@ if [ -n "${FLOWS:-}" ]; then
 	for n in "${names[@]}"; do flows+=("$n"); done
 fi
 [ -n "$log" ] || log=$(mktemp -d /tmp/gs-flows-XXXXXX)
+export FLOW_FRAME_BUDGET_MS=${FLOW_FRAME_BUDGET_MS-250}
 mkdir -p "$log"
 
 flow_path () {

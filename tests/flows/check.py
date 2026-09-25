@@ -23,8 +23,8 @@ CANCEL_GRACE_MS = 100
 TIME_SCALE = float(os.environ.get('FLOW_TIME_SCALE', '1'))
 
 # I5: the longest a frame may take, from the previous one, once the script
-# runs. Unset, the longest frame is only reported.
-FRAME_BUDGET_MS = os.environ.get('FLOW_FRAME_BUDGET_MS')
+# runs. Unset or empty, the longest frame is only reported.
+FRAME_BUDGET_MS = os.environ.get('FLOW_FRAME_BUDGET_MS') or None
 
 # The name of the stack page which shows a page's list
 LIST_SHOWN = {'installed': 'view', 'updates': 'view', 'search': 'results'}
