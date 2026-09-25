@@ -1,0 +1,50 @@
+# F15: press the refresh button while the page loads its list in the
+# background, after a reload of the plugins. The check for updates must not
+# be lost in the running load: the page lists what the check found once
+# both are done, and the refresh button still works after that.
+
+mark load
+mode updates
+wait updates.stack=view
+wait jobs=0
+sleep 500
+
+mark during-load
+fake reload
+sleep 300
+click updates.refresh
+wait updates.n_rows=2 15
+wait jobs=0
+sleep 500
+
+mark again
+fake updatable org.flows.Later
+click updates.refresh
+wait updates.n_rows=3 15
+wait jobs=0
+sleep 500
+checkpoint
+quit
+
+[expect]
+count job-added:GsPluginJobRefreshMetadata @during-load == 1
+eventually updates.stack=view&updates.n_rows=2 @during-load
+count job-added:GsPluginJobRefreshMetadata @again == 1
+eventually updates.stack=view&updates.n_rows=3 @again
+
+[catalog]
+list_updates_ms=2000
+refresh_ms=500
+refresh_makes_updatable=org.flows.Found
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Found]
+name=Found
+state=installed
+
+[app org.flows.Later]
+name=Later
+state=installed

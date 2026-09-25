@@ -1,0 +1,57 @@
+# F16: the list of updates changes while the page loads it, so the page
+# loads it again once the load ends (8873ddeaf). The load after it must
+# leave nothing behind: the refresh button then checks for updates and
+# lists what it found, twice in a row.
+
+mark load
+mode updates
+sleep 300
+fake updatable org.flows.Later
+fake reload
+wait updates.stack=view
+wait updates.n_rows=2 10
+wait jobs=0
+sleep 500
+
+mark first
+click updates.refresh
+wait updates.n_rows=3 10
+wait jobs=0
+sleep 500
+
+mark second
+fake updatable org.flows.Last
+click updates.refresh
+wait updates.n_rows=4 10
+wait jobs=0
+sleep 500
+checkpoint
+quit
+
+[expect]
+eventually updates.n_rows=2 @load
+count job-added:GsPluginJobRefreshMetadata @first == 1
+eventually updates.stack=view&updates.n_rows=3 @first
+count job-added:GsPluginJobRefreshMetadata @second == 1
+eventually updates.stack=view&updates.n_rows=4 @second
+
+[catalog]
+list_updates_ms=1500
+refresh_ms=500
+refresh_makes_updatable=org.flows.Found
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Found]
+name=Found
+state=installed
+
+[app org.flows.Later]
+name=Later
+state=installed
+
+[app org.flows.Last]
+name=Last
+state=installed

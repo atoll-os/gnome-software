@@ -1627,14 +1627,21 @@ gboolean
 gs_updates_page_click_ui (GsUpdatesPage *self,
                           const gchar   *button)
 {
+	gboolean cancel;
+
 	if (g_strcmp0 (button, "refresh") == 0)
 		return gs_ui_trace_click (self->button_refresh);
-	if (g_strcmp0 (button, "update-all") != 0)
+	if (g_strcmp0 (button, "update-all") != 0 &&
+	    g_strcmp0 (button, "cancel") != 0)
 		return FALSE;
 
+	cancel = g_str_equal (button, "cancel");
 	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
-		if (self->sections[i] != NULL &&
-		    gs_updates_section_click_update_ui (self->sections[i]))
+		if (self->sections[i] == NULL)
+			continue;
+		if (cancel && gs_updates_section_click_cancel_ui (self->sections[i]))
+			return TRUE;
+		if (!cancel && gs_updates_section_click_update_ui (self->sections[i]))
 			return TRUE;
 	}
 

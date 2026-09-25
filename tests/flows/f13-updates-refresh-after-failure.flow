@@ -1,0 +1,58 @@
+# F13: the Updates page after its list of updates failed. The page shows
+# the error; the refresh button tries again and shows the list, and checks
+# for updates again when pressed again. After a failed list the page used
+# to take its load for running forever, so that neither the refresh button
+# nor anything else loaded it again until a restart.
+
+mark load
+mode updates
+wait updates.stack=view
+wait jobs=0
+
+mark failed-list
+fake fail list-updates on
+fake reload
+wait updates.stack=failed
+wait jobs=0
+sleep 500
+
+mark retry-list
+fake fail list-updates off
+click updates.refresh
+wait updates.stack=view 10
+wait updates.n_rows=2 10
+wait jobs=0
+sleep 500
+
+mark again
+fake updatable org.flows.Later
+click updates.refresh
+wait updates.n_rows=3 10
+wait jobs=0
+sleep 500
+checkpoint
+quit
+
+[expect]
+eventually updates.stack=failed @failed-list
+count job-added:GsPluginJobRefreshMetadata @retry-list == 1
+eventually updates.stack=view&updates.n_rows=2 @retry-list
+count job-added:GsPluginJobRefreshMetadata @again == 1
+eventually updates.stack=view&updates.n_rows=3 @again
+
+[catalog]
+list_updates_ms=500
+refresh_ms=1000
+refresh_makes_updatable=org.flows.Found
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Found]
+name=Found
+state=installed
+
+[app org.flows.Later]
+name=Later
+state=installed

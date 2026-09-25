@@ -1,0 +1,47 @@
+# F12: check for updates with the refresh button of the Updates page, then
+# again. Each press checks for updates and lists what it found: the second
+# press must not be ignored because the first check is still taken for
+# running (the check's cancellable was never cleared).
+
+mark load
+mode updates
+wait updates.stack=view
+wait jobs=0
+
+mark first
+click updates.refresh
+wait updates.n_rows=2 10
+wait jobs=0
+sleep 500
+
+mark second
+fake updatable org.flows.Later
+click updates.refresh
+wait updates.n_rows=3 10
+wait jobs=0
+sleep 500
+checkpoint
+quit
+
+[expect]
+count job-added:GsPluginJobRefreshMetadata @first == 1
+count job-added:GsPluginJobRefreshMetadata @second == 1
+count load-start:updates @second >= 1
+eventually updates.n_rows=3 @second
+
+[catalog]
+list_updates_ms=500
+refresh_ms=1000
+refresh_makes_updatable=org.flows.Found
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Found]
+name=Found
+state=installed
+
+[app org.flows.Later]
+name=Later
+state=installed

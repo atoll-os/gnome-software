@@ -902,4 +902,14 @@ gs_updates_section_click_update_ui (GsUpdatesSection *self)
 
 	return gs_ui_trace_click (self->button_update);
 }
+
+gboolean
+gs_updates_section_click_cancel_ui (GsUpdatesSection *self)
+{
+	if (!gtk_widget_get_visible (GTK_WIDGET (self)) ||
+	    !gtk_widget_get_visible (self->button_stack))
+		return FALSE;
+
+	return gs_ui_trace_click (self->button_cancel);
+}
 #endif  /* ENABLE_UI_TRACE */

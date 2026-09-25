@@ -1,0 +1,95 @@
+# F14: check for updates and update again after an update. An update which
+# finished, one which failed and one which was cancelled must each leave the
+# page as it was before: the refresh button checks for updates and lists
+# what it found, and Update All updates it. A reload of the plugins during
+# an update is put off until the update ends, so the page must not stay
+# taken for updating after it.
+
+mark load
+mode updates
+wait updates.stack=view
+wait jobs=0
+
+mark update
+click updates.update-all
+wait ops=0 20
+wait updates.stack=uptodate 10
+wait jobs=0
+sleep 500
+
+mark refresh-after-update
+fake updatable org.flows.Second
+click updates.refresh
+wait updates.n_rows=1 10
+wait jobs=0
+sleep 500
+
+mark failed-update
+fake fail next update
+click updates.update-all
+wait ops=0 20
+wait jobs=0
+sleep 500
+
+mark refresh-after-failure
+fake updatable org.flows.Third
+click updates.refresh
+wait updates.n_rows=2 10
+wait jobs=0
+sleep 500
+
+mark cancelled-update
+click updates.update-all
+sleep 300
+click updates.cancel
+wait ops=0 20
+wait jobs=0
+sleep 500
+
+mark refresh-after-cancel
+fake updatable org.flows.Fourth
+click updates.refresh
+wait updates.n_rows=3 10
+wait jobs=0
+sleep 500
+
+mark update-again
+click updates.update-all
+wait ops=0 20
+wait updates.stack=uptodate 10
+wait jobs=0
+sleep 500
+checkpoint
+quit
+
+[expect]
+count job-added:GsPluginJobRefreshMetadata @refresh-after-update == 1
+count job-added:GsPluginJobRefreshMetadata @refresh-after-failure == 1
+count job-added:GsPluginJobRefreshMetadata @refresh-after-cancel == 1
+eventually updates.stack=view&updates.n_rows=3 @refresh-after-cancel
+count job-added:GsPluginJobUpdateApps @update-again == 1
+spinner-phases updates @update == 0
+
+[catalog]
+profile=flatpak
+update_ms=2000
+list_updates_ms=500
+refresh_ms=500
+job_tail_ms=300
+installed_changed_after_op=true
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Second]
+name=Second
+state=installed
+
+[app org.flows.Third]
+name=Third
+state=installed
+
+[app org.flows.Fourth]
+name=Fourth
+state=installed
