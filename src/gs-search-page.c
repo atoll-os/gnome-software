@@ -219,51 +219,45 @@ gs_search_page_waiting_show_cb (gpointer user_data)
 	return FALSE;
 }
 
-static gchar *
-gs_search_page_get_app_sort_key (GsApp *app)
-{
-	GString *key = g_string_sized_new (64);
-
-	/* sort apps before runtimes and extensions */
-	switch (gs_app_get_kind (app)) {
-	case AS_COMPONENT_KIND_DESKTOP_APP:
-		g_string_append (key, "9:");
-		break;
-	default:
-		g_string_append (key, "1:");
-		break;
-	}
-
-	/* sort missing codecs before apps */
-	switch (gs_app_get_state (app)) {
-	case GS_APP_STATE_UNAVAILABLE:
-		g_string_append (key, "9:");
-		break;
-	default:
-		g_string_append (key, "1:");
-		break;
-	}
-
-	/* sort by the search key */
-	g_string_append_printf (key, "%05x:", gs_app_get_match_value (app));
-
-	/* sort by rating */
-	g_string_append_printf (key, "%03i:", gs_app_get_rating (app));
-
-	/* sort by kudos */
-	g_string_append_printf (key, "%03u:", gs_app_get_kudos_percentage (app));
-
-	return g_string_free (key, FALSE);
-}
-
 static gint
 gs_search_page_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
 {
-	g_autofree gchar *key1 = NULL;
-	g_autofree gchar *key2 = NULL;
-	key1 = gs_search_page_get_app_sort_key (app1);
-	key2 = gs_search_page_get_app_sort_key (app2);
-	return g_strcmp0 (key2, key1);
+	gboolean is_desktop_app1, is_desktop_app2;
+	gboolean is_unavailable1, is_unavailable2;
+	gint rating1, rating2;
+	guint kudos1, kudos2;
+	gint rc;
+
+	/* sort apps before runtimes and extensions */
+	is_desktop_app1 = (gs_app_get_kind (app1) == AS_COMPONENT_KIND_DESKTOP_APP);
+	is_desktop_app2 = (gs_app_get_kind (app2) == AS_COMPONENT_KIND_DESKTOP_APP);
+	if (is_desktop_app1 != is_desktop_app2)
+		return is_desktop_app1 ? -1 : 1;
+
+	/* sort missing codecs before apps */
+	is_unavailable1 = (gs_app_get_state (app1) == GS_APP_STATE_UNAVAILABLE);
+	is_unavailable2 = (gs_app_get_state (app2) == GS_APP_STATE_UNAVAILABLE);
+	if (is_unavailable1 != is_unavailable2)
+		return is_unavailable1 ? -1 : 1;
+
+	/* sort by the search key */
+	rc = gs_utils_app_sort_match_value (app1, app2, user_data);
+	if (rc != 0)
+		return rc;
+
+	/* sort by rating */
+	rating1 = gs_app_get_rating (app1);
+	rating2 = gs_app_get_rating (app2);
+	if (rating1 != rating2)
+		return rating1 > rating2 ? -1 : 1;
+
+	/* sort by kudos */
+	kudos1 = gs_app_get_kudos_percentage (app1);
+	kudos2 = gs_app_get_kudos_percentage (app2);
+	if (kudos1 != kudos2)
+		return kudos1 > kudos2 ? -1 : 1;
+
+	return 0;
 }
 
 static void
