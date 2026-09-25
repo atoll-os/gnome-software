@@ -18,7 +18,10 @@
  *  - "event": jobs added to and removed from the job manager, the reload,
  *    updates-changed and pending-apps-changed signals of the plugin loader,
  *    and what the pages report through GS_UI_TRACE_EVENT();
- *  - "step", "checkpoint" and "end": the progress of the flow script.
+ *  - "step", "checkpoint" and "end": the progress of the flow script;
+ *  - "gap": a frame which came more than GAP_MS after the previous one,
+ *    which means the main loop was blocked, or took long to lay out and
+ *    draw the window.
  *
  * With GS_UI_SCRIPT=<file> set as well, it runs the steps of a flow script
  * inside the main loop once the shell is loaded, and quits the application
@@ -176,6 +179,7 @@ typedef struct {
 	gint64		 t0;
 	gchar		*mark;
 	gchar		*last_frame;
+	gint64		 last_tick;
 	JsonNode	*state;
 	GsShell		*shell;  /* (unowned) */
 	GsPluginLoader	*plugin_loader;
@@ -198,6 +202,10 @@ typedef struct {
 } GsUiTrace;
 
 static GsUiTrace *trace = NULL;
+
+/* Frames further apart than this are written as a gap; at 60 Hz a frame
+ * takes 17 ms */
+#define GAP_MS 50
 
 static void script_step_done (StepResult result, const gchar *message);
 
@@ -1045,11 +1053,33 @@ script_load (const gchar  *filename,
 	return g_steal_pointer (&steps);
 }
 
+/* The time since the previous tick, which includes what the main loop did
+ * in between */
+static void
+write_gap (void)
+{
+	gint64 now = g_get_monotonic_time ();
+	gint64 gap_ms = (now - trace->last_tick) / 1000;
+	JsonBuilder *builder;
+
+	if (trace->last_tick == 0 || gap_ms <= GAP_MS) {
+		trace->last_tick = now;
+		return;
+	}
+
+	builder = line_begin ("gap");
+	json_builder_set_member_name (builder, "ms");
+	json_builder_add_int_value (builder, gap_ms);
+	line_end (builder);
+	trace->last_tick = now;
+}
+
 static gboolean
 tick_cb (GtkWidget     *widget,
          GdkFrameClock *frame_clock,
          gpointer       user_data)
 {
+	write_gap ();
 	write_frame ();
 	script_tick ();
 	return G_SOURCE_CONTINUE;
