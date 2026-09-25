@@ -1185,8 +1185,25 @@ gs_plugin_rpm_ostree_refresh_metadata_in_worker (GsPluginRpmOstree *self,
 	g_autoptr(GError) local_error = NULL;
 	gboolean done;
 	gboolean interactive = data->flags & GS_PLUGIN_REFRESH_METADATA_FLAGS_INTERACTIVE;
+	g_autofree gchar *stamp_filename = NULL;
 
 	assert_in_worker (self);
+
+	/* Each refresh runs two transactions in the daemon, one of them
+	 * downloading the update metadata, so do not repeat it while the last
+	 * one is recent enough. */
+	stamp_filename = gs_utils_get_cache_filename ("rpm-ostree", "refresh-stamp",
+						      GS_UTILS_CACHE_FLAG_WRITEABLE |
+						      GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
+						      NULL);
+	if (stamp_filename != NULL && data->cache_age_secs > 0) {
+		g_autoptr(GFile) stamp_file = g_file_new_for_path (stamp_filename);
+
+		if (gs_utils_get_file_age (stamp_file) < data->cache_age_secs) {
+			g_debug ("Skipping metadata refresh, it was refreshed recently");
+			return TRUE;
+		}
+	}
 
 	/* refresh metadata */
 	{
@@ -1294,6 +1311,9 @@ gs_plugin_rpm_ostree_refresh_metadata_in_worker (GsPluginRpmOstree *self,
 			return FALSE;
 		}
 	}
+
+	if (stamp_filename != NULL)
+		g_file_set_contents (stamp_filename, "", 0, NULL);
 
 	/* update UI */
 	gs_plugin_updates_changed (plugin);
@@ -2433,7 +2453,7 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	/* Reading the package database of a deployment takes long, and it does
 	 * not change until there is a new deployment, so keep it. */
 	locker = g_mutex_locker_new (&self->mutex);
-	if (self->pkglist != NULL && g_strcmp0 (self->pkglist_checksum, checksum) == 0)
+	if (g_strcmp0 (self->pkglist_checksum, checksum) == 0)
 		pkglist = g_ptr_array_ref (self->pkglist);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
