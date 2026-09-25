@@ -757,10 +757,13 @@ static StepResult
 step_scroll (const gchar *arg)
 {
 	g_auto(GStrv) args = g_strsplit (arg, " ", 2);
+	gdouble value;
 
 	if (args[0] == NULL || args[1] == NULL)
 		return STEP_FAILED;
-	if (!gs_shell_scroll_ui (trace->shell, args[0], g_ascii_strtod (args[1], NULL)))
+	/* the adjustment clamps "end" to the end of the page */
+	value = g_str_equal (args[1], "end") ? G_MAXDOUBLE : g_ascii_strtod (args[1], NULL);
+	if (!gs_shell_scroll_ui (trace->shell, args[0], value))
 		return STEP_FAILED;
 	return STEP_DONE;
 }
@@ -863,6 +866,18 @@ script_run_step (Step *step)
 	}
 	if (g_str_equal (step->cmd, "details"))
 		return step_details (step->arg);
+	if (g_str_equal (step->cmd, "category")) {
+		gs_shell_reset_state (trace->shell);
+		return gs_shell_show_category_ui (trace->shell, step->arg) ? STEP_DONE : STEP_FAILED;
+	}
+	if (g_str_equal (step->cmd, "type")) {
+		gs_shell_type_search_ui (trace->shell, step->arg);
+		return STEP_DONE;
+	}
+	if (g_str_equal (step->cmd, "back")) {
+		gs_shell_back_ui (trace->shell);
+		return STEP_DONE;
+	}
 	if (g_str_equal (step->cmd, "click")) {
 		g_auto(GStrv) parts = g_strsplit (step->arg, ".", 2);
 		if (parts[0] == NULL || parts[1] == NULL)

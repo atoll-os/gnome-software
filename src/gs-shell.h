@@ -117,6 +117,11 @@ gboolean	 gs_shell_scroll_ui		(GsShell	*shell,
 						 gdouble	 value);
 GsApp		*gs_shell_find_app_ui		(GsShell	*shell,
 						 const gchar	*id);
+gboolean	 gs_shell_show_category_ui	(GsShell	*shell,
+						 const gchar	*id);
+void		 gs_shell_type_search_ui	(GsShell	*shell,
+						 const gchar	*text);
+void		 gs_shell_back_ui		(GsShell	*shell);
 #endif  /* ENABLE_UI_TRACE */
 
 G_END_DECLS

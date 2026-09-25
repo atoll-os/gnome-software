@@ -289,6 +289,7 @@ gs_search_page_load (GsSearchPage *self,
 	g_autofree GetSearchData *search_data = NULL;
 
 	self->changed = FALSE;
+	GS_UI_TRACE_EVENT ("load-start", "search");
 
 	/* cancel any pending searches */
 	g_cancellable_cancel (self->search_cancellable);
@@ -636,6 +637,19 @@ gs_search_page_describe_ui (GsSearchPage *self,
 	     row != NULL;
 	     row = gtk_widget_get_next_sibling (row))
 		gs_ui_trace_add_app_row (builder, row);
+	json_builder_end_array (builder);
+
+	/* the IDs of the results shown, for sequences and predicates */
+	json_builder_set_member_name (builder, "ids");
+	json_builder_begin_array (builder);
+	if (g_strcmp0 (gtk_stack_get_visible_child_name (GTK_STACK (self->stack_search)), "results") == 0) {
+		for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_search);
+		     row != NULL;
+		     row = gtk_widget_get_next_sibling (row)) {
+			if (GS_IS_APP_ROW (row))
+				json_builder_add_string_value (builder, gs_app_get_id (gs_app_row_get_app (GS_APP_ROW (row))));
+		}
+	}
 	json_builder_end_array (builder);
 }
 

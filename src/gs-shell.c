@@ -3123,6 +3123,12 @@ gs_shell_describe_page_ui (GsShell     *self,
 		gs_search_page_describe_ui (GS_SEARCH_PAGE (page), builder);
 		json_builder_end_object (builder);
 		return;
+	case GS_SHELL_MODE_CATEGORY:
+		json_builder_set_member_name (builder, "category");
+		json_builder_begin_object (builder);
+		gs_category_page_describe_ui (GS_CATEGORY_PAGE (page), builder);
+		json_builder_end_object (builder);
+		return;
 	default:
 		return;
 	}
@@ -3191,6 +3197,11 @@ gs_shell_scroll_ui (GsShell     *self,
 	if (g_strcmp0 (page, page_name[mode]) != 0)
 		return FALSE;
 
+	if (mode == GS_SHELL_MODE_CATEGORY) {
+		gs_category_page_scroll_ui (GS_CATEGORY_PAGE (self->pages[mode]), value);
+		return TRUE;
+	}
+
 	adjustment = gs_page_get_vadjustment (self->pages[mode]);
 	if (adjustment == NULL)
 		return FALSE;
@@ -3199,14 +3210,50 @@ gs_shell_scroll_ui (GsShell     *self,
 	return TRUE;
 }
 
-/* Returns the app of a row of the search page, if it shows one for @id */
+/* Returns the app of a row of the search page or of a tile of the category
+ * page, if the visible page shows one for @id */
 GsApp *
 gs_shell_find_app_ui (GsShell     *self,
                       const gchar *id)
 {
-	if (gs_shell_get_mode (self) != GS_SHELL_MODE_SEARCH)
+	switch (gs_shell_get_mode (self)) {
+	case GS_SHELL_MODE_SEARCH:
+		return gs_search_page_find_app_ui (GS_SEARCH_PAGE (self->pages[GS_SHELL_MODE_SEARCH]), id);
+	case GS_SHELL_MODE_CATEGORY:
+		return gs_category_page_find_app_ui (GS_CATEGORY_PAGE (self->pages[GS_SHELL_MODE_CATEGORY]), id);
+	default:
 		return NULL;
+	}
+}
 
-	return gs_search_page_find_app_ui (GS_SEARCH_PAGE (self->pages[GS_SHELL_MODE_SEARCH]), id);
+/* Opens the category page for the category @id, as the overview does */
+gboolean
+gs_shell_show_category_ui (GsShell     *self,
+                           const gchar *id)
+{
+	GsCategoryManager *manager = gs_plugin_loader_get_category_manager (self->plugin_loader);
+	g_autoptr(GsCategory) category = gs_category_manager_lookup (manager, id);
+
+	if (category == NULL)
+		return FALSE;
+
+	gs_shell_show_category (self, category);
+	return TRUE;
+}
+
+/* Sets the text of the search entry, as typing does; the search starts
+ * once the entry's delay has passed */
+void
+gs_shell_type_search_ui (GsShell     *self,
+                         const gchar *text)
+{
+	gtk_editable_set_text (GTK_EDITABLE (self->entry_search), text);
+}
+
+/* Goes back to the previous page, as the back button does */
+void
+gs_shell_back_ui (GsShell *self)
+{
+	gs_shell_go_back (self);
 }
 #endif  /* ENABLE_UI_TRACE */

@@ -22,4 +22,13 @@ void		 gs_category_page_set_category	(GsCategoryPage		*self,
 						 GsCategory		*category);
 GsCategory	*gs_category_page_get_category	(GsCategoryPage		*self);
 
+#ifdef ENABLE_UI_TRACE
+void		 gs_category_page_describe_ui	(GsCategoryPage		*self,
+						 JsonBuilder		*builder);
+void		 gs_category_page_scroll_ui	(GsCategoryPage		*self,
+						 gdouble		 value);
+GsApp		*gs_category_page_find_app_ui	(GsCategoryPage		*self,
+						 const gchar		*id);
+#endif
+
 G_END_DECLS

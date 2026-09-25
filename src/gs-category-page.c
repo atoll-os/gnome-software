@@ -19,6 +19,7 @@
 #include "gs-header-scrollable.h"
 #include "gs-summary-tile.h"
 #include "gs-category-page.h"
+#include "gs-ui-trace.h"
 #include "gs-utils.h"
 
 struct _GsCategoryPage
@@ -732,6 +733,8 @@ load_category_finish (LoadCategoryData *data)
 		return;
 	}
 
+	GS_UI_TRACE_EVENT ("tiles-replaced", "category");
+
 	/* Remove the loading tiles. */
 	gs_widget_remove_all (self->featured_flow_box, (GsRemoveFunc) gtk_flow_box_remove);
 	gs_widget_remove_all (self->recently_updated_flow_box, (GsRemoveFunc) gtk_flow_box_remove);
@@ -1009,6 +1012,7 @@ gs_category_page_load_category (GsCategoryPage *self,
 	g_debug ("search using %s/%s",
 	         gs_category_get_id (self->category),
 	         gs_category_get_id (self->subcategory));
+	GS_UI_TRACE_EVENT ("load-start", "category");
 
 	/* Add placeholders only when the content is not valid */
 	if (!self->content_valid) {
@@ -1082,6 +1086,7 @@ gs_category_page_refresh_category (GsCategoryPage *self)
 	g_debug ("refreshing %s/%s",
 		 gs_category_get_id (self->category),
 		 gs_category_get_id (self->subcategory));
+	GS_UI_TRACE_EVENT ("refresh-start", "category");
 
 	g_cancellable_cancel (self->cancellable);
 	g_clear_object (&self->cancellable);
@@ -1334,3 +1339,125 @@ gs_category_page_new (void)
 {
 	return g_object_new (GS_TYPE_CATEGORY_PAGE, NULL);
 }
+
+#ifdef ENABLE_UI_TRACE
+typedef struct {
+	guint		 n_tiles;
+	guint		 n_placeholders;
+	GHashTable	*ids;  /* (element-type utf8 utf8) */
+} TileCount;
+
+static void
+count_app (TileCount *count,
+           GsApp     *app)
+{
+	if (app == NULL) {
+		count->n_placeholders++;
+		return;
+	}
+
+	count->n_tiles++;
+	g_hash_table_add (count->ids, (gpointer) gs_app_get_id (app));
+}
+
+static void
+count_flow_box (TileCount *count,
+                GtkWidget *flow_box)
+{
+	if (!gtk_widget_get_visible (flow_box))
+		return;
+
+	for (GtkWidget *child = gtk_widget_get_first_child (flow_box);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		if (GS_IS_APP_TILE (child))
+			count_app (count, gs_app_tile_get_app (GS_APP_TILE (child)));
+	}
+}
+
+/* Adds what the page shows to the object being built, for the UI trace of
+ * the flow tests: the number of tiles with an app and of loading tiles, the
+ * number of distinct apps among them, the first app of the grid and the
+ * scroll position */
+void
+gs_category_page_describe_ui (GsCategoryPage *self,
+                              JsonBuilder    *builder)
+{
+	GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (self->scrolledwindow_category));
+	g_autoptr(GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+	TileCount count = { 0, 0, ids };
+	GListModel *model = G_LIST_MODEL (self->other_apps_store);
+	g_autoptr(GObject) first = NULL;
+	const gchar *state = "empty";
+	gdouble end = gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment);
+
+	if (gtk_widget_get_visible (self->top_carousel)) {
+		GsAppList *apps = gs_featured_carousel_get_apps (GS_FEATURED_CAROUSEL (self->top_carousel));
+		for (guint i = 0; apps != NULL && i < gs_app_list_length (apps); i++)
+			count_app (&count, gs_app_list_index (apps, i));
+	}
+	count_flow_box (&count, self->featured_flow_box);
+	count_flow_box (&count, self->recently_updated_flow_box);
+	count_flow_box (&count, self->web_apps_flow_box);
+	if (gtk_widget_get_visible (self->other_apps_grid)) {
+		for (guint i = 0; i < g_list_model_get_n_items (model); i++) {
+			g_autoptr(GObject) item = g_list_model_get_item (model, i);
+			count_app (&count, GS_IS_APP (item) ? GS_APP (item) : NULL);
+		}
+		if (g_list_model_get_n_items (model) > 0)
+			first = g_list_model_get_item (model, 0);
+	}
+
+	if (count.n_tiles > 0)
+		state = "ready";
+	else if (count.n_placeholders > 0)
+		state = "loading";
+
+	json_builder_set_member_name (builder, "id");
+	json_builder_add_string_value (builder, (self->category != NULL) ? gs_category_get_id (self->category) : NULL);
+	json_builder_set_member_name (builder, "state");
+	json_builder_add_string_value (builder, state);
+	json_builder_set_member_name (builder, "tiles");
+	json_builder_add_int_value (builder, count.n_tiles);
+	json_builder_set_member_name (builder, "placeholders");
+	json_builder_add_int_value (builder, count.n_placeholders);
+	json_builder_set_member_name (builder, "distinct");
+	json_builder_add_int_value (builder, g_hash_table_size (ids));
+	json_builder_set_member_name (builder, "duplicates");
+	json_builder_add_int_value (builder, count.n_tiles - g_hash_table_size (ids));
+	json_builder_set_member_name (builder, "first");
+	json_builder_add_string_value (builder, GS_IS_APP (first) ? gs_app_get_id (GS_APP (first)) : NULL);
+	json_builder_set_member_name (builder, "scroll");
+	json_builder_add_int_value (builder, (gint64) gtk_adjustment_get_value (adjustment));
+	json_builder_set_member_name (builder, "at_end");
+	json_builder_add_boolean_value (builder, end > 0 && gtk_adjustment_get_value (adjustment) >= end - 1);
+}
+
+/* Scrolls the page; the value is clamped to the end */
+void
+gs_category_page_scroll_ui (GsCategoryPage *self,
+                            gdouble         value)
+{
+	GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (self->scrolledwindow_category));
+
+	gtk_adjustment_set_value (adjustment, value);
+}
+
+/* Returns the app of the grid tile for @id, which a click on the tile
+ * shows */
+GsApp *
+gs_category_page_find_app_ui (GsCategoryPage *self,
+                              const gchar    *id)
+{
+	GListModel *model = G_LIST_MODEL (self->other_apps_store);
+
+	for (guint i = 0; i < g_list_model_get_n_items (model); i++) {
+		g_autoptr(GObject) item = g_list_model_get_item (model, i);
+
+		if (GS_IS_APP (item) && g_strcmp0 (gs_app_get_id (GS_APP (item)), id) == 0)
+			return GS_APP (item);
+	}
+
+	return NULL;
+}
+#endif  /* ENABLE_UI_TRACE */
