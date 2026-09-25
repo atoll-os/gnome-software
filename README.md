@@ -88,8 +88,9 @@ terminal after quitting it with `gnome-software --quit`.
 
 ## Performance in this fork
 
-Upstream main (21b578310) compared with this fork (9a7f8ffa8), median of three
-runs each:
+Upstream main (21b578310) compared with this fork (9a7f8ffa8, in the history
+kept under the tag `archive/wip-next-pre-streamline`), median of three runs
+each:
 
 | Scenario | Upstream | Fork |
 |---|---|---|

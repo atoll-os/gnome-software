@@ -1,6 +1,10 @@
 Flow tests
 ==========
 
+The commit hashes in this document refer to the history of `wip/next`
+before it was streamlined on 2026-09-25. That history is kept under the tag
+`archive/wip-next-pre-streamline`, so the links still work.
+
 A flow test drives the real application through a short scenario, such as
 "open the Updates page, press Update All, go to the Installed page", records
 what the UI shows in every frame, and checks the recording afterwards. The

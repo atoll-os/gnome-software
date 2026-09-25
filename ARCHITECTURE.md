@@ -1,5 +1,9 @@
 # A new core for GNOME Software (fork design)
 
+> The commit hashes in this document refer to the history of `wip/next`
+> before it was streamlined on 2026-09-25. That history is kept under the tag
+> `archive/wip-next-pre-streamline`, so the links still work.
+
 Status: design, not implemented. Written against `wip/next` at 438252a59.
 Since then `wip/next` has gained the point fixes for the Installed page
 flicker (B4) and the double spinner on the Updates page (B5); section 3

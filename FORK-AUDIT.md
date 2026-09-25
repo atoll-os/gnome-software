@@ -1,5 +1,9 @@
 # Audit of this fork
 
+> The commit hashes in this document refer to the history of `wip/next`
+> before it was streamlined on 2026-09-25. That history is kept under the tag
+> `archive/wip-next-pre-streamline`, so the links still work.
+
 This is an audit of the fork as it stands on 2026-09-25, at `wip/next`
 438252a59. `git log main..wip/next` lists 181 commits; three of them are
 upstream translation commits and a merge, so the fork itself is 178 commits
