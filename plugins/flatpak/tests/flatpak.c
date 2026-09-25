@@ -2020,6 +2020,115 @@ g_set_str_take (char **str_pointer,
 }
 #endif
 
+/* Replaces the repository served at @serverdir by the one of @testdir, as
+ * publishing to a remote does. */
+static void
+gs_flatpak_test_serve_repo (const gchar *testdir,
+                            const gchar *serverdir)
+{
+	g_autofree gchar *src = g_build_filename (testdir, "repo", NULL);
+	g_autofree gchar *dest = g_build_filename (serverdir, "repo", NULL);
+	const gchar *argv[] = { "cp", "-a", src, dest, NULL };
+	gint wait_status = 0;
+	g_autoptr(GError) error = NULL;
+
+	gs_utils_rmtree (dest, NULL);
+	g_assert_cmpint (g_mkdir_with_parents (serverdir, 0755), ==, 0);
+	g_spawn_sync (NULL, (gchar **) argv, NULL, G_SPAWN_SEARCH_PATH,
+		      NULL, NULL, NULL, NULL, &wait_status, &error);
+	g_assert_no_error (error);
+	g_spawn_check_wait_status (wait_status, &error);
+	g_assert_no_error (error);
+}
+
+/* Refines an app which is not installed, and whose remote is not known, so
+ * that the flatpak plugin looks its ref up in the remotes. */
+static GsApp *
+gs_flatpak_test_refine_chiron (GsPluginLoader *plugin_loader)
+{
+	g_autoptr(GsApp) app = gs_flatpak_app_new ("org.test.Chiron");
+	g_autofree gchar *ref = g_strdup_printf ("app/org.test.Chiron/%s/master",
+						 flatpak_get_default_arch ());
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean ret;
+
+	gs_app_set_kind (app, AS_COMPONENT_KIND_DESKTOP_APP);
+	gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_FLATPAK);
+	gs_app_add_source (app, ref);
+	gs_app_set_management_plugin (app, gs_plugin_loader_find_plugin (plugin_loader, "flatpak"));
+
+	plugin_job = gs_plugin_job_refine_new_for_app (app, GS_PLUGIN_REFINE_FLAGS_NONE,
+						       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN);
+	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	g_assert_no_error (error);
+	g_assert_true (ret);
+
+	return g_steal_pointer (&app);
+}
+
+/* The refs of a remote are listed once and kept. A ref published to the
+ * remote after that is not in the listing, and must still be found. */
+static void
+gs_plugins_flatpak_ref_published_later_func (GsPluginLoader *plugin_loader)
+{
+	gboolean ret;
+	g_autofree gchar *testdir = NULL;
+	g_autofree gchar *testdir2 = NULL;
+	g_autofree gchar *serverdir = NULL;
+	g_autofree gchar *serverdir_repourl = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GsApp) app_source = NULL;
+	g_autoptr(GsApp) app = NULL;
+	g_autoptr(GsApp) app2 = NULL;
+	g_autoptr(GsPluginJob) plugin_job_manage_repository = NULL;
+	g_autoptr(GsPluginJob) plugin_job_manage_repository2 = NULL;
+
+	/* drop all caches */
+	gs_utils_rmtree (g_getenv ("GS_TEST_CACHEDIR"), NULL);
+	gs_test_reinitialise_plugin_loader (plugin_loader, allowlist, NULL);
+
+	/* no flatpak, abort */
+	if (!gs_plugin_loader_get_enabled (plugin_loader, "flatpak"))
+		return;
+
+	/* the remote first serves only the runtime */
+	testdir = gs_flatpak_test_get_filename ("only-runtime");
+	testdir2 = gs_flatpak_test_get_filename ("app-with-runtime");
+	if (testdir == NULL || testdir2 == NULL)
+		return;
+	serverdir = g_build_filename (g_getenv ("GS_TEST_FLATPAK_DATADIR"), "published-later", NULL);
+	gs_flatpak_test_serve_repo (testdir, serverdir);
+
+	app_source = gs_flatpak_app_new ("test");
+	gs_app_set_kind (app_source, AS_COMPONENT_KIND_REPOSITORY);
+	gs_app_set_management_plugin (app_source, gs_plugin_loader_find_plugin (plugin_loader, "flatpak"));
+	gs_app_set_state (app_source, GS_APP_STATE_AVAILABLE);
+	serverdir_repourl = g_strdup_printf ("file://%s/repo", serverdir);
+	gs_flatpak_app_set_repo_url (app_source, serverdir_repourl);
+	plugin_job_manage_repository = gs_plugin_job_manage_repository_new (app_source, GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INSTALL);
+	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job_manage_repository, NULL, &error);
+	g_assert_no_error (error);
+	g_assert_true (ret);
+
+	/* this lists the refs of the remote, which has no app yet */
+	app = gs_flatpak_test_refine_chiron (plugin_loader);
+	g_assert_null (gs_app_get_origin (app));
+
+	/* publish the app; nothing on this machine changes */
+	gs_flatpak_test_serve_repo (testdir2, serverdir);
+
+	app2 = gs_flatpak_test_refine_chiron (plugin_loader);
+	g_assert_cmpstr (gs_app_get_origin (app2), ==, "test");
+
+	/* remove the remote */
+	plugin_job_manage_repository2 = gs_plugin_job_manage_repository_new (app_source, GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_REMOVE);
+	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job_manage_repository2, NULL, &error);
+	g_assert_no_error (error);
+	g_assert_true (ret);
+	gs_utils_rmtree (serverdir, NULL);
+}
+
 static void
 gs_plugins_flatpak_app_permissions (GsPluginLoader *plugin_loader)
 {
@@ -2431,6 +2540,9 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/plugins/flatpak/repo{non-ascii}",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_flatpak_repo_non_ascii_func);
+	g_test_add_data_func ("/gnome-software/plugins/flatpak/ref-published-later",
+			      plugin_loader,
+			      (GTestDataFunc) gs_plugins_flatpak_ref_published_later_func);
 	g_test_add_data_func ("/gnome-software/plugins/flatpak/app-permissions",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_flatpak_app_permissions);

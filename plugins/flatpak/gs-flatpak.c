@@ -706,9 +706,11 @@ gs_flatpak_ensure_remote_listed (GsFlatpak           *self,
 /* Returns the ref @name of @origin. Every lookup in libflatpak loads and
  * validates the summary of the remote and lists all of its refs, which takes
  * long for large remotes. So all the refs of a remote are listed at once, and
- * kept until the silo is invalidated. A ref of the default arch which is
- * not in the listing does not exist in the remote, as libflatpak uses the
- * same summary for both. Other refs are looked up one at a time. */
+ * kept until the silo is invalidated. Other refs are looked up one at a time.
+ *
+ * A ref which is not in the listing may have been published since, so it is
+ * looked up on its own before it is reported as missing. If it exists, the
+ * listing is outdated and all the refs are dropped. */
 static FlatpakRemoteRef *
 gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
                              FlatpakInstallation  *installation,
@@ -724,6 +726,7 @@ gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
 	g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
 	RemoteRefs *remote;
 	gboolean listable = (branch != NULL && g_strcmp0 (arch, flatpak_get_default_arch ()) == 0);
+	gboolean listed_as_missing;
 	guint generation;
 
 	locker = g_mutex_locker_new (&self->remote_refs_mutex);
@@ -744,14 +747,7 @@ gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
 			return g_steal_pointer (&remote_ref);
 	}
 
-	if (listable && remote->state == REMOTE_REFS_LISTED) {
-		g_set_error (error, FLATPAK_ERROR, FLATPAK_ERROR_REF_NOT_FOUND,
-			     "Reference %s/%s/%s/%s doesn't exist in remote %s",
-			     (kind == FLATPAK_REF_KIND_APP) ? "app" : "runtime",
-			     name, arch, branch, origin);
-		return NULL;
-	}
-
+	listed_as_missing = (listable && remote->state == REMOTE_REFS_LISTED);
 	generation = self->remote_refs_generation;
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
@@ -760,6 +756,12 @@ gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
 								 cancellable, error);
 	if (remote_ref == NULL)
 		return NULL;
+
+	if (listed_as_missing) {
+		g_debug ("%s was published to %s after its refs were listed", name, origin);
+		gs_flatpak_drop_remote_refs (self);
+		return g_steal_pointer (&remote_ref);
+	}
 
 	/* do not keep a ref which may be outdated */
 	locker = g_mutex_locker_new (&self->remote_refs_mutex);
