@@ -155,6 +155,30 @@ The flows
 | F10 category open and scroll | a second load or a rebuild of the tiles, apps missing or shown twice, the scroll position lost on the way back |
 | F11 search | results of an earlier term overwriting the last one, rows rebuilt for an unchanged term, the result row and the details page disagreeing after an install |
 
+Proof: each flow against the fix it guards
+------------------------------------------
+
+A flow proves something only if it fails without the fix it guards. Each
+one was run on the commit before its fix and on the fix, with the harness
+cherry-picked onto both (2026-09-25):
+
+| Flow | Fix | On the commit before | On the fix |
+|---|---|---|---|
+| F1 | fce6db3f1 | 3ac2f720f: FAIL, Cancel without a job for 1.5 s on opening an available and an updatable app (I1) | PASS |
+| F3b | 56e0fe621 | 6d07a9fcf: FAIL, empty button area while the state is unknown (I2), buttons `open,trash cancel (none) install` | PASS |
+| F5 | 0199008f7 | b78d85802: FAIL, the application does not quit (killed after 120 s): the dequeue job stays in the job manager | PASS |
+| F6 | 84e510071 | 56e0fe621: FAIL, the page shows an object of the queued app in the available state after the reload | PASS |
+| F7 | a89c5f341, 8873ddeaf, c937a6969 | 438252a59: FAIL, a second spinner phase after the update | c937a6969: PASS |
+| F9 | the same | 438252a59: FAIL, the update appearing during the first load is never listed, a spinner phase for the background check | c937a6969: PASS |
+| F8 | 8a8124fc8 to 97a92af2c | c937a6969: FAIL, the list replaced by the spinner during the update | 97a92af2c: PASS |
+| F7, empty list | gs-updates-page: Show up to date once the last update is installed | its parent: FAIL, the list view without a row at 5.4 s and 8.8 s | PASS |
+
+F6 as first written passed on the commits before 84e510071 as well, and was
+changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was
+written for b78d85802, 0e22264e6 and c1059d105, which are in the Flatpak
+plugin, where the dummy catalogue cannot see them; b78d85802 is covered by
+the `app-with-runtime` case of the Flatpak tests.
+
 The frame budget
 ----------------
 
@@ -169,4 +193,3 @@ the category page in F10). The budget of 250 ms leaves twice that margin
 and still fails any blocking call of a quarter second or more; with
 `FLOW_TIME_SCALE=3`, as in CI, it is 750 ms. If a slower machine fails I5
 alone, raise the time scale rather than the budget.
-
