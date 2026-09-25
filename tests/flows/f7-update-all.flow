@@ -1,6 +1,7 @@
 # F7: update all apps from the Updates page. The page shows its spinner only
 # for the first load, never again after the update (bug B5), shows the
-# progress on the rows and ends up to date.
+# progress on the rows and ends up to date, without an empty list after the
+# last row went away.
 
 mark load
 mode updates
@@ -26,6 +27,8 @@ quit
 [expect]
 spinner-phases updates @update == 0
 spinner-phases updates @after == 0
+never updates.stack=view&updates.n_rows=0 @update
+never updates.stack=view&updates.n_rows=0 @after
 spinner-phases installed @installed <= 1
 
 [catalog]

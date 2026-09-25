@@ -78,7 +78,8 @@ Steps:
 | `checkpoint [pages…]` | record every page, for invariant I3 |
 | `quit` | end the flow |
 
-A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`,
+A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
+(in `[expect]`, several joined with `&` must all hold),
 where the path names a member of the frame (`mode`, `details.buttons`,
 `details.app.state`, `installed.stack`, `updates.n_rows`, `search.ids`,
 `category.tiles`, …; a list is compared as its items joined with commas)

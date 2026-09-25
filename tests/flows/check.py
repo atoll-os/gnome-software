@@ -91,6 +91,10 @@ def token(value):
 
 
 def predicate(frame, pred):
+    """<path>=<value>, <path>!=<value> or <path>~<text>, or several of them
+    joined with & which must all hold."""
+    if '&' in pred:
+        return all(predicate(frame, p) for p in pred.split('&'))
     m = re.match(r'^([\w.-]+)(!=|=|~)(.*)$', pred)
     if not m:
         raise ValueError('bad predicate ' + pred)
