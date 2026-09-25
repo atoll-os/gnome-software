@@ -156,13 +156,21 @@ The flows
 | F9 Updates during a background check | Updates spinner twice (B5), list kept stale (8873ddeaf) |
 | F10 category open and scroll | a second load or a rebuild of the tiles, apps missing or shown twice, the scroll position lost on the way back |
 | F11 search | results of an earlier term overwriting the last one, rows rebuilt for an unchanged term, the result row and the details page disagreeing after an install |
+| F12 refresh twice | the refresh button doing nothing after the first check |
+| F13 refresh after a failed list | the page taking a failed load for running forever |
+| F14 refresh after an update | the refresh button or Update All dead after an update which finished, failed or was cancelled |
+| F15 refresh during a load | a check lost in a background load |
+| F16 refresh after a load done again | a load done again leaving the page stuck |
+| F17 leave the page during a check | the page stuck in the checking state, the badge of the Updates tab not counting what the check found |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
 
 A flow proves something only if it fails without the fix it guards. Each
 one was run on the commit before its fix and on the fix, with the harness
-cherry-picked onto both (2026-09-25):
+cherry-picked onto both (2026-09-25). F12 to F17 were written with the
+harness and run on each of the three fixes, which follow them on the branch;
+all six fail before the first:
 
 | Flow | Fix | On the commit before | On the fix |
 |---|---|---|---|
@@ -174,6 +182,9 @@ cherry-picked onto both (2026-09-25):
 | F9 | the same | 438252a59: FAIL, the update appearing during the first load is never listed, a spinner phase for the background check | c937a6969: PASS |
 | F8 | 8a8124fc8 to 97a92af2c | c937a6969: FAIL, the list replaced by the spinner during the update | 97a92af2c: PASS |
 | F7, empty list | gs-updates-page: Show up to date once the last update is installed | its parent: FAIL, the list view without a row at 5.4 s and 8.8 s | PASS |
+| F12, F14, F15, F16 | gs-updates-page: Allow checking for updates again after a check | its parent: FAIL, the second press of the refresh button starts no check and no load | PASS |
+| F13 | gs-updates-page: Finish a load whose list of updates failed | its parent: FAIL, the refresh button after the failed list leaves the page on the spinner | PASS |
+| F17 | gs-updates-page: Load the updates after a check on any page | its parent: FAIL, the badge stays at 1 after the check and a reload | PASS |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was
