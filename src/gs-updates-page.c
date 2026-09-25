@@ -857,9 +857,10 @@ gs_updates_page_refresh_cb (GsPluginLoader *plugin_loader,
 	g_settings_set (self->settings, "check-timestamp", "x",
 			g_date_time_to_unix (now));
 
-	/* get the new list */
+	/* get the new list, also when the user went to another page
+	 * meanwhile, so that the page does not stay in the checking state */
 	gs_updates_page_invalidate (self);
-	gs_page_switch_to (GS_PAGE (self));
+	gs_updates_page_load (self);
 	gs_page_scroll_up (GS_PAGE (self));
 }
 
