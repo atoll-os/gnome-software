@@ -16,6 +16,7 @@
 #include "gs-app-list-private.h"
 #include "gs-common.h"
 #include "gs-featured-carousel.h"
+#include "gs-header-scrollable.h"
 #include "gs-summary-tile.h"
 #include "gs-category-page.h"
 #include "gs-utils.h"
@@ -32,7 +33,8 @@ struct _GsCategoryPage
 
 	GtkWidget	*top_carousel;
 	GtkWidget	*other_heading;
-	GtkWidget	*category_detail_box;
+	GtkWidget	*other_apps_grid;
+	GListStore	*other_apps_store;  /* (element-type GObject), a GsApp or a placeholder */
 	GtkWidget	*scrolledwindow_category;
 	GtkWidget	*featured_flow_box;
 	GtkWidget	*recently_updated_flow_box;
@@ -52,10 +54,10 @@ G_DEFINE_TYPE (GsCategoryPage, gs_category_page, GS_TYPE_PAGE)
 	print_app_bucket_stats (self, n_carousel_apps, n_featured_apps, n_recently_updated_apps, n_web_apps, n_other_apps, n_category_apps); \
 	\
 	g_assert (n_total_apps == n_category_apps); \
-	g_assert (n_featured_apps == 0 || n_featured_apps == featured_app_tiles->len); \
-	g_assert (n_recently_updated_apps == 0 || n_recently_updated_apps == recently_updated_app_tiles->len); \
-	g_assert (n_web_apps == 0 || n_web_apps == web_app_tiles->len); \
-	g_assert (n_other_apps == 0 || n_other_apps == other_app_tiles->len); \
+	g_assert (n_featured_apps == 0 || n_featured_apps == featured_apps->len); \
+	g_assert (n_recently_updated_apps == 0 || n_recently_updated_apps == recently_updated_apps->len); \
+	g_assert (n_web_apps == 0 || n_web_apps == web_apps->len); \
+	g_assert (n_other_apps == 0 || n_other_apps == other_apps->len); \
 
 typedef enum {
 	PROP_CATEGORY = 1,
@@ -300,11 +302,9 @@ app_name_flowbox_sort_func (GtkFlowBoxChild *child1,
 }
 
 static gint
-release_date_sort_func (GsAppTile *tile1,
-			GsAppTile *tile2)
+release_date_sort_func (GsApp *app1,
+			GsApp *app2)
 {
-	GsApp *app1 = gs_app_tile_get_app (tile1);
-	GsApp *app2 = gs_app_tile_get_app (tile2);
 	guint64 release_date1, release_date2;
 
 	/* Placeholder tiles have no app. */
@@ -325,13 +325,49 @@ release_date_sort_func (GsAppTile *tile1,
 }
 
 static gint
-release_date_gptrarray_sort_func (gconstpointer tile1,
-				  gconstpointer tile2)
+release_date_gptrarray_sort_func (gconstpointer app1,
+				  gconstpointer app2)
 {
-	GsAppTile *tile_a = (*(GsAppTile **) tile1);
-	GsAppTile *tile_b = (*(GsAppTile **) tile2);
+	return release_date_sort_func (*(GsApp **) app1, *(GsApp **) app2);
+}
 
-	return release_date_sort_func (tile_a, tile_b);
+typedef struct {
+	gchar *key;  /* (owned) (nullable) */
+	GsApp *app;  /* (unowned) */
+} SortEntry;
+
+static gint
+sort_entry_cmp (gconstpointer a,
+                gconstpointer b)
+{
+	return g_strcmp0 (((const SortEntry *) a)->key, ((const SortEntry *) b)->key);
+}
+
+/* Same order as gs_utils_app_sort_name(), but computes the sort key of each
+ * app once rather than twice per comparison. */
+static void
+sort_apps_by_name (GPtrArray *apps)
+{
+	g_autoptr(GArray) entries = g_array_sized_new (FALSE, FALSE, sizeof (SortEntry), apps->len);
+
+	for (guint i = 0; i < apps->len; i++) {
+		SortEntry entry;
+		const gchar *name;
+
+		entry.app = g_ptr_array_index (apps, i);
+		name = gs_app_get_name (entry.app);
+		entry.key = (name != NULL) ? gs_utils_sort_key (name) : NULL;
+		g_array_append_val (entries, entry);
+	}
+
+	g_array_sort (entries, sort_entry_cmp);
+
+	for (guint i = 0; i < entries->len; i++) {
+		SortEntry *entry = &g_array_index (entries, SortEntry, i);
+
+		apps->pdata[i] = entry->app;
+		g_free (entry->key);
+	}
 }
 
 static gint
@@ -339,10 +375,10 @@ release_date_flowbox_sort_func (GtkFlowBoxChild *child1,
 				GtkFlowBoxChild *child2,
 				gpointer         user_data)
 {
-	GsAppTile *tile1 = GS_APP_TILE (child1);
-	GsAppTile *tile2 = GS_APP_TILE (child2);
+	GsApp *app1 = gs_app_tile_get_app (GS_APP_TILE (child1));
+	GsApp *app2 = gs_app_tile_get_app (GS_APP_TILE (child2));
 
-	return release_date_sort_func (tile1, tile2);
+	return release_date_sort_func (app1, app2);
 }
 
 
@@ -384,19 +420,82 @@ gs_category_page_set_sort (GsCategoryPage *self, gboolean enable)
 				    NULL,
 				    NULL);
 
-	/* Sort the other apps flowbox by app name, when sorting is enabled. */
-	gtk_flow_box_set_sort_func (GTK_FLOW_BOX (self->category_detail_box),
-				    name_sort_func,
-				    NULL,
-				    NULL);
+	/* The other apps grid is not sorted, its apps are added in order. */
+}
+
+/* The grid of the other apps creates tiles only for the apps it shows, and
+ * reuses them for other apps while it is scrolled. */
+static void
+other_apps_setup_cb (GtkSignalListItemFactory *factory,
+                     GObject                  *object,
+                     GsCategoryPage           *self)
+{
+	GtkListItem *item = GTK_LIST_ITEM (object);
+	GtkWidget *tile = gs_summary_tile_new (NULL);
+
+	/* The grid cell takes the focus and activates the tile. The tile is a
+	 * GtkFlowBoxChild, which can take the focus only in a flow box. */
+	gtk_widget_set_focusable (tile, FALSE);
+	gtk_list_item_set_selectable (item, FALSE);
+	gtk_list_item_set_child (item, tile);
+}
+
+/* A tile which scrolls out of view is bound to the app scrolling into view
+ * straight away. It is not unbound to no app in between, as a tile without an
+ * app shows as loading, and switching it to loading and back restyles all of
+ * it. A tile which is not reused is disposed, which unsets its app. */
+static void
+other_apps_bind_cb (GtkSignalListItemFactory *factory,
+                    GObject                  *object,
+                    GsCategoryPage           *self)
+{
+	GtkListItem *item = GTK_LIST_ITEM (object);
+	GObject *app = gtk_list_item_get_item (item);
+	GsAppTile *tile = GS_APP_TILE (gtk_list_item_get_child (item));
+
+	/* Placeholders have no app, and show a loading tile */
+	gtk_list_item_set_activatable (item, GS_IS_APP (app));
+	if (!GS_IS_APP (app)) {
+		gs_app_tile_set_app (tile, NULL);
+		return;
+	}
+
+	gs_app_tile_set_app (tile, GS_APP (app));
+}
+
+static void
+other_apps_activate_cb (GtkGridView    *grid,
+                        guint           position,
+                        GsCategoryPage *self)
+{
+	g_autoptr(GObject) app = g_list_model_get_item (G_LIST_MODEL (self->other_apps_store), position);
+
+	if (!GS_IS_APP (app))
+		return;
+
+	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, app);
+}
+
+static void
+gs_category_page_add_other_placeholders (GsCategoryPage *self,
+                                         guint           n_placeholders)
+{
+	g_autoptr(GPtrArray) placeholders = g_ptr_array_new_with_free_func (g_object_unref);
+
+	for (guint i = 0; i < n_placeholders; i++)
+		g_ptr_array_add (placeholders, g_object_new (G_TYPE_OBJECT, NULL));
+
+	g_list_store_splice (self->other_apps_store, 0,
+			     g_list_model_get_n_items (G_LIST_MODEL (self->other_apps_store)),
+			     placeholders->pdata, placeholders->len);
 }
 
 static void
 populate_flow_boxes (GsCategoryPage *self,
-		     GPtrArray *featured_app_tiles,
-		     GPtrArray *recently_updated_app_tiles,
-		     GPtrArray *web_app_tiles,
-		     GPtrArray *other_app_tiles)
+		     GPtrArray *featured_apps,
+		     GPtrArray *recently_updated_apps,
+		     GPtrArray *web_apps,
+		     GPtrArray *other_apps)
 {
 	guint i;
 	GtkWidget *tile;
@@ -406,24 +505,24 @@ populate_flow_boxes (GsCategoryPage *self,
 	gs_category_page_set_sort (self, FALSE);
 
 	/* Populate featured flowbox */
-	if (featured_app_tiles) {
-		for (i = 0; i < featured_app_tiles->len; i++) {
-			tile = g_ptr_array_index (featured_app_tiles, i);
+	if (featured_apps) {
+		for (i = 0; i < featured_apps->len; i++) {
+			tile = gs_summary_tile_new (g_ptr_array_index (featured_apps, i));
 			gtk_flow_box_insert (GTK_FLOW_BOX (self->featured_flow_box), tile, -1);
 		}
 	}
 
 	/* Populate recently updated flowbox */
-	if (recently_updated_app_tiles) {
-		for (i = 0; i < recently_updated_app_tiles->len; i++) {
-			guint64 release_date;
+	if (recently_updated_apps) {
+		for (i = 0; i < recently_updated_apps->len; i++) {
+			GsApp *app = g_ptr_array_index (recently_updated_apps, i);
 			g_autofree gchar *release_date_tooltip = NULL;
-			tile = g_ptr_array_index (recently_updated_app_tiles, i);
+
+			tile = gs_summary_tile_new (app);
 
 			/* Shows the latest release date of the app in
 			   relative format (e.g. "10 days ago") on hover. */
-			release_date = gs_app_get_release_date (gs_app_tile_get_app (GS_APP_TILE (tile)));
-			release_date_tooltip = gs_utils_time_to_datestring (release_date);
+			release_date_tooltip = gs_utils_time_to_datestring (gs_app_get_release_date (app));
 			gtk_widget_set_tooltip_text (tile, release_date_tooltip);
 
 			gtk_flow_box_insert (GTK_FLOW_BOX (self->recently_updated_flow_box), tile, -1);
@@ -431,24 +530,25 @@ populate_flow_boxes (GsCategoryPage *self,
 	}
 
 	/* Populate web apps flowbox */
-	if (web_app_tiles) {
-		for (i = 0; i < web_app_tiles->len; i++) {
-			tile = g_ptr_array_index (web_app_tiles, i);
+	if (web_apps) {
+		for (i = 0; i < web_apps->len; i++) {
+			tile = gs_summary_tile_new (g_ptr_array_index (web_apps, i));
 			gtk_flow_box_insert (GTK_FLOW_BOX (self->web_apps_flow_box), tile, -1);
-		}
-	}
-
-	/* Populate other apps flowbox */
-	if (other_app_tiles) {
-		for (i = 0; i < other_app_tiles->len; i++) {
-			tile = g_ptr_array_index (other_app_tiles, i);
-			gtk_flow_box_insert (GTK_FLOW_BOX (self->category_detail_box), tile, -1);
 		}
 	}
 
 	/* Re-enable sorting on all flowboxes now that they are fully
 	   populated */
 	gs_category_page_set_sort (self, TRUE);
+
+	/* Populate the other apps grid, which creates tiles only for the
+	 * apps it shows */
+	if (other_apps) {
+		sort_apps_by_name (other_apps);
+		g_list_store_splice (self->other_apps_store, 0,
+				     g_list_model_get_n_items (G_LIST_MODEL (self->other_apps_store)),
+				     other_apps->pdata, other_apps->len);
+	}
 }
 
 static void
@@ -479,12 +579,11 @@ load_category_finish (LoadCategoryData *data)
 	guint64 n_other_apps = 0;
 	guint64 n_category_apps = 0;
 	guint64 n_total_apps;
-	g_autoptr(GPtrArray) featured_app_tiles = g_ptr_array_new ();
-	g_autoptr(GPtrArray) recently_updated_app_tiles = g_ptr_array_new ();
-	g_autoptr(GPtrArray) web_app_tiles = g_ptr_array_new ();
-	g_autoptr(GPtrArray) other_app_tiles = NULL;
+	g_autoptr(GPtrArray) featured_apps = g_ptr_array_new ();
+	g_autoptr(GPtrArray) recently_updated_apps = g_ptr_array_new ();
+	g_autoptr(GPtrArray) web_apps = g_ptr_array_new ();
+	g_autoptr(GPtrArray) other_apps = NULL;
 	g_autoptr(GsAppList) top_carousel_apps = NULL;
-	GtkWidget *tile;
 
 	if (!data->get_featured_apps_finished ||
 	    !data->get_main_apps_finished)
@@ -499,7 +598,7 @@ load_category_finish (LoadCategoryData *data)
 	gs_widget_remove_all (self->featured_flow_box, (GsRemoveFunc) gtk_flow_box_remove);
 	gs_widget_remove_all (self->recently_updated_flow_box, (GsRemoveFunc) gtk_flow_box_remove);
 	gs_widget_remove_all (self->web_apps_flow_box, (GsRemoveFunc) gtk_flow_box_remove);
-	gs_widget_remove_all (self->category_detail_box, (GsRemoveFunc) gtk_flow_box_remove);
+	g_list_store_remove_all (self->other_apps_store);
 
 	/* Last 30 days */
 	recently_updated_cutoff_secs = g_get_real_time () / G_USEC_PER_SEC - 30 * 24 * 60 * 60;
@@ -508,7 +607,7 @@ load_category_finish (LoadCategoryData *data)
 		n_category_apps = gs_app_list_length (data->apps);
 
 	/* High probability that all apps could land here */
-	other_app_tiles = g_ptr_array_sized_new (n_category_apps);
+	other_apps = g_ptr_array_sized_new (n_category_apps);
 
 	/* Apps to go in the top carousel */
 	top_carousel_apps = choose_top_carousel_apps (data, recently_updated_cutoff_secs);
@@ -529,20 +628,18 @@ load_category_finish (LoadCategoryData *data)
 			       g_hash_table_contains (data->featured_app_ids, gs_app_get_id (app)));
 		is_recently_updated = (release_date > recently_updated_cutoff_secs);
 
-		tile = gs_summary_tile_new (app);
-
 		if (is_featured) {
 			n_featured_apps++;
-			g_ptr_array_add (featured_app_tiles, tile);
+			g_ptr_array_add (featured_apps, app);
 		} else if (is_recently_updated) {
 			n_recently_updated_apps++;
-			g_ptr_array_add (recently_updated_app_tiles, tile);
+			g_ptr_array_add (recently_updated_apps, app);
 		} else if (gs_app_get_kind (app) == AS_COMPONENT_KIND_WEB_APP) {
 			n_web_apps++;
-			g_ptr_array_add (web_app_tiles, tile);
+			g_ptr_array_add (web_apps, app);
 		} else {
 			n_other_apps++;
-			g_ptr_array_add (other_app_tiles, tile);
+			g_ptr_array_add (other_apps, app);
 		}
 	}
 
@@ -553,7 +650,7 @@ load_category_finish (LoadCategoryData *data)
 	if (n_featured_apps > 0 && n_featured_apps < MIN_SECTION_APPS) {
 		g_debug ("\tOnly %" G_GUINT64_FORMAT " featured apps, needed at least %d; moving apps to others",
 			 n_featured_apps, MIN_SECTION_APPS);
-		g_ptr_array_extend_and_steal (other_app_tiles, g_steal_pointer (&featured_app_tiles));
+		g_ptr_array_extend_and_steal (other_apps, g_steal_pointer (&featured_apps));
 		n_other_apps += n_featured_apps;
 		n_featured_apps = 0;
 	}
@@ -562,7 +659,7 @@ load_category_finish (LoadCategoryData *data)
 	if (n_web_apps > 0 && n_web_apps < MIN_SECTION_APPS) {
 		g_debug ("\tOnly %" G_GUINT64_FORMAT " web apps, needed at least %d; moving apps to others",
 			 n_web_apps, MIN_SECTION_APPS);
-		g_ptr_array_extend_and_steal (other_app_tiles, g_steal_pointer (&web_app_tiles));
+		g_ptr_array_extend_and_steal (other_apps, g_steal_pointer (&web_apps));
 		n_other_apps += n_web_apps;
 		n_web_apps = 0;
 	}
@@ -573,7 +670,7 @@ load_category_finish (LoadCategoryData *data)
 		if (n_recently_updated_apps < MIN_RECENT_APPS_REQUIRED) {
 			g_debug ("\tOnly %" G_GUINT64_FORMAT " recent apps, needed at least %d; moving apps to others",
 				 n_recently_updated_apps, MIN_RECENT_APPS_REQUIRED);
-			g_ptr_array_extend_and_steal (other_app_tiles, g_steal_pointer (&recently_updated_app_tiles));
+			g_ptr_array_extend_and_steal (other_apps, g_steal_pointer (&recently_updated_apps));
 			n_other_apps += n_recently_updated_apps;
 			n_recently_updated_apps = 0;
 		} else {
@@ -581,7 +678,7 @@ load_category_finish (LoadCategoryData *data)
 
 			/* Defer sorting till we're sure that sorted
 			   data will be actually useful */
-			g_ptr_array_sort (recently_updated_app_tiles, release_date_gptrarray_sort_func);
+			g_ptr_array_sort (recently_updated_apps, release_date_gptrarray_sort_func);
 
 			g_assert (n_recently_updated_apps >= MAX_RECENT_APPS_TO_DISPLAY);
 			n_apps_to_move = n_recently_updated_apps - MAX_RECENT_APPS_TO_DISPLAY;
@@ -592,8 +689,8 @@ load_category_finish (LoadCategoryData *data)
 
 				for (guint j = 0; j < n_apps_to_move; j++) {
 					/* keep removing at the same index */
-					tile = g_ptr_array_steal_index_fast (recently_updated_app_tiles, MAX_RECENT_APPS_TO_DISPLAY);
-					g_ptr_array_add (other_app_tiles, tile);
+					g_ptr_array_add (other_apps,
+							 g_ptr_array_steal_index_fast (recently_updated_apps, MAX_RECENT_APPS_TO_DISPLAY));
 				}
 
 				n_recently_updated_apps -= n_apps_to_move;
@@ -605,7 +702,7 @@ load_category_finish (LoadCategoryData *data)
 	validate_app_buckets ();
 
 	/* Populate all flowboxes. */
-	populate_flow_boxes (self, featured_app_tiles, recently_updated_app_tiles, web_app_tiles, other_app_tiles);
+	populate_flow_boxes (self, featured_apps, recently_updated_apps, web_apps, other_apps);
 
 	/* Show carousel only if it has apps */
 	gtk_widget_set_visible (self->top_carousel, gs_app_list_length (top_carousel_apps) > 0);
@@ -615,10 +712,10 @@ load_category_finish (LoadCategoryData *data)
 	gtk_widget_set_visible (self->featured_flow_box, n_featured_apps > 0);
 	gtk_widget_set_visible (self->recently_updated_flow_box, n_recently_updated_apps > 0);
 	gtk_widget_set_visible (self->web_apps_flow_box, n_web_apps > 0);
-	gtk_widget_set_visible (self->category_detail_box, n_other_apps > 0);
+	gtk_widget_set_visible (self->other_apps_grid, n_other_apps > 0);
 
 	/* Don't show "Other Software" heading if it's the only heading  */
-	gtk_widget_set_visible (self->other_heading, gtk_widget_get_visible (self->category_detail_box) && (
+	gtk_widget_set_visible (self->other_heading, gtk_widget_get_visible (self->other_apps_grid) && (
 				gtk_widget_get_visible (self->featured_flow_box) ||
 				gtk_widget_get_visible (self->recently_updated_flow_box) ||
 				gtk_widget_get_visible (self->web_apps_flow_box)));
@@ -667,15 +764,14 @@ gs_category_page_load_category (GsCategoryPage *self)
 			gtk_widget_set_visible (self->top_carousel, TRUE);
 			gtk_widget_set_visible (self->featured_flow_box, TRUE);
 			gtk_widget_set_visible (self->recently_updated_flow_box, TRUE);
-			gtk_widget_set_visible (self->category_detail_box, FALSE);
+			gtk_widget_set_visible (self->other_apps_grid, FALSE);
 		} else {
-			gs_category_page_add_placeholders (self, GTK_FLOW_BOX (self->category_detail_box),
-							   MIN (30, gs_category_get_size (self->subcategory)));
+			gs_category_page_add_other_placeholders (self, MIN (30, gs_category_get_size (self->subcategory)));
 			gs_widget_remove_all (self->featured_flow_box, (GsRemoveFunc) gtk_flow_box_remove);
 			gtk_widget_set_visible (self->top_carousel, FALSE);
 			gtk_widget_set_visible (self->featured_flow_box, FALSE);
 			gtk_widget_set_visible (self->recently_updated_flow_box, FALSE);
-			gtk_widget_set_visible (self->category_detail_box, TRUE);
+			gtk_widget_set_visible (self->other_apps_grid, TRUE);
 		}
 	}
 
@@ -796,6 +892,7 @@ static void
 gs_category_page_init (GsCategoryPage *self)
 {
 	g_type_ensure (GS_TYPE_FEATURED_CAROUSEL);
+	g_type_ensure (GS_TYPE_HEADER_SCROLLABLE);
 
 	gtk_widget_init_template (GTK_WIDGET (self));
 
@@ -932,7 +1029,8 @@ gs_category_page_class_init (GsCategoryPageClass *klass)
 
 	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, top_carousel);
 	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, other_heading);
-	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, category_detail_box);
+	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, other_apps_grid);
+	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, other_apps_store);
 	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, scrolledwindow_category);
 	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, featured_flow_box);
 	gtk_widget_class_bind_template_child (widget_class, GsCategoryPage, recently_updated_flow_box);
@@ -940,6 +1038,9 @@ gs_category_page_class_init (GsCategoryPageClass *klass)
 
 	gtk_widget_class_bind_template_callback (widget_class, top_carousel_app_clicked_cb);
 	gtk_widget_class_bind_template_callback (widget_class, app_activated_cb);
+	gtk_widget_class_bind_template_callback (widget_class, other_apps_setup_cb);
+	gtk_widget_class_bind_template_callback (widget_class, other_apps_bind_cb);
+	gtk_widget_class_bind_template_callback (widget_class, other_apps_activate_cb);
 }
 
 GsCategoryPage *

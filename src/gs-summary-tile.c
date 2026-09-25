@@ -198,9 +198,13 @@ gs_summary_tile_notify (GObject    *object,
 {
 	GsSummaryTile *self = GS_SUMMARY_TILE (object);
 
-	/* If the app of this tile changes, we have to reload its icon */
-	if (g_strcmp0 (pspec->name, "app") == 0)
+	/* If the app of this tile changes, we have to reload its icon. A tile
+	 * which is reused for another app shows as loading until it has one. */
+	if (g_strcmp0 (pspec->name, "app") == 0) {
 		self->current_app_icons_state = GS_APP_ICONS_STATE_UNKNOWN;
+		if (gs_app_tile_get_app (GS_APP_TILE (self)) == NULL)
+			gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "waiting");
+	}
 
 	if (G_OBJECT_CLASS (gs_summary_tile_parent_class)->notify)
 		G_OBJECT_CLASS (gs_summary_tile_parent_class)->notify (object, pspec);

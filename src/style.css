@@ -315,6 +315,27 @@ flowboxchild {
 	padding: 0px;
 }
 
+/* A grid of app tiles looks like a flow box of them: the tiles are the cards,
+ * and the grid cells around them only space them out and show the focus */
+gridview.app-tile-grid {
+	background: none;
+	border-spacing: 14px;
+}
+
+gridview.app-tile-grid > child {
+	padding: 0px;
+	border-radius: 12px;
+}
+
+gridview.app-tile-grid > child.activatable:hover,
+gridview.app-tile-grid > child.activatable:active {
+	background: none;
+}
+
+gridview.app-tile-grid > child:focus:focus-visible {
+	outline-offset: -1px;
+}
+
 star-image > image.starred {
 	color: @yellow_5;
 	transition-duration: 200ms;

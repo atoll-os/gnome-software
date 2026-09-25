@@ -8,14 +8,13 @@
         <property name="hscrollbar_policy">never</property>
         <property name="vscrollbar_policy">automatic</property>
         <child>
-          <object class="GtkViewport" id="viewport3">
-            <property name="scroll-to-focus">True</property>
+          <object class="AdwClampScrollable">
+            <!-- We use the same sizes as the overview page. -->
+            <property name="maximum-size">1000</property>
+            <property name="tightening-threshold">600</property>
             <child>
-              <object class="AdwClamp">
-                <!-- We use the same sizes as the overview page. -->
-                <property name="maximum-size">1000</property>
-                <property name="tightening-threshold">600</property>
-                <child>
+              <object class="GsHeaderScrollable">
+                <property name="header">
                   <object class="GtkBox">
                     <property name="orientation">vertical</property>
                     <property name="spacing">9</property>
@@ -129,25 +128,49 @@
                         </style>
                       </object>
                     </child>
+
+                    <!-- Empty, so that the box adds its spacing between the
+                         sections and the grid, but only if there are any -->
                     <child>
-                      <object class="GtkFlowBox" id="category_detail_box">
-                        <property name="halign">fill</property>
-                        <property name="row_spacing">14</property>
-                        <property name="column_spacing">14</property>
-                        <property name="homogeneous">True</property>
-                        <property name="hexpand">True</property>
-                        <property name="vexpand">True</property>
-                        <property name="valign">start</property>
-                        <property name="margin-bottom">24</property>
-                        <property name="selection-mode">none</property>
-                        <signal name="child-activated" handler="app_activated_cb" swapped="yes"/>
-                        <accessibility>
-                          <relation name="labelled-by">other_heading</relation>
-                        </accessibility>
-                      </object>
+                      <object class="GtkBox"/>
                     </child>
                   </object>
-                </child>
+                </property>
+                <property name="child">
+                  <object class="GtkGridView" id="other_apps_grid">
+                    <property name="margin-start">12</property>
+                    <property name="margin-end">12</property>
+                    <property name="margin-bottom">24</property>
+                    <property name="hscroll-policy">natural</property>
+                    <!-- The clamp leaves room for at most three tiles in a
+                         row. The grid keeps 30 rows of max-columns tiles
+                         alive, so keep it at what can be shown. -->
+                    <property name="max-columns">3</property>
+                    <property name="single-click-activate">True</property>
+                    <property name="model">
+                      <object class="GtkNoSelection">
+                        <property name="model">
+                          <object class="GListStore" id="other_apps_store">
+                            <property name="item-type">GObject</property>
+                          </object>
+                        </property>
+                      </object>
+                    </property>
+                    <property name="factory">
+                      <object class="GtkSignalListItemFactory">
+                        <signal name="setup" handler="other_apps_setup_cb"/>
+                        <signal name="bind" handler="other_apps_bind_cb"/>
+                      </object>
+                    </property>
+                    <signal name="activate" handler="other_apps_activate_cb"/>
+                    <style>
+                      <class name="app-tile-grid"/>
+                    </style>
+                    <accessibility>
+                      <relation name="labelled-by">other_heading</relation>
+                    </accessibility>
+                  </object>
+                </property>
               </object>
             </child>
           </object>
