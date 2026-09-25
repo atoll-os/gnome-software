@@ -81,6 +81,60 @@ node_set_to_next (XbNode **node)
 	*node = g_steal_pointer (&next_node);
 }
 
+/**
+ * gs_appstream_silo_get_data:
+ * @silo: an #XbSilo
+ * @key: name of the data
+ * @build_func: (scope call): function to build the data from @silo
+ * @free_func: function to free the data built by @build_func
+ *
+ * Gets the data named @key which is attached to @silo, building it with
+ * @build_func and attaching it first if there is none yet.
+ *
+ * A silo does not change once it is built, so this can cache data derived
+ * from it, such as an index of its components, for as long as the silo is
+ * used. The data must not be changed once it is built, as it is shared by all
+ * the threads which use @silo.
+ *
+ * @build_func is called without holding any lock, so building the data does
+ * not block other threads. If two threads build it at the same time, the
+ * data of the first one is kept and the other one is freed with @free_func.
+ *
+ * @build_func must not return %NULL.
+ *
+ * Returns: (transfer none) (not nullable): the data, which is owned by @silo
+ *   and stays valid for as long as @silo does
+ *
+ * Since: 52
+ */
+gpointer
+gs_appstream_silo_get_data (XbSilo                  *silo,
+                            const gchar             *key,
+                            GsAppstreamSiloDataFunc  build_func,
+                            GDestroyNotify           free_func)
+{
+	gpointer data;
+
+	g_return_val_if_fail (XB_IS_SILO (silo), NULL);
+	g_return_val_if_fail (key != NULL, NULL);
+	g_return_val_if_fail (build_func != NULL, NULL);
+	g_return_val_if_fail (free_func != NULL, NULL);
+
+	data = g_object_get_data (G_OBJECT (silo), key);
+	if (data != NULL)
+		return data;
+
+	data = build_func (silo);
+	g_assert (data != NULL);
+
+	/* publish it, unless another thread did first */
+	if (g_object_replace_data (G_OBJECT (silo), key, NULL, data, free_func, NULL))
+		return data;
+
+	free_func (data);
+	return g_object_get_data (G_OBJECT (silo), key);
+}
+
 /* Returns escaped text */
 static gchar *
 gs_appstream_format_description_text (XbNode *node)
@@ -2003,6 +2057,127 @@ gs_appstream_search_developer_apps (GsPlugin *plugin,
 	return gs_appstream_do_search (plugin, silo, values, queries, list, cancellable, error);
 }
 
+/* The components of a silo which have categories, in the order of the silo,
+ * and the ones in each category. Querying the silo for the components in a
+ * category looks at every component, and this is done for every desktop group
+ * of every category. */
+typedef struct {
+	const gchar *id;  /* (nullable) */
+	const gchar **categories;  /* (owned) (array zero-terminated=1) */
+} CategoryIndexEntry;
+
+/* The strings are owned by the silo, which owns the index. */
+typedef struct {
+	GPtrArray *entries;  /* (owned) (element-type CategoryIndexEntry) */
+	GHashTable *by_category;  /* (owned) (element-type utf8 GPtrArray<CategoryIndexEntry>) */
+} CategoryIndex;
+
+static void
+category_index_entry_free (CategoryIndexEntry *entry)
+{
+	g_free (entry->categories);
+	g_free (entry);
+}
+
+static void
+category_index_free (CategoryIndex *index)
+{
+	g_hash_table_unref (index->by_category);
+	g_ptr_array_unref (index->entries);
+	g_free (index);
+}
+
+static CategoryIndex *
+category_index_new (XbSilo *silo)
+{
+	CategoryIndex *index = g_new0 (CategoryIndex, 1);
+	g_autoptr(GPtrArray) components = NULL;
+
+	index->entries = g_ptr_array_new_with_free_func ((GDestroyNotify) category_index_entry_free);
+	index->by_category = g_hash_table_new_full (g_str_hash, g_str_equal,
+						    NULL, (GDestroyNotify) g_ptr_array_unref);
+
+	components = xb_silo_query (silo, "components/component[not(@merge)]/categories/..", 0, NULL);
+	for (guint i = 0; components != NULL && i < components->len; i++) {
+		XbNode *component = g_ptr_array_index (components, i);
+		GPtrArray *categories = g_ptr_array_new_null_terminated (0, NULL, TRUE);
+		CategoryIndexEntry *entry;
+		g_autoptr(XbNode) child = NULL;
+
+		entry = g_new0 (CategoryIndexEntry, 1);
+
+		for (child = xb_node_get_child (component); child != NULL; node_set_to_next (&child)) {
+			g_autoptr(XbNode) category = NULL;
+			const gchar *element = xb_node_get_element (child);
+
+			if (entry->id == NULL && g_strcmp0 (element, "id") == 0)
+				entry->id = xb_node_get_text (child);
+			if (g_strcmp0 (element, "categories") != 0)
+				continue;
+
+			for (category = xb_node_get_child (child); category != NULL; node_set_to_next (&category)) {
+				if (g_strcmp0 (xb_node_get_element (category), "category") == 0 &&
+				    xb_node_get_text (category) != NULL)
+					g_ptr_array_add (categories, (gpointer) xb_node_get_text (category));
+			}
+		}
+
+		entry->categories = (const gchar **) g_ptr_array_free (categories, FALSE);
+		g_ptr_array_add (index->entries, entry);
+
+		for (guint j = 0; entry->categories[j] != NULL; j++) {
+			GPtrArray *in_category = g_hash_table_lookup (index->by_category, entry->categories[j]);
+
+			if (in_category == NULL) {
+				in_category = g_ptr_array_new ();
+				g_hash_table_insert (index->by_category, (gpointer) entry->categories[j], in_category);
+			}
+
+			/* a category can be listed twice */
+			if (in_category->len == 0 ||
+			    g_ptr_array_index (in_category, in_category->len - 1) != entry)
+				g_ptr_array_add (in_category, entry);
+		}
+	}
+
+	return index;
+}
+
+/* Returns the index for @silo, which stays valid as long as @silo. */
+static CategoryIndex *
+gs_appstream_get_category_index (XbSilo *silo)
+{
+	return gs_appstream_silo_get_data (silo, "gs-appstream-category-index",
+					   (GsAppstreamSiloDataFunc) category_index_new,
+					   (GDestroyNotify) category_index_free);
+}
+
+/* Returns the entries of the components in the first category of
+ * @desktop_group, which is a category or two categories separated by "::", in
+ * the order of the silo. Entries must also be in @out_subcategory, if set. */
+static GPtrArray *
+gs_appstream_lookup_group (XbSilo       *silo,
+                           const gchar  *desktop_group,
+                           gchar       **out_subcategory)
+{
+	CategoryIndex *index = gs_appstream_get_category_index (silo);
+	g_auto(GStrv) split = g_strsplit (desktop_group, "::", -1);
+
+	*out_subcategory = NULL;
+	if (g_strv_length (split) != 1 && g_strv_length (split) != 2)
+		return NULL;
+
+	*out_subcategory = g_strdup (split[1]);
+	return g_hash_table_lookup (index->by_category, split[0]);
+}
+
+static gboolean
+category_index_entry_matches (CategoryIndexEntry *entry,
+                              const gchar        *subcategory)
+{
+	return subcategory == NULL || g_strv_contains (entry->categories, subcategory);
+}
+
 gboolean
 gs_appstream_add_category_apps (GsPlugin *plugin,
 				XbSilo *silo,
@@ -2025,44 +2200,22 @@ gs_appstream_add_category_apps (GsPlugin *plugin,
 	}
 	for (guint j = 0; j < desktop_groups->len; j++) {
 		const gchar *desktop_group = g_ptr_array_index (desktop_groups, j);
-		g_autofree gchar *xpath = NULL;
-		g_auto(GStrv) split = g_strsplit (desktop_group, "::", -1);
-		g_autoptr(GPtrArray) components = NULL;
-		g_autoptr(GError) error_local = NULL;
-
-		/* generate query */
-		if (g_strv_length (split) == 1) {
-			xpath = g_strdup_printf ("components/component[not(@merge)]/categories/"
-						 "category[text()='%s']/../..",
-						 split[0]);
-		} else if (g_strv_length (split) == 2) {
-			xpath = g_strdup_printf ("components/component[not(@merge)]/categories/"
-						 "category[text()='%s']/../"
-						 "category[text()='%s']/../..",
-						 split[0], split[1]);
-		}
-		components = xb_silo_query (silo, xpath, 0, &error_local);
-		if (components == NULL) {
-			if (g_error_matches (error_local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
-				continue;
-			g_propagate_error (error, g_steal_pointer (&error_local));
-			return FALSE;
-		}
+		g_autofree gchar *subcategory = NULL;
+		GPtrArray *entries = gs_appstream_lookup_group (silo, desktop_group, &subcategory);
 
 		/* create app */
-		for (guint i = 0; i < components->len; i++) {
-			XbNode *component = g_ptr_array_index (components, i);
+		for (guint i = 0; entries != NULL && i < entries->len; i++) {
+			CategoryIndexEntry *entry = g_ptr_array_index (entries, i);
 			g_autoptr(GsApp) app = NULL;
-			const gchar *id = xb_node_query_text (component, "id", NULL);
-			if (id == NULL)
+
+			if (entry->id == NULL || !category_index_entry_matches (entry, subcategory))
 				continue;
-			app = gs_app_new (id);
+			app = gs_app_new (entry->id);
 			gs_app_set_metadata (app, "GnomeSoftware::Creator",
 					     gs_plugin_get_name (plugin));
 			gs_app_add_quirk (app, GS_APP_QUIRK_IS_WILDCARD);
 			gs_app_list_add (list, app);
 		}
-
 	}
 	return TRUE;
 }
@@ -2073,32 +2226,16 @@ gs_appstream_count_component_for_groups (XbSilo      *silo,
 {
 	/* the overview page checks for 100 apps, then try to get them */
 	const guint limit = 100;
-	g_autofree gchar *xpath = NULL;
-	g_auto(GStrv) split = g_strsplit (desktop_group, "::", -1);
-	g_autoptr(GPtrArray) array = NULL;
-	g_autoptr(GError) error_local = NULL;
+	g_autofree gchar *subcategory = NULL;
+	GPtrArray *entries = gs_appstream_lookup_group (silo, desktop_group, &subcategory);
+	guint n = 0;
 
-	if (g_strv_length (split) == 1) { /* "all" group for a parent category */
-		xpath = g_strdup_printf ("components/component[not(@merge)]/categories/"
-					 "category[text()='%s']/../..",
-					 split[0]);
-	} else if (g_strv_length (split) == 2) {
-		xpath = g_strdup_printf ("components/component[not(@merge)]/categories/"
-					 "category[text()='%s']/../"
-					 "category[text()='%s']/../..",
-					 split[0], split[1]);
-	} else {
-		return 0;
+	for (guint i = 0; entries != NULL && i < entries->len && n < limit; i++) {
+		if (category_index_entry_matches (g_ptr_array_index (entries, i), subcategory))
+			n++;
 	}
 
-	array = xb_silo_query (silo, xpath, limit, &error_local);
-	if (array == NULL) {
-		if (g_error_matches (error_local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
-			return 0;
-		g_warning ("%s", error_local->message);
-		return 0;
-	}
-	return array->len;
+	return n;
 }
 
 /* we're not actually adding categories here, we're just setting the number of

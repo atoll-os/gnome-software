@@ -13,6 +13,22 @@
 
 G_BEGIN_DECLS
 
+/**
+ * GsAppstreamSiloDataFunc:
+ * @silo: an #XbSilo
+ *
+ * Builds data derived from @silo, see gs_appstream_silo_get_data().
+ *
+ * Returns: (transfer full) (not nullable): the data
+ *
+ * Since: 52
+ */
+typedef gpointer (*GsAppstreamSiloDataFunc)	(XbSilo		*silo);
+
+gpointer	 gs_appstream_silo_get_data		(XbSilo		*silo,
+							 const gchar	*key,
+							 GsAppstreamSiloDataFunc build_func,
+							 GDestroyNotify	 free_func);
 GsApp		*gs_appstream_create_app		(GsPlugin	*plugin,
 							 XbSilo		*silo,
 							 XbNode		*component,
