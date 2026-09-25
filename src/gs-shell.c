@@ -1029,6 +1029,9 @@ change_mode_idle (gpointer user_data)
 	gs_page_reload (GS_PAGE (shell->pages[GS_SHELL_MODE_UPDATES]));
 	gs_page_reload (GS_PAGE (shell->pages[GS_SHELL_MODE_INSTALLED]));
 
+	/* The overview is shown, so load the categories for when they are opened */
+	gs_category_page_prefetch (GS_CATEGORY_PAGE (shell->pages[GS_SHELL_MODE_CATEGORY]));
+
 	/* Switch only when still on the loading page, otherwise the page
 	   could be changed from the command line or such, which would mean
 	   hiding the chosen page. */

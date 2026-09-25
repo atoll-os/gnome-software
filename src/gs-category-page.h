@@ -21,6 +21,7 @@ GsCategoryPage	*gs_category_page_new		(void);
 void		 gs_category_page_set_category	(GsCategoryPage		*self,
 						 GsCategory		*category);
 GsCategory	*gs_category_page_get_category	(GsCategoryPage		*self);
+void		 gs_category_page_prefetch	(GsCategoryPage		*self);
 
 #ifdef ENABLE_UI_TRACE
 void		 gs_category_page_describe_ui	(GsCategoryPage		*self,

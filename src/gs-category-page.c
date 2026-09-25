@@ -33,6 +33,8 @@ struct _GsCategoryPage
 	GsCategory	*subcategory;
 	gboolean	 content_valid;
 	GHashTable	*cache;  /* (owned) (element-type utf8 CachedCategory) */
+	GPtrArray	*prefetch_queue;  /* (owned) (nullable) (element-type GsCategory) */
+	GCancellable	*prefetch_cancellable;  /* (owned) (nullable) */
 
 	GtkWidget	*top_carousel;
 	GtkWidget	*other_heading;
@@ -149,11 +151,13 @@ get_cache_key (GsCategory *subcategory)
 typedef enum {
 	QUERY_MODE_SHOW,
 	QUERY_MODE_REFRESH,
+	QUERY_MODE_PREFETCH,
 } QueryMode;
 
 typedef struct {
 	GsCategoryPage *page;  /* (owned) */
 	GsCategory *subcategory;  /* (owned) */
+	GCancellable *prefetch_cancellable;  /* (owned) (nullable), set when prefetching */
 	gboolean from_cache;
 	gboolean from_stale_cache;
 	gboolean refresh;  /* the page shows the apps already */
@@ -170,6 +174,7 @@ load_category_data_free (LoadCategoryData *data)
 {
 	g_clear_object (&data->page);
 	g_clear_object (&data->subcategory);
+	g_clear_object (&data->prefetch_cancellable);
 	g_clear_object (&data->cancellable);
 	g_clear_pointer (&data->featured_app_ids, g_hash_table_unref);
 	g_clear_object (&data->apps);
@@ -177,6 +182,7 @@ load_category_data_free (LoadCategoryData *data)
 }
 
 static void load_category_finish (LoadCategoryData *data);
+static void prefetch_next_category (GsCategoryPage *self);
 static void gs_category_page_refresh_category (GsCategoryPage *self);
 
 static void
@@ -471,6 +477,34 @@ gs_category_page_set_sort (GsCategoryPage *self, gboolean enable)
 	/* The other apps grid is not sorted, its apps are added in order. */
 }
 
+/* The icon of @app may still be waiting to be downloaded behind the icons of
+ * the categories loaded in the background, so ask for it with a higher
+ * priority when its tile is shown. */
+static void
+queue_icon_download (GsCategoryPage *self,
+                     GsApp          *app)
+{
+	GsIconDownloader *icon_downloader = NULL;
+
+	if (gs_app_get_icons_state (app) == GS_APP_ICONS_STATE_AVAILABLE ||
+	    self->plugin_loader == NULL)
+		return;
+
+	/* The downloader only exists once the plugin loader finished its setup */
+	icon_downloader = gs_plugin_loader_get_icon_downloader (self->plugin_loader);
+	if (icon_downloader != NULL)
+		gs_icon_downloader_queue_app (icon_downloader, app, TRUE);
+}
+
+static GtkWidget *
+gs_category_page_new_tile (GsCategoryPage *self,
+                           GsApp          *app)
+{
+	queue_icon_download (self, app);
+
+	return gs_summary_tile_new (app);
+}
+
 /* The grid of the other apps creates tiles only for the apps it shows, and
  * reuses them for other apps while it is scrolled. */
 static void
@@ -508,6 +542,7 @@ other_apps_bind_cb (GtkSignalListItemFactory *factory,
 		return;
 	}
 
+	queue_icon_download (self, GS_APP (app));
 	gs_app_tile_set_app (tile, GS_APP (app));
 }
 
@@ -555,7 +590,7 @@ populate_flow_boxes (GsCategoryPage *self,
 	/* Populate featured flowbox */
 	if (featured_apps) {
 		for (i = 0; i < featured_apps->len; i++) {
-			tile = gs_summary_tile_new (g_ptr_array_index (featured_apps, i));
+			tile = gs_category_page_new_tile (self, g_ptr_array_index (featured_apps, i));
 			gtk_flow_box_insert (GTK_FLOW_BOX (self->featured_flow_box), tile, -1);
 		}
 	}
@@ -566,7 +601,7 @@ populate_flow_boxes (GsCategoryPage *self,
 			GsApp *app = g_ptr_array_index (recently_updated_apps, i);
 			g_autofree gchar *release_date_tooltip = NULL;
 
-			tile = gs_summary_tile_new (app);
+			tile = gs_category_page_new_tile (self, app);
 
 			/* Shows the latest release date of the app in
 			   relative format (e.g. "10 days ago") on hover. */
@@ -580,7 +615,7 @@ populate_flow_boxes (GsCategoryPage *self,
 	/* Populate web apps flowbox */
 	if (web_apps) {
 		for (i = 0; i < web_apps->len; i++) {
-			tile = gs_summary_tile_new (g_ptr_array_index (web_apps, i));
+			tile = gs_category_page_new_tile (self, g_ptr_array_index (web_apps, i));
 			gtk_flow_box_insert (GTK_FLOW_BOX (self->web_apps_flow_box), tile, -1);
 		}
 	}
@@ -729,6 +764,14 @@ load_category_finish (LoadCategoryData *data)
 	/* the shown tiles are still right, so keep them rather than making the
 	 * page flicker and lose its scroll position */
 	if (unchanged) {
+		load_category_data_free (data);
+		return;
+	}
+
+	if (data->prefetch_cancellable != NULL) {
+		/* a newer prefetch may have replaced this one */
+		if (data->prefetch_cancellable == self->prefetch_cancellable)
+			prefetch_next_category (self);
 		load_category_data_free (data);
 		return;
 	}
@@ -889,6 +932,8 @@ query_category (GsCategoryPage *self,
 	load_data = g_new0 (LoadCategoryData, 1);
 	load_data->page = g_object_ref (self);
 	load_data->subcategory = g_object_ref (subcategory);
+	if (mode == QUERY_MODE_PREFETCH)
+		load_data->prefetch_cancellable = g_object_ref (cancellable);
 	load_data->refresh = (mode == QUERY_MODE_REFRESH);
 
 	/* Load the list of apps in the category, and also the list of all
@@ -1104,6 +1149,84 @@ is_shown_category_stale (GsCategoryPage *self)
 	return cached != NULL && cached->stale;
 }
 
+/* Starts the query for the next category in the prefetch queue. The queries
+ * run one after another, so they don't compete with the page's own query. */
+static void
+prefetch_next_category (GsCategoryPage *self)
+{
+	while (self->prefetch_queue != NULL && self->prefetch_queue->len > 0) {
+		g_autoptr(GsCategory) category = g_ptr_array_steal_index (self->prefetch_queue, 0);
+		GsCategory *subcategory = gs_category_find_child (category, "all");
+
+		/* loaded by the page itself */
+		if (self->subcategory != NULL && gs_page_is_active (GS_PAGE (self))) {
+			g_autofree gchar *cache_key = get_cache_key (subcategory);
+			g_autofree gchar *current_key = get_cache_key (self->subcategory);
+
+			if (g_str_equal (cache_key, current_key))
+				continue;
+		}
+
+		query_category (self, category, subcategory, QUERY_MODE_PREFETCH, self->prefetch_cancellable);
+		return;
+	}
+
+	g_clear_pointer (&self->prefetch_queue, g_ptr_array_unref);
+}
+
+/* Queries the apps of all categories which are not cached yet in the
+ * background, so they can be shown straight away. */
+static void
+prefetch_categories (GsCategoryPage *self)
+{
+	GsCategoryManager *manager;
+	GsCategory * const *categories;
+	gsize n_categories;
+
+	if (self->plugin_loader == NULL)
+		return;
+
+	g_cancellable_cancel (self->prefetch_cancellable);
+	g_clear_object (&self->prefetch_cancellable);
+	self->prefetch_cancellable = g_cancellable_new ();
+	g_clear_pointer (&self->prefetch_queue, g_ptr_array_unref);
+	self->prefetch_queue = g_ptr_array_new_with_free_func (g_object_unref);
+
+	manager = gs_plugin_loader_get_category_manager (self->plugin_loader);
+	categories = gs_category_manager_get_categories (manager, &n_categories);
+
+	for (gsize i = 0; i < n_categories; i++) {
+		GsCategory *subcategory = gs_category_find_child (categories[i], "all");
+		g_autofree gchar *cache_key = NULL;
+
+		if (subcategory == NULL)
+			continue;
+
+		cache_key = get_cache_key (subcategory);
+		if (g_hash_table_contains (self->cache, cache_key))
+			continue;
+
+		g_ptr_array_add (self->prefetch_queue, g_object_ref (categories[i]));
+	}
+
+	prefetch_next_category (self);
+}
+
+/**
+ * gs_category_page_prefetch:
+ * @self: a #GsCategoryPage
+ *
+ * Load the apps of all categories in the background, so that they can be shown
+ * without waiting for them.
+ */
+void
+gs_category_page_prefetch (GsCategoryPage *self)
+{
+	g_return_if_fail (GS_IS_CATEGORY_PAGE (self));
+
+	prefetch_categories (self);
+}
+
 static void
 gs_category_page_reload (GsPage *page)
 {
@@ -1118,6 +1241,10 @@ gs_category_page_reload (GsPage *page)
 	g_hash_table_iter_init (&iter, self->cache);
 	while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &cached))
 		cached->stale = TRUE;
+
+	/* A prefetch which still runs may get the apps from before the reload,
+	 * so start it again. It skips the categories cached already. */
+	prefetch_categories (self);
 
 	if (self->subcategory == NULL)
 		return;
@@ -1244,6 +1371,9 @@ gs_category_page_dispose (GObject *object)
 
 	g_cancellable_cancel (self->cancellable);
 	g_clear_object (&self->cancellable);
+	g_cancellable_cancel (self->prefetch_cancellable);
+	g_clear_object (&self->prefetch_cancellable);
+	g_clear_pointer (&self->prefetch_queue, g_ptr_array_unref);
 
 	g_clear_object (&self->category);
 	g_clear_object (&self->subcategory);
