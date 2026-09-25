@@ -102,6 +102,33 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 }
 
 static void
+gs_plugins_dummy_uninstall_noop_func (GsPluginLoader *plugin_loader)
+{
+	gboolean ret;
+	g_autoptr(GsApp) app = NULL;
+	g_autoptr(GsAppList) app_list = NULL;
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GError) error = NULL;
+	GsPlugin *plugin;
+
+	/* the dummy plugin does not uninstall this app, and reports no error
+	 * either; the job must not succeed then, or nothing tells the user */
+	app = gs_app_new ("noop.desktop");
+	plugin = gs_plugin_loader_find_plugin (plugin_loader, "dummy");
+	gs_app_set_management_plugin (app, plugin);
+	gs_app_set_state (app, GS_APP_STATE_INSTALLED);
+	app_list = gs_app_list_new ();
+	gs_app_list_add (app_list, app);
+	plugin_job = gs_plugin_job_uninstall_apps_new (app_list,
+						       GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE);
+	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	gs_test_flush_main_context ();
+	g_assert_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_FAILED);
+	g_assert_false (ret);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
+}
+
+static void
 gs_plugins_dummy_error_func (GsPluginLoader *plugin_loader)
 {
 	const GError *app_error;
@@ -949,6 +976,9 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/plugins/dummy/install-queue",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_install_queue_func);
+	g_test_add_data_func ("/gnome-software/plugins/dummy/uninstall-noop",
+			      plugin_loader,
+			      (GTestDataFunc) gs_plugins_dummy_uninstall_noop_func);
 	g_test_add_data_func ("/gnome-software/plugins/dummy/error",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_error_func);

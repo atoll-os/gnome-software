@@ -87,6 +87,7 @@ struct _GsPluginJobInstallApps
 	GHashTable *plugins_progress;  /* (element-type GsPlugin guint) (owned) (nullable) */
 	GSource *progress_source;  /* (owned) (nullable) */
 	guint last_reported_progress;
+	gboolean error_reported;
 
 #ifdef HAVE_SYSPROF
 	gint64 begin_time_nsec;
@@ -376,9 +377,12 @@ plugin_event_cb (GsPlugin      *plugin,
                  void          *user_data)
 {
 	GTask *task = G_TASK (user_data);
-	GsPluginJob *plugin_job = g_task_get_source_object (task);
+	GsPluginJobInstallApps *self = g_task_get_source_object (task);
 
-	gs_plugin_job_emit_event (plugin_job, plugin, event);
+	if (gs_plugin_event_get_error (event) != NULL)
+		self->error_reported = TRUE;
+
+	gs_plugin_job_emit_event (GS_PLUGIN_JOB (self), plugin, event);
 }
 
 static void
@@ -420,6 +424,26 @@ plugin_install_apps_cb (GObject      *source_object,
 	finish_op (task, g_steal_pointer (&local_error));
 }
 
+/* Returns an app of @apps which is not installed, although no plugin failed
+ * to install it, or %NULL if there is none. */
+static GsApp *
+find_app_not_installed (GsAppList *apps)
+{
+	for (guint i = 0; i < gs_app_list_length (apps); i++) {
+		GsApp *app = gs_app_list_index (apps, i);
+		GsAppState state = gs_app_get_state (app);
+
+		if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_PROXY))
+			continue;
+		if (state == GS_APP_STATE_AVAILABLE ||
+		    state == GS_APP_STATE_AVAILABLE_LOCAL ||
+		    state == GS_APP_STATE_UNAVAILABLE)
+			return app;
+	}
+
+	return NULL;
+}
+
 /* @error is (transfer full) if non-%NULL */
 static void
 finish_op (GTask  *task,
@@ -428,6 +452,7 @@ finish_op (GTask  *task,
 	GsPluginJobInstallApps *self = g_task_get_source_object (task);
 	g_autoptr(GError) error_owned = g_steal_pointer (&error);
 	g_autofree gchar *job_debug = NULL;
+	GsApp *app_not_done = NULL;
 
 	if (error_owned != NULL && self->saved_error == NULL)
 		self->saved_error = g_steal_pointer (&error_owned);
@@ -450,6 +475,19 @@ finish_op (GTask  *task,
 	/* Get the results of the parallel ops. */
 	if (self->saved_error != NULL) {
 		g_task_return_error (task, g_steal_pointer (&self->saved_error));
+		g_signal_emit_by_name (G_OBJECT (self), "completed");
+		return;
+	}
+
+	/* An install which did nothing, while no plugin reported an error,
+	 * would look to the user as if nothing happened at all */
+	if (!self->error_reported &&
+	    !(self->flags & GS_PLUGIN_INSTALL_APPS_FLAGS_NO_APPLY))
+		app_not_done = find_app_not_installed (self->apps);
+	if (app_not_done != NULL) {
+		g_task_return_new_error (task, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_FAILED,
+					 "%s was not installed",
+					 gs_app_get_unique_id (app_not_done));
 		g_signal_emit_by_name (G_OBJECT (self), "completed");
 		return;
 	}
