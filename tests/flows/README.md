@@ -42,6 +42,11 @@ How it works
   of the flow file through `GS_TEST_DUMMY_CATALOG`. `run.sh` also sets an
   empty `GS_TEST_APPSTREAM_XML` and a plugin allowlist, so the application
   sees exactly the flow's apps.
+- A flow with a `[flatpak]` group instead runs against the real Flatpak
+  plugin: `run.sh` gives it a user installation whose remote `test` is one
+  of the test repositories of `plugins/flatpak/tests` (from
+  `flatpakrepos.tar.gz`), and an empty system installation of its own. It
+  needs the `flatpak` command.
 - `check.py` (standard library only) checks the invariants below and the
   flow's `[expect]` rules.
 
@@ -49,8 +54,8 @@ Flow files
 ----------
 
 A `.flow` file has three parts: the steps, then `[expect]`, then
-`[catalog]` and one `[app <id>]` group per app. Lines starting with `#` are
-comments.
+`[catalog]` and one `[app <id>]` group per app, or a `[flatpak]` group.
+Lines starting with `#` are comments.
 
 Steps:
 
@@ -138,6 +143,15 @@ App groups take `name`, `summary`, `state=available|installed|updatable`,
 `kind=desktop|addon|runtime`, `desktop=false` (no desktop file, so no Open
 button) and `categories=<list>` (desktop categories, such as
 `Game;ActionGame`).
+
+Flatpak keys (`[flatpak]`, instead of `[catalog]`): `remote=<name>` (a test
+repository, such as `app-with-runtime`, which has `org.test.Chiron` and its
+runtime), `installed=<IDs>` (space separated, installed before the
+application starts), `metadata_delay_ms` (added to each fetch of an app's
+metadata from the remote, as for its permissions) and `install_tail_ms`
+(the install job goes on after the transaction, as flatpak prunes the
+repository and runs the triggers). The two delays only exist in a build
+with the UI trace.
 
 The flows
 ---------

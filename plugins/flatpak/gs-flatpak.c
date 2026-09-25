@@ -2821,6 +2821,7 @@ gs_flatpak_fetch_remote_metadata (GsFlatpak *self,
 	xref = gs_flatpak_create_fake_ref (app, error);
 	if (xref == NULL)
 		return NULL;
+	gs_flatpak_test_delay ("GS_TEST_FLATPAK_METADATA_DELAY_MS");
 	data = flatpak_installation_fetch_remote_metadata_sync (gs_flatpak_get_installation (self, interactive),
 								gs_app_get_origin (app),
 								xref,

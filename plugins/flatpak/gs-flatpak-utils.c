@@ -628,3 +628,18 @@ gs_flatpak_app_build_permissions_from_metadata (GKeyFile *keyfile)
 
 	return permissions;
 }
+
+/* For the flow tests (tests/flows): waits for the time in milliseconds which
+ * the environment variable @name gives, so that a test can make a step of
+ * the plugin as slow as it is with a real remote. Does nothing unless built
+ * with the UI trace. */
+void
+gs_flatpak_test_delay (const gchar *name)
+{
+#ifdef ENABLE_UI_TRACE
+	const gchar *value = g_getenv (name);
+
+	if (value != NULL)
+		g_usleep (1000 * g_ascii_strtoull (value, NULL, 10));
+#endif
+}

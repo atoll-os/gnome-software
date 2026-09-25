@@ -2262,6 +2262,11 @@ install_apps_thread_cb (GTask        *task,
 
 		remove_schedule_entry (schedule_entry_handle);
 
+		/* for the flow tests: with a real remote, the job goes on for
+		 * a while after the operations are done, as flatpak prunes the
+		 * repository and runs the triggers, and the apps are refined */
+		gs_flatpak_test_delay ("GS_TEST_FLATPAK_INSTALL_TAIL_MS");
+
 		/* Get any new state. Ignore failure and fall through to
 		 * refining the apps, since refreshing is not an entirely
 		 * necessary part of the install operation. */

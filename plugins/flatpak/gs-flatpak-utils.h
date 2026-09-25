@@ -21,5 +21,6 @@ GsApp		*gs_flatpak_app_new_from_repo_file	(GFile		*file,
 							 GError		**error);
 void		 gs_flatpak_app_set_packaging_info	(GsApp		*app);
 GsAppPermissions *gs_flatpak_app_build_permissions_from_metadata (GKeyFile *keyfile);
+void		 gs_flatpak_test_delay			(const gchar	*name);
 
 G_END_DECLS

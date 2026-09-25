@@ -42,6 +42,39 @@ flow_path () {
 	esac
 }
 
+# The value of <key> in the [flatpak] group of a flow file
+flatpak_key () {
+	sed -n '/^\[flatpak\]/,/^\[/p' "$1" | sed -n "s/^$2=//p" | head -1
+}
+
+# For a flow with a [flatpak] group instead of a [catalog]: the real Flatpak
+# plugin, with a user installation which has the test repository of
+# plugins/flatpak/tests named by remote= as its remote "test", the apps of
+# installed= (space separated IDs) installed from it, and the plugin's test
+# delays of metadata_delay_ms= and install_tail_ms=.
+setup_flatpak () {
+	local flow=$1 tmp=$2 remote id
+	remote=$(flatpak_key "$flow" remote)
+	tar -C "$tmp" -xzf "$here/../../plugins/flatpak/tests/flatpakrepos.tar.gz" "$remote/repo" || return 1
+
+	# an empty system installation of its own: flatpak creates the
+	# repository of a user installation, but not of a system one
+	XDG_DATA_HOME=$tmp/system flatpak --user remotes || return 1
+	export FLATPAK_SYSTEM_DIR=$tmp/system/flatpak
+	# the exported desktop files, as flatpak's profile script adds them
+	export XDG_DATA_DIRS=$XDG_DATA_HOME/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+	flatpak --user remote-add --no-gpg-verify test "file://$tmp/$remote/repo" || return 1
+	flatpak --user update --noninteractive --appstream test || return 1
+	for id in $(flatpak_key "$flow" installed); do
+		flatpak --user install --noninteractive test "$id" || return 1
+	done
+
+	export GS_TEST_FLATPAK_METADATA_DELAY_MS GS_TEST_FLATPAK_INSTALL_TAIL_MS
+	GS_TEST_FLATPAK_METADATA_DELAY_MS=$(flatpak_key "$flow" metadata_delay_ms)
+	GS_TEST_FLATPAK_INSTALL_TAIL_MS=$(flatpak_key "$flow" install_tail_ms)
+	export GNOME_SOFTWARE_PLUGINS_ALLOWLIST=appstream,flatpak,generic-updates,hardcoded-blocklist,os-release,provenance,provenance-license
+}
+
 # Inside the session of one flow: start the app with the flow's catalogue and
 # script, wait for it to quit, and keep its trace and stderr.
 run_one () {
@@ -62,11 +95,19 @@ run_one () {
 	EOF
 	export GSETTINGS_BACKEND=keyfile
 
-	# The catalogue is the part of the flow file from [catalog] on.
-	sed -n '/^\[catalog\]/,$p' "$flow" >"$tmp/catalog.ini"
-	export GS_TEST_DUMMY_CATALOG=$tmp/catalog.ini
 	export GS_TEST_APPSTREAM_XML='<?xml version="1.0"?><components version="0.14" origin="flow-tests"/>'
-	export GNOME_SOFTWARE_PLUGINS_ALLOWLIST=appstream,dummy-catalog,generic-updates,hardcoded-blocklist,os-release,provenance,provenance-license
+	if grep -q '^\[flatpak\]' "$flow"; then
+		setup_flatpak "$flow" "$tmp" >"$log/$name.setup" 2>&1 || {
+			echo 125 >"$log/$name.rc"
+			rm -rf "$tmp"
+			return 0
+		}
+	else
+		# The catalogue is the part of the flow file from [catalog] on.
+		sed -n '/^\[catalog\]/,$p' "$flow" >"$tmp/catalog.ini"
+		export GS_TEST_DUMMY_CATALOG=$tmp/catalog.ini
+		export GNOME_SOFTWARE_PLUGINS_ALLOWLIST=appstream,dummy-catalog,generic-updates,hardcoded-blocklist,os-release,provenance,provenance-license
+	fi
 	export GS_UI_TRACE=$log/$name.jsonl GS_UI_SCRIPT=$flow
 	unset GS_TEST_DUMMY_ENABLE G_MESSAGES_DEBUG http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 
