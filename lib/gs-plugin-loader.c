@@ -640,8 +640,8 @@ emit_pending_apps_idle (void *user_data)
 	return keep_current_source;
 }
 
-/* If the plugin job is an uninstall, returns the return value from
- * remove_apps_from_install_queue(). */
+/* If the plugin job is an uninstall, returns whether it only took its apps
+ * out of the install queue, so that it does not need to run. */
 static gboolean
 gs_plugin_loader_pending_apps_add (GsPluginLoader *plugin_loader,
                                    GsPluginJob    *plugin_job)
@@ -659,10 +659,24 @@ gs_plugin_loader_pending_apps_add (GsPluginLoader *plugin_loader,
 				add_app_to_install_queue (plugin_loader, app);
 		}
 	} else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
+		g_autoptr(GsAppList) queued = gs_app_list_new ();
+
 		list = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
 		g_assert (gs_app_list_length (list) > 0);
 
-		retval = remove_apps_from_install_queue (plugin_loader, list);
+		/* The apps of a running install job are in the install queue
+		 * as well, but they can be installed already: a plugin can set
+		 * the new state once the operation is done, before the job
+		 * ends. Only an app which still waits to be installed is
+		 * uninstalled by taking it out of the queue. */
+		for (guint i = 0; i < gs_app_list_length (list); i++) {
+			GsApp *app = gs_app_list_index (list, i);
+			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL)
+				gs_app_list_add (queued, app);
+		}
+
+		retval = remove_apps_from_install_queue (plugin_loader, queued) &&
+			 gs_app_list_length (queued) == gs_app_list_length (list);
 	} else {
 		g_assert_not_reached ();
 	}
