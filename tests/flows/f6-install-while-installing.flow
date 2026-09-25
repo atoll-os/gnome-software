@@ -1,7 +1,14 @@
-# F6: start an install while another one runs, and stay on the page of the
-# second app. The second waits for the first; its page shows the progress
-# the whole time, never Install again, and ends on Open (race R8: a reload
-# while it waited switched the page to an object the job did not update).
+# F6: start installs while another one runs, and stay on the page of the
+# last app. It waits for the others; its page shows the progress the whole
+# time, never Install again, and ends on Open. Its object is never one in
+# the available state (race R8: a reload while it waited switched the page
+# to a new object, which the job did not update; the page kept Cancel, as
+# the job was still pending, but showed an app which was not installed).
+#
+# The reload comes a few seconds after the first job, as the plugin loader
+# delays it. With serial_ops, the second job runs then and only the third
+# app still waits in the queued state, so the flow stays on the third. The
+# long job tail keeps the third app queued until well after the reload.
 
 mark first
 details org.flows.First
@@ -14,9 +21,15 @@ mark second
 details org.flows.Second
 wait details.buttons=install
 click details.install
+wait details.buttons~cancel
+
+mark third
+details org.flows.Third
+wait details.buttons=install
+click details.install
 
 mark wait
-wait ops=0 20
+wait ops=0 40
 sleep 1000
 checkpoint
 
@@ -31,12 +44,15 @@ quit
 [expect]
 sequence details.buttons @wait (install )?(cancel(:off)? )+open,trash
 never details.buttons=install @wait
+never details.app.state=available @wait
+eventually details.app.state=queued @wait
+count reload @wait >= 1
 sequence details.buttons @back open,trash
 
 [catalog]
 profile=flatpak
 install_ms=3000
-job_tail_ms=500
+job_tail_ms=3000
 
 [app org.flows.First]
 name=First
@@ -44,4 +60,8 @@ state=available
 
 [app org.flows.Second]
 name=Second
+state=available
+
+[app org.flows.Third]
+name=Third
 state=available
