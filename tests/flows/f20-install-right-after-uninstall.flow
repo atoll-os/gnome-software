@@ -1,0 +1,47 @@
+# F20: uninstall an app, then install it again as soon as the Install
+# button shows. The plugin knows the app is removed once the operation is
+# done, but the uninstall job goes on for a while (the tail), and the new
+# install waits for it, as the Flatpak plugin runs one operation at a time.
+# Meanwhile the app has a pending uninstall AND a pending install: only the
+# install is still to come, since the app's state already shows the
+# uninstall. The page must say so, and never "Uninstalling" for an app it
+# is installing.
+
+auto-confirm on
+mark open
+search Reinstall
+wait search.stack=results
+details org.flows.Reinstall
+wait details.buttons=open,trash
+wait jobs=0
+
+mark remove
+click details.remove
+wait details.buttons=install 10
+
+mark reinstall
+click details.install
+wait details.buttons~trash 15
+wait jobs=0 15
+sleep 500
+checkpoint
+quit
+
+[expect]
+never details.progress.status~Uninstalling @reinstall
+time details.buttons=cancel @reinstall < 1000
+sequence details.buttons @reinstall install( cancel)+ open,trash
+count job-added:GsPluginJobInstallApps @reinstall == 1
+count toast == 0
+
+[catalog]
+profile=flatpak
+uninstall_progress=none
+uninstall_ms=500
+install_ms=1000
+job_tail_ms=3000
+state_at=op-done
+
+[app org.flows.Reinstall]
+name=Reinstall
+state=installed
