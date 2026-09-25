@@ -100,48 +100,35 @@ search_done_cb (GObject *source,
 	g_application_release (g_application_get_default ());
 }
 
-static gchar *
-gs_shell_search_provider_get_app_sort_key (GsApp *app)
-{
-	GString *key = g_string_sized_new (64);
-
-	/* sort available apps before installed ones */
-	switch (gs_app_get_state (app)) {
-	case GS_APP_STATE_AVAILABLE:
-		g_string_append (key, "9:");
-		break;
-	default:
-		g_string_append (key, "1:");
-		break;
-	}
-
-	/* sort apps before runtimes and extensions */
-	switch (gs_app_get_kind (app)) {
-	case AS_COMPONENT_KIND_DESKTOP_APP:
-		g_string_append (key, "9:");
-		break;
-	default:
-		g_string_append (key, "1:");
-		break;
-	}
-
-	/* sort by the search key */
-	g_string_append_printf (key, "%05x:", gs_app_get_match_value (app));
-
-	/* tie-break with id */
-	g_string_append (key, gs_app_get_unique_id (app));
-
-	return g_string_free (key, FALSE);
-}
-
 static gint
 gs_shell_search_provider_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
 {
-	g_autofree gchar *key1 = NULL;
-	g_autofree gchar *key2 = NULL;
-	key1 = gs_shell_search_provider_get_app_sort_key (app1);
-	key2 = gs_shell_search_provider_get_app_sort_key (app2);
-	return g_strcmp0 (key2, key1);
+	gboolean is_available1, is_available2;
+	gboolean is_desktop_app1, is_desktop_app2;
+	const gchar *unique_id1, *unique_id2;
+	gint rc;
+
+	/* sort available apps before installed ones */
+	is_available1 = (gs_app_get_state (app1) == GS_APP_STATE_AVAILABLE);
+	is_available2 = (gs_app_get_state (app2) == GS_APP_STATE_AVAILABLE);
+	if (is_available1 != is_available2)
+		return is_available1 ? -1 : 1;
+
+	/* sort apps before runtimes and extensions */
+	is_desktop_app1 = (gs_app_get_kind (app1) == AS_COMPONENT_KIND_DESKTOP_APP);
+	is_desktop_app2 = (gs_app_get_kind (app2) == AS_COMPONENT_KIND_DESKTOP_APP);
+	if (is_desktop_app1 != is_desktop_app2)
+		return is_desktop_app1 ? -1 : 1;
+
+	/* sort by the search key */
+	rc = gs_utils_app_sort_match_value (app1, app2, user_data);
+	if (rc != 0)
+		return rc;
+
+	/* tie-break with id */
+	unique_id1 = gs_app_get_unique_id (app1);
+	unique_id2 = gs_app_get_unique_id (app2);
+	return g_strcmp0 (unique_id2, unique_id1);
 }
 
 static void
