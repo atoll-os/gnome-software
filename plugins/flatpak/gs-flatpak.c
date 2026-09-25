@@ -3129,44 +3129,112 @@ propagate_cancelled_error (GError **dest,
 	return FALSE;
 }
 
+/* The components of a silo by ID, and by origin and flatpak bundle. Querying
+ * the silo for the component of an app looks at every component, and this is
+ * done for every app which is refined. Only wildcards are looked up by ID, so
+ * the two tables are built separately, when they are first needed.
+ *
+ * The IDs are strings owned by the silo, which owns the tables. The nodes do
+ * not hold a reference on the silo, so they must not outlive the tables. */
+static GHashTable *  /* (element-type utf8 GPtrArray<XbNode>) */
+components_by_id_new (XbSilo *silo)
+{
+	GHashTable *by_id = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, (GDestroyNotify) g_ptr_array_unref);
+	g_autoptr(GPtrArray) ids = NULL;
+	g_autoptr(GError) error_local = NULL;
+
+	ids = xb_silo_query (silo, "components/component/id", 0, &error_local);
+	if (ids == NULL && !g_error_matches (error_local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+		g_warning ("Failed to query component IDs: %s", error_local->message);
+
+	for (guint i = 0; ids != NULL && i < ids->len; i++) {
+		XbNode *node = g_ptr_array_index (ids, i);
+		const gchar *id = xb_node_get_text (node);
+		GPtrArray *comps;
+
+		if (id == NULL)
+			continue;
+
+		comps = g_hash_table_lookup (by_id, id);
+		if (comps == NULL) {
+			comps = g_ptr_array_new_with_free_func (g_object_unref);
+			g_hash_table_insert (by_id, (gpointer) id, comps);
+		}
+		g_ptr_array_add (comps, xb_node_get_parent (node));
+	}
+
+	return by_id;
+}
+
+static GHashTable *  /* (element-type utf8 XbNode) */
+components_by_bundle_new (XbSilo *silo)
+{
+	GHashTable *by_bundle = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_object_unref);
+	g_autoptr(GPtrArray) bundles = NULL;
+
+	bundles = xb_silo_query (silo, "/components/component/bundle[@type='flatpak']", 0, NULL);
+	for (guint i = 0; bundles != NULL && i < bundles->len; i++) {
+		XbNode *bundle_node = g_ptr_array_index (bundles, i);
+		g_autoptr(XbNode) component_node = xb_node_get_parent (bundle_node);
+		g_autoptr(XbNode) components_node = xb_node_get_parent (component_node);
+		const gchar *origin = xb_node_get_attr (components_node, "origin");
+		const gchar *bundle = xb_node_get_text (bundle_node);
+		g_autofree gchar *key = NULL;
+
+		if (origin == NULL || bundle == NULL)
+			continue;
+
+		/* the first one wins, like with xb_silo_query_first() */
+		key = g_strconcat (origin, "\n", bundle, NULL);
+		if (!g_hash_table_contains (by_bundle, key))
+			g_hash_table_insert (by_bundle, g_steal_pointer (&key), g_steal_pointer (&component_node));
+	}
+
+	return by_bundle;
+}
+
+/* Returns the table for @silo, which stays valid as long as @silo. */
+static GHashTable *
+gs_flatpak_get_components_by_id (XbSilo *silo)
+{
+	return gs_appstream_silo_get_data (silo, "gs-flatpak-components-by-id",
+					   (GsAppstreamSiloDataFunc) components_by_id_new,
+					   (GDestroyNotify) g_hash_table_unref);
+}
+
+/* Returns the table for @silo, keyed by "origin\nbundle", which stays valid as
+ * long as @silo. */
+static GHashTable *
+gs_flatpak_get_components_by_bundle (XbSilo *silo)
+{
+	return gs_appstream_silo_get_data (silo, "gs-flatpak-components-by-bundle",
+					   (GsAppstreamSiloDataFunc) components_by_bundle_new,
+					   (GDestroyNotify) g_hash_table_unref);
+}
+
 /* Finds the component of @app in @silo. Returns %NULL if there is none, or if
  * the operation was cancelled, in which case @error is set. */
 static XbNode *
 gs_flatpak_find_component (GsFlatpak     *self,
                            GsApp         *app,
                            XbSilo        *silo,
-                           GHashTable    *components_by_bundle,
                            gboolean       interactive,
                            GCancellable  *cancellable,
                            GError       **error)
 {
 	const gchar *origin = gs_app_get_origin (app);
 	const gchar *source = gs_app_get_default_source (app);
-	g_autoptr(GError) error_local = NULL;
+	g_autofree gchar *key = NULL;
 	g_autoptr(XbNode) component = NULL;
 
 	if (origin == NULL || source == NULL)
 		return NULL;
 
 	/* find using source and origin */
-	if (components_by_bundle != NULL) {
-		g_autofree gchar *key = g_strconcat (origin, "\n", source, NULL);
-		component = g_hash_table_lookup (components_by_bundle, key);
-		if (component != NULL)
-			g_object_ref (component);
-	} else {
-		g_autofree gchar *source_safe = NULL;
-		g_autofree gchar *xpath = NULL;
-
-		source_safe = xb_string_escape (source);
-		xpath = g_strdup_printf ("components[@origin='%s']/component/bundle[@type='flatpak'][text()='%s']/..",
-					 origin, source_safe);
-		component = xb_silo_query_first (silo, xpath, &error_local);
-		if (propagate_cancelled_error (error, &error_local))
-			return NULL;
-
-		g_clear_error (&error_local);
-	}
+	key = g_strconcat (origin, "\n", source, NULL);
+	component = g_hash_table_lookup (gs_flatpak_get_components_by_bundle (silo), key);
+	if (component != NULL)
+		g_object_ref (component);
 
 	/* Ensure the gs_flatpak_app_get_ref_*() metadata are set */
 	gs_refine_item_metadata (self, app, NULL);
@@ -3183,8 +3251,6 @@ gs_flatpak_find_component (GsFlatpak     *self,
 
 		if (propagate_cancelled_error (error, &renamed_component_error))
 			return NULL;
-
-		g_clear_error (&error_local);
 	}
 
 	return g_steal_pointer (&component);
@@ -3197,7 +3263,6 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 			     const gchar *silo_filename,
 			     GHashTable *silo_installed_by_desktopid,
 			     GsPluginRefineRequireFlags require_flags,
-			     GHashTable *components_by_bundle,
 			     gboolean interactive,
 			     XbNode **out_component,
 			     GCancellable *cancellable,
@@ -3212,8 +3277,7 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 	if (gs_app_get_origin (app) == NULL || gs_app_get_default_source (app) == NULL)
 		return TRUE;
 
-	component = gs_flatpak_find_component (self, app, silo, components_by_bundle,
-					       interactive, cancellable, &error_local);
+	component = gs_flatpak_find_component (self, app, silo, interactive, cancellable, &error_local);
 	if (propagate_cancelled_error (error, &error_local))
 		return FALSE;
 
@@ -3273,7 +3337,6 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
                                 GsPluginRefineRequireFlags require_flags,
                                 gboolean interactive,
 				gboolean force_state_update,
-				GHashTable *components_by_bundle,
                                 XbSilo *silo,
 				const gchar *silo_filename,
 				GHashTable *silo_installed_by_desktopid,
@@ -3290,7 +3353,7 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
 
 	/* always do AppStream properties */
 	if (!gs_flatpak_refine_appstream (self, app, silo, silo_filename, silo_installed_by_desktopid,
-					  require_flags, components_by_bundle, interactive,
+					  require_flags, interactive,
 					  &component, cancellable, error))
 		return FALSE;
 
@@ -3325,7 +3388,7 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
 		      gs_app_is_updatable (app))) {
 			gs_flatpak_refine_appstream_release (component, app);
 		} else if (!gs_flatpak_refine_appstream (self, app, silo, silo_filename, silo_installed_by_desktopid,
-							 require_flags, components_by_bundle, interactive,
+							 require_flags, interactive,
 							 NULL, cancellable, error)) {
 			return FALSE;
 		}
@@ -3469,7 +3532,7 @@ gs_flatpak_refine_addons (GsFlatpak *self,
 		if (state != gs_app_get_state (addon))
 			continue;
 
-		if (!gs_flatpak_refine_app_internal (self, addon, require_flags, interactive, TRUE, NULL, silo, silo_filename,
+		if (!gs_flatpak_refine_app_internal (self, addon, require_flags, interactive, TRUE, silo, silo_filename,
 						     silo_installed_by_desktopid, cancellable, &local_error)) {
 			if (errors)
 				g_string_append_c (errors, '\n');
@@ -3513,7 +3576,7 @@ gs_flatpak_refine_app (GsFlatpak *self,
 	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
 		return FALSE;
 
-	return gs_flatpak_refine_app_internal (self, app, require_flags, interactive, force_state_update, NULL,
+	return gs_flatpak_refine_app_internal (self, app, require_flags, interactive, force_state_update,
 					       gs_silo_wrapper_get_silo (silo_handle),
 					       gs_silo_wrapper_get_filename (silo_handle),
 					       gs_silo_wrapper_get_installed_by_desktopid (silo_handle),
@@ -3530,11 +3593,8 @@ gs_flatpak_refine_wildcards (GsFlatpak *self,
 			     GError **error)
 {
 	g_autoptr(GError) error_local = NULL;
-	g_autoptr(GHashTable) components_by_id = NULL;
-	g_autoptr(GHashTable) components_by_bundle = NULL;
-	g_autoptr(GPtrArray) components_with_id = NULL;
-	g_autoptr(GPtrArray) bundles = NULL;
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
+	GHashTable *by_id;
 	XbSilo *silo;
 	GHashTable *silo_installed_by_desktopid = NULL;
 	const gchar *silo_filename = NULL;
@@ -3551,42 +3611,9 @@ gs_flatpak_refine_wildcards (GsFlatpak *self,
 
 	GS_PROFILER_BEGIN_SCOPED (FlatpakRefineWildcardQuerySilo, "Flatpak (query silo)", NULL);
 
-	components_by_id = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
-	components_with_id = xb_silo_query (silo, "components/component/id", 0, &error_local);
-	if (components_with_id == NULL) {
-		if (g_error_matches (error_local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
-			return TRUE;
-		g_propagate_error (error, g_steal_pointer (&error_local));
-		return FALSE;
-	}
-
-	for (guint i = 0; i < components_with_id->len; i++) {
-		XbNode *node = g_ptr_array_index (components_with_id, i);
-		XbNode *comp_node = xb_node_get_parent (node);
-		const gchar *comp_id = xb_node_get_text (node);
-		GPtrArray *comps = g_hash_table_lookup (components_by_id, comp_id);
-		if (comps == NULL) {
-			comps = g_ptr_array_new_with_free_func (g_object_unref);
-			g_hash_table_insert (components_by_id, g_strdup (comp_id), comps);
-		}
-		g_ptr_array_add (comps, comp_node);
-	}
-
-	components_by_bundle = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_object_unref);
-	bundles = xb_silo_query (silo, "/components/component/bundle[@type='flatpak']", 0, NULL);
-	for (guint b = 0; bundles != NULL && b < bundles->len; b++) {
-		XbNode *bundle_node = g_ptr_array_index (bundles, b);
-		g_autoptr(XbNode) component_node = xb_node_get_parent (bundle_node);
-		g_autoptr(XbNode) components_node = xb_node_get_parent (component_node);
-		const gchar *origin = xb_node_get_attr (components_node, "origin");
-		if (origin != NULL) {
-			const gchar *bundle = xb_node_get_text (bundle_node);
-			if (bundle != NULL) {
-				g_autofree gchar *key = g_strconcat (origin, "\n", bundle, NULL);
-				g_hash_table_insert (components_by_bundle, g_steal_pointer (&key), g_steal_pointer (&component_node));
-			}
-		}
-	}
+	by_id = gs_flatpak_get_components_by_id (silo);
+	if (g_hash_table_size (by_id) == 0)
+		return TRUE;
 
 	GS_PROFILER_END_SCOPED (FlatpakRefineWildcardQuerySilo);
 
@@ -3602,7 +3629,7 @@ gs_flatpak_refine_wildcards (GsFlatpak *self,
 		if (id == NULL)
 			continue;
 
-		components = g_hash_table_lookup (components_by_id, id);
+		components = g_hash_table_lookup (by_id, id);
 		if (components == NULL)
 			continue;
 
@@ -3656,7 +3683,7 @@ gs_flatpak_refine_wildcards (GsFlatpak *self,
 				g_debug ("Failed to get ref info for '%s' from wildcard '%s', skipping it...", gs_app_get_id (new), id);
 			} else {
 				GS_PROFILER_BEGIN_SCOPED (FlatpakRefineWildcardRefineNewApp, "Flatpak (refine new app)", NULL);
-				if (!gs_flatpak_refine_app_internal (self, new, require_flags, interactive, FALSE, components_by_bundle,
+				if (!gs_flatpak_refine_app_internal (self, new, require_flags, interactive, FALSE,
 								     silo, silo_filename, silo_installed_by_desktopid, cancellable, error))
 					return FALSE;
 				GS_PROFILER_END_SCOPED (FlatpakRefineWildcardRefineNewApp);
@@ -4200,7 +4227,6 @@ gs_flatpak_file_to_app_ref (GsFlatpak *self,
 					  gs_silo_wrapper_get_filename (silo_handle),
 					  gs_silo_wrapper_get_installed_by_desktopid (silo_handle),
 					  GS_PLUGIN_REFINE_REQUIRE_FLAGS_MASK,
-					  NULL,
 					  interactive,
 					  NULL,
 					  cancellable,
