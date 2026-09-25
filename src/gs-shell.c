@@ -3146,6 +3146,8 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_add_string_value (builder, page_name[mode]);
 	json_builder_set_member_name (builder, "dialog");
 	json_builder_add_boolean_value (builder, adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL);
+	json_builder_set_member_name (builder, "updates_badge");
+	json_builder_add_int_value (builder, gs_page_get_counter (self->pages[GS_SHELL_MODE_UPDATES]));
 	gs_shell_describe_page_ui (self, mode, builder);
 }
 

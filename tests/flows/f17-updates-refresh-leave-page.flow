@@ -1,0 +1,54 @@
+# F17: press the refresh button, then go to another page before the check
+# for updates is done. The page must still load the updates the check
+# found, so the badge of the Updates tab counts them, and the refresh
+# button must work again when coming back. The check used to end in a
+# warning ("Called switch_to(updates) when in mode installed"), and the
+# page stayed in the checking state, ignoring every reload, until it was
+# shown again.
+
+mark load
+mode updates
+wait updates.stack=view
+wait jobs=0
+sleep 500
+
+mark away
+click updates.refresh
+mode installed
+wait updates_badge=2 10
+wait jobs=0
+fake updatable org.flows.Later
+fake reload
+wait updates_badge=3 10
+wait jobs=0
+sleep 500
+
+mark back
+mode updates
+wait updates.n_rows=3 10
+sleep 500
+checkpoint
+quit
+
+[expect]
+count job-added:GsPluginJobRefreshMetadata @away == 1
+eventually updates_badge=2 @away
+eventually updates_badge=3 @away
+spinner-phases updates @back == 0
+
+[catalog]
+list_updates_ms=500
+refresh_ms=1500
+refresh_makes_updatable=org.flows.Found
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Found]
+name=Found
+state=installed
+
+[app org.flows.Later]
+name=Later
+state=installed

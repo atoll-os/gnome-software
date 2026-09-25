@@ -81,7 +81,8 @@ Steps:
 
 A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
 (in `[expect]`, several joined with `&` must all hold),
-where the path names a member of the frame (`mode`, `details.buttons`,
+where the path names a member of the frame (`mode`, `updates_badge` (the
+number on the Updates tab), `details.buttons`,
 `details.app.state`, `installed.stack`, `updates.n_rows`, `search.ids`,
 `category.tiles`, …; a list is compared as its items joined with commas)
 or `jobs`, `ops` (pending install, uninstall, update and upgrade jobs) or
