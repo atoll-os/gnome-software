@@ -147,9 +147,7 @@ struct _GsDetailsPage
 	AdwActionRow		*help_row;
 	AdwActionRow		*contact_row;
 	GtkWidget		*button_install;
-	gboolean		 slow_refine_pending;
 	GCancellable		*slow_refine_cancellable;  /* (nullable) (owned), of the latest slow refine */
-	GsApp			*slow_refined_app;  /* (nullable) (owned), whose slow details were refined last */
 	GtkWidget		*button_update;
 	GtkWidget		*button_remove;
 	GsProgressButton	*button_cancel;
@@ -1109,7 +1107,6 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 	GtkWidget *highlighted_button = NULL;
 	gboolean remove_is_destructive = TRUE;
 	gboolean is_mok_key_related = FALSE;
-	g_autoptr(GsAppPermissions) permissions = NULL;
 
 	/* keep the buttons until the new state is known, rather than hiding
 	 * them all for a moment */
@@ -1233,18 +1230,6 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 			g_assert_not_reached ();
 		}
 	}
-
-	/* the permissions are only known once the slow refine finished, so
-	 * do not allow installing before the user can see them; an instance
-	 * which was refined before, for example when the page reloads, knows
-	 * them already, or does not have any */
-	permissions = gs_app_dup_permissions (self->app);
-	gtk_widget_set_sensitive (self->button_install,
-				  !self->slow_refine_pending ||
-				  permissions != NULL ||
-				  (self->slow_refined_app != NULL &&
-				   g_strcmp0 (gs_app_get_unique_id (self->app),
-					      gs_app_get_unique_id (self->slow_refined_app)) == 0));
 
 	if (gs_details_page_app_has_pending_action (self)) {
 		gtk_widget_set_visible (self->button_install, FALSE);
@@ -1968,25 +1953,14 @@ gs_details_page_app_slow_refine_cb (GObject      *source,
                                     gpointer      user_data)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
-	gboolean cancelled;
-	gboolean finished;
 
-	finished = gs_details_page_refine_finish (self, source, res, &cancelled);
-
-	/* a newer refine is pending then, possibly of another instance whose
-	 * permissions are not known yet */
-	if (cancelled ||
-	    g_task_get_cancellable (G_TASK (res)) != self->slow_refine_cancellable)
+	if (!gs_details_page_refine_finish (self, source, res, NULL))
 		return;
 
-	self->slow_refine_pending = FALSE;
-
-	if (!finished) {
-		gs_details_page_refresh_buttons (self);
+	/* a newer refine is pending then */
+	if (g_task_get_cancellable (G_TASK (res)) != self->slow_refine_cancellable)
 		return;
-	}
 
-	g_set_object (&self->slow_refined_app, self->app);
 	gs_details_page_refresh_all (self);
 }
 
@@ -2000,9 +1974,6 @@ gs_details_page_refine_slow (GsDetailsPage *self)
 	g_cancellable_cancel (self->slow_refine_cancellable);
 	g_clear_object (&self->slow_refine_cancellable);
 	self->slow_refine_cancellable = g_cancellable_new ();
-
-	self->slow_refine_pending = TRUE;
-	gs_details_page_refresh_buttons (self);
 
 	plugin_job = gs_plugin_job_refine_new_for_app (self->app,
 						       GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
@@ -2117,7 +2088,6 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 	GS_UI_TRACE_EVENT ("load-done", "details");
 
 	/* update UI */
-	self->slow_refine_pending = FALSE;
 	gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_READY);
 	gs_details_page_refresh_screenshots (self);
 	gs_details_page_refresh_reviews (self);
@@ -2877,7 +2847,6 @@ gs_details_page_dispose (GObject *object)
 	g_clear_object (&self->cancellable);
 	g_cancellable_cancel (self->slow_refine_cancellable);
 	g_clear_object (&self->slow_refine_cancellable);
-	g_clear_object (&self->slow_refined_app);
 	g_clear_object (&self->app_cancellable);
 	g_clear_object (&self->odrs_provider);
 	g_clear_object (&self->app_info_monitor);
