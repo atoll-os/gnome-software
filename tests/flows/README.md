@@ -58,8 +58,11 @@ Steps:
 |---|---|
 | `mark <name>` | start a named segment; rules refer to it as `@<name>` |
 | `mode overview\|installed\|updates` | switch to a page |
-| `search <text>` | search |
-| `details <id>` | open the details page of an app: from its row when the search page shows one, else from a search for the ID |
+| `search <text>` | search, as `gnome-software --search` does |
+| `type <text>` | set the text of the search entry, as typing does (the search starts 500 ms later) |
+| `category <id>` | open the category page of a main category, such as `play` |
+| `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
+| `back` | go back, as the back button does |
 | `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.refresh` |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
@@ -70,16 +73,24 @@ Steps:
 | `fake invalidate-cache` | empty the plugin cache, as Flatpak does |
 | `fake fail next install\|uninstall\|update` | make the next operation fail |
 | `fake updatable <id>` | give an installed app an update, silently |
-| `scroll <page> <pixels>` | scroll the visible page |
+| `scroll <page> <pixels>\|end` | scroll the visible page |
 | `remote <arguments>` | run a second `gnome-software <arguments>` |
 | `checkpoint [pages…]` | record every page, for invariant I3 |
 | `quit` | end the flow |
 
 A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`,
-where the path names a member of the frame (`details.buttons`,
-`details.app.state`, `installed.stack`, `updates.n_rows`, …; a list is
-compared as its items joined with commas) or `jobs`, `ops` (pending
-install, uninstall, update and upgrade jobs) or `network`.
+where the path names a member of the frame (`mode`, `details.buttons`,
+`details.app.state`, `installed.stack`, `updates.n_rows`, `search.ids`,
+`category.tiles`, …; a list is compared as its items joined with commas)
+or `jobs`, `ops` (pending install, uninstall, update and upgrade jobs) or
+`network`.
+
+The category page is described by counts rather than by its tiles, as it
+has hundreds: `state` (`loading` while it shows only loading tiles,
+`ready`, `empty`), `tiles` (tiles with an app, in all sections),
+`placeholders`, `distinct` and `duplicates` (apps shown more than once),
+`first` (the first app of the grid), `scroll` and `at_end`. Its events are
+`load-start`, `refresh-start` and `tiles-replaced`.
 
 Rules of `[expect]`:
 
@@ -90,7 +101,7 @@ Rules of `[expect]`:
 | `eventually <predicate> [@mark]` | holds at some point of the segment |
 | `count <event>[:<detail or job type or app id>] [@mark] <op> <n>` | number of events |
 | `spinner-phases <page> [@mark] <op> <n>` | times the page's stack went to the spinner while shown |
-| `rows-kept <page> [@mark]` | once the page shows its list, no spinner, no empty list and no row rebuilt for an app |
+| `rows-kept <page> [@mark]` | once the page shows its list, no spinner, no empty list and no row rebuilt for an app (installed, updates, search) |
 | `time <predicate> [@mark] <op> <ms>` | time from the start of the segment to the first frame where the predicate holds (scaled) |
 | `xfail <reason>` | the flow is expected to fail, for a known bug |
 
@@ -112,13 +123,17 @@ Catalogue keys (`[catalog]`): `profile=flatpak` turns on the Flatpak-like
 behaviour of the switches below; `install_ms`, `uninstall_ms`, `update_ms`
 (duration of an operation), `refine_ms`, `slow_refine_ms` (added when the
 permissions or the data size are asked for), `list_updates_ms`,
-`refresh_ms`, `job_tail_ms` (the job goes on after the operation),
+`refresh_ms`, `search_ms` (a search), `category_ms` (the apps of a
+category), `job_tail_ms` (the job goes on after the operation),
 `state_at=op-done|job-end`, `uninstall_progress=none`,
 `new_object_after_op`, `installed_changed_after_op`, `serial_ops`,
-`refresh_cached_after_op`, `export_desktop_ms` and
-`refresh_makes_updatable=<id>`. App groups take `name`, `summary`,
-`state=available|installed|updatable`, `kind=desktop|addon|runtime` and
-`desktop=false` (no desktop file, so no Open button).
+`refresh_cached_after_op`, `export_desktop_ms`,
+`refresh_makes_updatable=<id>`, and `generate=<n>` with
+`generate_categories=<list>` for n available apps `org.flows.Tile001` on.
+App groups take `name`, `summary`, `state=available|installed|updatable`,
+`kind=desktop|addon|runtime`, `desktop=false` (no desktop file, so no Open
+button) and `categories=<list>` (desktop categories, such as
+`Game;ActionGame`).
 
 The flows
 ---------
@@ -135,3 +150,5 @@ The flows
 | F7 update all | Updates spinner again after the update (B5) |
 | F8 Installed during an update | Installed page flicker (B4) |
 | F9 Updates during a background check | Updates spinner twice (B5), list kept stale (8873ddeaf) |
+| F10 category open and scroll | a second load or a rebuild of the tiles, apps missing or shown twice, the scroll position lost on the way back |
+| F11 search | results of an earlier term overwriting the last one, rows rebuilt for an unchanged term, the result row and the details page disagreeing after an install |

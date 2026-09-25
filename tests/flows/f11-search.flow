@@ -1,0 +1,63 @@
+# F11: search, typed into the search entry. A term typed on before the
+# search for the previous one returned shows only the results of the last
+# term, and the same term entered again keeps the rows. After installing
+# the app from its details page, the result row and the details page agree
+# on its state, and going back does not show the spinner again.
+
+# The entry starts a search 500 ms after the last change, and a search
+# takes 1500 ms here: "chiron" comes while the search for "chi" runs.
+mark type
+type chi
+sleep 800
+type chiron
+wait search.stack=results
+sleep 1000
+
+mark again
+type chiron
+sleep 1000
+
+mark open
+details org.flows.Chiron
+wait details.stack=ready
+wait jobs=0
+
+mark install
+click details.install
+wait details.buttons=open,trash 10
+wait ops=0
+sleep 500
+checkpoint details
+
+mark back
+back
+wait search.stack=results
+sleep 1000
+checkpoint search details
+quit
+
+[expect]
+never search.ids~org.flows.Chimera @type
+sequence search.ids @type (\(none\) )?org.flows.Chiron
+count load-start:search @type == 2
+count load-start:search @again == 0
+rows-kept search @again
+sequence details.buttons @install install(:off)? (cancel(:off)? )+open,trash
+never search.stack=spinner @back
+eventually search.ids=org.flows.Chiron @back
+
+[catalog]
+search_ms=1500
+install_ms=1000
+
+[app org.flows.Chiron]
+name=Chiron
+state=available
+
+[app org.flows.Chimera]
+name=Chimera
+state=available
+
+[app org.flows.Other]
+name=Other
+state=installed

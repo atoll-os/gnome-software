@@ -1,0 +1,49 @@
+# F10: open a category with 300 apps, scroll it to the end and back, open
+# the details page of a tile and go back. The page loads once, shows every
+# app once, and keeps its tiles and its scroll position when coming back.
+# Only the structure is checked here: how fast the page opens and scrolls
+# is measured by the perf gate and the scroll bench on the GPU.
+
+mark open
+category play
+wait category.state=ready 20
+wait jobs=0
+sleep 500
+
+mark scroll
+scroll category end
+sleep 500
+scroll category 0
+sleep 300
+scroll category 2000
+sleep 500
+
+mark details
+details org.flows.Tile150
+wait details.stack=ready
+wait jobs=0
+
+mark back
+back
+wait mode=category
+sleep 1500
+quit
+
+[expect]
+count load-start:category @open == 1
+count tiles-replaced:category @open == 1
+eventually category.tiles=300 @open
+eventually category.first=org.flows.Tile001 @open
+never category.duplicates!=0
+never category.state!=ready @scroll
+eventually category.at_end=true @scroll
+count tiles-replaced:category @scroll == 0
+never category.state!=ready @back
+sequence category.scroll @back 2000
+count load-start:category @back == 0
+count tiles-replaced:category @back == 0
+
+[catalog]
+category_ms=300
+generate=300
+generate_categories=Game;ActionGame

@@ -26,6 +26,9 @@ TIME_SCALE = float(os.environ.get('FLOW_TIME_SCALE', '1'))
 # runs. Unset, the longest frame is only reported.
 FRAME_BUDGET_MS = os.environ.get('FLOW_FRAME_BUDGET_MS')
 
+# The name of the stack page which shows a page's list
+LIST_SHOWN = {'installed': 'view', 'updates': 'view', 'search': 'results'}
+
 OPS = {
     '==': lambda a, b: a == b,
     '<=': lambda a, b: a <= b,
@@ -363,18 +366,19 @@ class Checker:
         empty list, and no row of an app replaced by a new one."""
         mark, rest = self.split_mark(args)
         page = rest[0]
+        view = LIST_SHOWN.get(page, 'view')
         shown = {}
         in_view = False
-        for f in self.segment(mark):
+        for f in self.segment_with_start(mark):
             p = f.get(page)
             if p is None:
                 continue
             rows = self.page_rows(f, page)
             if not in_view:
-                if p.get('stack') != 'view' or not rows:
+                if p.get('stack') != view or not rows:
                     continue
                 in_view = True
-            if p.get('stack') != 'view':
+            if p.get('stack') != view:
                 self.fail('rows-kept %s: the list was replaced by "%s" at %.0f ms (mark %s)'
                           % (page, p.get('stack'), f['t'], f['mark']))
                 return
