@@ -61,6 +61,7 @@ struct _GsUpdatesPage
 	gboolean		 cache_valid;
 	guint			 action_cnt;
 	gboolean		 load_again;
+	gboolean		 load_failed;  /* the last load failed, and the page shows its error */
 	GsShell			*shell;
 	GsUpdatesPageState	 state;
 	GsUpdatesPageFlags	 result_flags;
@@ -470,7 +471,8 @@ gs_updates_page_decrement_refresh_count (GsUpdatesPage *self)
 		return;
 
 	/* all done */
-	gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_IDLE);
+	gs_updates_page_set_state (self, self->load_failed ? GS_UPDATES_PAGE_STATE_FAILED :
+							     GS_UPDATES_PAGE_STATE_IDLE);
 
 	if (!self->load_again)
 		return;
@@ -508,8 +510,10 @@ gs_updates_page_get_updates_cb (GsPluginLoader *plugin_loader,
 			g_warning ("updates-shell: failed to get updates: %s", error->message);
 		escaped_text = g_markup_escape_text (error->message, -1);
 		adw_status_page_set_description (ADW_STATUS_PAGE (self->updates_failed_page), escaped_text);
+		self->load_failed = TRUE;
 		gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_FAILED);
 		refresh_headerbar_updates_counter (self);
+		gs_updates_page_decrement_refresh_count (self);
 		return;
 	}
 
@@ -724,6 +728,7 @@ gs_updates_page_load (GsUpdatesPage *self)
 	 * the new ones are there, rather than the spinner */
 	if (!gs_updates_page_shows_loaded_updates (self))
 		gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES);
+	self->load_failed = FALSE;
 	self->action_cnt++;
 	query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
 				  "refine-require-flags", require_flags,
