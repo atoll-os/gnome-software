@@ -72,6 +72,7 @@ Steps:
 | `fake refresh` | run a background check for updates |
 | `fake invalidate-cache` | empty the plugin cache, as Flatpak does |
 | `fake fail next install\|uninstall\|update` | make the next operation fail |
+| `fake fail list-updates on\|off` | make every list of updates fail as cancelled by the plugin (a list job drops the other errors of a plugin), or stop doing so |
 | `fake updatable <id>` | give an installed app an update, silently |
 | `scroll <page> <pixels>\|end` | scroll the visible page |
 | `remote <arguments>` | run a second `gnome-software <arguments>` |

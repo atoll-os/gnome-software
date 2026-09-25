@@ -96,6 +96,7 @@ struct _GsPluginDummyCatalog {
 	gboolean		 fail_next_install;
 	gboolean		 fail_next_uninstall;
 	gboolean		 fail_next_update;
+	gboolean		 fail_list_updates;
 	gchar			*refresh_makes_updatable;  /* (nullable) */
 };
 
@@ -673,8 +674,18 @@ list_apps_done_cb (gpointer user_data)
 	GTask *task = G_TASK (user_data);
 	GsAppList *list = g_object_get_data (G_OBJECT (task), "list");
 
-	if (!g_task_return_error_if_cancelled (task))
-		g_task_return_pointer (task, g_object_ref (list), g_object_unref);
+	if (g_task_return_error_if_cancelled (task))
+		return G_SOURCE_REMOVE;
+	/* the list job drops the other errors of a plugin and lists
+	 * what the other plugins found, but it fails as a whole when a
+	 * plugin says its list was cancelled */
+	if (g_object_get_data (G_OBJECT (task), "fail") != NULL) {
+		g_task_return_new_error (task, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED,
+					 "The flow script cancelled the list of updates");
+		return G_SOURCE_REMOVE;
+	}
+
+	g_task_return_pointer (task, g_object_ref (list), g_object_unref);
 	return G_SOURCE_REMOVE;
 }
 
@@ -698,9 +709,11 @@ gs_plugin_dummy_catalog_list_apps_async (GsPlugin              *plugin,
 	g_task_set_source_tag (task, gs_plugin_dummy_catalog_list_apps_async);
 	g_object_set_data_full (G_OBJECT (task), "list", list_apps (self, query), g_object_unref);
 
-	if (query != NULL && gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE)
+	if (query != NULL && gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE) {
 		delay_ms = self->list_updates_ms;
-	else if (query != NULL && gs_app_query_get_keywords (query) != NULL)
+		if (self->fail_list_updates)
+			g_object_set_data (G_OBJECT (task), "fail", GINT_TO_POINTER (TRUE));
+	} else if (query != NULL && gs_app_query_get_keywords (query) != NULL)
 		delay_ms = self->search_ms;
 	else if (query != NULL && gs_app_query_get_category (query) != NULL)
 		delay_ms = self->category_ms;
@@ -1262,6 +1275,7 @@ gs_plugin_dummy_catalog_refresh_metadata_finish (GsPlugin      *plugin,
 }
 
 /* The "fake" action: "fail next install|uninstall|update",
+ * "fail list-updates on|off",
  * "invalidate-cache" or "updatable <id>" */
 static void
 fake_activate_cb (GSimpleAction *action,
@@ -1281,6 +1295,12 @@ fake_activate_cb (GSimpleAction *action,
 	}
 	if (g_str_equal (what, "fail next update")) {
 		self->fail_next_update = TRUE;
+		return;
+	}
+	/* every list of updates fails, including the update monitor's */
+	if (g_str_equal (what, "fail list-updates on") ||
+	    g_str_equal (what, "fail list-updates off")) {
+		self->fail_list_updates = g_str_equal (what, "fail list-updates on");
 		return;
 	}
 	if (g_str_equal (what, "invalidate-cache")) {
