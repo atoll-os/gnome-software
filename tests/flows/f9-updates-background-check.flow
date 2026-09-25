@@ -20,7 +20,8 @@ sleep 3000
 
 mark b
 fake refresh
-sleep 8000
+wait updates.n_rows=4 15
+sleep 1000
 checkpoint
 quit
 
