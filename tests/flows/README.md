@@ -102,7 +102,11 @@ Invariants checked in every flow:
   install) for longer than 100 ms;
 - I2: the ready details page never shows an empty button area;
 - I3: at each checkpoint, all objects shown for one app ID have the same
-  state (the pages named, or the visible page and the details page).
+  state (the pages named, or the visible page and the details page);
+- I5: no frame comes more than `FLOW_FRAME_BUDGET_MS` (times
+  `FLOW_TIME_SCALE`) after the previous one once the script runs. The
+  trace records every frame which took over 50 ms; without the variable,
+  the longest one is only reported.
 
 Catalogue keys (`[catalog]`): `profile=flatpak` turns on the Flatpak-like
 behaviour of the switches below; `install_ms`, `uninstall_ms`, `update_ms`

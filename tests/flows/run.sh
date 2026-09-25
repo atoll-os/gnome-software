@@ -101,7 +101,11 @@ for f in "${flows[@]}"; do
 		--report "$log/$name.report")
 	rc=$?
 	printf 'flow: %-8s %-28s %6ss\n' "$result" "$name" "$secs"
-	[ $rc = 0 ] || sed 's/^/flow:   /' "$log/$name.report" | head -40
+	if [ $rc = 0 ]; then
+		grep '^I5:' "$log/$name.report" | sed 's/^/flow:   /'
+	else
+		sed 's/^/flow:   /' "$log/$name.report" | head -40
+	fi
 	printf 'flow:%s\t%s\t%ss\n' "$name" "$result" "$secs" >>"$log/results.tsv"
 	[ $rc = 0 ] || fail=1
 done

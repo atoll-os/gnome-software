@@ -22,6 +22,10 @@ CANCEL_GRACE_MS = 100
 
 TIME_SCALE = float(os.environ.get('FLOW_TIME_SCALE', '1'))
 
+# I5: the longest a frame may take, from the previous one, once the script
+# runs. Unset, the longest frame is only reported.
+FRAME_BUDGET_MS = os.environ.get('FLOW_FRAME_BUDGET_MS')
+
 OPS = {
     '==': lambda a, b: a == b,
     '<=': lambda a, b: a <= b,
@@ -204,6 +208,25 @@ class Checker:
                 continue
             self.fail('I2: empty button area at %.0f ms (mark %s), app state %s'
                       % (f['t'], f['mark'], (d.get('app') or {}).get('state')))
+
+    def check_frame_budget(self):
+        """I5: no frame comes long after the previous one."""
+        started = next((e['t'] for e in self.trace if e.get('k') == 'step'), None)
+        gaps = [e for e in self.trace if e.get('k') == 'gap'
+                and started is not None and e['t'] >= started]
+        if not gaps:
+            self.notes.append('I5: no frame took longer than the trace records (50 ms)')
+            return
+        worst = max(gaps, key=lambda e: e['ms'])
+        self.notes.append('I5: %d frames over 50 ms, the longest %d ms at %.0f ms (mark %s)'
+                          % (len(gaps), worst['ms'], worst['t'], worst['mark']))
+        if FRAME_BUDGET_MS is None:
+            return
+        budget = float(FRAME_BUDGET_MS) * TIME_SCALE
+        for e in gaps:
+            if e['ms'] > budget:
+                self.fail('I5: a frame took %d ms at %.0f ms (mark %s), over the budget of %.0f ms'
+                          % (e['ms'], e['t'], e['mark'], budget))
 
     def check_objects(self):
         """I3: at each checkpoint, every object shown for an app id is in
@@ -393,6 +416,7 @@ class Checker:
         self.check_cancel_has_job()
         self.check_button_area()
         self.check_objects()
+        self.check_frame_budget()
         for n, line in rules:
             words = line.split()
             name, args = words[0], words[1:]
@@ -436,6 +460,7 @@ def main():
     if xfail:
         report.append('expected to fail: ' + xfail)
     report += checker.failures
+    report += checker.notes
     criticals = [l for l in stderr if 'CRITICAL' in l or 'WARNING' in l]
     if criticals:
         report.append('stderr: %d warnings or criticals, first: %s' % (len(criticals), criticals[0]))
