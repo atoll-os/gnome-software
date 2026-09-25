@@ -1,0 +1,47 @@
+# F6: start an install while another one runs, and stay on the page of the
+# second app. The second waits for the first; its page shows the progress
+# the whole time, never Install again, and ends on Open (race R8: a reload
+# while it waited switched the page to an object the job did not update).
+
+mark first
+details org.flows.First
+wait details.buttons=install
+wait jobs=0
+click details.install
+wait details.buttons~cancel
+
+mark second
+details org.flows.Second
+wait details.buttons=install
+click details.install
+
+mark wait
+wait ops=0 20
+sleep 1000
+checkpoint
+
+mark back
+details org.flows.First
+wait details.stack=ready
+wait jobs=0
+sleep 300
+checkpoint
+quit
+
+[expect]
+sequence details.buttons @wait (install )?(cancel(:off)? )+open,trash
+never details.buttons=install @wait
+sequence details.buttons @back open,trash
+
+[catalog]
+profile=flatpak
+install_ms=3000
+job_tail_ms=500
+
+[app org.flows.First]
+name=First
+state=available
+
+[app org.flows.Second]
+name=Second
+state=available

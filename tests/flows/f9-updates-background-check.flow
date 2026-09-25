@@ -1,0 +1,53 @@
+# F9: the Updates page while the list of updates changes in the background.
+# (c) An update appears while the page loads its list for the first time,
+# and the update monitor says so: one spinner phase, and the page ends
+# with the new list (8873ddeaf).
+# (b) A background check finds a new update while the page is shown: the
+# list is replaced without showing the spinner again (bug B5).
+
+# The plugin loader passes updates-changed on 3 s after the plugin, and
+# the page ignores it within 6 s of its last load, hence the long sleeps.
+mark c
+fake updatable org.flows.Later
+mode updates
+sleep 500
+fake updates-changed
+wait updates.stack=view
+sleep 8000
+
+mark b-idle
+sleep 3000
+
+mark b
+fake refresh
+sleep 8000
+checkpoint
+quit
+
+[expect]
+xfail Bug B5, the Updates page shows its spinner again for a reload and keeps the list loaded before an update appeared: fixed on fix/updates-double-load, not merged into wip/next
+spinner-phases updates @c <= 1
+eventually updates.n_rows=3 @c
+spinner-phases updates @b == 0
+eventually updates.n_rows=4 @b
+
+[catalog]
+list_updates_ms=3500
+refresh_ms=1000
+refresh_makes_updatable=org.flows.Found
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Second]
+name=Second
+state=updatable
+
+[app org.flows.Later]
+name=Later
+state=installed
+
+[app org.flows.Found]
+name=Found
+state=installed

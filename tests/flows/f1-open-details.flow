@@ -1,0 +1,49 @@
+# F1: open the details page of an app that is not installed, one that is
+# installed and one that has an update. The page must show its buttons at
+# once, without waiting for the slow part of the refine, and never a
+# Cancel button that stands for no job (bug B1, race R1).
+
+mark open-available
+details org.flows.Available
+wait details.stack=ready
+wait jobs=0
+sleep 300
+
+mark open-installed
+details org.flows.Installed
+wait details.stack=ready
+wait jobs=0
+sleep 300
+
+mark open-updatable
+details org.flows.Updatable
+wait details.stack=ready
+wait jobs=0
+sleep 300
+quit
+
+[expect]
+sequence details.buttons @open-available (install:off )?install
+never details.buttons~cancel @open-available
+time details.stack=ready @open-available < 1000
+count load-start:details @open-available <= 1
+count reload @open-available == 0
+sequence details.buttons @open-installed open,trash
+never details.buttons~cancel @open-installed
+sequence details.buttons @open-updatable open,update,trash
+never details.buttons~cancel @open-updatable
+
+[catalog]
+slow_refine_ms=1500
+
+[app org.flows.Available]
+name=Available
+state=available
+
+[app org.flows.Installed]
+name=Installed
+state=installed
+
+[app org.flows.Updatable]
+name=Updatable
+state=updatable

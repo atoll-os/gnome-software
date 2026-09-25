@@ -1,0 +1,128 @@
+# F8: open the Installed page while an update runs. Once it shows its list,
+# it keeps it: no spinner, no empty list and no row rebuilt, while the
+# updated apps move between the sections (bug B4).
+
+mark load-installed
+mode installed
+wait installed.stack=view
+wait jobs=0
+scroll installed 400
+
+mark load-updates
+mode updates
+wait updates.stack=view
+wait jobs=0
+click updates.update-all
+
+mark during
+mode installed
+wait ops=0 30
+sleep 7000
+checkpoint
+quit
+
+[expect]
+xfail Bug B4, the Installed page removes and rebuilds all rows on every reload during an update: fixed on fix/installed-flicker, not merged into wip/next
+rows-kept installed @during
+count load-start:installed @during <= 3
+
+[catalog]
+profile=flatpak
+update_ms=2000
+refine_ms=300
+job_tail_ms=500
+installed_changed_after_op=true
+
+[app org.flows.UpdatableApp]
+name=Updatable App
+state=updatable
+
+[app org.flows.UpdatableAddon]
+name=Updatable Addon
+kind=addon
+state=updatable
+
+[app org.flows.UpdatableRuntime]
+name=Updatable Runtime
+kind=runtime
+state=updatable
+
+[app org.flows.Installed01]
+name=Installed 01
+state=installed
+
+[app org.flows.Installed02]
+name=Installed 02
+state=installed
+
+[app org.flows.Installed03]
+name=Installed 03
+state=installed
+
+[app org.flows.Installed04]
+name=Installed 04
+state=installed
+
+[app org.flows.Installed05]
+name=Installed 05
+state=installed
+
+[app org.flows.Installed06]
+name=Installed 06
+state=installed
+
+[app org.flows.Installed07]
+name=Installed 07
+state=installed
+
+[app org.flows.Installed08]
+name=Installed 08
+state=installed
+
+[app org.flows.Installed09]
+name=Installed 09
+state=installed
+
+[app org.flows.Installed10]
+name=Installed 10
+state=installed
+
+[app org.flows.Installed11]
+name=Installed 11
+state=installed
+
+[app org.flows.Installed12]
+name=Installed 12
+state=installed
+
+[app org.flows.Installed13]
+name=Installed 13
+state=installed
+
+[app org.flows.Installed14]
+name=Installed 14
+state=installed
+
+[app org.flows.Installed15]
+name=Installed 15
+state=installed
+
+[app org.flows.Installed16]
+name=Installed 16
+state=installed
+
+[app org.flows.Installed17]
+name=Installed 17
+state=installed
+
+[app org.flows.Installed18]
+name=Installed 18
+state=installed
+
+[app org.flows.Installed19]
+name=Installed 19
+state=installed
+
+[app org.flows.Installed20]
+name=Installed 20
+state=installed

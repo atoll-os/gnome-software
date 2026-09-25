@@ -1,0 +1,39 @@
+# F2: install an app from its details page. The page goes from Install to
+# the progress to Open and the trash button, with nothing in between: no
+# bare "Uninstall…" before Open (race R13) and no Install again (the mirror
+# of bug B2).
+
+mark open
+search Fresh
+wait search.stack=results
+details org.flows.Fresh
+wait details.buttons=install
+wait jobs=0
+
+mark install
+click details.install
+wait details.buttons=open,trash 10
+wait ops=0
+sleep 500
+checkpoint
+
+mark search-again
+search Fresh
+wait search.stack=results
+sleep 300
+checkpoint details search
+quit
+
+[expect]
+sequence details.buttons @install install( cancel)+ open,trash
+eventually details.progress.percent~% @install
+time details.buttons=open,trash @install < 2500
+
+[catalog]
+profile=flatpak
+install_ms=1000
+job_tail_ms=1000
+
+[app org.flows.Fresh]
+name=Fresh
+state=available

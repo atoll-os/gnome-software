@@ -1,0 +1,52 @@
+# F7: update all apps from the Updates page. The page shows its spinner only
+# for the first load, never again after the update (bug B5), shows the
+# progress on the rows and ends up to date.
+
+mark load
+mode updates
+wait updates.stack=view
+wait jobs=0
+
+mark update
+click updates.update-all
+wait ops=0 20
+sleep 1500
+
+mark after
+wait updates.stack=uptodate 10
+sleep 1000
+checkpoint
+
+mark installed
+mode installed
+wait installed.stack=view
+sleep 1000
+quit
+
+[expect]
+xfail Bug B5, the Updates page shows its spinner again after the update: fixed on fix/updates-double-load, not merged into wip/next
+spinner-phases updates @update == 0
+spinner-phases updates @after == 0
+eventually updates.stack=uptodate @after
+spinner-phases installed @installed <= 1
+
+[catalog]
+profile=flatpak
+update_ms=2000
+list_updates_ms=1000
+job_tail_ms=500
+installed_changed_after_op=true
+
+[app org.flows.UpdatableApp]
+name=Updatable App
+state=updatable
+
+[app org.flows.UpdatableAddon]
+name=Updatable Addon
+kind=addon
+state=updatable
+
+[app org.flows.UpdatableRuntime]
+name=Updatable Runtime
+kind=runtime
+state=updatable

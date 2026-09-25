@@ -1,0 +1,38 @@
+# F4: cancel an install. The page goes from Install to the progress and
+# back to Install, the job manager empties, and the app can be installed
+# again.
+
+mark open
+details org.flows.Cancelled
+wait details.buttons=install
+wait jobs=0
+
+mark install
+click details.install
+wait details.buttons~cancel
+sleep 500
+
+mark cancel
+click details.cancel
+wait ops=0 5
+wait details.buttons=install
+sleep 300
+checkpoint
+
+mark again
+click details.install
+wait details.buttons~cancel
+quit
+
+[expect]
+sequence details.buttons @install install( cancel)+
+sequence details.buttons @cancel (cancel(:off)? )*install
+time ops=0 @cancel < 700
+
+[catalog]
+profile=flatpak
+install_ms=5000
+
+[app org.flows.Cancelled]
+name=Cancelled
+state=available

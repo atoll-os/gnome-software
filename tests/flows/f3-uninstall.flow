@@ -1,0 +1,55 @@
+# F3: uninstall an app from its details page, with the Flatpak profile: no
+# uninstall progress, a job tail after the operation, and a new GsApp for
+# the app after each operation. The page shows "Uninstalling…" for the
+# whole operation and never an empty button area (bug B3), Install as soon
+# as the app is gone, and not Remove again when opened a second time (bug
+# B2). No Cancel is left after the job (bug B1, invariant I1).
+
+auto-confirm on
+mark open
+search Removable
+wait search.stack=results
+details org.flows.Removable
+wait details.buttons=open,trash
+wait jobs=0
+
+# a second object for the app, as a reload of another page makes one
+mark second-object
+fake invalidate-cache
+fake reload
+sleep 500
+wait jobs=0
+
+mark remove
+click details.remove
+wait details.buttons=install 10
+wait ops=0
+sleep 1000
+checkpoint
+
+mark reopen
+search Removable
+wait search.stack=results
+details org.flows.Removable
+wait details.stack=ready
+wait jobs=0
+sleep 500
+checkpoint details search
+quit
+
+[expect]
+sequence details.buttons @remove open,trash( cancel)+ install
+eventually details.progress.status~Uninstalling @remove
+never details.buttons~trash @reopen
+sequence details.buttons @reopen (install:off )?install
+
+[catalog]
+profile=flatpak
+uninstall_progress=none
+uninstall_ms=1000
+job_tail_ms=2000
+new_object_after_op=true
+
+[app org.flows.Removable]
+name=Removable
+state=installed

@@ -1,0 +1,43 @@
+# F5: install an app while offline, so it waits in the install queue, then
+# cancel it. The page shows Install again, the dequeue does not stay in the
+# job manager (race R2, which made Cancel stay and quitting hang), and no
+# install starts when the network comes back (race R3).
+
+mark open
+details org.flows.Queued
+wait details.buttons=install
+wait jobs=0
+
+mark queue
+fake network off
+wait network=off
+click details.install
+wait details.app.state=queued
+sleep 300
+
+mark cancel
+click details.cancel
+wait ops=0 5
+wait details.buttons=install
+sleep 300
+
+mark network-on
+fake network on
+wait network=on
+sleep 2000
+wait ops=0
+checkpoint
+quit
+
+[expect]
+sequence details.buttons @cancel (cancel(:off)? )*install
+never details.app.state=installing @network-on
+count job-added:GsPluginJobInstallApps @network-on == 0
+
+[catalog]
+profile=flatpak
+install_ms=1000
+
+[app org.flows.Queued]
+name=Queued
+state=available

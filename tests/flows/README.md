@@ -1,0 +1,133 @@
+Flow tests
+==========
+
+A flow test drives the real application through a short scenario, such as
+"open the Updates page, press Update All, go to the Installed page", records
+what the UI shows in every frame, and checks the recording afterwards. The
+checks describe behaviour as the user sees it (which buttons are shown, when
+a spinner appears, whether a list is rebuilt), not the code behind it, so
+they hold across a rework of the internals.
+
+Running
+-------
+
+The application must be built with `-Dui_trace=true` and installed; the
+option is off by default and adds nothing to other builds. Each flow needs a
+session bus and a Wayland or X11 display:
+
+    FLOW_SESSION_WRAPPER="dbus-run-session -- <start a compositor and run>" \
+        tests/flows/run.sh --log /tmp/flows --all
+    tests/flows/run.sh --log /tmp/flows f3 f7      # some flows by name
+    FLOWS=f3,f7 tests/flows/run.sh                 # the same
+
+`FLOW_TIME_SCALE` multiplies every time bound and wait (default 1; use 3 on
+slow machines). The log directory gets, per flow, the trace (`.jsonl`), the
+application's stdout and stderr, and the checker's report, plus a
+`results.tsv` summary.
+
+In the fork's tooling, `ui-tests.sh` runs them after the smoke test, each
+flow under its own `dbus-run-session` and headless mutter.
+
+How it works
+------------
+
+- `src/gs-ui-trace.c`, active when `GS_UI_TRACE=<file>` is set, writes one
+  JSON object per line: a `frame` whenever the visible state differs from
+  the previous frame (so every recorded state was on screen), job manager and
+  plugin loader `event`s, and the `step`s of the script. The pages describe
+  themselves in `gs_*_page_describe_ui()`.
+- With `GS_UI_SCRIPT=<flow file>`, the same module runs the flow's steps in
+  the main loop and quits the application at the end.
+- The backend is the `dummy-catalog` plugin, fed with the `[catalog]` part
+  of the flow file through `GS_TEST_DUMMY_CATALOG`. `run.sh` also sets an
+  empty `GS_TEST_APPSTREAM_XML` and a plugin allowlist, so the application
+  sees exactly the flow's apps.
+- `check.py` (standard library only) checks the invariants below and the
+  flow's `[expect]` rules.
+
+Flow files
+----------
+
+A `.flow` file has three parts: the steps, then `[expect]`, then
+`[catalog]` and one `[app <id>]` group per app. Lines starting with `#` are
+comments.
+
+Steps:
+
+| Step | Meaning |
+|---|---|
+| `mark <name>` | start a named segment; rules refer to it as `@<name>` |
+| `mode overview\|installed\|updates` | switch to a page |
+| `search <text>` | search |
+| `details <id>` | open the details page of an app: from its row when the search page shows one, else from a search for the ID |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.refresh` |
+| `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
+| `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
+| `sleep <ms>` | wait for a while |
+| `fake updates-changed\|reload` | emit the plugin loader signal |
+| `fake network off\|on` | take the network away or give it back |
+| `fake refresh` | run a background check for updates |
+| `fake invalidate-cache` | empty the plugin cache, as Flatpak does |
+| `fake fail next install\|uninstall\|update` | make the next operation fail |
+| `fake updatable <id>` | give an installed app an update, silently |
+| `scroll <page> <pixels>` | scroll the visible page |
+| `remote <arguments>` | run a second `gnome-software <arguments>` |
+| `checkpoint [pages…]` | record every page, for invariant I3 |
+| `quit` | end the flow |
+
+A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`,
+where the path names a member of the frame (`details.buttons`,
+`details.app.state`, `installed.stack`, `updates.n_rows`, …; a list is
+compared as its items joined with commas) or `jobs`, `ops` (pending
+install, uninstall, update and upgrade jobs) or `network`.
+
+Rules of `[expect]`:
+
+| Rule | Meaning |
+|---|---|
+| `sequence <path> [@mark] <regex>` | the de-duplicated values of the path over the segment, joined with spaces, match; a list is written as its items joined with commas, `(off)` as `:off`; for `details.*` only frames of the ready page of the app shown last count, starting with the frame on screen when the segment began |
+| `never <predicate> [@mark]` | never holds in the segment |
+| `eventually <predicate> [@mark]` | holds at some point of the segment |
+| `count <event>[:<detail or job type or app id>] [@mark] <op> <n>` | number of events |
+| `spinner-phases <page> [@mark] <op> <n>` | times the page's stack went to the spinner while shown |
+| `rows-kept <page> [@mark]` | once the page shows its list, no spinner, no empty list and no row rebuilt for an app |
+| `time <predicate> [@mark] <op> <ms>` | time from the start of the segment to the first frame where the predicate holds (scaled) |
+| `xfail <reason>` | the flow is expected to fail, for a known bug |
+
+Invariants checked in every flow:
+
+- every step ran and the application quit cleanly;
+- I1: the details page never shows Cancel without a pending install,
+  update, uninstall or upgrade download for its app (or the app queued for
+  install) for longer than 100 ms;
+- I2: the ready details page never shows an empty button area;
+- I3: at each checkpoint, all objects shown for one app ID have the same
+  state (the pages named, or the visible page and the details page).
+
+Catalogue keys (`[catalog]`): `profile=flatpak` turns on the Flatpak-like
+behaviour of the switches below; `install_ms`, `uninstall_ms`, `update_ms`
+(duration of an operation), `refine_ms`, `slow_refine_ms` (added when the
+permissions or the data size are asked for), `list_updates_ms`,
+`refresh_ms`, `job_tail_ms` (the job goes on after the operation),
+`state_at=op-done|job-end`, `uninstall_progress=none`,
+`new_object_after_op`, `installed_changed_after_op`, `serial_ops`,
+`refresh_cached_after_op`, `export_desktop_ms` and
+`refresh_makes_updatable=<id>`. App groups take `name`, `summary`,
+`state=available|installed|updatable`, `kind=desktop|addon|runtime` and
+`desktop=false` (no desktop file, so no Open button).
+
+The flows
+---------
+
+| Flow | Guards against |
+|---|---|
+| F1 open details | Cancel shown on open (B1, R1), page waiting for the slow refine (B6) |
+| F2 install | Install coming back, bare Uninstall before Open (R13) |
+| F3 uninstall | Remove coming back (B2), no uninstall progress (B3), Cancel left behind (B1) |
+| F3b uninstall, state known at the end of the job | no buttons while the new state is looked up (B3, R7) |
+| F4 cancel an install | a cancelled install leaving a job behind |
+| F5 queued install, then cancel | Cancel stuck and quit hanging (R2), a second install (R3) |
+| F6 install while another runs | a reload switching the waiting app's page (R8) |
+| F7 update all | Updates spinner again after the update (B5) |
+| F8 Installed during an update | Installed page flicker (B4) |
+| F9 Updates during a background check | Updates spinner twice (B5), list kept stale (8873ddeaf) |
