@@ -41,6 +41,10 @@
  *    app's object in the plugin cache is looked up too, if it is not the
  *    job's object; without it, only the job's object changes state.
  *
+ * generate=<n> adds n available apps, org.flows.Tile001 and on, in the
+ * desktop categories of generate_categories, for flows which need many
+ * apps, such as a category page.
+ *
  * It runs entirely in the main thread, so it needs no locking. A flow can
  * inject failures and changes through the "fake" action of the action
  * group set as the "gs-ui-trace-fake" data of the plugin.
@@ -59,6 +63,7 @@ typedef struct {
 	AsComponentKind	 kind;
 	CatalogState	 state;
 	gboolean	 desktop;
+	gchar		**categories;  /* (nullable), desktop categories */
 } CatalogEntry;
 
 struct _GsPluginDummyCatalog {
@@ -74,6 +79,8 @@ struct _GsPluginDummyCatalog {
 	guint			 refine_ms;
 	guint			 slow_refine_ms;
 	guint			 list_updates_ms;
+	guint			 search_ms;
+	guint			 category_ms;
 	guint			 refresh_ms;
 	guint			 job_tail_ms;
 	gint			 export_desktop_ms;  /* < 0 to export when done */
@@ -100,6 +107,7 @@ catalog_entry_free (CatalogEntry *entry)
 	g_free (entry->id);
 	g_free (entry->name);
 	g_free (entry->summary);
+	g_strfreev (entry->categories);
 	g_free (entry);
 }
 
@@ -215,6 +223,38 @@ unexport_desktop_file (CatalogEntry *entry)
 	g_unlink (path);
 }
 
+static void
+catalog_add_entry (GsPluginDummyCatalog *self,
+                   CatalogEntry         *entry)
+{
+	g_hash_table_insert (self->entries, entry->id, entry);
+	g_ptr_array_add (self->order, entry->id);
+
+	if (entry->state != CATALOG_STATE_AVAILABLE)
+		export_desktop_file (entry);
+}
+
+static void
+catalog_generate (GsPluginDummyCatalog *self,
+                  GKeyFile             *key_file)
+{
+	guint n_apps = get_ms (key_file, "generate", 0);
+	g_auto(GStrv) categories = g_key_file_get_string_list (key_file, "catalog", "generate_categories", NULL, NULL);
+
+	for (guint i = 1; i <= n_apps; i++) {
+		CatalogEntry *entry = g_new0 (CatalogEntry, 1);
+
+		entry->id = g_strdup_printf ("org.flows.Tile%03u", i);
+		entry->name = g_strdup_printf ("Tile %03u", i);
+		entry->summary = g_strdup_printf ("The generated app %u of the flow tests", i);
+		entry->kind = AS_COMPONENT_KIND_DESKTOP_APP;
+		entry->state = CATALOG_STATE_AVAILABLE;
+		entry->desktop = TRUE;
+		entry->categories = g_strdupv (categories);
+		catalog_add_entry (self, entry);
+	}
+}
+
 static gboolean
 catalog_load (GsPluginDummyCatalog  *self,
               const gchar           *filename,
@@ -239,6 +279,8 @@ catalog_load (GsPluginDummyCatalog  *self,
 	self->refine_ms = get_ms (key_file, "refine_ms", 0);
 	self->slow_refine_ms = get_ms (key_file, "slow_refine_ms", 0);
 	self->list_updates_ms = get_ms (key_file, "list_updates_ms", 0);
+	self->search_ms = get_ms (key_file, "search_ms", 0);
+	self->category_ms = get_ms (key_file, "category_ms", 0);
 	self->refresh_ms = get_ms (key_file, "refresh_ms", 1000);
 	self->job_tail_ms = get_ms (key_file, "job_tail_ms", flatpak ? 1000 : 0);
 	self->export_desktop_ms = (gint) get_ms (key_file, "export_desktop_ms", flatpak ? 200 : 0);
@@ -277,13 +319,12 @@ catalog_load (GsPluginDummyCatalog  *self,
 				 !g_key_file_has_key (key_file, groups[i], "desktop", NULL);
 		if (g_key_file_has_key (key_file, groups[i], "desktop", NULL))
 			entry->desktop = g_key_file_get_boolean (key_file, groups[i], "desktop", NULL);
+		entry->categories = g_key_file_get_string_list (key_file, groups[i], "categories", NULL, NULL);
 
-		g_hash_table_insert (self->entries, entry->id, entry);
-		g_ptr_array_add (self->order, entry->id);
-
-		if (entry->state != CATALOG_STATE_AVAILABLE)
-			export_desktop_file (entry);
+		catalog_add_entry (self, entry);
 	}
+
+	catalog_generate (self, key_file);
 
 	return TRUE;
 }
@@ -339,6 +380,8 @@ get_app (GsPluginDummyCatalog *self,
 		g_autofree gchar *desktop_id = g_strconcat (entry->id, ".desktop", NULL);
 		gs_app_set_launchable (app, AS_LAUNCHABLE_KIND_DESKTOP_ID, desktop_id);
 	}
+	for (guint i = 0; entry->categories != NULL && entry->categories[i] != NULL; i++)
+		gs_app_add_category (app, entry->categories[i]);
 	icon = g_themed_icon_new ("application-x-executable");
 	gs_app_add_icon (app, icon);
 	if (entry->state == CATALOG_STATE_UPDATABLE)
@@ -524,6 +567,39 @@ gs_plugin_dummy_catalog_refine_finish (GsPlugin      *plugin,
 	return g_task_propagate_boolean (G_TASK (result), error);
 }
 
+/* A desktop group such as "Game::ActionGame" matches an app which is in all
+ * of its categories */
+static gboolean
+entry_matches_desktop_group (CatalogEntry *entry,
+                             const gchar  *desktop_group)
+{
+	g_auto(GStrv) parts = g_strsplit (desktop_group, "::", -1);
+
+	if (entry->categories == NULL)
+		return FALSE;
+
+	for (guint i = 0; parts[i] != NULL; i++) {
+		if (!g_strv_contains ((const gchar * const *) entry->categories, parts[i]))
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
+static gboolean
+entry_matches_category (CatalogEntry *entry,
+                        GsCategory   *category)
+{
+	GPtrArray *desktop_groups = gs_category_get_desktop_groups (category);
+
+	for (guint i = 0; i < desktop_groups->len; i++) {
+		if (entry_matches_desktop_group (entry, g_ptr_array_index (desktop_groups, i)))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
 static gboolean
 entry_matches_keywords (CatalogEntry        *entry,
                         const gchar * const *keywords)
@@ -549,18 +625,20 @@ list_apps (GsPluginDummyCatalog *self,
 	g_autoptr(GsAppList) list = gs_app_list_new ();
 	const gchar * const *keywords = NULL;
 	GsApp *alternate_of = NULL;
+	GsCategory *category = NULL;
 	GsAppQueryTristate is_installed = GS_APP_QUERY_TRISTATE_UNSET;
 	GsAppQueryTristate is_for_update = GS_APP_QUERY_TRISTATE_UNSET;
 
 	if (query != NULL) {
 		keywords = gs_app_query_get_keywords (query);
+		category = gs_app_query_get_category (query);
 		alternate_of = gs_app_query_get_alternate_of (query);
 		is_installed = gs_app_query_get_is_installed (query);
 		is_for_update = gs_app_query_get_is_for_update (query);
 	}
 
-	/* anything else, such as categories or curated apps, finds nothing */
-	if (keywords == NULL && alternate_of == NULL &&
+	/* anything else, such as curated apps, finds nothing */
+	if (keywords == NULL && alternate_of == NULL && category == NULL &&
 	    is_installed == GS_APP_QUERY_TRISTATE_UNSET &&
 	    is_for_update == GS_APP_QUERY_TRISTATE_UNSET)
 		return g_steal_pointer (&list);
@@ -572,6 +650,8 @@ list_apps (GsPluginDummyCatalog *self,
 		if (keywords != NULL && !entry_matches_keywords (entry, keywords))
 			continue;
 		if (alternate_of != NULL && g_strcmp0 (gs_app_get_id (alternate_of), entry->id) != 0)
+			continue;
+		if (category != NULL && !entry_matches_category (entry, category))
 			continue;
 		if (is_installed == GS_APP_QUERY_TRISTATE_TRUE && entry->state == CATALOG_STATE_AVAILABLE)
 			continue;
@@ -620,6 +700,10 @@ gs_plugin_dummy_catalog_list_apps_async (GsPlugin              *plugin,
 
 	if (query != NULL && gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE)
 		delay_ms = self->list_updates_ms;
+	else if (query != NULL && gs_app_query_get_keywords (query) != NULL)
+		delay_ms = self->search_ms;
+	else if (query != NULL && gs_app_query_get_category (query) != NULL)
+		delay_ms = self->category_ms;
 
 	source = g_timeout_source_new (delay_ms);
 	g_task_attach_source (task, source, list_apps_done_cb);
