@@ -30,6 +30,7 @@ struct _GsCategoryPage
 	GsCategory	*category;
 	GsCategory	*subcategory;
 	gboolean	 content_valid;
+	GHashTable	*cache;  /* (owned) (element-type utf8 CachedCategory) */
 
 	GtkWidget	*top_carousel;
 	GtkWidget	*other_heading;
@@ -111,8 +112,49 @@ gs_category_page_add_placeholders (GsCategoryPage *self,
 	gtk_widget_set_visible (GTK_WIDGET (flow_box), TRUE);
 }
 
+/* The results of the queries for a subcategory, so that showing it again does
+ * not need to query the plugins again. The apps are updated by the plugins, so
+ * the results only need to be queried again when the plugins are reloaded.
+ * They are then marked as stale, and queried again when shown. */
+typedef struct {
+	GsAppList *apps;  /* (owned) */
+	GHashTable *featured_app_ids;  /* (owned) (nullable) (element-type utf8 utf8) */
+	GsAppQueryLicenseType license_type;
+	GsAppQueryDeveloperVerifiedType developer_verified_type;
+	gboolean stale;
+} CachedCategory;
+
+static void
+cached_category_free (CachedCategory *cached)
+{
+	g_clear_object (&cached->apps);
+	g_clear_pointer (&cached->featured_app_ids, g_hash_table_unref);
+	g_free (cached);
+}
+
+/* The same category can be represented by different #GsCategory instances, so
+ * use its ID and the ID of its parent to look it up. */
+static gchar *
+get_cache_key (GsCategory *subcategory)
+{
+	GsCategory *parent = gs_category_get_parent (subcategory);
+
+	return g_strdup_printf ("%s/%s",
+				(parent != NULL) ? gs_category_get_id (parent) : "",
+				gs_category_get_id (subcategory));
+}
+
+typedef enum {
+	QUERY_MODE_SHOW,
+	QUERY_MODE_REFRESH,
+} QueryMode;
+
 typedef struct {
 	GsCategoryPage *page;  /* (owned) */
+	GsCategory *subcategory;  /* (owned) */
+	gboolean from_cache;
+	gboolean from_stale_cache;
+	gboolean refresh;  /* the page shows the apps already */
 	GHashTable *featured_app_ids;  /* (owned) (nullable) (element-type utf8 utf8) */
 	gboolean get_featured_apps_finished;
 	GsAppList *apps;  /* (owned) (nullable) */
@@ -124,12 +166,14 @@ static void
 load_category_data_free (LoadCategoryData *data)
 {
 	g_clear_object (&data->page);
+	g_clear_object (&data->subcategory);
 	g_clear_pointer (&data->featured_app_ids, g_hash_table_unref);
 	g_clear_object (&data->apps);
 	g_free (data);
 }
 
 static void load_category_finish (LoadCategoryData *data);
+static void gs_category_page_refresh_category (GsCategoryPage *self);
 
 static void
 gs_category_page_get_featured_apps_cb (GObject *source_object,
@@ -567,6 +611,61 @@ print_app_bucket_stats (GsCategoryPage *self,
                  n_web_apps, n_other_apps, n_total_apps);
 }
 
+/* Whether @apps shows the same as @shown_apps: the same apps in the same
+ * states. The plugins may have created new #GsApp instances for them. */
+static gboolean
+same_apps (GsAppList *shown_apps,
+           GsAppList *apps)
+{
+	g_autoptr(GHashTable) states = NULL;
+
+	if (gs_app_list_length (shown_apps) != gs_app_list_length (apps))
+		return FALSE;
+
+	states = g_hash_table_new (g_str_hash, g_str_equal);
+	for (guint i = 0; i < gs_app_list_length (shown_apps); i++) {
+		GsApp *app = gs_app_list_index (shown_apps, i);
+
+		if (gs_app_get_unique_id (app) == NULL)
+			return FALSE;
+		g_hash_table_insert (states, (gpointer) gs_app_get_unique_id (app),
+				     GUINT_TO_POINTER (gs_app_get_state (app)));
+	}
+
+	for (guint i = 0; i < gs_app_list_length (apps); i++) {
+		GsApp *app = gs_app_list_index (apps, i);
+		gpointer state;
+
+		if (gs_app_get_unique_id (app) == NULL ||
+		    !g_hash_table_lookup_extended (states, gs_app_get_unique_id (app), NULL, &state) ||
+		    GPOINTER_TO_UINT (state) != gs_app_get_state (app))
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
+static gboolean
+same_app_ids (GHashTable *shown_ids,
+              GHashTable *ids)
+{
+	GHashTableIter iter;
+	gpointer id;
+
+	if (shown_ids == NULL || ids == NULL)
+		return shown_ids == ids;
+	if (g_hash_table_size (shown_ids) != g_hash_table_size (ids))
+		return FALSE;
+
+	g_hash_table_iter_init (&iter, ids);
+	while (g_hash_table_iter_next (&iter, &id, NULL)) {
+		if (!g_hash_table_contains (shown_ids, id))
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
 static void
 load_category_finish (LoadCategoryData *data)
 {
@@ -584,12 +683,48 @@ load_category_finish (LoadCategoryData *data)
 	g_autoptr(GPtrArray) web_apps = g_ptr_array_new ();
 	g_autoptr(GPtrArray) other_apps = NULL;
 	g_autoptr(GsAppList) top_carousel_apps = NULL;
+	gboolean unchanged = FALSE;
 
 	if (!data->get_featured_apps_finished ||
 	    !data->get_main_apps_finished)
 		return;
 
-	if (data->cancelled) {
+	/* keep showing the apps when they cannot be queried again */
+	if (data->cancelled || (data->refresh && data->apps == NULL)) {
+		load_category_data_free (data);
+		return;
+	}
+
+	/* the page may have been disposed already */
+	if (data->apps != NULL && !data->from_cache && self->cache != NULL) {
+		CachedCategory *cached;
+		g_autofree gchar *cache_key = get_cache_key (data->subcategory);
+
+		if (data->refresh) {
+			CachedCategory *shown = g_hash_table_lookup (self->cache, cache_key);
+
+			unchanged = (shown != NULL &&
+				     shown->license_type == gs_page_get_query_license_type (GS_PAGE (self)) &&
+				     shown->developer_verified_type == gs_page_get_query_developer_verified_type (GS_PAGE (self)) &&
+				     same_apps (shown->apps, data->apps) &&
+				     same_app_ids (shown->featured_app_ids, data->featured_app_ids));
+			if (unchanged)
+				g_debug ("apps of %s did not change", cache_key);
+		}
+
+		cached = g_new0 (CachedCategory, 1);
+
+		cached->apps = g_object_ref (data->apps);
+		if (data->featured_app_ids != NULL)
+			cached->featured_app_ids = g_hash_table_ref (data->featured_app_ids);
+		cached->license_type = gs_page_get_query_license_type (GS_PAGE (self));
+		cached->developer_verified_type = gs_page_get_query_developer_verified_type (GS_PAGE (self));
+		g_hash_table_replace (self->cache, g_steal_pointer (&cache_key), cached);
+	}
+
+	/* the shown tiles are still right, so keep them rather than making the
+	 * page flicker and lose its scroll position */
+	if (unchanged) {
 		load_category_data_free (data);
 		return;
 	}
@@ -722,17 +857,97 @@ load_category_finish (LoadCategoryData *data)
 
 	self->content_valid = data->apps != NULL;
 
+	/* the plugins were reloaded since the apps were cached */
+	if (data->from_stale_cache)
+		gs_category_page_refresh_category (self);
+
 	load_category_data_free (data);
 }
 
+/* Queries the apps of @subcategory, and the featured apps of @category, and
+ * calls load_category_finish() once both are done. */
 static void
-gs_category_page_load_category (GsCategoryPage *self)
+query_category (GsCategoryPage *self,
+                GsCategory     *category,
+                GsCategory     *subcategory,
+                QueryMode       mode,
+                GCancellable   *cancellable)
 {
-	GsCategory *featured_subcat = NULL;
+	GsCategory *featured_subcat = gs_category_find_child (category, "featured");
+	GsPluginListAppsFlags flags = (mode == QUERY_MODE_SHOW) ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE : GS_PLUGIN_LIST_APPS_FLAGS_NONE;
 	g_autoptr(GsPluginJob) featured_plugin_job = NULL;
 	g_autoptr(GsAppQuery) main_query = NULL;
 	g_autoptr(GsPluginJob) main_plugin_job = NULL;
-	LoadCategoryData *load_data = NULL;
+	LoadCategoryData *load_data;
+
+	load_data = g_new0 (LoadCategoryData, 1);
+	load_data->page = g_object_ref (self);
+	load_data->subcategory = g_object_ref (subcategory);
+	load_data->refresh = (mode == QUERY_MODE_REFRESH);
+
+	/* Load the list of apps in the category, and also the list of all
+	 * featured apps, in parallel.
+	 *
+	 * The list of featured apps has to be loaded separately (we can’t just
+	 * query each app for its featured status) since it’s provided by a
+	 * separate appstream file (org.gnome.Software.Featured.xml) and hence
+	 * produces separate `GsApp` instances with stub data. In particular,
+	 * they don’t have enough category data to match the main category
+	 * query.
+	 *
+	 * Once both queries have returned, turn the list of featured apps into
+	 * a filter, and split the main list in four:
+	 *  - Featured apps
+	 *  - Recently updated apps
+	 *  - Web apps
+	 *  - Everything else
+	 * Then populate the UI.
+	 *
+	 * The `featured_subcat` can be `NULL` when loading the special ‘addons’
+	 * category.
+	 */
+	if (featured_subcat != NULL) {
+		g_autoptr(GsAppQuery) featured_query = NULL;
+
+		featured_query = gs_app_query_new ("category", featured_subcat,
+						   "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_KUDOS,
+						   "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
+						   "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
+						   NULL);
+		featured_plugin_job = gs_plugin_job_list_apps_new (featured_query, flags);
+		gs_plugin_loader_job_process_async (self->plugin_loader,
+						    featured_plugin_job,
+						    cancellable,
+						    gs_category_page_get_featured_apps_cb,
+						    load_data);
+	} else {
+		/* Skip it */
+		load_data->get_featured_apps_finished = TRUE;
+	}
+
+	main_query = gs_app_query_new ("category", subcategory,
+				       "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
+							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
+							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_KUDOS,
+				       "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+						       GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+				       "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
+				       "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
+				       NULL);
+	main_plugin_job = gs_plugin_job_list_apps_new (main_query, flags);
+	gs_plugin_loader_job_process_async (self->plugin_loader,
+					    main_plugin_job,
+					    cancellable,
+					    gs_category_page_get_apps_cb,
+					    load_data);
+}
+
+static void
+gs_category_page_load_category (GsCategoryPage *self,
+                                gboolean        use_cache)
+{
+	GsCategory *featured_subcat = NULL;
+	CachedCategory *cached = NULL;
 
 	g_assert (self->subcategory != NULL);
 
@@ -775,77 +990,89 @@ gs_category_page_load_category (GsCategoryPage *self)
 		}
 	}
 
-	/* Load the list of apps in the category, and also the list of all
-	 * featured apps, in parallel.
-	 *
-	 * The list of featured apps has to be loaded separately (we can’t just
-	 * query each app for its featured status) since it’s provided by a
-	 * separate appstream file (org.gnome.Software.Featured.xml) and hence
-	 * produces separate `GsApp` instances with stub data. In particular,
-	 * they don’t have enough category data to match the main category
-	 * query.
-	 *
-	 * Once both queries have returned, turn the list of featured apps into
-	 * a filter, and split the main list in four:
-	 *  - Featured apps
-	 *  - Recently updated apps
-	 *  - Web apps
-	 *  - Everything else
-	 * Then populate the UI.
-	 *
-	 * The `featured_subcat` can be `NULL` when loading the special ‘addons’
-	 * category.
-	 */
-	load_data = g_new0 (LoadCategoryData, 1);
-	load_data->page = g_object_ref (self);
+	if (use_cache) {
+		g_autofree gchar *cache_key = get_cache_key (self->subcategory);
+		cached = g_hash_table_lookup (self->cache, cache_key);
+	}
+	if (cached != NULL &&
+	    cached->license_type == gs_page_get_query_license_type (GS_PAGE (self)) &&
+	    cached->developer_verified_type == gs_page_get_query_developer_verified_type (GS_PAGE (self))) {
+		LoadCategoryData *load_data;
 
-	if (featured_subcat != NULL) {
-		g_autoptr(GsAppQuery) featured_query = NULL;
+		g_debug ("using cached apps for %s/%s",
+			 gs_category_get_id (self->category),
+			 gs_category_get_id (self->subcategory));
 
-		featured_query = gs_app_query_new ("category", featured_subcat,
-						   "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_KUDOS,
-						   "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-						   "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-						   NULL);
-		featured_plugin_job = gs_plugin_job_list_apps_new (featured_query,
-								   GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
-		gs_plugin_loader_job_process_async (self->plugin_loader,
-						    featured_plugin_job,
-						    self->cancellable,
-						    gs_category_page_get_featured_apps_cb,
-						    load_data);
-	} else {
-		/* Skip it */
+		load_data = g_new0 (LoadCategoryData, 1);
+		load_data->page = g_object_ref (self);
+		load_data->subcategory = g_object_ref (self->subcategory);
+		load_data->from_cache = TRUE;
+		load_data->from_stale_cache = cached->stale;
+		load_data->apps = g_object_ref (cached->apps);
+		if (cached->featured_app_ids != NULL)
+			load_data->featured_app_ids = g_hash_table_ref (cached->featured_app_ids);
 		load_data->get_featured_apps_finished = TRUE;
+		load_data->get_main_apps_finished = TRUE;
+
+		load_category_finish (load_data);
+		return;
 	}
 
-	main_query = gs_app_query_new ("category", self->subcategory,
-				       "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-							       GS_PLUGIN_REFINE_REQUIRE_FLAGS_KUDOS,
-				       "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-						       GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-				       "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-				       "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-				       NULL);
-	main_plugin_job = gs_plugin_job_list_apps_new (main_query,
-						       GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
-	gs_plugin_loader_job_process_async (self->plugin_loader,
-					    main_plugin_job,
-					    self->cancellable,
-					    gs_category_page_get_apps_cb,
-					    load_data);
+	query_category (self, self->category, self->subcategory, QUERY_MODE_SHOW, self->cancellable);
+}
+
+/* Queries the shown category again in the background, and shows the new apps
+ * only if they differ from the shown ones. */
+static void
+gs_category_page_refresh_category (GsCategoryPage *self)
+{
+	if (!gs_page_is_active (GS_PAGE (self)))
+		return;
+
+	g_debug ("refreshing %s/%s",
+		 gs_category_get_id (self->category),
+		 gs_category_get_id (self->subcategory));
+
+	g_cancellable_cancel (self->cancellable);
+	g_clear_object (&self->cancellable);
+	self->cancellable = g_cancellable_new ();
+
+	query_category (self, self->category, self->subcategory, QUERY_MODE_REFRESH, self->cancellable);
+}
+
+static gboolean
+is_shown_category_stale (GsCategoryPage *self)
+{
+	g_autofree gchar *cache_key = get_cache_key (self->subcategory);
+	CachedCategory *cached = g_hash_table_lookup (self->cache, cache_key);
+
+	return cached != NULL && cached->stale;
 }
 
 static void
 gs_category_page_reload (GsPage *page)
 {
 	GsCategoryPage *self = GS_CATEGORY_PAGE (page);
+	GHashTableIter iter;
+	CachedCategory *cached;
+
+	/* The plugins may return different apps now. This happens after every
+	 * install and removal, so rather than querying all the categories
+	 * again, query each one again only when it is shown. The cached apps
+	 * are shown until then. */
+	g_hash_table_iter_init (&iter, self->cache);
+	while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &cached))
+		cached->stale = TRUE;
 
 	if (self->subcategory == NULL)
 		return;
 
-	gs_category_page_load_category (self);
+	if (!self->content_valid) {
+		gs_category_page_load_category (self, FALSE);
+		return;
+	}
+
+	gs_category_page_refresh_category (self);
 }
 
 void
@@ -854,8 +1081,12 @@ gs_category_page_set_category (GsCategoryPage *self, GsCategory *category)
 	GsCategory *all_subcat = NULL;
 
 	/* this means we've come from the app-view -> back */
-	if (self->category == category)
+	if (self->category == category) {
+		if (self->subcategory != NULL && self->content_valid &&
+		    is_shown_category_stale (self))
+			gs_category_page_refresh_category (self);
 		return;
+	}
 
 	/* set the category */
 	all_subcat = gs_category_find_child (category, "all");
@@ -874,7 +1105,7 @@ gs_category_page_set_category (GsCategoryPage *self, GsCategory *category)
 
 		self->content_valid = FALSE;
 
-		gs_category_page_load_category (self);
+		gs_category_page_load_category (self, TRUE);
 	}
 
 	/* notify of the updates — the category’s title will have changed too */
@@ -895,6 +1126,9 @@ gs_category_page_init (GsCategoryPage *self)
 	g_type_ensure (GS_TYPE_HEADER_SCROLLABLE);
 
 	gtk_widget_init_template (GTK_WIDGET (self));
+
+	self->cache = g_hash_table_new_full (g_str_hash, g_str_equal,
+					     g_free, (GDestroyNotify) cached_category_free);
 
 	/* Enable sorting on all flowboxes by default. */
 	gs_category_page_set_sort (self, TRUE);
@@ -959,6 +1193,7 @@ gs_category_page_dispose (GObject *object)
 	g_clear_object (&self->category);
 	g_clear_object (&self->subcategory);
 	g_clear_object (&self->plugin_loader);
+	g_clear_pointer (&self->cache, g_hash_table_unref);
 
 	G_OBJECT_CLASS (gs_category_page_parent_class)->dispose (object);
 }
