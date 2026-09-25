@@ -22,7 +22,6 @@ checkpoint
 quit
 
 [expect]
-xfail Bug B4, the Installed page removes and rebuilds all rows on every reload during an update: fixed on fix/installed-flicker, not merged into wip/next
 rows-kept installed @during
 count load-start:installed @during <= 3
 

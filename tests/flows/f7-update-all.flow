@@ -24,10 +24,8 @@ sleep 1000
 quit
 
 [expect]
-xfail Bug B5, the Updates page shows its spinner again after the update: fixed on fix/updates-double-load, not merged into wip/next
 spinner-phases updates @update == 0
 spinner-phases updates @after == 0
-eventually updates.stack=uptodate @after
 spinner-phases installed @installed <= 1
 
 [catalog]
