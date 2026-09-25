@@ -2103,6 +2103,25 @@ get_real_app_for_update (GsFlatpak *self,
 	return main_app;
 }
 
+/* Returns the remote ref which @xref, of @app, is updated to. */
+static FlatpakRemoteRef *
+gs_flatpak_fetch_remote_ref_for_update (GsFlatpak            *self,
+                                        FlatpakInstallation  *installation,
+                                        GsApp                *app,
+                                        FlatpakInstalledRef  *xref,
+                                        GCancellable         *cancellable,
+                                        GError              **error)
+{
+	return gs_flatpak_fetch_remote_ref (self, installation,
+					    gs_app_get_origin (app),
+					    flatpak_ref_get_kind (FLATPAK_REF (xref)),
+					    flatpak_ref_get_name (FLATPAK_REF (xref)),
+					    flatpak_ref_get_arch (FLATPAK_REF (xref)),
+					    flatpak_ref_get_branch (FLATPAK_REF (xref)),
+					    cancellable,
+					    error);
+}
+
 gboolean
 gs_flatpak_add_updates (GsFlatpak *self,
 			GsAppList *list,
@@ -2114,6 +2133,7 @@ gs_flatpak_add_updates (GsFlatpak *self,
 {
 	g_autoptr(GPtrArray) xrefs = NULL;
 	FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
+	gboolean refs_dropped = FALSE;
 
 	/* ensure valid */
 	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, NULL, cancellable, error))
@@ -2181,14 +2201,24 @@ gs_flatpak_add_updates (GsFlatpak *self,
 			if (gs_app_get_size_download (main_app, NULL) != GS_SIZE_TYPE_VALID) {
 				g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
 
-				remote_ref = gs_flatpak_fetch_remote_ref (self, installation,
-									  gs_app_get_origin (app),
-									  flatpak_ref_get_kind (FLATPAK_REF (xref)),
-									  flatpak_ref_get_name (FLATPAK_REF (xref)),
-									  flatpak_ref_get_arch (FLATPAK_REF (xref)),
-									  flatpak_ref_get_branch (FLATPAK_REF (xref)),
-									  cancellable,
-									  &error_local);
+				remote_ref = gs_flatpak_fetch_remote_ref_for_update (self, installation, app, xref,
+										     cancellable, &error_local);
+
+				/* The update was found in the current summary of
+				 * the remote, so a kept ref which still has the
+				 * installed commit was listed before the update was
+				 * published. Look it up again, once per check. */
+				if (remote_ref != NULL && !refs_dropped &&
+				    g_strcmp0 (flatpak_ref_get_commit (FLATPAK_REF (remote_ref)), commit) == 0) {
+					g_debug ("the kept ref of %s is older than its update",
+						 flatpak_ref_get_name (FLATPAK_REF (xref)));
+					refs_dropped = TRUE;
+					g_clear_object (&remote_ref);
+					gs_flatpak_drop_remote_refs (self);
+					remote_ref = gs_flatpak_fetch_remote_ref_for_update (self, installation, app, xref,
+											     cancellable, &error_local);
+				}
+
 				if (remote_ref == NULL) {
 					g_warning ("failed to get download size: %s",
 						   error_local->message);
