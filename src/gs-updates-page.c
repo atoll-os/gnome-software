@@ -222,6 +222,20 @@ refresh_headerbar_updates_counter (GsUpdatesPage *self)
 	g_object_notify (G_OBJECT (self), "counter");
 }
 
+static void gs_updates_page_update_ui_state (GsUpdatesPage *self);
+
+static gboolean
+gs_updates_page_has_rows (GsUpdatesPage *self)
+{
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+		if (self->sections[i] != NULL &&
+		    gs_app_list_length (gs_updates_section_get_list (self->sections[i])) > 0)
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
 static void
 section_notify_counter_cb (GObject    *obj,
                            GParamSpec *pspec,
@@ -230,6 +244,20 @@ section_notify_counter_cb (GObject    *obj,
 	GsUpdatesPage *self = GS_UPDATES_PAGE (user_data);
 
 	refresh_headerbar_updates_counter (self);
+
+	/* The row of an update goes away once it is installed. After the
+	 * last one, show that the system is up to date, rather than an empty
+	 * list until the page is loaded again, which only happens when the
+	 * plugins report the change, seconds later. A load empties the
+	 * sections before adding the new updates, so leave it alone. */
+	if (self->state != GS_UPDATES_PAGE_STATE_IDLE || self->action_cnt > 0)
+		return;
+	if ((self->result_flags & GS_UPDATES_PAGE_FLAG_HAS_UPDATES) == 0 ||
+	    gs_updates_page_has_rows (self))
+		return;
+
+	gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
+	gs_updates_page_update_ui_state (self);
 }
 
 static void
