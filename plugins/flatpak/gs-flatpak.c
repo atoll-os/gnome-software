@@ -70,6 +70,7 @@ struct _GsFlatpak {
 	guint			 remote_refs_generation; /* incremented whenever remote_refs are dropped */
 	GMutex			 remote_refs_mutex;
 	GCond			 remote_refs_cond; /* signalled when a listing finished or remote_refs were dropped */
+	gchar			*remotes_state; /* (owned) (nullable); see gs_flatpak_drop_remote_refs_if_changed() */
 	gint			 requires_full_rescan; /* (atomic) */
 	gint			 busy; /* (atomic) */
 	gboolean		 changed_while_busy;
@@ -558,13 +559,76 @@ gs_flatpak_drop_remote_refs (GsFlatpak *self)
 	g_cond_broadcast (&self->remote_refs_cond);
 }
 
+/* Returns what the remotes are like, which changes when a remote is added,
+ * removed or changed, or its metadata is downloaded, as then the refs listed
+ * from it may have changed. */
+static gchar *
+gs_flatpak_dup_remotes_state (GsFlatpak *self)
+{
+	g_autoptr(GPtrArray) xremotes = NULL;
+	g_autoptr(GString) state = g_string_new (NULL);
+
+	xremotes = flatpak_installation_list_remotes (self->installation_noninteractive, NULL, NULL);
+	if (xremotes == NULL)
+		return NULL;
+
+	for (guint i = 0; i < xremotes->len; i++) {
+		FlatpakRemote *xremote = g_ptr_array_index (xremotes, i);
+		g_autofree gchar *url = flatpak_remote_get_url (xremote);
+		g_autofree gchar *filter = flatpak_remote_get_filter (xremote);
+		g_autoptr(GFile) timestamp = flatpak_remote_get_appstream_timestamp (xremote, NULL);
+		g_autoptr(GFileInfo) info = NULL;
+		guint64 mtime = 0;
+		guint32 mtime_usec = 0;
+
+		info = g_file_query_info (timestamp,
+					  G_FILE_ATTRIBUTE_TIME_MODIFIED "," G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC,
+					  G_FILE_QUERY_INFO_NONE, NULL, NULL);
+		if (info != NULL) {
+			mtime = g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED);
+			mtime_usec = g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC);
+		}
+
+		g_string_append_printf (state, "%s %s %s %d %" G_GUINT64_FORMAT ".%06u\n",
+					flatpak_remote_get_name (xremote),
+					url != NULL ? url : "",
+					filter != NULL ? filter : "",
+					flatpak_remote_get_disabled (xremote),
+					mtime, mtime_usec);
+	}
+
+	return g_string_free (g_steal_pointer (&state), FALSE);
+}
+
+/* Drops the refs listed from the remotes if a remote changed since they were
+ * last dropped here. A change of the installation which is not one of a
+ * remote, such as an install, update or uninstall, keeps them: listing the
+ * refs of Flathub again takes a second or more after an operation, and the
+ * refines of the pages wait for it. */
+static void
+gs_flatpak_drop_remote_refs_if_changed (GsFlatpak *self)
+{
+	g_autofree gchar *remotes_state = gs_flatpak_dup_remotes_state (self);
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->remote_refs_mutex);
+
+	if (remotes_state != NULL && g_strcmp0 (remotes_state, self->remotes_state) == 0)
+		return;
+
+	g_debug ("the remotes changed, so their listed refs are dropped");
+	g_free (self->remotes_state);
+	self->remotes_state = g_steal_pointer (&remotes_state);
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	gs_flatpak_drop_remote_refs (self);
+}
+
 static void
 gs_flatpak_invalidate_silo (GsFlatpak *self)
 {
 	gs_silo_wrapper_invalidate (self->silo_wrapper);
 
 	/* the remote refs come from the same metadata as the silo */
-	gs_flatpak_drop_remote_refs (self);
+	gs_flatpak_drop_remote_refs_if_changed (self);
 }
 
 static void
@@ -706,7 +770,8 @@ gs_flatpak_ensure_remote_listed (GsFlatpak           *self,
 /* Returns the ref @name of @origin. Every lookup in libflatpak loads and
  * validates the summary of the remote and lists all of its refs, which takes
  * long for large remotes. So all the refs of a remote are listed at once, and
- * kept until the silo is invalidated. Other refs are looked up one at a time.
+ * kept until a remote changed or its metadata was downloaded. Other refs are
+ * looked up one at a time.
  *
  * A ref which is not in the listing may have been published since, so it is
  * looked up on its own before it is reported as missing. If it exists, the
@@ -1325,6 +1390,9 @@ gs_flatpak_setup (GsFlatpak *self, GCancellable *cancellable, GError **error)
 		g_signal_connect (self->monitor, "changed",
 				  G_CALLBACK (gs_plugin_flatpak_changed_cb), self);
 
+	/* what the remotes are like before their refs are first listed */
+	self->remotes_state = gs_flatpak_dup_remotes_state (self);
+
 	/* success */
 	return TRUE;
 }
@@ -1521,6 +1589,9 @@ gs_flatpak_refresh_appstream (GsFlatpak              *self,
 		appstream_fn = g_file_get_path (file);
 		g_debug ("using AppStream metadata found at: %s", appstream_fn);
 	}
+
+	/* the summaries of the remotes were downloaded with the metadata */
+	gs_flatpak_drop_remote_refs_if_changed (self);
 
 	/* ensure the AppStream silo is up to date */
 	silo_handle = gs_flatpak_acquire_silo_wrapper (self, interactive, cancellable, error);
@@ -4982,6 +5053,7 @@ gs_flatpak_finalize (GObject *object)
 	g_clear_pointer (&self->remote_refs, g_hash_table_unref);
 	g_mutex_clear (&self->remote_refs_mutex);
 	g_cond_clear (&self->remote_refs_cond);
+	g_free (self->remotes_state);
 
 	G_OBJECT_CLASS (gs_flatpak_parent_class)->finalize (object);
 }
