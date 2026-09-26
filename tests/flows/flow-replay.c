@@ -99,6 +99,11 @@ msg_from_json (JsonObject *obj)
 
 		for (guint i = 0; i < json_array_get_length (array); i++)
 			g_ptr_array_add (keys, g_ref_string_new_intern (json_array_get_string_element (array, i)));
+		if (json_object_has_member (obj, "size_peak"))
+			return gs_msg_new_result_truncated (source, &gens,
+							    json_object_get_string_member (obj, "query"), keys,
+							    json_object_get_boolean_member (obj, "installed"),
+							    json_object_get_int_member (obj, "size_peak"));
 		return gs_msg_new_result (source, &gens,
 					  json_object_get_string_member (obj, "query"), keys,
 					  json_object_get_boolean_member (obj, "installed"));
@@ -157,6 +162,13 @@ msg_from_json (JsonObject *obj)
 					json_object_get_boolean_member (obj, "lookup_state"),
 					json_object_get_int_member (obj, "priority"));
 	}
+	if (g_strcmp0 (type, "watch") == 0)
+		return gs_msg_new_watch (json_object_get_string_member (obj, "query"),
+					 json_object_get_boolean_member (obj, "installed"),
+					 json_object_get_int_member (obj, "priority"));
+	if (g_strcmp0 (type, "unwatch") == 0)
+		return gs_msg_new_unwatch (json_object_get_string_member (obj, "query"),
+					   json_object_get_int_member (obj, "priority"));
 	if (g_strcmp0 (type, "source-changed") == 0)
 		return gs_msg_new_source_changed (source, json_object_get_int_member (obj, "what"));
 

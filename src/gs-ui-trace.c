@@ -559,6 +559,10 @@ msg_type_to_string (GsMsgType type)
 		return "environment";
 	case GS_MSG_NEED:
 		return "need";
+	case GS_MSG_WATCH:
+		return "watch";
+	case GS_MSG_UNWATCH:
+		return "unwatch";
 	default:
 		return "unknown";
 	}
@@ -626,6 +630,10 @@ store_committed_cb (GsStore  *store,
 			json_builder_add_string_value (builder, msg->result.query);
 			json_builder_set_member_name (builder, "installed");
 			json_builder_add_boolean_value (builder, msg->result.installed);
+			if (msg->result.truncated) {
+				json_builder_set_member_name (builder, "size_peak");
+				json_builder_add_int_value (builder, msg->result.size_peak);
+			}
 			json_builder_set_member_name (builder, "keys");
 			json_builder_begin_array (builder);
 			for (guint j = 0; j < msg->result.keys->len; j++)
@@ -692,6 +700,15 @@ store_committed_cb (GsStore  *store,
 			json_builder_set_member_name (builder, "priority");
 			json_builder_add_int_value (builder, msg->need.priority);
 			break;
+		case GS_MSG_WATCH:
+		case GS_MSG_UNWATCH:
+			json_builder_set_member_name (builder, "query");
+			json_builder_add_string_value (builder, msg->watch.query);
+			json_builder_set_member_name (builder, "installed");
+			json_builder_add_boolean_value (builder, msg->watch.installed);
+			json_builder_set_member_name (builder, "priority");
+			json_builder_add_int_value (builder, msg->watch.priority);
+			break;
 		default:
 			break;
 		}
@@ -714,6 +731,16 @@ store_committed_cb (GsStore  *store,
 	json_builder_add_int_value (builder, commit->changes->keys->len);
 	json_builder_set_member_name (builder, "commands");
 	json_builder_add_int_value (builder, commit->commands->len);
+	/* the loads of watched queries the commit asked for */
+	json_builder_set_member_name (builder, "run_queries");
+	json_builder_begin_array (builder);
+	for (guint i = 0; i < commit->commands->len; i++) {
+		const GsCommand *command = g_ptr_array_index (commit->commands, i);
+
+		if (command->type == GS_COMMAND_RUN_QUERY)
+			json_builder_add_string_value (builder, command->query);
+	}
+	json_builder_end_array (builder);
 	json_builder_set_member_name (builder, "a0");
 	json_builder_begin_object (builder);
 	json_builder_set_member_name (builder, "max_objects");

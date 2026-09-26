@@ -24,14 +24,19 @@ G_BEGIN_DECLS
  * gs_state_apply() commits a patch; only it changes the state.
  */
 
-/* The queries of the result sets the store keeps (ARCHITECTURE.md, 9.1),
- * as the plugin loader describes them. */
-#define GS_QUERY_INSTALLED	"is-installed=1;is-for-update=0"
-#define GS_QUERY_FOR_UPDATE	"is-installed=0;is-for-update=1"
+/* The keys of the two result sets the store keeps live (ARCHITECTURE.md,
+ * 9.1): what gs_app_query_dup_key() gives for the Installed page's query
+ * and for the updates list's. */
+#define GS_QUERY_INSTALLED	"is-installed=1"
+#define GS_QUERY_FOR_UPDATE	"is-for-update=1"
+
+/* How many result sets which no view watches the state keeps, the least
+ * recently used pruned first; the two live ones are never pruned. */
+#define GS_STATE_MAX_UNWATCHED_RESULTS	64
 
 /* What a view shows of a result set (ARCHITECTURE.md, 9.5); a query the
- * store has no result set for has never been asked for. Only LOADING is a
- * reason for a spinner. */
+ * store has no result set for has never been asked for, or was dropped.
+ * Only LOADING is a reason for a spinner. */
 typedef enum {
 	GS_RESULT_STATUS_LOADING,	/* the first load runs; no keys yet */
 	GS_RESULT_STATUS_READY,
@@ -43,12 +48,19 @@ typedef struct {
 	gatomicrefcount	 ref_count;
 	gchar		*query;
 	GsSourceId	 source;
-	GsGens		 gens;		/* the generations the result was read at */
+	GsGens		 gens;		/* the sums of the generations of every source the
+					 * result was read at */
 	gboolean	 installed;	/* whether the query lists installed apps */
 	GPtrArray	*keys;		/* (element-type GRefString), in order, never modified */
+	gboolean	 truncated;	/* more apps matched than @keys holds */
+	guint		 size_peak;	/* how many apps matched, at least @keys->len */
 	gboolean	 loaded;	/* whether a load ever returned keys */
 	gboolean	 failed;	/* whether the last load which ended failed */
 	guint		 n_loading;	/* list jobs dispatched and not ended */
+	guint64		 last_used;	/* when a load or a view last used it, to prune */
+	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views showing it, per priority */
+	gboolean	 requested;	/* a GS_COMMAND_RUN_QUERY whose job did not start yet */
+	gboolean	 rerun;		/* a source changed while it loaded */
 } GsResultSet;
 
 typedef enum {
@@ -57,6 +69,7 @@ typedef enum {
 	GS_COMMAND_CANCEL_JOB,		/* cancel the running operation job */
 	GS_COMMAND_PERSIST_OFFLINE_QUEUE,	/* write the jobs waiting for the network */
 	GS_COMMAND_REFINE,		/* refine the key for a view's need */
+	GS_COMMAND_RUN_QUERY,		/* load the result of a watched query */
 } GsCommandType;
 
 typedef struct {
@@ -67,6 +80,8 @@ typedef struct {
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
+	gchar		*query;		/* (nullable), GS_COMMAND_RUN_QUERY: the query's key */
+	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY */
 } GsCommand;
 
 typedef struct _GsState GsState;
@@ -85,6 +100,9 @@ void			 gs_result_set_unref	(GsResultSet		*result);
 GsResultStatus		 gs_result_set_get_status	(const GsResultSet	*result);
 gboolean		 gs_result_set_is_current	(const GsResultSet	*result,
 							 const GsState		*state);
+gboolean		 gs_result_set_is_stale	(const GsResultSet	*result,
+						 const GsState		*state);
+guint			 gs_result_set_get_n_watchers	(const GsResultSet	*result);
 
 GsState			*gs_state_new		(void);
 void			 gs_state_free		(GsState		*state);
@@ -97,6 +115,8 @@ void			 gs_state_get_gens	(const GsState		*state,
 						 GsGens			*out_gens);
 GArray			*gs_state_dup_gens	(const GsState		*state);
 guint32			 gs_gens_array_sum_install	(GArray		*gens_array);
+guint32			 gs_gens_array_sum_meta	(GArray		*gens_array);
+guint			 gs_state_get_n_results	(const GsState		*state);
 guint64			 gs_state_get_version	(const GsState		*state);
 guint			 gs_state_get_n_records	(const GsState		*state);
 gboolean		 gs_state_get_online	(const GsState		*state);

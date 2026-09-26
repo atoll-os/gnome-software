@@ -38,6 +38,8 @@ typedef enum {
 	GS_MSG_JOB_FINISHED,	/* the loader job ended */
 	GS_MSG_ENVIRONMENT,	/* the network came or went */
 	GS_MSG_NEED,		/* a view needs fields or the state of an app */
+	GS_MSG_WATCH,		/* a view shows the result of a query */
+	GS_MSG_UNWATCH,		/* it does not any more */
 } GsMsgType;
 
 /* How urgently a view needs something (ARCHITECTURE.md, 6.6). */
@@ -45,6 +47,15 @@ typedef enum {
 	GS_NEED_PRIORITY_VISIBLE,	/* a row or tile on screen */
 	GS_NEED_PRIORITY_FOCUS,		/* the subject of the page the user looks at */
 } GsNeedPriority;
+
+/* How urgently a view needs the result of a query (ARCHITECTURE.md, 9.5):
+ * BACKGROUND loads one at a time and not interactively, as a prefetch. */
+typedef enum {
+	GS_QUERY_PRIORITY_BACKGROUND,
+	GS_QUERY_PRIORITY_VISIBLE,	/* a list on screen */
+	GS_QUERY_PRIORITY_FOCUS,	/* the list of the page the user looks at */
+	GS_QUERY_PRIORITY_LAST,
+} GsQueryPriority;
 
 typedef enum {
 	GS_INTENT_INSTALL,
@@ -72,6 +83,8 @@ typedef struct {
 			gchar *query;		/* (owned), the query's canonical description */
 			GPtrArray *keys;	/* (element-type GRefString) (owned), NULL unless GS_MSG_RESULT */
 			gboolean installed;	/* whether the query lists installed apps */
+			gboolean truncated;	/* GS_MSG_RESULT: more apps matched than @keys holds */
+			guint size_peak;	/* GS_MSG_RESULT: how many matched before the truncation */
 		} result;
 		struct {
 			GsSourceChanged what;
@@ -99,6 +112,11 @@ typedef struct {
 			gboolean lookup_state;	/* refine with a state lookup (7.2) */
 			GsNeedPriority priority;
 		} need;
+		struct {
+			gchar *query;		/* (owned), the query's key */
+			gboolean installed;	/* whether the query lists installed apps */
+			GsQueryPriority priority;
+		} watch;
 	};
 } GsMsg;
 
@@ -110,6 +128,12 @@ GsMsg	*gs_msg_new_result		(GsSourceId	 source,
 					 const gchar	*query,
 					 GPtrArray	*keys,
 					 gboolean	 installed);
+GsMsg	*gs_msg_new_result_truncated	(GsSourceId	 source,
+					 const GsGens	*gens,
+					 const gchar	*query,
+					 GPtrArray	*keys,
+					 gboolean	 installed,
+					 guint		 size_peak);
 GsMsg	*gs_msg_new_result_started	(const gchar	*query,
 					 gboolean	 installed);
 GsMsg	*gs_msg_new_result_failed	(const gchar	*query);
@@ -137,6 +161,11 @@ GsMsg	*gs_msg_new_need		(GRefString	*key,
 					 GsPluginRefineRequireFlags flags,
 					 gboolean	 lookup_state,
 					 GsNeedPriority	 priority);
+GsMsg	*gs_msg_new_watch		(const gchar	*query,
+					 gboolean	 installed,
+					 GsQueryPriority priority);
+GsMsg	*gs_msg_new_unwatch		(const gchar	*query,
+					 GsQueryPriority priority);
 GsMsg	*gs_msg_ref			(GsMsg		*msg);
 void	 gs_msg_unref			(GsMsg		*msg);
 

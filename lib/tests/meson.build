@@ -5,6 +5,7 @@
 libgnomesoftware_tests = {
   'app-handle': {},
   'app-permissions': {},
+  'app-query-key': {},
   'app-record': {},
   'appstream-merge': {},
   'appstream-search': {},
@@ -16,6 +17,7 @@ libgnomesoftware_tests = {
   'store-jobs': {},
   'store-need': {},
   'store-reduce': {},
+  'store-watch': {},
   'utils': {},
   'worker-thread': {},
 }

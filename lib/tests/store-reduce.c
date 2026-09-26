@@ -251,6 +251,114 @@ test_out_of_date_result_ignored (void)
 	g_assert_true (gs_result_set_is_current (result, state));
 }
 
+/* A truncated result keeps how many apps matched */
+static void
+test_result_truncated (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	GsGens gens = { 0, 0 };
+	GsMsg *first[1];
+	GsMsg *second[] = { result_msg ("keywords=gimp", 0, FALSE, 1, 1) };
+	g_autoptr(GsChangeset) c1 = NULL;
+	g_autoptr(GsChangeset) c2 = NULL;
+	const GsResultSet *result;
+
+	g_ptr_array_add (keys, key_n (1));
+	g_ptr_array_add (keys, key_n (2));
+	first[0] = gs_msg_new_result_truncated (SOURCE, &gens, "keywords=gimp", keys, FALSE, 7);
+	c1 = commit (state, patch, 1, first);
+	result = gs_state_lookup_result (state, "keywords=gimp");
+	g_assert_true (result->truncated);
+	g_assert_cmpuint (result->size_peak, ==, 7);
+	g_assert_cmpuint (result->keys->len, ==, 2);
+
+	c2 = commit (state, patch, 1, second);
+	result = gs_state_lookup_result (state, "keywords=gimp");
+	g_assert_false (result->truncated);
+	g_assert_cmpuint (result->size_peak, ==, 1);
+}
+
+/* A metadata change makes a result stale, as an install change does; a
+ * result read before it does not replace the keys there */
+static void
+test_meta_change_makes_stale (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *first[] = { result_msg ("keywords=gimp", 0, FALSE, 1, 1) };
+	GsMsg *second[] = {
+		gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META),
+		result_msg ("keywords=gimp", 0, FALSE, 1, 2),
+	};
+	GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	GsGens after = { 1, 0 };
+	GsMsg *third[1];
+	g_autoptr(GsChangeset) c1 = NULL;
+	g_autoptr(GsChangeset) c2 = NULL;
+	g_autoptr(GsChangeset) c3 = NULL;
+	g_autoptr(GRefString) k1 = key_n (1);
+	const GsResultSet *result;
+
+	c1 = commit (state, patch, 1, first);
+	result = gs_state_lookup_result (state, "keywords=gimp");
+	g_assert_false (gs_result_set_is_stale (result, state));
+
+	c2 = commit (state, patch, 2, second);
+	result = gs_state_lookup_result (state, "keywords=gimp");
+	g_assert_true (gs_result_set_is_stale (result, state));
+	g_assert_true (g_ptr_array_index (result->keys, 0) == k1);
+	/* the install generation alone says nothing about the metadata */
+	g_assert_true (gs_result_set_is_current (result, state));
+
+	g_ptr_array_add (keys, key_n (3));
+	third[0] = gs_msg_new_result (SOURCE, &after, "keywords=gimp", keys, FALSE);
+	c3 = commit (state, patch, 1, third);
+	result = gs_state_lookup_result (state, "keywords=gimp");
+	g_assert_false (gs_result_set_is_stale (result, state));
+	g_assert_cmpuint (result->keys->len, ==, 1);
+}
+
+/* At most GS_STATE_MAX_UNWATCHED_RESULTS result sets are kept, the least
+ * recently used dropped first; the live ones, and one which is loading,
+ * are never dropped */
+static void
+test_results_pruned (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *live[] = {
+		result_msg (GS_QUERY_INSTALLED, 0, TRUE, 1, 1),
+		result_msg (GS_QUERY_FOR_UPDATE, 0, TRUE, 1, 1),
+		gs_msg_new_result_started ("keywords=loading", FALSE),
+	};
+	g_autoptr(GsChangeset) c1 = commit (state, patch, G_N_ELEMENTS (live), live);
+
+	for (guint i = 0; i < GS_STATE_MAX_UNWATCHED_RESULTS + 10; i++) {
+		g_autofree gchar *query = g_strdup_printf ("keywords=term%u", i);
+		GsMsg *msgs[] = {
+			gs_msg_new_result_started (query, FALSE),
+			result_msg (query, 0, FALSE, 1, i),
+		};
+		g_autoptr(GsChangeset) changes = commit (state, patch, 2, msgs);
+
+		/* touching the first one keeps it */
+		if (i % 8 == 0) {
+			GsMsg *again[] = { result_msg ("keywords=term0", 0, FALSE, 1, 0) };
+			g_autoptr(GsChangeset) c = commit (state, patch, 1, again);
+		}
+	}
+
+	g_assert_cmpuint (gs_state_get_n_results (state), ==, GS_STATE_MAX_UNWATCHED_RESULTS + 3);
+	g_assert_nonnull (gs_state_lookup_result (state, GS_QUERY_INSTALLED));
+	g_assert_nonnull (gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE));
+	g_assert_nonnull (gs_state_lookup_result (state, "keywords=loading"));
+	g_assert_nonnull (gs_state_lookup_result (state, "keywords=term0"));
+	g_assert_null (gs_state_lookup_result (state, "keywords=term1"));
+	g_assert_nonnull (gs_state_lookup_result (state, "keywords=term73"));
+}
+
 /* Random message orders and batch splits; after every commit the
  * invariants of the records hold. */
 typedef struct {
@@ -350,6 +458,9 @@ main (int argc, char **argv)
 	g_test_add_func ("/store-reduce/older-result-ignored", test_older_result_ignored);
 	g_test_add_func ("/store-reduce/result-status", test_result_status);
 	g_test_add_func ("/store-reduce/out-of-date-result-ignored", test_out_of_date_result_ignored);
+	g_test_add_func ("/store-reduce/result-truncated", test_result_truncated);
+	g_test_add_func ("/store-reduce/meta-change-makes-stale", test_meta_change_makes_stale);
+	g_test_add_func ("/store-reduce/results-pruned", test_results_pruned);
 	g_test_add_func ("/store-reduce/shuffled-orders", test_shuffled_orders);
 
 	return g_test_run ();

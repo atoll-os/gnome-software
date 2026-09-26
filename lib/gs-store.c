@@ -32,6 +32,23 @@ weak_ref_free (GWeakRef *ref)
 	g_free (ref);
 }
 
+/* How to load the result of a watched query (ARCHITECTURE.md, 9.5): it
+ * holds functions and objects, so it is not in the state. */
+typedef struct {
+	GsAppQuery		*query;		/* (owned) */
+	GsPluginListAppsFlags	 flags;
+	GsAppListSortFunc	 presort_func;
+	gpointer		 presort_data;
+	guint			 n_watchers;	/* gs_store_watch_query() calls not unwatched */
+} QuerySpec;
+
+static void
+query_spec_free (QuerySpec *spec)
+{
+	g_object_unref (spec->query);
+	g_free (spec);
+}
+
 /* A live handle: the table of handles holds these, not the handles, and a
  * handle's weak reference removes its entry when the last widget drops it. */
 typedef struct {
@@ -61,6 +78,7 @@ struct _GsStore {
 	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
 
 	GHashTable		*handles;	/* (owned) GRefString key → (owned) HandleEntry, main thread only */
+	GHashTable		*specs;		/* (owned) utf8 query key → (owned) QuerySpec, main thread only */
 
 	GSource			*inbox_source;	/* (owned) */
 	GsStoreScheduleFunc	 schedule_func;
@@ -135,6 +153,7 @@ gs_store_finalize (GObject *object)
 		g_object_weak_unref (G_OBJECT (entry->handle), handle_gone_cb, entry);
 	}
 	g_hash_table_unref (self->handles);
+	g_hash_table_unref (self->specs);
 
 	g_queue_clear_full (&self->inbox, (GDestroyNotify) gs_msg_unref);
 	g_hash_table_unref (self->sources);
@@ -184,6 +203,8 @@ gs_store_init (GsStore *self)
 					       (GDestroyNotify) object_entry_free);
 	self->handles = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release, g_free);
+	self->specs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+					     (GDestroyNotify) query_spec_free);
 
 	self->inbox_source = g_source_new (&inbox_source_funcs, sizeof (InboxSource));
 	((InboxSource *) self->inbox_source)->store = self;
@@ -308,6 +329,27 @@ update_handles (GsStore     *self,
 	}
 }
 
+/* Drops the specs of the queries no view watches any more, once the state
+ * says so too: a command reduced before the last unwatch still runs. */
+static void
+drop_unwatched_specs (GsStore *self)
+{
+	GHashTableIter iter;
+	gpointer key, value;
+
+	g_hash_table_iter_init (&iter, self->specs);
+	while (g_hash_table_iter_next (&iter, &key, &value)) {
+		const QuerySpec *spec = value;
+		const GsResultSet *result;
+
+		if (spec->n_watchers > 0)
+			continue;
+		result = gs_state_lookup_result (self->state, key);
+		if (result == NULL || gs_result_set_get_n_watchers (result) == 0)
+			g_hash_table_iter_remove (&iter);
+	}
+}
+
 /**
  * gs_store_flush:
  * @self: a #GsStore
@@ -354,6 +396,8 @@ gs_store_flush (GsStore *self)
 
 	/* the commands have been handed out */
 	g_ptr_array_set_size (gs_patch_get_commands (self->patch), 0);
+
+	drop_unwatched_specs (self);
 }
 
 /**
@@ -422,6 +466,128 @@ gs_store_need (GsStore                    *self,
 	g_assert (g_main_context_is_owner (g_main_context_default ()));
 
 	gs_store_post (self, gs_msg_new_need (key, flags, lookup_state, priority));
+}
+
+/**
+ * gs_store_watch_query:
+ * @self: a #GsStore
+ * @query: the query a view shows the result of
+ * @flags: the flags of the list job, besides
+ *   %GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE, which @priority decides
+ * @presort_func: (nullable) (scope forever): the list job's presort function
+ * @presort_data: data for @presort_func
+ * @priority: how urgently the view needs the result
+ *
+ * Watches the result set of @query (ARCHITECTURE.md, 9.5): the store loads
+ * it if it has no keys, or keys read before a change, and no load runs,
+ * and loads it again whenever a source changes, until
+ * gs_store_unwatch_query() is called with the same priority. The view
+ * reads the result set under the returned key, and learns of every change
+ * to it from #GsStore::committed. %GS_QUERY_PRIORITY_BACKGROUND loads one
+ * query at a time: watching and unwatching at once prefetches a result.
+ *
+ * Every call needs its own gs_store_unwatch_query(). Main thread only.
+ *
+ * Returns: (transfer full): the key of @query's result set
+ */
+gchar *
+gs_store_watch_query (GsStore               *self,
+		      GsAppQuery            *query,
+		      GsPluginListAppsFlags  flags,
+		      GsAppListSortFunc      presort_func,
+		      gpointer               presort_data,
+		      GsQueryPriority        priority)
+{
+	g_autofree gchar *key = NULL;
+	QuerySpec *spec;
+	gboolean installed;
+
+	g_return_val_if_fail (GS_IS_STORE (self), NULL);
+	g_return_val_if_fail (GS_IS_APP_QUERY (query), NULL);
+	g_return_val_if_fail (priority < GS_QUERY_PRIORITY_LAST, NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	key = gs_app_query_dup_key (query);
+	spec = g_hash_table_lookup (self->specs, key);
+	if (spec == NULL) {
+		spec = g_new0 (QuerySpec, 1);
+		g_hash_table_insert (self->specs, g_strdup (key), spec);
+	} else {
+		g_object_unref (spec->query);
+	}
+	/* the latest watcher's query: its functions are the ones alive */
+	spec->query = g_object_ref (query);
+	spec->flags = flags & ~GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE;
+	spec->presort_func = presort_func;
+	spec->presort_data = presort_data;
+	spec->n_watchers++;
+
+	installed = gs_app_query_get_is_installed (query) == GS_APP_QUERY_TRISTATE_TRUE ||
+		    gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE;
+	gs_store_post (self, gs_msg_new_watch (key, installed, priority));
+	return g_steal_pointer (&key);
+}
+
+/**
+ * gs_store_unwatch_query:
+ * @self: a #GsStore
+ * @key: a key gs_store_watch_query() returned
+ * @priority: the priority it was watched with
+ *
+ * Ends one gs_store_watch_query(). The result set stays, and is what a
+ * view which watches it again shows at once. Main thread only.
+ */
+void
+gs_store_unwatch_query (GsStore         *self,
+			const gchar     *key,
+			GsQueryPriority  priority)
+{
+	QuerySpec *spec;
+
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	spec = g_hash_table_lookup (self->specs, key);
+	g_return_if_fail (spec != NULL && spec->n_watchers > 0);
+	spec->n_watchers--;
+	gs_store_post (self, gs_msg_new_unwatch (key, priority));
+}
+
+/**
+ * gs_store_dup_query_spec:
+ * @self: a #GsStore
+ * @key: the key of a watched query
+ * @out_flags: (out): the flags of the list job, without
+ *   %GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE
+ * @out_presort_func: (out) (nullable): its presort function
+ * @out_presort_data: (out): data for it
+ *
+ * Gets how to load the result of @key, for a %GS_COMMAND_RUN_QUERY. Main
+ * thread only.
+ *
+ * Returns: (transfer full) (nullable): the query, or %NULL if no view has
+ *   watched @key since the last commit which unwatched it
+ */
+GsAppQuery *
+gs_store_dup_query_spec (GsStore               *self,
+			 const gchar           *key,
+			 GsPluginListAppsFlags *out_flags,
+			 GsAppListSortFunc     *out_presort_func,
+			 gpointer              *out_presort_data)
+{
+	const QuerySpec *spec;
+
+	g_return_val_if_fail (GS_IS_STORE (self), NULL);
+	g_return_val_if_fail (key != NULL, NULL);
+
+	spec = g_hash_table_lookup (self->specs, key);
+	if (spec == NULL)
+		return NULL;
+	*out_flags = spec->flags;
+	*out_presort_func = spec->presort_func;
+	*out_presort_data = spec->presort_data;
+	return g_object_ref (spec->query);
 }
 
 /**
