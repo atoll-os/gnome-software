@@ -16,6 +16,7 @@
 #include "gs-test.h"
 #include "gs-app-key.h"
 #include "gs-derive.h"
+#include "gs-plugin-job-private.h"
 #include "gs-store.h"
 
 const gchar * const allowlist[] = {
@@ -165,6 +166,45 @@ gs_plugins_dummy_store_intents_func (GsPluginLoader *plugin_loader)
 
 	g_signal_handler_disconnect (store, handler_id);
 	g_ref_string_release (data.key);
+}
+
+/* A job which skips the store, such as a prefetch, leaves no record and no
+ * object behind; the same job without the mark does (ARCHITECTURE.md,
+ * 11.1). */
+static void
+gs_plugins_dummy_store_skip_func (GsPluginLoader *plugin_loader)
+{
+	GsStore *store = gs_plugin_loader_get_store (plugin_loader);
+	g_autoptr(GsApp) app = gs_app_new ("skipped.desktop");
+	g_autoptr(GsAppList) app_list = gs_app_list_new ();
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GsApp) object = NULL;
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GError) error = NULL;
+
+	gs_app_set_kind (app, AS_COMPONENT_KIND_DESKTOP_APP);
+	gs_app_set_management_plugin (app, gs_plugin_loader_find_plugin (plugin_loader, "dummy"));
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+	gs_app_list_add (app_list, app);
+
+	plugin_job = gs_plugin_job_refine_new (app_list, GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	gs_plugin_job_set_skip_store (plugin_job, TRUE);
+	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	g_assert_no_error (error);
+	gs_test_flush_main_context ();
+	key = gs_app_key_for_app (app);
+	g_assert_nonnull (key);
+	g_assert_null (gs_state_lookup_record (gs_store_get_state (store), key));
+	g_assert_null (gs_store_dup_object (store, key));
+	g_clear_object (&plugin_job);
+
+	plugin_job = gs_plugin_job_refine_new (app_list, GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	g_assert_no_error (error);
+	gs_test_flush_main_context ();
+	g_assert_nonnull (gs_state_lookup_record (gs_store_get_state (store), key));
+	object = gs_store_dup_object (store, key);
+	g_assert_true (object == app);
 }
 
 static void
@@ -1124,6 +1164,9 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/plugins/dummy/store-intents",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_store_intents_func);
+	g_test_add_data_func ("/gnome-software/plugins/dummy/store-skip",
+			      plugin_loader,
+			      (GTestDataFunc) gs_plugins_dummy_store_skip_func);
 	g_test_add_data_func ("/gnome-software/plugins/dummy/wildcard",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_wildcard_func);

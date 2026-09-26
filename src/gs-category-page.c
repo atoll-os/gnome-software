@@ -14,6 +14,7 @@
 #include <glib/gi18n.h>
 
 #include "gs-app-list-private.h"
+#include "gs-plugin-job-private.h"
 #include "gs-common.h"
 #include "gs-featured-carousel.h"
 #include "gs-header-scrollable.h"
@@ -972,6 +973,7 @@ query_category (GsCategoryPage *self,
 						   "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
 						   NULL);
 		featured_plugin_job = gs_plugin_job_list_apps_new (featured_query, flags);
+		gs_plugin_job_set_skip_store (featured_plugin_job, mode == QUERY_MODE_PREFETCH);
 		gs_plugin_loader_job_process_async (self->plugin_loader,
 						    featured_plugin_job,
 						    cancellable,
@@ -992,6 +994,9 @@ query_category (GsCategoryPage *self,
 				       "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
 				       NULL);
 	main_plugin_job = gs_plugin_job_list_apps_new (main_query, flags);
+	/* the page keeps the apps in its cache; a record of each app of every
+	 * category would cost the store about 1 MB (ARCHITECTURE.md, 11.1) */
+	gs_plugin_job_set_skip_store (main_plugin_job, mode == QUERY_MODE_PREFETCH);
 	gs_plugin_loader_job_process_async (self->plugin_loader,
 					    main_plugin_job,
 					    cancellable,

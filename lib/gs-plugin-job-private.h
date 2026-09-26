@@ -16,5 +16,8 @@ G_BEGIN_DECLS
 
 gchar			*gs_plugin_job_to_string		(GsPluginJob	*self);
 void			 gs_plugin_job_cancel			(GsPluginJob	*self);
+void			 gs_plugin_job_set_skip_store		(GsPluginJob	*self,
+								 gboolean	 skip_store);
+gboolean		 gs_plugin_job_get_skip_store		(GsPluginJob	*self);
 
 G_END_DECLS

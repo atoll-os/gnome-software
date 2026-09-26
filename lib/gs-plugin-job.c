@@ -19,6 +19,7 @@ typedef struct
 {
 	gint64			 time_created;
 	GCancellable		*cancellable; /* (nullable) (owned) */
+	gboolean		 skip_store;
 } GsPluginJobPrivate;
 
 typedef enum {
@@ -203,6 +204,39 @@ gs_plugin_job_cancel (GsPluginJob *self)
 	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
 
 	g_cancellable_cancel (priv->cancellable);
+}
+
+/**
+ * gs_plugin_job_set_skip_store:
+ * @self: a #GsPluginJob
+ * @skip_store: whether the store learns nothing from the job
+ *
+ * Keeps what the job returns out of the store (ARCHITECTURE.md, 11.1):
+ * neither its apps' facts nor, for a list, its result are posted. For a
+ * job whose apps reach the store another way, such as the refine a list
+ * runs before it posts its own result, and for a prefetch which fills a
+ * view's own cache, so that loading the whole catalogue ahead of time does
+ * not keep a record of every app in it.
+ */
+void
+gs_plugin_job_set_skip_store (GsPluginJob *self,
+			      gboolean     skip_store)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
+
+	priv->skip_store = skip_store;
+}
+
+gboolean
+gs_plugin_job_get_skip_store (GsPluginJob *self)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), FALSE);
+
+	return priv->skip_store;
 }
 
 /**

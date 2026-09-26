@@ -1039,6 +1039,15 @@ These are estimates; the merge gate measures the real ones.
 - **Freeing.** Records are kept for keys in a result set, with a handle or
   in an active job; others are pruned by an LRU bound, with their plugin
   objects. Today the plugin cache grows until the next invalidation.
+  Not built yet; what is built instead keeps records from being made at
+  all: a job marked with `gs_plugin_job_set_skip_store()` posts neither
+  facts nor a result. The refine a list runs before its end is marked
+  (the list posts the same apps, filtered, with its result), and so is the
+  category page's prefetch, which fills the page's own cache: before, it
+  gave the store a record of nearly every app of the catalogue at startup
+  (about 3,000: 1.8 MB of heap, and the fragmentation of their allocations).
+  Tiles of a prefetched category show the object's state until a job
+  gives the store a record of the app.
 - **Diff and notify.** The diff over 763 keys takes microseconds. An update
   of 20 apps makes at most 20 splices for a list of any length, where today
   it rebuilds the page. Notify is one burst per changed handle that exists,

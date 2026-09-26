@@ -2459,7 +2459,7 @@ store_query_for_job (GsPluginJob *plugin_job,
 {
 	g_autoptr(GsAppQuery) query = NULL;
 
-	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job))
+	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job) || gs_plugin_job_get_skip_store (plugin_job))
 		return NULL;
 	g_object_get (plugin_job, "query", &query, NULL);
 	if (query == NULL)
@@ -2488,6 +2488,10 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	g_autoptr(GPtrArray) keys = NULL;
 	GHashTableIter iter;
 	gpointer source, facts;
+
+	/* its apps reach the store another way, or not at all (11.1) */
+	if (gs_plugin_job_get_skip_store (plugin_job))
+		return;
 
 	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
 		g_autoptr(GsAppQuery) app_query = NULL;
