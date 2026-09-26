@@ -1,0 +1,247 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "config.h"
+
+#include "gnome-software-private.h"
+#include "gs-app-key.h"
+#include "gs-app-record.h"
+
+static GRefString *
+test_key (void)
+{
+	return gs_app_key_new (AS_COMPONENT_SCOPE_SYSTEM, AS_BUNDLE_KIND_FLATPAK,
+			       "flathub", "org.example.App", "stable");
+}
+
+static GsAppFacts *
+install_facts (GsProvenance provenance, guint32 gen, GsAppState presence)
+{
+	g_autoptr(GRefString) key = test_key ();
+
+	return gs_app_facts_new (key, AS_COMPONENT_KIND_DESKTOP_APP, 0, NULL,
+				 gs_app_install_new (gen, provenance, presence));
+}
+
+static void
+test_key_interned (void)
+{
+	g_autoptr(GRefString) a = test_key ();
+	g_autoptr(GRefString) b = test_key ();
+	g_autoptr(GRefString) other = gs_app_key_new (AS_COMPONENT_SCOPE_USER, AS_BUNDLE_KIND_FLATPAK,
+						      "flathub", "org.example.App", "stable");
+
+	g_assert_true (a == b);
+	g_assert_false (a == other);
+}
+
+static void
+test_key_for_app (void)
+{
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App");
+	g_autoptr(GsApp) wildcard = gs_app_new ("org.example.App");
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GRefString) expected = NULL;
+
+	gs_app_set_scope (app, AS_COMPONENT_SCOPE_SYSTEM);
+	gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_FLATPAK);
+	gs_app_set_origin (app, "flathub");
+	gs_app_set_branch (app, "stable");
+	key = gs_app_key_for_app (app);
+	expected = test_key ();
+	g_assert_true (key == expected);
+
+	gs_app_add_quirk (wildcard, GS_APP_QUIRK_IS_WILDCARD);
+	g_assert_null (gs_app_key_for_app (wildcard));
+}
+
+static void
+test_presence (void)
+{
+	g_assert_true (gs_app_state_is_presence (GS_APP_STATE_INSTALLED));
+	g_assert_true (gs_app_state_is_presence (GS_APP_STATE_AVAILABLE));
+	g_assert_true (gs_app_state_is_presence (GS_APP_STATE_UPDATABLE_LIVE));
+	g_assert_false (gs_app_state_is_presence (GS_APP_STATE_UNKNOWN));
+	g_assert_false (gs_app_state_is_presence (GS_APP_STATE_INSTALLING));
+	g_assert_false (gs_app_state_is_presence (GS_APP_STATE_REMOVING));
+	g_assert_false (gs_app_state_is_presence (GS_APP_STATE_QUEUED_FOR_INSTALL));
+	g_assert_false (gs_app_state_is_presence (GS_APP_STATE_DOWNLOADING));
+}
+
+/* The install part's precedence (ARCHITECTURE.md, 5.3), one row per case:
+ * a record holding (old provenance, old generation, INSTALLED) receives
+ * (new provenance, new generation, AVAILABLE) while the source is at
+ * generation @current. */
+typedef struct {
+	const gchar	*name;
+	GsProvenance	 old_provenance;
+	guint32		 old_gen;
+	GsProvenance	 new_provenance;
+	guint32		 new_gen;
+	guint32		 current;
+	gboolean	 replaced;
+} PrecedenceRow;
+
+static const PrecedenceRow precedence_rows[] = {
+	{ "older than the source is dropped", GS_PROVENANCE_CARRIED, 1, GS_PROVENANCE_OPERATION, 1, 2, FALSE },
+	{ "carried replaces carried, same gen", GS_PROVENANCE_CARRIED, 1, GS_PROVENANCE_CARRIED, 1, 1, TRUE },
+	{ "carried replaces carried, newer gen", GS_PROVENANCE_CARRIED, 1, GS_PROVENANCE_CARRIED, 2, 2, TRUE },
+	{ "carried never replaces a lookup", GS_PROVENANCE_LOOKUP, 1, GS_PROVENANCE_CARRIED, 1, 1, FALSE },
+	{ "carried never replaces a lookup, even newer", GS_PROVENANCE_LOOKUP, 1, GS_PROVENANCE_CARRIED, 5, 5, FALSE },
+	{ "carried never replaces an operation, even newer", GS_PROVENANCE_OPERATION, 1, GS_PROVENANCE_CARRIED, 5, 5, FALSE },
+	{ "lookup replaces carried", GS_PROVENANCE_CARRIED, 1, GS_PROVENANCE_LOOKUP, 1, 1, TRUE },
+	{ "lookup does not replace an operation, same gen", GS_PROVENANCE_OPERATION, 1, GS_PROVENANCE_LOOKUP, 1, 1, FALSE },
+	{ "lookup replaces an operation, newer gen", GS_PROVENANCE_OPERATION, 1, GS_PROVENANCE_LOOKUP, 2, 2, TRUE },
+	{ "operation replaces a lookup, same gen", GS_PROVENANCE_LOOKUP, 1, GS_PROVENANCE_OPERATION, 1, 1, TRUE },
+	{ "an older gen does not replace a newer one", GS_PROVENANCE_OPERATION, 3, GS_PROVENANCE_OPERATION, 2, 2, FALSE },
+};
+
+static void
+test_install_precedence (void)
+{
+	for (gsize i = 0; i < G_N_ELEMENTS (precedence_rows); i++) {
+		const PrecedenceRow *row = &precedence_rows[i];
+		g_autoptr(GsAppFacts) first = install_facts (row->old_provenance, row->old_gen, GS_APP_STATE_INSTALLED);
+		g_autoptr(GsAppFacts) second = install_facts (row->new_provenance, row->new_gen, GS_APP_STATE_AVAILABLE);
+		GsGens gens_first = { 0, 0 };
+		GsGens gens_second = { 0, row->current };
+		g_autoptr(GsAppRecord) old = gs_app_record_merge (NULL, first, &gens_first);
+		g_autoptr(GsAppRecord) merged = gs_app_record_merge (old, second, &gens_second);
+
+		g_test_message ("%s", row->name);
+		g_assert_nonnull (merged->install);
+		g_assert_cmpint (merged->install->presence, ==,
+				 row->replaced ? GS_APP_STATE_AVAILABLE : GS_APP_STATE_INSTALLED);
+		if (!row->replaced)
+			g_assert_true (merged == old);
+	}
+}
+
+static void
+test_unchanged_is_same_record (void)
+{
+	g_autoptr(GsAppFacts) facts = install_facts (GS_PROVENANCE_LOOKUP, 1, GS_APP_STATE_INSTALLED);
+	g_autoptr(GsAppFacts) again = install_facts (GS_PROVENANCE_LOOKUP, 1, GS_APP_STATE_INSTALLED);
+	GsGens gens = { 0, 1 };
+	g_autoptr(GsAppRecord) old = gs_app_record_merge (NULL, facts, &gens);
+	g_autoptr(GsAppRecord) merged = gs_app_record_merge (old, again, &gens);
+
+	g_assert_true (merged == old);
+}
+
+static GsAppFacts *
+meta_facts (guint32 gen, const gchar *name, GsAppQuality name_quality,
+	    const gchar *license, GsAppQuality license_quality, GPtrArray *icons)
+{
+	g_autoptr(GRefString) key = test_key ();
+	GsAppMeta *meta = gs_app_meta_new (gen);
+
+	if (name != NULL)
+		meta->name = g_ref_string_new (name);
+	meta->name_quality = name_quality;
+	if (license != NULL)
+		meta->license = g_ref_string_new (license);
+	meta->license_quality = license_quality;
+	meta->icons = icons != NULL ? g_ptr_array_ref (icons) : NULL;
+	return gs_app_facts_new (key, AS_COMPONENT_KIND_DESKTOP_APP,
+				 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON, meta, NULL);
+}
+
+static void
+test_meta_quality (void)
+{
+	GsGens gens = { 1, 0 };
+	g_autoptr(GsAppFacts) first = meta_facts (1, "First", GS_APP_QUALITY_NORMAL, "MIT", GS_APP_QUALITY_NORMAL, NULL);
+	g_autoptr(GsAppFacts) same = meta_facts (1, "Same", GS_APP_QUALITY_NORMAL, "GPL", GS_APP_QUALITY_NORMAL, NULL);
+	g_autoptr(GsAppFacts) lower = meta_facts (1, "Lower", GS_APP_QUALITY_LOWEST, "LGPL", GS_APP_QUALITY_HIGHEST, NULL);
+	g_autoptr(GsAppRecord) r1 = gs_app_record_merge (NULL, first, &gens);
+	g_autoptr(GsAppRecord) r2 = gs_app_record_merge (r1, same, &gens);
+	g_autoptr(GsAppRecord) r3 = gs_app_record_merge (r2, lower, &gens);
+
+	/* the same quality replaces a name, but not a license */
+	g_assert_cmpstr (r2->meta->name, ==, "Same");
+	g_assert_cmpstr (r2->meta->license, ==, "MIT");
+	/* a lower quality never replaces; a higher one does */
+	g_assert_cmpstr (r3->meta->name, ==, "Same");
+	g_assert_cmpstr (r3->meta->license, ==, "LGPL");
+}
+
+static void
+test_meta_first_list_wins (void)
+{
+	GsGens gens = { 1, 0 };
+	g_autoptr(GPtrArray) icons_a = g_ptr_array_new ();
+	g_autoptr(GPtrArray) icons_b = g_ptr_array_new ();
+	g_autoptr(GsAppFacts) a = NULL;
+	g_autoptr(GsAppFacts) b = NULL;
+	g_autoptr(GsAppRecord) r1 = NULL;
+	g_autoptr(GsAppRecord) r2 = NULL;
+
+	g_ptr_array_add (icons_a, (gpointer) "a");
+	g_ptr_array_add (icons_b, (gpointer) "b");
+	a = meta_facts (1, NULL, GS_APP_QUALITY_UNKNOWN, NULL, GS_APP_QUALITY_UNKNOWN, icons_a);
+	b = meta_facts (1, NULL, GS_APP_QUALITY_UNKNOWN, NULL, GS_APP_QUALITY_UNKNOWN, icons_b);
+	r1 = gs_app_record_merge (NULL, a, &gens);
+	r2 = gs_app_record_merge (r1, b, &gens);
+
+	g_assert_true (r2->meta->icons == icons_a);
+	g_assert_true (r2 == r1);
+}
+
+static void
+test_meta_stale_dropped (void)
+{
+	GsGens gens1 = { 1, 0 };
+	GsGens gens2 = { 2, 0 };
+	g_autoptr(GsAppFacts) first = meta_facts (1, "Old", GS_APP_QUALITY_NORMAL, NULL, GS_APP_QUALITY_UNKNOWN, NULL);
+	g_autoptr(GsAppFacts) stale = meta_facts (1, "Stale", GS_APP_QUALITY_HIGHEST, NULL, GS_APP_QUALITY_UNKNOWN, NULL);
+	g_autoptr(GsAppRecord) r1 = gs_app_record_merge (NULL, first, &gens1);
+	g_autoptr(GsAppRecord) r2 = gs_app_record_merge (r1, stale, &gens2);
+
+	/* read at generation 1 while the source is at 2 */
+	g_assert_true (r2 == r1);
+	g_assert_cmpstr (r2->meta->name, ==, "Old");
+}
+
+static void
+test_parts_shared (void)
+{
+	GsGens gens = { 1, 1 };
+	g_autoptr(GsAppFacts) meta = meta_facts (1, "App", GS_APP_QUALITY_NORMAL, NULL, GS_APP_QUALITY_UNKNOWN, NULL);
+	g_autoptr(GsAppFacts) installed = install_facts (GS_PROVENANCE_OPERATION, 1, GS_APP_STATE_INSTALLED);
+	g_autoptr(GsAppFacts) removed = install_facts (GS_PROVENANCE_OPERATION, 2, GS_APP_STATE_AVAILABLE);
+	GsGens gens2 = { 1, 2 };
+	g_autoptr(GsAppRecord) r1 = gs_app_record_merge (NULL, meta, &gens);
+	g_autoptr(GsAppRecord) r2 = gs_app_record_merge (r1, installed, &gens);
+	g_autoptr(GsAppRecord) r3 = gs_app_record_merge (r2, removed, &gens2);
+
+	/* an install change shares the metadata part */
+	g_assert_true (r2 != r1);
+	g_assert_true (r2->meta == r1->meta);
+	g_assert_true (r3->meta == r1->meta);
+	g_assert_cmpint (r3->install->presence, ==, GS_APP_STATE_AVAILABLE);
+	/* the old record is untouched */
+	g_assert_cmpint (r2->install->presence, ==, GS_APP_STATE_INSTALLED);
+	g_assert_null (r1->install);
+}
+
+int
+main (int argc, char **argv)
+{
+	g_test_init (&argc, &argv, NULL);
+
+	g_test_add_func ("/app-record/key/interned", test_key_interned);
+	g_test_add_func ("/app-record/key/for-app", test_key_for_app);
+	g_test_add_func ("/app-record/presence", test_presence);
+	g_test_add_func ("/app-record/install/precedence", test_install_precedence);
+	g_test_add_func ("/app-record/unchanged-is-same-record", test_unchanged_is_same_record);
+	g_test_add_func ("/app-record/meta/quality", test_meta_quality);
+	g_test_add_func ("/app-record/meta/first-list-wins", test_meta_first_list_wins);
+	g_test_add_func ("/app-record/meta/stale-dropped", test_meta_stale_dropped);
+	g_test_add_func ("/app-record/parts-shared", test_parts_shared);
+
+	return g_test_run ();
+}

@@ -4,6 +4,7 @@
 
 libgnomesoftware_tests = {
   'app-permissions': {},
+  'app-record': {},
   'appstream-merge': {},
   'appstream-search': {},
   'css': {},

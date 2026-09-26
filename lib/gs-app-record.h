@@ -1,0 +1,126 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#pragma once
+
+#include <appstream.h>
+#include <glib.h>
+
+#include "gs-app.h"
+#include "gs-app-permissions.h"
+#include "gs-plugin-types.h"
+
+G_BEGIN_DECLS
+
+/*
+ * The store's view of an app (ARCHITECTURE.md, section 5): an immutable
+ * record per key, made of two parts that are replaced, never modified. The
+ * install part says what is installed and is replaced by every operation
+ * and lookup; the metadata part holds what the app is and is replaced when
+ * its source's metadata changes or new fields arrive. A merge that changes
+ * one part shares the other.
+ *
+ * Everything here is pure: no I/O, no plugin, no main loop.
+ */
+
+/* Where an install fact comes from; a higher value wins at the same generation. */
+typedef enum {
+	GS_PROVENANCE_CARRIED,		/* on an object a list or plain refine returned */
+	GS_PROVENANCE_LOOKUP,		/* a refine which looked the state up */
+	GS_PROVENANCE_OPERATION,	/* an operation reported it */
+} GsProvenance;
+
+/* The generations of one source: a plugin, or a Flatpak installation. */
+typedef struct {
+	guint32	meta;		/* increased when the source's metadata changed */
+	guint32	install;	/* increased when its installation changed */
+} GsGens;
+
+typedef struct {
+	gatomicrefcount		 ref_count;
+	guint32			 gen;		/* the source's install generation it was read at */
+	GsProvenance		 provenance;
+	GsAppState		 presence;	/* never a transient state, never unknown */
+	GRefString		*version;	/* (nullable) */
+	GRefString		*update_version;	/* (nullable) */
+	AsUrgencyKind		 urgency;
+	guint64			 size_installed;
+	guint64			 size_download;
+} GsAppInstall;
+
+typedef struct {
+	gatomicrefcount		 ref_count;
+	guint32			 gen;		/* the source's metadata generation */
+	GRefString		*name;		/* (nullable) */
+	GsAppQuality		 name_quality;
+	GRefString		*summary;	/* (nullable) */
+	GsAppQuality		 summary_quality;
+	gchar			*description;	/* (nullable) */
+	GsAppQuality		 description_quality;
+	GRefString		*license;	/* (nullable) */
+	GsAppQuality		 license_quality;
+	GRefString		*developer;	/* (nullable) */
+	GRefString		*origin_ui;	/* (nullable) */
+	GPtrArray		*icons;		/* (nullable) (element-type GIcon), shared, never modified */
+	GPtrArray		*screenshots;	/* (nullable) (element-type AsScreenshot), shared, never modified */
+	GsAppPermissions	*permissions;	/* (nullable), sealed */
+	GPtrArray		*addons;	/* (nullable) (element-type GRefString), keys */
+	GPtrArray		*related;	/* (nullable) (element-type GRefString), keys */
+	GRefString		*runtime;	/* (nullable), a key */
+} GsAppMeta;
+
+typedef struct {
+	gatomicrefcount		 ref_count;
+	GRefString		*key;
+	AsComponentKind		 kind;
+	GsPluginRefineRequireFlags have;	/* which fields have been read */
+	GsAppMeta		*meta;		/* (not nullable) */
+	GsAppInstall		*install;	/* (nullable) until something reported presence */
+} GsAppRecord;
+
+/* What one job read about one app: the parts it has, as candidates. */
+typedef struct {
+	GRefString		*key;
+	AsComponentKind		 kind;
+	GsPluginRefineRequireFlags have;
+	GsAppMeta		*meta;		/* (nullable) */
+	GsAppInstall		*install;	/* (nullable) */
+} GsAppFacts;
+
+gboolean	 gs_app_state_is_presence	(GsAppState		 state);
+
+GsAppInstall	*gs_app_install_new	(guint32		 gen,
+					 GsProvenance		 provenance,
+					 GsAppState		 presence);
+GsAppInstall	*gs_app_install_ref	(GsAppInstall		*install);
+void		 gs_app_install_unref	(GsAppInstall		*install);
+gboolean	 gs_app_install_equal	(const GsAppInstall	*a,
+					 const GsAppInstall	*b);
+
+GsAppMeta	*gs_app_meta_new	(guint32		 gen);
+GsAppMeta	*gs_app_meta_ref	(GsAppMeta		*meta);
+void		 gs_app_meta_unref	(GsAppMeta		*meta);
+
+GsAppRecord	*gs_app_record_ref	(GsAppRecord		*record);
+void		 gs_app_record_unref	(GsAppRecord		*record);
+
+GsAppFacts	*gs_app_facts_new	(GRefString		*key,
+					 AsComponentKind	 kind,
+					 GsPluginRefineRequireFlags have,
+					 GsAppMeta		*meta,
+					 GsAppInstall		*install);
+void		 gs_app_facts_free	(GsAppFacts		*facts);
+
+GsAppRecord	*gs_app_record_merge	(const GsAppRecord	*old,
+					 const GsAppFacts	*facts,
+					 const GsGens		*current);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppInstall, gs_app_install_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppMeta, gs_app_meta_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppRecord, gs_app_record_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppFacts, gs_app_facts_free)
+
+G_END_DECLS

@@ -108,7 +108,9 @@ libgnomesoftware = library(
   'gnomesoftware',
   sources : [
     'gs-app.c',
+    'gs-app-key.c',
     'gs-app-list.c',
+    'gs-app-record.c',
     'gs-app-permissions.c',
     'gs-app-query.c',
     'gs-appstream.c',
