@@ -58,7 +58,7 @@ typedef struct {
 	GsAppQuality		 name_quality;
 	GRefString		*summary;	/* (nullable) */
 	GsAppQuality		 summary_quality;
-	gchar			*description;	/* (nullable) */
+	GRefString		*description;	/* (nullable), shared with the GsApp it was read from */
 	GsAppQuality		 description_quality;
 	GRefString		*license;	/* (nullable) */
 	GsAppQuality		 license_quality;

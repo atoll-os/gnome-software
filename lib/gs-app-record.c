@@ -145,7 +145,7 @@ gs_app_meta_unref (GsAppMeta *meta)
 		return;
 	g_clear_pointer (&meta->name, g_ref_string_release);
 	g_clear_pointer (&meta->summary, g_ref_string_release);
-	g_clear_pointer (&meta->description, g_free);
+	g_clear_pointer (&meta->description, g_ref_string_release);
 	g_clear_pointer (&meta->license, g_ref_string_release);
 	g_clear_pointer (&meta->developer, g_ref_string_release);
 	g_clear_pointer (&meta->origin_ui, g_ref_string_release);
@@ -211,7 +211,7 @@ meta_merge (GsAppMeta       *old,
 		m->name_quality = c->name_quality;
 		m->summary = c->summary != NULL ? g_ref_string_acquire (c->summary) : NULL;
 		m->summary_quality = c->summary_quality;
-		m->description = g_strdup (c->description);
+		m->description = (c->description != NULL) ? g_ref_string_acquire (c->description) : NULL;
 		m->description_quality = c->description_quality;
 		m->license = c->license != NULL ? g_ref_string_acquire (c->license) : NULL;
 		m->license_quality = c->license_quality;
@@ -231,14 +231,14 @@ meta_merge (GsAppMeta       *old,
 	MERGE_QUALITY (license, TRUE)
 #undef MERGE_QUALITY
 
-	/* the description is a plain string, not interned */
+	/* the description is shared, not interned: compared by value */
 	if (quality_replaces (c->description, c->description_quality, old->description_quality, FALSE) &&
 	    (g_strcmp0 (c->description, old->description) != 0 || c->description_quality != old->description_quality)) {
 		changed = TRUE;
-		m->description = g_strdup (c->description);
+		m->description = (c->description != NULL) ? g_ref_string_acquire (c->description) : NULL;
 		m->description_quality = c->description_quality;
 	} else {
-		m->description = g_strdup (old->description);
+		m->description = (old->description != NULL) ? g_ref_string_acquire (old->description) : NULL;
 		m->description_quality = old->description_quality;
 	}
 

@@ -93,7 +93,7 @@ typedef struct
 	gchar			*summary;
 	GsAppQuality		 summary_quality;
 	gchar			*summary_missing;
-	gchar			*description;
+	GRefString		*description;  /* shared with the store's records */
 	GsAppQuality		 description_quality;
 	GPtrArray		*screenshots;
 	GPtrArray		*categories;
@@ -2609,7 +2609,11 @@ gs_app_set_description (GsApp *app, GsAppQuality quality, const gchar *descripti
 	if (quality < priv->description_quality)
 		return;
 	priv->description_quality = quality;
-	g_set_str (&priv->description, description);
+	if (g_strcmp0 (priv->description, description) == 0)
+		return;
+	g_clear_pointer (&priv->description, g_ref_string_release);
+	if (description != NULL)
+		priv->description = g_ref_string_new (description);
 }
 
 /**
@@ -5806,7 +5810,7 @@ gs_app_finalize (GObject *object)
 	g_free (priv->version_ui);
 	g_free (priv->summary);
 	g_free (priv->summary_missing);
-	g_free (priv->description);
+	g_clear_pointer (&priv->description, g_ref_string_release);
 	g_free (priv->update_version);
 	g_free (priv->update_version_ui);
 	g_free (priv->update_details_markup);
@@ -7228,7 +7232,7 @@ gs_app_snapshot_facts (GsApp                      *app,
 	meta->name_quality = priv->name_quality;
 	meta->summary = ref_string_or_null (priv->summary);
 	meta->summary_quality = priv->summary_quality;
-	meta->description = g_strdup (priv->description);
+	meta->description = (priv->description != NULL) ? g_ref_string_acquire (priv->description) : NULL;
 	meta->description_quality = priv->description_quality;
 	meta->license = ref_string_or_null (priv->license);
 	meta->license_quality = priv->license_quality;
