@@ -1075,6 +1075,16 @@ gs_app_get_allow_cancel (GsApp *app)
 	return priv->allow_cancel;
 }
 
+/* mutex must be held */
+static gboolean
+gs_app_can_recover_state (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+
+	return priv->state_recover != GS_APP_STATE_UNKNOWN &&
+	       priv->state_recover != priv->state;
+}
+
 /**
  * gs_app_set_state_recover:
  * @app: a #GsApp
@@ -1088,12 +1098,24 @@ void
 gs_app_set_state_recover (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_autoptr(GMutexLocker) locker = NULL;
 
 	g_return_if_fail (GS_IS_APP (app));
 
-	if (priv->state_recover == GS_APP_STATE_UNKNOWN)
+	locker = g_mutex_locker_new (&priv->mutex);
+	if (!gs_app_can_recover_state (app))
 		return;
-	if (priv->state_recover == priv->state)
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	/* make sure progress gets reset when recovering state, to prevent
+	 * confusing initial states when going through more than one attempt;
+	 * this takes the lock and reports to the operation observer, so it
+	 * runs while the transient state is still set */
+	gs_app_set_progress (app, GS_APP_PROGRESS_UNKNOWN);
+
+	/* another thread may have set a state in between */
+	locker = g_mutex_locker_new (&priv->mutex);
+	if (!gs_app_can_recover_state (app))
 		return;
 
 	g_debug ("recovering state on %s from %s to %s",
@@ -1101,10 +1123,8 @@ gs_app_set_state_recover (GsApp *app)
 		 gs_app_state_to_string (priv->state),
 		 gs_app_state_to_string (priv->state_recover));
 
-	/* make sure progress gets reset when recovering state, to prevent
-	 * confusing initial states when going through more than one attempt */
-	gs_app_set_progress (app, GS_APP_PROGRESS_UNKNOWN);
-
+	/* not reported to the operation observer: a recovered state is a
+	 * failed operation, not a finished one */
 	priv->state = priv->state_recover;
 	gs_app_queue_notify (app, obj_props[PROP_STATE]);
 	gs_app_queue_notify (app, obj_props[PROP_SHOW_REVIEWS]);
@@ -1141,8 +1161,7 @@ gs_app_set_state_internal (GsApp *app, GsAppState state)
 		/* transient, so ignore */
 		break;
 	default:
-		if (priv->state_recover != state)
-			priv->state_recover = state;
+		priv->state_recover = state;
 		break;
 	}
 
@@ -5665,7 +5684,9 @@ gs_app_set_property (GObject *object, guint prop_id, const GValue *value, GParam
 		gs_app_set_special_kind (app, g_value_get_enum (value));
 		break;
 	case PROP_STATE:
+		g_mutex_lock (&priv->mutex);
 		gs_app_set_state_internal (app, g_value_get_enum (value));
+		g_mutex_unlock (&priv->mutex);
 		break;
 	case PROP_PROGRESS:
 		gs_app_set_progress (app, g_value_get_uint (value));

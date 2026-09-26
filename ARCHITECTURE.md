@@ -262,7 +262,7 @@ per key; lists are models of handles updated by keyed diffs; pages have no
 | Metadata generation | refresh only what changed: an install does not re-fetch descriptions (part of 02-S19) |
 | Messages reduced once per frame | 01-F5, 02-S12: a frame shows whole messages, state and progress together |
 | Job table with operations only | R1, R2, R3, R7, R11, the unfixed Cancel after an object switch; deletes the job manager |
-| Derived state | nothing writes `INSTALLING` or `REMOVING`; deletes `state_recover` (01-S1) and bfc34b986's helper state reset |
+| Derived state | nothing writes `INSTALLING` or `REMOVING`; deletes bfc34b986's helper state reset |
 | Handles | one GObject per key for all widgets; notify once per commit (02-S12) |
 | One result model with a keyed diff | B4, B5 and 02-S1 to S4, S15 to S17 without per-page guards |
 | Result set status | spinner only on a first load (B4, B5, S17) |
@@ -992,7 +992,7 @@ failure, not that a guard catches it. The stage column refers to section
 | R13 Open after the state | "can launch" derived from the app info index | 3 |
 | R14 refine behind a remote listing | stays fixed by 96d48a266; the listing's bound is plugin-internal (14.2) | none |
 | Cancel after an object switch (unfixed) | cancel by job id | 3 |
-| 01-S1 unlocked `state_recover` | failed operations change no record; the function goes | 6 |
+| 01-S1 unlocked `state_recover` | kept, because plugins still write transient states and the operation observer reads them; it takes the app's lock, and the recovered state is not reported to the observer | 6 |
 | 01-S2, S3, S4 check-then-act, forced lookups mid-transaction | generations; b78d85802's correction goes, and c1059d105 with it in stage 3 | 0, 6 |
 | 01-S5 lost `changed_while_busy` | made atomic, as audit 01 B2 proposes; plugin-internal | 2 |
 | 01-S6 borrowed unique ID pointers | keys are refcounted, immutable strings | 2 |
@@ -1244,7 +1244,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
 - **Proof:** everything above; `nm` shows none of the deleted symbols.
 - **Size:** about +100 / −2,000 lines, 5 days.
 - **Deletes:** `gs_app_queue_notify()` and its idles where nothing
-  connects to them, `state_recover`, the per-app cancellable,
+  connects to them, the per-app cancellable,
   `gs_plugin_cache_lookup_by_state()`,
   `gs_plugin_update_cache_state_for_repository()`, b78d85802's
   cached-instance correction, the AppStream and PackageKit `reload` resets,
