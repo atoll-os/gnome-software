@@ -12,6 +12,7 @@
 #include <glib/gi18n.h>
 #include <gio/gio.h>
 
+#include "gs-app-key.h"
 #include "gs-app-list-private.h"
 #include "gs-app-row.h"
 #include "gs-app-update-details-dialog.h"
@@ -45,6 +46,10 @@ struct _GsUpdatesSection
 	GsResultModel		*model;		/* (owned), the keys shown */
 	GHashTable		*apps;		/* (owned) GRefString key → (owned) GsApp */
 	GsStore			*store;		/* (owned) */
+	gulong			 operation_finished_id;
+	GPtrArray		*update_keys;	/* (owned) (nullable), of the Update All the store runs */
+	gboolean		 update_do_reboot;
+	gboolean		 update_do_reboot_notification;
 
 	GsUpdatesSectionKind	 kind;
 	GCancellable		*cancellable;
@@ -203,8 +208,6 @@ gs_updates_section_set_keys (GsUpdatesSection  *self,
 
 typedef struct {
 	GsUpdatesSection	*self;
-	gboolean		 do_reboot;
-	gboolean		 do_reboot_notification;
 	GsPluginJob		*job;  /* (owned) */
 } GsUpdatesSectionUpdateHelper;
 
@@ -368,33 +371,36 @@ get_app_from_job (GsPluginJob *job)
 	return NULL;
 }
 
+/* The Update All of the section ended: what the store ran for its intent */
 static void
-_perform_update_cb (GsPluginLoader *plugin_loader, GAsyncResult *res, gpointer user_data)
+_update_all_finished (GsUpdatesSection *self,
+		      GsPluginJob      *plugin_job,
+		      const GError     *error)
 {
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsUpdatesSectionUpdateHelper) helper = (GsUpdatesSectionUpdateHelper *) user_data;
-	GsUpdatesSection *self = helper->self;
+	gboolean do_reboot = self->update_do_reboot;
+	gboolean do_reboot_notification = self->update_do_reboot_notification;
 
-	/* get the results */
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error)) {
+	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
+
+	if (error != NULL) {
 		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
 		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-			gs_plugin_loader_claim_job_error (plugin_loader,
-							  helper->job,
-							  get_app_from_job (helper->job),
+			gs_plugin_loader_claim_job_error (self->plugin_loader,
+							  plugin_job,
+							  get_app_from_job (plugin_job),
 							  error);
 		}
 		goto out;
 	}
 
 	/* trigger reboot if any app was not updatable live */
-	if (helper->do_reboot) {
+	if (do_reboot) {
 		gs_utils_invoke_reboot_async (NULL, _reboot_failed_cb, g_object_ref (self));
 
 	/* when we are not doing an offline update, show a notification
 	 * if any app requires a reboot */
-	} else if (helper->do_reboot_notification) {
-		gs_utils_reboot_notify (gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (helper->job)), TRUE);
+	} else if (do_reboot_notification && plugin_job != NULL) {
+		gs_utils_reboot_notify (gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job)), TRUE);
 	}
 
 out:
@@ -403,12 +409,54 @@ out:
 }
 
 static void
+_operation_finished_cb (GsPluginLoader   *plugin_loader,
+			GsPluginJob      *plugin_job,
+			const GError     *error,
+			GsUpdatesSection *self)
+{
+	GsAppList *apps;
+
+	if (self->update_keys == NULL || !GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job))
+		return;
+
+	/* the store ran the update on the objects of the section's keys */
+	apps = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
+	for (guint i = 0; apps != NULL && i < gs_app_list_length (apps); i++) {
+		g_autoptr(GRefString) key = gs_app_key_for_app (gs_app_list_index (apps, i));
+
+		if (key != NULL && g_ptr_array_find (self->update_keys, key, NULL)) {
+			_update_all_finished (self, plugin_job, error);
+			return;
+		}
+	}
+}
+
+/* The job the store runs for the section's Update All, if any */
+static const GsJobRecord *
+_lookup_update_all_job (GsUpdatesSection *self)
+{
+	const GsState *state = gs_store_get_state (self->store);
+
+	for (guint i = 0; self->update_keys != NULL && i < self->update_keys->len; i++) {
+		const GsJobRecord *job = gs_state_lookup_job_for_key (state, g_ptr_array_index (self->update_keys, i), NULL);
+
+		if (job != NULL && job->kind == GS_JOB_KIND_UPDATE)
+			return job;
+	}
+	return NULL;
+}
+
+static void
 _button_cancel_clicked_cb (GsUpdatesSection *self)
 {
+	const GsJobRecord *job = _lookup_update_all_job (self);
+
+	/* an Update All is cancelled by its job, a download by its cancellable */
+	if (job != NULL)
+		gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job->id));
 	g_cancellable_cancel (self->cancellable);
 	_update_buttons (self);
 }
-
 static void
 _download_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
 {
@@ -481,40 +529,52 @@ _button_download_clicked_cb (GsUpdatesSection *self)
 static void
 _button_update_all_clicked_cb (GsUpdatesSection *self)
 {
-	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
-	g_autoptr(GsPluginJob) plugin_job = NULL;
-	g_autoptr(GsAppList) apps = NULL;
-	GsUpdatesSectionUpdateHelper *helper = g_new0 (GsUpdatesSectionUpdateHelper, 1);
-
-	helper->self = g_object_ref (self);
+	g_autoptr(GPtrArray) keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	gboolean do_reboot = FALSE;
+	gboolean do_reboot_notification = FALSE;
 
 	if (self->kind == GS_UPDATES_SECTION_KIND_OFFLINE_FIRMWARE ||
 	    self->kind == GS_UPDATES_SECTION_KIND_OFFLINE) {
-		helper->do_reboot = TRUE;
+		do_reboot = TRUE;
 	}
 
 	/* look at each app in turn */
-	for (guint i = 0; (!helper->do_reboot || !helper->do_reboot_notification) && i < gs_app_list_length (self->list); i++) {
+	for (guint i = 0; i < gs_app_list_length (self->list); i++) {
 		GsApp *app = gs_app_list_index (self->list, i);
-		if (!helper->do_reboot && gs_app_get_state (app) == GS_APP_STATE_UPDATABLE)
-			helper->do_reboot = TRUE;
-		if (!helper->do_reboot_notification && gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT))
-			helper->do_reboot_notification = TRUE;
-	}
+		g_autoptr(GRefString) key = gs_app_key_for_app (app);
 
-	g_set_object (&self->cancellable, cancellable);
-	/* the section's list follows the store while the job runs */
-	apps = gs_app_list_copy (self->list);
-	plugin_job = gs_plugin_job_update_apps_new (apps,
-						    GS_PLUGIN_UPDATE_APPS_FLAGS_INTERACTIVE);
-	helper->job = g_object_ref (plugin_job);
-	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
-					    self->cancellable,
-					    (GAsyncReadyCallback) _perform_update_cb,
-					    helper);
+		if (!do_reboot && gs_app_get_state (app) == GS_APP_STATE_UPDATABLE)
+			do_reboot = TRUE;
+		if (!do_reboot_notification && gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT))
+			do_reboot_notification = TRUE;
+		if (key == NULL)
+			continue;
+
+		/* the operation runs on the section's objects */
+		gs_store_note_object (self->store, key, app);
+		g_ptr_array_add (keys, g_steal_pointer (&key));
+	}
+	if (keys->len == 0)
+		return;
+
+	/* the update is an intent, as for one app (ARCHITECTURE.md, 8.2), so
+	 * the store observes it and every page shows it */
+	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
+	self->update_keys = g_ptr_array_ref (keys);
+	self->update_do_reboot = do_reboot;
+	self->update_do_reboot_notification = do_reboot_notification;
+	g_clear_object (&self->cancellable);
+	self->cancellable = g_cancellable_new ();
+	gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_UPDATE, g_steal_pointer (&keys), 0));
+
+	/* every app may be updated already, in which case nothing runs */
+	gs_store_flush (self->store);
+	if (_lookup_update_all_job (self) == NULL) {
+		g_clear_pointer (&self->update_keys, g_ptr_array_unref);
+		g_clear_object (&self->cancellable);
+	}
 	_update_buttons (self);
 }
-
 static void
 _setup_section_header (GsUpdatesSection *self)
 {
@@ -623,6 +683,9 @@ gs_updates_section_dispose (GObject *object)
 	g_clear_object (&self->model);
 	g_clear_pointer (&self->apps, g_hash_table_unref);
 	g_clear_object (&self->store);
+	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
+	if (self->plugin_loader != NULL)
+		g_clear_signal_handler (&self->operation_finished_id, self->plugin_loader);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->sizegroup_name);
 	g_clear_object (&self->sizegroup_button_label);
@@ -745,7 +808,8 @@ gs_updates_section_app_state_changed_cb (GsAppList *list,
 		if (busy == len && busy > 0 && self->cancellable == NULL) {
 			/* this will show the "Cancel" button, instead of "Update All" */
 			self->cancellable = g_cancellable_new ();
-		} else if (busy == 0 && self->cancellable != NULL) {
+		} else if (busy == 0 && self->cancellable != NULL && self->update_keys == NULL) {
+			/* an Update All ends with its job */
 			g_clear_object (&self->cancellable);
 		}
 
@@ -867,6 +931,8 @@ gs_updates_section_new (GsUpdatesSectionKind kind,
 	self->kind = kind;
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
+	self->operation_finished_id = g_signal_connect (plugin_loader, "operation-finished",
+							G_CALLBACK (_operation_finished_cb), self);
 	self->page = page;
 	_setup_section_header (self);
 
