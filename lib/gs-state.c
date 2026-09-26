@@ -12,6 +12,9 @@ struct _GsState {
 	GHashTable	*records;	/* (owned) GRefString key → (owned) GsAppRecord */
 	GHashTable	*results;	/* (owned) utf8 query → (owned) GsResultSet */
 	GArray		*sources;	/* (owned) (element-type GsGens), indexed by GsSourceId */
+	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord */
+	guint64		 next_job_id;
+	gboolean	 online;
 	guint64		 version;	/* increases with every commit */
 };
 
@@ -19,8 +22,20 @@ struct _GsPatch {
 	GHashTable	*records;	/* (owned) GRefString key → (owned) GsAppRecord */
 	GHashTable	*results;	/* (owned) utf8 query → (owned) GsResultSet */
 	GHashTable	*gens;		/* (owned) GsSourceId → (owned) GsGens */
+	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord, or job_removed */
+	guint64		 next_job_id;	/* 0 if unchanged */
+	gint		 online;	/* -1 if unchanged */
 	GPtrArray	*commands;	/* (owned) (element-type GsCommand) */
 };
+
+/* The value of a job the patch removes. */
+static GsJobRecord job_removed;
+
+static gpointer
+job_id_key (guint64 id)
+{
+	return g_memdup2 (&id, sizeof (id));
+}
 
 /* ------------------------------------------------------------------------ */
 /* result sets and commands */
@@ -45,8 +60,15 @@ gs_result_set_unref (GsResultSet *result)
 static void
 command_free (GsCommand *command)
 {
-	g_ref_string_release (command->key);
+	g_clear_pointer (&command->key, g_ref_string_release);
 	g_free (command);
+}
+
+static void
+job_value_free (gpointer value)
+{
+	if (value != &job_removed)
+		gs_job_record_unref (value);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -63,6 +85,9 @@ gs_state_new (void)
 	state->results = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
 						(GDestroyNotify) gs_result_set_unref);
 	state->sources = g_array_new (FALSE, TRUE, sizeof (GsGens));
+	state->jobs = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, job_value_free);
+	state->next_job_id = 1;
+	state->online = TRUE;
 	return state;
 }
 
@@ -72,6 +97,7 @@ gs_state_free (GsState *state)
 	g_hash_table_unref (state->records);
 	g_hash_table_unref (state->results);
 	g_array_unref (state->sources);
+	g_hash_table_unref (state->jobs);
 	g_free (state);
 }
 
@@ -149,6 +175,85 @@ gs_state_get_n_records (const GsState *state)
 	return g_hash_table_size (state->records);
 }
 
+gboolean
+gs_state_get_online (const GsState *state)
+{
+	return state->online;
+}
+
+const GsJobRecord *
+gs_state_lookup_job (const GsState *state,
+		     guint64        job_id)
+{
+	return g_hash_table_lookup (state->jobs, &job_id);
+}
+
+guint
+gs_state_get_n_jobs (const GsState *state)
+{
+	return g_hash_table_size (state->jobs);
+}
+
+static gboolean
+op_is_active (const GsOpState *op)
+{
+	return op->status != GS_OP_DONE && op->status != GS_OP_FAILED;
+}
+
+/* The job whose operation on @key an app shows: one whose operation is
+ * not done, a running one before a waiting one. */
+static const GsJobRecord *
+pick_job_for_key (GHashTable       *jobs,
+		  const GsPatch    *patch,
+		  GRefString       *key,
+		  const GsOpState **out_op)
+{
+	GHashTableIter iter;
+	gpointer id, value;
+	const GsJobRecord *best = NULL;
+	const GsOpState *best_op = NULL;
+
+	g_hash_table_iter_init (&iter, jobs);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		const GsJobRecord *job = value;
+		const GsOpState *op;
+
+		/* a job the patch changed is read from the patch */
+		if (patch != NULL && g_hash_table_contains (patch->jobs, id))
+			continue;
+		if (job == &job_removed)
+			continue;
+		op = gs_job_record_get_op (job, key);
+		if (op == NULL || !op_is_active (op))
+			continue;
+		if (best == NULL ||
+		    (best->status != GS_JOB_RUNNING && best->status != GS_JOB_CANCELLING &&
+		     (job->status == GS_JOB_RUNNING || job->status == GS_JOB_CANCELLING))) {
+			best = job;
+			best_op = op;
+		}
+	}
+	if (out_op != NULL)
+		*out_op = best_op;
+	return best;
+}
+
+/**
+ * gs_state_lookup_job_for_key:
+ * @state: the state
+ * @key: a key
+ * @out_op: (out) (optional) (nullable): the job's operation on @key
+ *
+ * Returns: (nullable): the active job an app shows the operation of
+ */
+const GsJobRecord *
+gs_state_lookup_job_for_key (const GsState    *state,
+			     GRefString       *key,
+			     const GsOpState **out_op)
+{
+	return pick_job_for_key (state->jobs, NULL, key, out_op);
+}
+
 void
 gs_state_foreach_record (const GsState *state,
 			 GHFunc         func,
@@ -203,6 +308,31 @@ gs_state_apply (GsState *state,
 	}
 	g_hash_table_remove_all (patch->gens);
 
+	/* the keys of a changed job show a different operation */
+	g_hash_table_iter_init (&iter, patch->jobs);
+	while (g_hash_table_iter_next (&iter, &k, &v)) {
+		const GsJobRecord *job = (v != &job_removed) ? v : g_hash_table_lookup (state->jobs, k);
+
+		for (guint i = 0; job != NULL && i < job->keys->len; i++) {
+			GRefString *key = g_ptr_array_index (job->keys, i);
+
+			if (!g_ptr_array_find (changes->keys, key, NULL))
+				g_ptr_array_add (changes->keys, g_ref_string_acquire (key));
+		}
+		if (v == &job_removed)
+			g_hash_table_remove (state->jobs, k);
+		else
+			g_hash_table_replace (state->jobs, job_id_key (*(guint64 *) k), gs_job_record_ref (v));
+	}
+	g_hash_table_remove_all (patch->jobs);
+
+	if (patch->next_job_id != 0)
+		state->next_job_id = patch->next_job_id;
+	patch->next_job_id = 0;
+	if (patch->online >= 0)
+		state->online = patch->online;
+	patch->online = -1;
+
 	state->version++;
 	return changes;
 }
@@ -230,6 +360,8 @@ gs_patch_new (void)
 	patch->results = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
 						(GDestroyNotify) gs_result_set_unref);
 	patch->gens = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_free);
+	patch->jobs = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, job_value_free);
+	patch->online = -1;
 	patch->commands = g_ptr_array_new_with_free_func ((GDestroyNotify) command_free);
 	return patch;
 }
@@ -240,6 +372,7 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->records);
 	g_hash_table_unref (patch->results);
 	g_hash_table_unref (patch->gens);
+	g_hash_table_unref (patch->jobs);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
 }
@@ -250,6 +383,9 @@ gs_patch_is_empty (const GsPatch *patch)
 	return g_hash_table_size (patch->records) == 0 &&
 	       g_hash_table_size (patch->results) == 0 &&
 	       g_hash_table_size (patch->gens) == 0 &&
+	       g_hash_table_size (patch->jobs) == 0 &&
+	       patch->next_job_id == 0 &&
+	       patch->online < 0 &&
 	       patch->commands->len == 0;
 }
 
@@ -313,8 +449,569 @@ patch_add_lookup (GsPatch    *patch,
 	g_ptr_array_add (patch->commands, command);
 }
 
+static const GsJobRecord *
+patch_lookup_job (const GsPatch *patch,
+		  const GsState *state,
+		  guint64        job_id)
+{
+	const GsJobRecord *job = g_hash_table_lookup (patch->jobs, &job_id);
+
+	if (job == &job_removed)
+		return NULL;
+	return (job != NULL) ? job : gs_state_lookup_job (state, job_id);
+}
+
+static const GsJobRecord *
+patch_lookup_job_for_key (const GsPatch    *patch,
+			  const GsState    *state,
+			  GRefString       *key,
+			  const GsOpState **out_op)
+{
+	const GsOpState *patch_op = NULL, *state_op = NULL;
+	const GsJobRecord *in_patch = pick_job_for_key (patch->jobs, NULL, key, &patch_op);
+	const GsJobRecord *in_state = pick_job_for_key (state->jobs, patch, key, &state_op);
+	gboolean patch_running = in_patch != NULL &&
+		(in_patch->status == GS_JOB_RUNNING || in_patch->status == GS_JOB_CANCELLING);
+
+	if (in_patch != NULL && (in_state == NULL || patch_running)) {
+		if (out_op != NULL)
+			*out_op = patch_op;
+		return in_patch;
+	}
+	if (out_op != NULL)
+		*out_op = state_op;
+	return in_state;
+}
+
+/* Publishes @job (transfer full) in the patch. */
+static void
+patch_set_job (GsPatch     *patch,
+	       GsJobRecord *job)
+{
+	g_hash_table_replace (patch->jobs, job_id_key (job->id), job);
+}
+
+static void
+patch_remove_job (GsPatch *patch,
+		  guint64  job_id)
+{
+	g_hash_table_replace (patch->jobs, job_id_key (job_id), &job_removed);
+}
+
+static void
+patch_add_command (GsPatch       *patch,
+		   GsCommandType  type,
+		   GsSourceId     source,
+		   GRefString    *key,
+		   guint64        job_id)
+{
+	GsCommand *command = g_new0 (GsCommand, 1);
+
+	command->type = type;
+	command->source = source;
+	command->key = (key != NULL) ? g_ref_string_acquire (key) : NULL;
+	command->job_id = job_id;
+	g_ptr_array_add (patch->commands, command);
+}
+
+static gboolean
+patch_get_online (const GsPatch *patch,
+		  const GsState *state)
+{
+	return (patch->online >= 0) ? patch->online : state->online;
+}
+
+static guint64
+patch_take_job_id (GsPatch       *patch,
+		   const GsState *state)
+{
+	guint64 id = (patch->next_job_id != 0) ? patch->next_job_id : state->next_job_id;
+
+	patch->next_job_id = id + 1;
+	return id;
+}
+
+/* Calls @func for every job as the patch leaves it. */
+typedef void (*JobFunc) (const GsJobRecord *job, gpointer user_data);
+
+static void
+patch_foreach_job (const GsPatch *patch,
+		   const GsState *state,
+		   JobFunc        func,
+		   gpointer       user_data)
+{
+	GHashTableIter iter;
+	gpointer id, value;
+
+	g_hash_table_iter_init (&iter, patch->jobs);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if (value != &job_removed)
+			func (value, user_data);
+	}
+	g_hash_table_iter_init (&iter, state->jobs);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if (!g_hash_table_contains (patch->jobs, id))
+			func (value, user_data);
+	}
+}
+
 /* ------------------------------------------------------------------------ */
 /* the reducer */
+
+/* ------------------------------------------------------------------------ */
+/* jobs (ARCHITECTURE.md, section 8) */
+
+typedef struct {
+	GsSourceId	 source;
+	gboolean	 busy;
+} SourceBusyData;
+
+static void
+source_busy_cb (const GsJobRecord *job,
+		gpointer           user_data)
+{
+	SourceBusyData *data = user_data;
+
+	if (job->source == data->source && !job->finished &&
+	    (job->status == GS_JOB_RUNNING || job->status == GS_JOB_CANCELLING))
+		data->busy = TRUE;
+}
+
+/* Whether an operation job runs on @source: operations on one source run
+ * one at a time, the others wait and show as pending. */
+static gboolean
+source_is_busy (const GsPatch *patch,
+		const GsState *state,
+		GsSourceId     source)
+{
+	SourceBusyData data = { source, FALSE };
+
+	patch_foreach_job (patch, state, source_busy_cb, &data);
+	return data.busy;
+}
+
+typedef struct {
+	GsSourceId	 source;
+	guint64		 first_id;
+} NextWaitingData;
+
+static void
+next_waiting_cb (const GsJobRecord *job,
+		 gpointer           user_data)
+{
+	NextWaitingData *data = user_data;
+
+	if (job->source == data->source && job->status == GS_JOB_WAITING &&
+	    (data->first_id == 0 || job->id < data->first_id))
+		data->first_id = job->id;
+}
+
+/* Starts the job waiting longest on @source, if the source is free. */
+static void
+start_next_waiting (GsPatch       *patch,
+		    const GsState *state,
+		    GsSourceId     source)
+{
+	NextWaitingData data = { source, 0 };
+	GsJobRecord *job;
+
+	if (source_is_busy (patch, state, source))
+		return;
+	patch_foreach_job (patch, state, next_waiting_cb, &data);
+	if (data.first_id == 0)
+		return;
+
+	job = gs_job_record_copy (patch_lookup_job (patch, state, data.first_id));
+	job->status = GS_JOB_RUNNING;
+	patch_add_command (patch, GS_COMMAND_RUN_JOB, source, NULL, job->id);
+	patch_set_job (patch, job);
+}
+
+static void
+collect_offline_cb (const GsJobRecord *job,
+		    gpointer           user_data)
+{
+	GPtrArray *offline = user_data;
+
+	if (job->status == GS_JOB_QUEUED_OFFLINE)
+		g_ptr_array_add (offline, gs_job_record_ref ((GsJobRecord *) job));
+}
+
+/* Moves the jobs waiting for the network on, once (R3). */
+static void
+start_offline_jobs (GsPatch       *patch,
+		    const GsState *state)
+{
+	g_autoptr(GPtrArray) offline = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_job_record_unref);
+
+	patch_foreach_job (patch, state, collect_offline_cb, offline);
+	for (guint i = 0; i < offline->len; i++) {
+		GsJobRecord *job = gs_job_record_copy (g_ptr_array_index (offline, i));
+		GsSourceId source = job->source;
+
+		job->status = GS_JOB_WAITING;
+		patch_set_job (patch, job);
+		start_next_waiting (patch, state, source);
+	}
+	if (offline->len > 0)
+		patch_add_command (patch, GS_COMMAND_PERSIST_OFFLINE_QUEUE, 0, NULL, 0);
+}
+
+/* Removes @key from a job which has not started; returns whether it did. */
+static gboolean
+remove_unstarted_key (GsPatch       *patch,
+		      const GsState *state,
+		      GRefString    *key)
+{
+	const GsJobRecord *queued = patch_lookup_job_for_key (patch, state, key, NULL);
+	g_autoptr(GPtrArray) keys = NULL;
+	GsJobRecord *job;
+
+	if (queued == NULL ||
+	    (queued->status != GS_JOB_QUEUED_OFFLINE && queued->status != GS_JOB_WAITING))
+		return FALSE;
+
+	if (queued->status == GS_JOB_QUEUED_OFFLINE)
+		patch_add_command (patch, GS_COMMAND_PERSIST_OFFLINE_QUEUE, 0, NULL, 0);
+
+	keys = g_ptr_array_new ();
+	for (guint i = 0; i < queued->keys->len; i++) {
+		if (g_ptr_array_index (queued->keys, i) != key)
+			g_ptr_array_add (keys, g_ptr_array_index (queued->keys, i));
+	}
+	if (keys->len == 0) {
+		patch_remove_job (patch, queued->id);
+		return TRUE;
+	}
+
+	job = gs_job_record_new (queued->id, queued->kind, queued->status, queued->source, keys);
+	job->finished = queued->finished;
+	for (guint i = 0; i < keys->len; i++)
+		gs_job_record_set_op (job, g_ptr_array_index (keys, i),
+				      gs_job_record_get_op (queued, g_ptr_array_index (keys, i)));
+	patch_set_job (patch, job);
+	return TRUE;
+}
+
+static void
+reduce_operation_intent (const GsState *state,
+			 const GsMsg   *msg,
+			 GsPatch       *patch)
+{
+	GPtrArray *asked = msg->intent.keys;
+	g_autoptr(GPtrArray) keys = g_ptr_array_new ();
+	GsJobKind kind;
+	GsJobStatus status;
+	GsSourceId source = 0;
+	GsJobRecord *job;
+
+	if (asked == NULL)
+		return;
+
+	switch (msg->intent.kind) {
+	case GS_INTENT_INSTALL:
+		kind = GS_JOB_KIND_INSTALL;
+		break;
+	case GS_INTENT_UNINSTALL:
+		kind = GS_JOB_KIND_UNINSTALL;
+		break;
+	case GS_INTENT_UPDATE:
+	case GS_INTENT_CANCEL:
+	default:
+		kind = GS_JOB_KIND_UPDATE;
+		break;
+	}
+
+	for (guint i = 0; i < asked->len; i++) {
+		GRefString *key = g_ptr_array_index (asked, i);
+		const GsAppRecord *record = gs_patch_lookup_record (patch, state, key);
+		const GsJobRecord *active = patch_lookup_job_for_key (patch, state, key, NULL);
+
+		/* uninstalling an app which waits to be installed only takes
+		 * it out of the queue (R2) */
+		if (kind == GS_JOB_KIND_UNINSTALL && remove_unstarted_key (patch, state, key))
+			continue;
+		/* at most one install or update per app (R3) */
+		if (kind != GS_JOB_KIND_UNINSTALL && active != NULL && active->kind == kind)
+			continue;
+
+		g_ptr_array_add (keys, key);
+		if (source == 0 && record != NULL)
+			source = record->source;
+	}
+	if (keys->len == 0)
+		return;
+
+	if (kind == GS_JOB_KIND_INSTALL && !patch_get_online (patch, state))
+		status = GS_JOB_QUEUED_OFFLINE;
+	else if (source_is_busy (patch, state, source))
+		status = GS_JOB_WAITING;
+	else
+		status = GS_JOB_RUNNING;
+
+	job = gs_job_record_new (patch_take_job_id (patch, state), kind, status, source, keys);
+	if (status == GS_JOB_QUEUED_OFFLINE)
+		patch_add_command (patch, GS_COMMAND_PERSIST_OFFLINE_QUEUE, 0, NULL, 0);
+	else if (status == GS_JOB_RUNNING)
+		patch_add_command (patch, GS_COMMAND_RUN_JOB, source, NULL, job->id);
+	patch_set_job (patch, job);
+}
+
+static void
+reduce_cancel_intent (const GsState *state,
+		      const GsMsg   *msg,
+		      GsPatch       *patch)
+{
+	const GsJobRecord *old = patch_lookup_job (patch, state, msg->intent.job_id);
+	GsJobRecord *job;
+
+	if (old == NULL || old->finished)
+		return;
+
+	switch (old->status) {
+	case GS_JOB_QUEUED_OFFLINE:
+		patch_add_command (patch, GS_COMMAND_PERSIST_OFFLINE_QUEUE, 0, NULL, 0);
+		patch_remove_job (patch, old->id);
+		break;
+	case GS_JOB_WAITING:
+		patch_remove_job (patch, old->id);
+		break;
+	case GS_JOB_RUNNING:
+		job = gs_job_record_copy (old);
+		job->status = GS_JOB_CANCELLING;
+		patch_add_command (patch, GS_COMMAND_CANCEL_JOB, old->source, NULL, old->id);
+		patch_set_job (patch, job);
+		break;
+	case GS_JOB_CANCELLING:
+	default:
+		break;
+	}
+}
+
+/* An unpublished copy of the job of @msg, with the operation on its key in
+ * @out_op, or %NULL if the job or the operation is not known */
+static GsJobRecord *
+copy_job_for_op (const GsState *state,
+		 const GsMsg   *msg,
+		 GsPatch       *patch,
+		 GsOpState     *out_op)
+{
+	const GsJobRecord *old = patch_lookup_job (patch, state, msg->job.job_id);
+	const GsOpState *op;
+
+	if (old == NULL)
+		return NULL;
+	op = gs_job_record_get_op (old, msg->job.key);
+	if (op == NULL)
+		return NULL;
+	*out_op = *op;
+	return gs_job_record_copy (old);
+}
+
+/* Removes @job (transfer full) if nothing of it is still to come, and
+ * publishes it otherwise. */
+static void
+set_or_remove_job (GsPatch     *patch,
+		   GsJobRecord *job)
+{
+	if (gs_job_record_is_settled (job)) {
+		patch_remove_job (patch, job->id);
+		gs_job_record_unref (job);
+		return;
+	}
+	patch_set_job (patch, job);
+}
+
+static void
+reduce_job_op (const GsState *state,
+	       const GsMsg   *msg,
+	       GsPatch       *patch)
+{
+	g_autoptr(GsJobRecord) job = NULL;
+	GsOpState op;
+
+	job = copy_job_for_op (state, msg, patch, &op);
+	if (job == NULL)
+		return;
+
+	switch (msg->type) {
+	case GS_MSG_JOB_OP_STARTED:
+		op.status = GS_OP_RUNNING;
+		op.type = msg->job.op_type;
+		op.progress = GS_OP_PROGRESS_UNKNOWN;
+		break;
+	case GS_MSG_JOB_PROGRESS:
+		/* a cancelled job's progress no longer matters (8.3) */
+		if (job->status == GS_JOB_CANCELLING)
+			return;
+		/* progress never goes down */
+		if (msg->job.progress != GS_OP_PROGRESS_UNKNOWN &&
+		    (op.progress == GS_OP_PROGRESS_UNKNOWN || msg->job.progress > op.progress))
+			op.progress = msg->job.progress;
+		op.allow_cancel = msg->job.allow_cancel;
+		break;
+	case GS_MSG_JOB_OP_FAILED:
+		op.status = GS_OP_FAILED;
+		break;
+	default:
+		return;
+	}
+	gs_job_record_set_op (job, msg->job.key, &op);
+	patch_set_job (patch, g_steal_pointer (&job));
+}
+
+static void
+reduce_job_op_done (const GsState *state,
+		    const GsMsg   *msg,
+		    GsPatch       *patch)
+{
+	g_autoptr(GsJobRecord) job = NULL;
+	const GsAppFacts *facts = msg->job.facts;
+	GsGens *gens;
+	GsOpState op;
+
+	job = copy_job_for_op (state, msg, patch, &op);
+	if (job == NULL)
+		return;
+
+	/* the operation changed the installation */
+	gens = g_new0 (GsGens, 1);
+	gs_patch_get_gens (patch, state, job->source, gens);
+	gens->install++;
+	g_hash_table_replace (patch->gens, GUINT_TO_POINTER (job->source), gens);
+
+	if (facts != NULL && facts->install != NULL) {
+		/* what the operation reported, at the new generation */
+		GsAppInstall *install = gs_app_install_new (gens->install, GS_PROVENANCE_OPERATION,
+							    facts->install->presence);
+		g_autoptr(GsAppFacts) reported = NULL;
+		const GsAppRecord *old = gs_patch_lookup_record (patch, state, msg->job.key);
+		g_autoptr(GsAppRecord) merged = NULL;
+
+		if (facts->install->version != NULL)
+			install->version = g_ref_string_acquire (facts->install->version);
+		if (facts->install->update_version != NULL)
+			install->update_version = g_ref_string_acquire (facts->install->update_version);
+		install->urgency = facts->install->urgency;
+		install->size_installed = facts->install->size_installed;
+		install->size_download = facts->install->size_download;
+		reported = gs_app_facts_new (msg->job.key, facts->kind, 0, NULL, install);
+		reported->source = job->source;
+		merged = gs_app_record_merge (old, reported, gens);
+		if (merged != old)
+			patch_set_record (patch, g_steal_pointer (&merged));
+		op.status = GS_OP_DONE;
+	} else {
+		/* an uninstall does not know whether the app can be installed
+		 * again: its state stays until a lookup tells (R7, I2) */
+		op.status = GS_OP_DONE_AWAITING_FACTS;
+		patch_add_command (patch, GS_COMMAND_LOOKUP_STATE, job->source, msg->job.key, 0);
+	}
+	gs_job_record_set_op (job, msg->job.key, &op);
+	set_or_remove_job (patch, g_steal_pointer (&job));
+}
+
+static void
+reduce_job_finished (const GsState *state,
+		     const GsMsg   *msg,
+		     GsPatch       *patch)
+{
+	const GsJobRecord *old = patch_lookup_job (patch, state, msg->job.job_id);
+	GsJobRecord *job;
+	GsSourceId source;
+
+	if (old == NULL)
+		return;
+
+	job = gs_job_record_copy (old);
+	job->finished = TRUE;
+	source = job->source;
+
+	/* an operation which started and reported no result is looked up; one
+	 * which never started, such as in a cancelled job, is dropped */
+	for (guint i = 0; i < job->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (job->keys, i);
+		GsOpState op = *gs_job_record_get_op (job, key);
+
+		if (op.status != GS_OP_RUNNING)
+			continue;
+		op.status = GS_OP_DONE_AWAITING_FACTS;
+		gs_job_record_set_op (job, key, &op);
+		patch_add_command (patch, GS_COMMAND_LOOKUP_STATE, source, key, 0);
+	}
+	set_or_remove_job (patch, job);
+
+	start_next_waiting (patch, state, source);
+}
+
+/* Facts with an install part settle an operation which waited for them. */
+static void
+settle_awaiting_ops (const GsState    *state,
+		     const GsAppFacts *facts,
+		     GsPatch          *patch)
+{
+	const GsOpState *op = NULL;
+	const GsJobRecord *old;
+	GsJobRecord *job;
+	GsOpState done;
+	GHashTableIter iter;
+	gpointer id, value;
+
+	if (facts->install == NULL)
+		return;
+
+	/* an operation awaiting facts is not active, so look for it in every job */
+	g_hash_table_iter_init (&iter, state->jobs);
+	old = NULL;
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		const GsJobRecord *candidate = patch_lookup_job (patch, state, *(guint64 *) id);
+		const GsOpState *candidate_op;
+
+		if (candidate == NULL)
+			continue;
+		candidate_op = gs_job_record_get_op (candidate, facts->key);
+		if (candidate_op != NULL && candidate_op->status == GS_OP_DONE_AWAITING_FACTS) {
+			old = candidate;
+			op = candidate_op;
+			break;
+		}
+	}
+	if (old == NULL) {
+		g_hash_table_iter_init (&iter, patch->jobs);
+		while (g_hash_table_iter_next (&iter, &id, &value)) {
+			const GsOpState *candidate_op;
+
+			if (value == &job_removed)
+				continue;
+			candidate_op = gs_job_record_get_op (value, facts->key);
+			if (candidate_op != NULL && candidate_op->status == GS_OP_DONE_AWAITING_FACTS) {
+				old = value;
+				op = candidate_op;
+				break;
+			}
+		}
+	}
+	if (old == NULL)
+		return;
+
+	job = gs_job_record_copy (old);
+	done = *op;
+	done.status = GS_OP_DONE;
+	gs_job_record_set_op (job, facts->key, &done);
+	set_or_remove_job (patch, job);
+}
+
+static void
+reduce_environment (const GsState *state,
+		    const GsMsg   *msg,
+		    GsPatch       *patch)
+{
+	gboolean was_online = patch_get_online (patch, state);
+
+	patch->online = msg->environment.online;
+	if (!was_online && msg->environment.online)
+		start_offline_jobs (patch, state);
+}
 
 static void
 reduce_facts (const GsState *state,
@@ -330,6 +1027,7 @@ reduce_facts (const GsState *state,
 		const GsAppRecord *old = gs_patch_lookup_record (patch, state, facts->key);
 		g_autoptr(GsAppRecord) merged = gs_app_record_merge (old, facts, &current);
 
+		settle_awaiting_ops (state, facts, patch);
 		if (merged == old)
 			continue;
 		patch_set_record (patch, g_steal_pointer (&merged));
@@ -440,6 +1138,26 @@ gs_reduce (const GsState *state,
 		break;
 	case GS_MSG_SOURCE_CHANGED:
 		reduce_source_changed (state, msg, patch);
+		break;
+	case GS_MSG_INTENT:
+		if (msg->intent.kind == GS_INTENT_CANCEL)
+			reduce_cancel_intent (state, msg, patch);
+		else
+			reduce_operation_intent (state, msg, patch);
+		break;
+	case GS_MSG_JOB_OP_STARTED:
+	case GS_MSG_JOB_PROGRESS:
+	case GS_MSG_JOB_OP_FAILED:
+		reduce_job_op (state, msg, patch);
+		break;
+	case GS_MSG_JOB_OP_DONE:
+		reduce_job_op_done (state, msg, patch);
+		break;
+	case GS_MSG_JOB_FINISHED:
+		reduce_job_finished (state, msg, patch);
+		break;
+	case GS_MSG_ENVIRONMENT:
+		reduce_environment (state, msg, patch);
 		break;
 	default:
 		g_assert_not_reached ();

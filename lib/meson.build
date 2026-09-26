@@ -111,6 +111,8 @@ libgnomesoftware = library(
     'gs-app-key.c',
     'gs-app-list.c',
     'gs-app-record.c',
+    'gs-derive.c',
+    'gs-job-record.c',
     'gs-msg.c',
     'gs-app-permissions.c',
     'gs-app-query.c',

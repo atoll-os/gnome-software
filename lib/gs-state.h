@@ -34,12 +34,16 @@ typedef struct {
 
 typedef enum {
 	GS_COMMAND_LOOKUP_STATE,	/* refine the key with a state lookup */
+	GS_COMMAND_RUN_JOB,		/* run the operation job */
+	GS_COMMAND_CANCEL_JOB,		/* cancel the running operation job */
+	GS_COMMAND_PERSIST_OFFLINE_QUEUE,	/* write the jobs waiting for the network */
 } GsCommandType;
 
 typedef struct {
 	GsCommandType	 type;
 	GsSourceId	 source;
-	GRefString	*key;
+	GRefString	*key;		/* (nullable) */
+	guint64		 job_id;	/* for the job commands */
 } GsCommand;
 
 typedef struct _GsState GsState;
@@ -47,7 +51,7 @@ typedef struct _GsPatch GsPatch;
 
 /* What a commit changed. */
 typedef struct {
-	GPtrArray	*keys;		/* (element-type GRefString), records replaced */
+	GPtrArray	*keys;		/* (element-type GRefString), records replaced, or in a changed job */
 	GPtrArray	*queries;	/* (element-type utf8), result sets replaced */
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
 } GsChangeset;
@@ -67,6 +71,13 @@ void			 gs_state_get_gens	(const GsState		*state,
 GArray			*gs_state_dup_gens	(const GsState		*state);
 guint64			 gs_state_get_version	(const GsState		*state);
 guint			 gs_state_get_n_records	(const GsState		*state);
+gboolean		 gs_state_get_online	(const GsState		*state);
+const GsJobRecord	*gs_state_lookup_job	(const GsState		*state,
+						 guint64		 job_id);
+const GsJobRecord	*gs_state_lookup_job_for_key	(const GsState		*state,
+						 GRefString		*key,
+						 const GsOpState	**out_op);
+guint			 gs_state_get_n_jobs	(const GsState		*state);
 void			 gs_state_foreach_record	(const GsState		*state,
 						 GHFunc			 func,
 						 gpointer		 user_data);

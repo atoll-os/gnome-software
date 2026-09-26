@@ -1,0 +1,338 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "config.h"
+
+#include "gnome-software-private.h"
+#include "gs-app-key.h"
+#include "gs-derive.h"
+#include "gs-msg.h"
+#include "gs-state.h"
+
+#define SOURCE 1
+
+typedef struct {
+	GsState *state;
+	GsPatch *patch;
+	GPtrArray *commands;	/* (element-type GsCommand), of the last commit */
+} Fixture;
+
+static GRefString *
+key_n (guint n)
+{
+	g_autofree gchar *id = g_strdup_printf ("org.example.App%u", n);
+
+	return gs_app_key_new (AS_COMPONENT_SCOPE_SYSTEM, AS_BUNDLE_KIND_FLATPAK,
+			       "flathub", id, "stable");
+}
+
+static GPtrArray *
+keys (guint n, ...)
+{
+	GPtrArray *array = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	va_list args;
+
+	va_start (args, n);
+	for (guint i = 0; i < n; i++)
+		g_ptr_array_add (array, key_n (va_arg (args, guint)));
+	va_end (args);
+	return array;
+}
+
+static GsAppFacts *
+facts_for (guint key, GsProvenance provenance, guint32 gen, GsAppState presence)
+{
+	g_autoptr(GRefString) k = key_n (key);
+	GsAppFacts *facts = gs_app_facts_new (k, AS_COMPONENT_KIND_DESKTOP_APP, 0, NULL,
+					      gs_app_install_new (gen, provenance, presence));
+
+	facts->source = SOURCE;
+	return facts;
+}
+
+static GsMsg *
+facts_msg (guint key, GsProvenance provenance, guint32 gen, GsAppState presence)
+{
+	GPtrArray *facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+	GsGens gens = { 0, gen };
+
+	g_ptr_array_add (facts, facts_for (key, provenance, gen, presence));
+	return gs_msg_new_facts (SOURCE, &gens, facts);
+}
+
+/* Reduces @msg (transfer full) alone and commits it; the commands it asked
+ * for are in @fx->commands. */
+static void
+post (Fixture *fx, GsMsg *msg)
+{
+	g_autoptr(GsMsg) owned = msg;
+	GPtrArray *commands = gs_patch_get_commands (fx->patch);
+
+	g_ptr_array_set_size (commands, 0);
+	gs_reduce (fx->state, owned, fx->patch);
+	gs_changeset_free (gs_state_apply (fx->state, fx->patch));
+	fx->commands = commands;
+}
+
+static guint
+n_commands (Fixture *fx, GsCommandType type)
+{
+	guint n = 0;
+
+	for (guint i = 0; i < fx->commands->len; i++) {
+		if (((GsCommand *) g_ptr_array_index (fx->commands, i))->type == type)
+			n++;
+	}
+	return n;
+}
+
+static guint64
+job_of (Fixture *fx, guint key)
+{
+	g_autoptr(GRefString) k = key_n (key);
+	const GsJobRecord *job = gs_state_lookup_job_for_key (fx->state, k, NULL);
+
+	return (job != NULL) ? job->id : 0;
+}
+
+static GsAppState
+state_of (Fixture *fx, guint key)
+{
+	g_autoptr(GRefString) k = key_n (key);
+	const GsOpState *op = NULL;
+	const GsJobRecord *job = gs_state_lookup_job_for_key (fx->state, k, &op);
+
+	return gs_compute_state (gs_state_lookup_record (fx->state, k), job, op);
+}
+
+static GsAppActions
+actions_of (Fixture *fx, guint key)
+{
+	g_autoptr(GRefString) k = key_n (key);
+	const GsOpState *op = NULL;
+	const GsJobRecord *job = gs_state_lookup_job_for_key (fx->state, k, &op);
+
+	return gs_compute_actions (gs_state_lookup_record (fx->state, k), job, op);
+}
+
+static void
+fixture_setup (Fixture *fx, gconstpointer data)
+{
+	fx->state = gs_state_new ();
+	fx->patch = gs_patch_new ();
+	/* two available apps and an installed one, all of one source */
+	post (fx, facts_msg (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_AVAILABLE));
+	post (fx, facts_msg (2, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_AVAILABLE));
+	post (fx, facts_msg (3, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED));
+}
+
+static void
+fixture_teardown (Fixture *fx, gconstpointer data)
+{
+	gs_patch_free (fx->patch);
+	gs_state_free (fx->state);
+}
+
+static void
+test_install_runs (Fixture *fx, gconstpointer data)
+{
+	g_assert_cmpint (actions_of (fx, 1), ==, GS_APP_ACTIONS_INSTALL);
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLING);
+	g_assert_cmpint (actions_of (fx, 1), ==,
+			 GS_APP_ACTIONS_CANCEL | GS_APP_ACTIONS_CANCEL_SENSITIVE | GS_APP_ACTIONS_PENDING);
+
+	post (fx, gs_msg_new_job_op_started (job_of (fx, 1), key_n (1), GS_OP_TYPE_INSTALL));
+	g_assert_cmpint (actions_of (fx, 1), ==, GS_APP_ACTIONS_CANCEL | GS_APP_ACTIONS_CANCEL_SENSITIVE);
+}
+
+static void
+test_one_install_per_app (Fixture *fx, gconstpointer data)
+{
+	/* R3: a second install of an app being installed starts nothing */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 1);
+}
+
+static void
+test_serial_per_source (Fixture *fx, gconstpointer data)
+{
+	guint64 first;
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	first = job_of (fx, 1);
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+	g_assert_true (actions_of (fx, 2) & GS_APP_ACTIONS_PENDING);
+
+	/* the first one's end starts the waiting one */
+	post (fx, gs_msg_new_job_finished (first));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
+	g_assert_cmpuint (gs_state_lookup_job (fx->state, job_of (fx, 2))->status, ==, GS_JOB_RUNNING);
+}
+
+static void
+test_uninstall_unstarted (Fixture *fx, gconstpointer data)
+{
+	/* R2: uninstalling an app which waits to be installed takes it out
+	 * of the queue, and runs nothing */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	post (fx, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys (1, 2), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 1);
+	g_assert_cmpint (state_of (fx, 2), ==, GS_APP_STATE_AVAILABLE);
+}
+
+static void
+test_cancel (Fixture *fx, gconstpointer data)
+{
+	guint64 running, waiting;
+	g_autoptr(GRefString) k1 = key_n (1);
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	running = job_of (fx, 1);
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	waiting = job_of (fx, 2);
+
+	/* a waiting job is removed */
+	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, waiting));
+	g_assert_null (gs_state_lookup_job (fx->state, waiting));
+	g_assert_cmpint (state_of (fx, 2), ==, GS_APP_STATE_AVAILABLE);
+
+	/* a running one is cancelled; its progress no longer counts */
+	post (fx, gs_msg_new_job_op_started (running, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_progress (running, key_n (1), 10, TRUE));
+	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, running));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_CANCEL_JOB), ==, 1);
+	g_assert_cmpint (gs_state_lookup_job (fx->state, running)->status, ==, GS_JOB_CANCELLING);
+	g_assert_false (actions_of (fx, 1) & GS_APP_ACTIONS_CANCEL_SENSITIVE);
+	post (fx, gs_msg_new_job_progress (running, key_n (1), 50, TRUE));
+	g_assert_cmpuint (gs_state_lookup_job (fx->state, running)->ops != NULL, ==, TRUE);
+	g_assert_cmpuint (gs_job_record_get_op (gs_state_lookup_job (fx->state, running), k1)->progress, ==, 10);
+
+	/* the cancelled job ends; its app was never done */
+	post (fx, gs_msg_new_job_finished (running));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
+}
+
+static void
+test_progress_never_goes_down (Fixture *fx, gconstpointer data)
+{
+	guint64 job;
+	g_autoptr(GRefString) k1 = key_n (1);
+	const GsOpState *op = NULL;
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_progress (job, key_n (1), 10, TRUE));
+	post (fx, gs_msg_new_job_progress (job, key_n (1), 50, TRUE));
+	post (fx, gs_msg_new_job_progress (job, key_n (1), 30, TRUE));
+	gs_state_lookup_job_for_key (fx->state, k1, &op);
+	g_assert_cmpuint (op->progress, ==, 50);
+	g_assert_cmpuint (gs_compute_progress (gs_state_lookup_job (fx->state, job), op), ==, 50);
+}
+
+static void
+test_install_done (Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GRefString) k1 = key_n (1);
+	const GsAppRecord *record;
+	GsGens gens;
+	guint64 job;
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+
+	/* the app is installed as soon as its operation is, before the job ends */
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLED);
+	record = gs_state_lookup_record (fx->state, k1);
+	g_assert_cmpint (record->install->provenance, ==, GS_PROVENANCE_OPERATION);
+	gs_state_get_gens (fx->state, SOURCE, &gens);
+	g_assert_cmpuint (gens.install, ==, 1);
+	g_assert_cmpuint (record->install->gen, ==, 1);
+
+	/* a refine which read the installation before still says available (R6) */
+	post (fx, facts_msg (1, GS_PROVENANCE_LOOKUP, 0, GS_APP_STATE_AVAILABLE));
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLED);
+
+	post (fx, gs_msg_new_job_finished (job));
+	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 0);
+	g_assert_cmpint (actions_of (fx, 1), ==, GS_APP_ACTIONS_REMOVE);
+}
+
+static void
+test_uninstall_awaits_lookup (Fixture *fx, gconstpointer data)
+{
+	guint64 job;
+	GsGens gens;
+
+	post (fx, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys (1, 3), 0));
+	job = job_of (fx, 3);
+	post (fx, gs_msg_new_job_op_started (job, key_n (3), GS_OP_TYPE_REMOVE));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
+
+	/* done, presence unknown: a lookup is asked for and the app keeps
+	 * showing the uninstall, never an unknown state (R7, I2) */
+	post (fx, gs_msg_new_job_op_done (job, key_n (3), NULL));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
+	post (fx, gs_msg_new_job_finished (job));
+	g_assert_nonnull (gs_state_lookup_job (fx->state, job));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
+
+	/* the lookup lands: available, and the job is gone */
+	gs_state_get_gens (fx->state, SOURCE, &gens);
+	post (fx, facts_msg (3, GS_PROVENANCE_LOOKUP, gens.install, GS_APP_STATE_AVAILABLE));
+	g_assert_null (gs_state_lookup_job (fx->state, job));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpint (actions_of (fx, 3), ==, GS_APP_ACTIONS_INSTALL);
+}
+
+static void
+test_offline_queue (Fixture *fx, gconstpointer data)
+{
+	post (fx, gs_msg_new_environment (FALSE));
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_PERSIST_OFFLINE_QUEUE), ==, 1);
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
+	g_assert_true (actions_of (fx, 1) & GS_APP_ACTIONS_PENDING);
+
+	/* the network comes back: the job starts, once (R3) */
+	post (fx, gs_msg_new_environment (TRUE));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLING);
+	post (fx, gs_msg_new_environment (TRUE));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+}
+
+int
+main (int argc, char **argv)
+{
+	g_test_init (&argc, &argv, NULL);
+
+#define ADD(path, func) g_test_add ((path), Fixture, NULL, fixture_setup, (func), fixture_teardown)
+	ADD ("/store-jobs/install-runs", test_install_runs);
+	ADD ("/store-jobs/one-install-per-app", test_one_install_per_app);
+	ADD ("/store-jobs/serial-per-source", test_serial_per_source);
+	ADD ("/store-jobs/uninstall-unstarted", test_uninstall_unstarted);
+	ADD ("/store-jobs/cancel", test_cancel);
+	ADD ("/store-jobs/progress-never-goes-down", test_progress_never_goes_down);
+	ADD ("/store-jobs/install-done", test_install_done);
+	ADD ("/store-jobs/uninstall-awaits-lookup", test_uninstall_awaits_lookup);
+	ADD ("/store-jobs/offline-queue", test_offline_queue);
+#undef ADD
+
+	return g_test_run ();
+}

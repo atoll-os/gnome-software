@@ -363,6 +363,7 @@ gs_app_record_merge (const GsAppRecord *old,
 	g_autoptr(GsAppMeta) meta = NULL;
 	GsAppInstall *install;
 	AsComponentKind kind;
+	guint source;
 	GsPluginRefineRequireFlags have;
 	GsAppRecord *record;
 	gboolean meta_fresh;
@@ -388,6 +389,11 @@ gs_app_record_merge (const GsAppRecord *old,
 	    !gs_app_install_equal (install, facts->install))
 		install = facts->install;
 
+	/* the source of the install part the record keeps */
+	source = (old != NULL) ? old->source : facts->source;
+	if (install != NULL && install == facts->install)
+		source = facts->source;
+
 	kind = (old != NULL) ? old->kind : AS_COMPONENT_KIND_UNKNOWN;
 	if (kind == AS_COMPONENT_KIND_UNKNOWN)
 		kind = facts->kind;
@@ -399,6 +405,7 @@ gs_app_record_merge (const GsAppRecord *old,
 	if (old != NULL &&
 	    meta == old->meta &&
 	    install == old->install &&
+	    source == old->source &&
 	    kind == old->kind &&
 	    have == old->have)
 		return gs_app_record_ref ((GsAppRecord *) old);
@@ -407,6 +414,7 @@ gs_app_record_merge (const GsAppRecord *old,
 	g_atomic_ref_count_init (&record->ref_count);
 	record->key = g_ref_string_acquire (facts->key);
 	record->kind = kind;
+	record->source = source;
 	record->have = have;
 	record->meta = g_steal_pointer (&meta);
 	record->install = (install != NULL) ? gs_app_install_ref (install) : NULL;

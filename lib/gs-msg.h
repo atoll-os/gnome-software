@@ -9,6 +9,7 @@
 #include <glib.h>
 
 #include "gs-app-record.h"
+#include "gs-job-record.h"
 
 G_BEGIN_DECLS
 
@@ -27,7 +28,21 @@ typedef enum {
 	GS_MSG_FACTS,		/* what a job read about some apps */
 	GS_MSG_RESULT,		/* the keys a list job returned for a query */
 	GS_MSG_SOURCE_CHANGED,	/* a source's metadata or installation changed */
+	GS_MSG_INTENT,		/* the user asked for an operation, or to cancel one */
+	GS_MSG_JOB_OP_STARTED,	/* the operation on one app of a job started */
+	GS_MSG_JOB_PROGRESS,	/* its progress changed */
+	GS_MSG_JOB_OP_DONE,	/* it is done; with what the app is now */
+	GS_MSG_JOB_OP_FAILED,	/* it failed */
+	GS_MSG_JOB_FINISHED,	/* the loader job ended */
+	GS_MSG_ENVIRONMENT,	/* the network came or went */
 } GsMsgType;
+
+typedef enum {
+	GS_INTENT_INSTALL,
+	GS_INTENT_UNINSTALL,
+	GS_INTENT_UPDATE,
+	GS_INTENT_CANCEL,
+} GsIntentKind;
 
 /* What changed in a source; a bitfield. */
 typedef enum {
@@ -52,6 +67,22 @@ typedef struct {
 		struct {
 			GsSourceChanged what;
 		} source_changed;
+		struct {
+			GsIntentKind kind;
+			GPtrArray *keys;	/* (element-type GRefString) (owned) (nullable) */
+			guint64 job_id;		/* for GS_INTENT_CANCEL */
+		} intent;
+		struct {
+			guint64 job_id;
+			GRefString *key;	/* (owned) (nullable) */
+			GsOpType op_type;	/* GS_MSG_JOB_OP_STARTED */
+			guint progress;		/* GS_MSG_JOB_PROGRESS */
+			gboolean allow_cancel;	/* GS_MSG_JOB_PROGRESS */
+			GsAppFacts *facts;	/* (owned) (nullable), GS_MSG_JOB_OP_DONE */
+		} job;
+		struct {
+			gboolean online;
+		} environment;
 	};
 } GsMsg;
 
@@ -65,6 +96,23 @@ GsMsg	*gs_msg_new_result		(GsSourceId	 source,
 					 gboolean	 installed);
 GsMsg	*gs_msg_new_source_changed	(GsSourceId	 source,
 					 GsSourceChanged what);
+GsMsg	*gs_msg_new_intent		(GsIntentKind	 kind,
+					 GPtrArray	*keys,
+					 guint64	 job_id);
+GsMsg	*gs_msg_new_job_op_started	(guint64	 job_id,
+					 GRefString	*key,
+					 GsOpType	 op_type);
+GsMsg	*gs_msg_new_job_progress	(guint64	 job_id,
+					 GRefString	*key,
+					 guint		 progress,
+					 gboolean	 allow_cancel);
+GsMsg	*gs_msg_new_job_op_done		(guint64	 job_id,
+					 GRefString	*key,
+					 GsAppFacts	*facts);
+GsMsg	*gs_msg_new_job_op_failed	(guint64	 job_id,
+					 GRefString	*key);
+GsMsg	*gs_msg_new_job_finished	(guint64	 job_id);
+GsMsg	*gs_msg_new_environment		(gboolean	 online);
 GsMsg	*gs_msg_ref			(GsMsg		*msg);
 void	 gs_msg_unref			(GsMsg		*msg);
 

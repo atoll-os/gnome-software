@@ -3029,6 +3029,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		app_facts = gs_app_snapshot_facts (app, 0, &app_gens, provenance);
 		if (app_facts == NULL)
 			continue;
+		app_facts->source = app_source;
 
 		gs_store_note_object (store, app_facts->key, app);
 		if (keys != NULL)

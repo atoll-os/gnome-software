@@ -77,6 +77,107 @@ gs_msg_new_source_changed (GsSourceId      source,
 	return msg;
 }
 
+/**
+ * gs_msg_new_intent:
+ * @kind: what the user asked for
+ * @keys: (transfer full) (element-type GRefString) (nullable): the apps,
+ *   for an operation
+ * @job_id: the job, for %GS_INTENT_CANCEL
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_intent (GsIntentKind  kind,
+		   GPtrArray    *keys,
+		   guint64       job_id)
+{
+	GsMsg *msg = msg_new (GS_MSG_INTENT, 0, NULL);
+
+	msg->intent.kind = kind;
+	msg->intent.keys = keys;
+	msg->intent.job_id = job_id;
+	return msg;
+}
+
+static GsMsg *
+job_msg_new (GsMsgType   type,
+	     guint64     job_id,
+	     GRefString *key)
+{
+	GsMsg *msg = msg_new (type, 0, NULL);
+
+	msg->job.job_id = job_id;
+	msg->job.key = (key != NULL) ? g_ref_string_acquire (key) : NULL;
+	msg->job.progress = GS_OP_PROGRESS_UNKNOWN;
+	return msg;
+}
+
+GsMsg *
+gs_msg_new_job_op_started (guint64     job_id,
+			   GRefString *key,
+			   GsOpType    op_type)
+{
+	GsMsg *msg = job_msg_new (GS_MSG_JOB_OP_STARTED, job_id, key);
+
+	msg->job.op_type = op_type;
+	return msg;
+}
+
+GsMsg *
+gs_msg_new_job_progress (guint64     job_id,
+			 GRefString *key,
+			 guint       progress,
+			 gboolean    allow_cancel)
+{
+	GsMsg *msg = job_msg_new (GS_MSG_JOB_PROGRESS, job_id, key);
+
+	msg->job.progress = progress;
+	msg->job.allow_cancel = allow_cancel;
+	return msg;
+}
+
+/**
+ * gs_msg_new_job_op_done:
+ * @job_id: the job
+ * @key: the app
+ * @facts: (transfer full) (nullable): what the app is now; without an
+ *   install part if its presence is not known
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_job_op_done (guint64     job_id,
+			GRefString *key,
+			GsAppFacts *facts)
+{
+	GsMsg *msg = job_msg_new (GS_MSG_JOB_OP_DONE, job_id, key);
+
+	msg->job.facts = facts;
+	return msg;
+}
+
+GsMsg *
+gs_msg_new_job_op_failed (guint64     job_id,
+			  GRefString *key)
+{
+	return job_msg_new (GS_MSG_JOB_OP_FAILED, job_id, key);
+}
+
+GsMsg *
+gs_msg_new_job_finished (guint64 job_id)
+{
+	return job_msg_new (GS_MSG_JOB_FINISHED, job_id, NULL);
+}
+
+GsMsg *
+gs_msg_new_environment (gboolean online)
+{
+	GsMsg *msg = msg_new (GS_MSG_ENVIRONMENT, 0, NULL);
+
+	msg->environment.online = online;
+	return msg;
+}
+
 GsMsg *
 gs_msg_ref (GsMsg *msg)
 {
@@ -98,7 +199,19 @@ gs_msg_unref (GsMsg *msg)
 		g_free (msg->result.query);
 		g_clear_pointer (&msg->result.keys, g_ptr_array_unref);
 		break;
+	case GS_MSG_INTENT:
+		g_clear_pointer (&msg->intent.keys, g_ptr_array_unref);
+		break;
+	case GS_MSG_JOB_OP_STARTED:
+	case GS_MSG_JOB_PROGRESS:
+	case GS_MSG_JOB_OP_DONE:
+	case GS_MSG_JOB_OP_FAILED:
+	case GS_MSG_JOB_FINISHED:
+		g_clear_pointer (&msg->job.key, g_ref_string_release);
+		g_clear_pointer (&msg->job.facts, gs_app_facts_free);
+		break;
 	case GS_MSG_SOURCE_CHANGED:
+	case GS_MSG_ENVIRONMENT:
 	default:
 		break;
 	}

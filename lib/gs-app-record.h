@@ -76,6 +76,7 @@ typedef struct {
 	gatomicrefcount		 ref_count;
 	GRefString		*key;
 	AsComponentKind		 kind;
+	guint			 source;	/* the source of the install part; 0 if unknown */
 	GsPluginRefineRequireFlags have;	/* which fields have been read */
 	GsAppMeta		*meta;		/* (not nullable) */
 	GsAppInstall		*install;	/* (nullable) until something reported presence */
@@ -85,6 +86,7 @@ typedef struct {
 typedef struct {
 	GRefString		*key;
 	AsComponentKind		 kind;
+	guint			 source;	/* the source read from; 0 if unknown */
 	GsPluginRefineRequireFlags have;
 	GsAppMeta		*meta;		/* (nullable) */
 	GsAppInstall		*install;	/* (nullable) */

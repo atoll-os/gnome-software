@@ -10,6 +10,7 @@ libgnomesoftware_tests = {
   'css': {},
   'remote-icon': {},
   'store': {},
+  'store-jobs': {},
   'store-reduce': {},
   'utils': {},
   'worker-thread': {},
