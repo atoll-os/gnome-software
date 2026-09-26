@@ -37,6 +37,7 @@
 #include <string.h>
 
 #include "gs-shell.h"
+#include "gs-store.h"
 #include "gs-app-row.h"
 #include "gs-progress-button.h"
 #include "gs-ui-trace.h"
@@ -508,6 +509,127 @@ job_removed_cb (GsJobManager *job_manager,
 		trace->n_ops--;
 	g_hash_table_remove (trace->jobs, job);
 	write_job_event ("job-removed", job);
+}
+
+static const gchar *
+msg_type_to_string (GsMsgType type)
+{
+	switch (type) {
+	case GS_MSG_FACTS:
+		return "facts";
+	case GS_MSG_RESULT:
+		return "result";
+	case GS_MSG_SOURCE_CHANGED:
+		return "source-changed";
+	default:
+		return "unknown";
+	}
+}
+
+/* The message log (ARCHITECTURE.md, stage 2): every commit of the store with
+ * what a replay through gs_reduce() needs, and audit 01's A0 metric for the
+ * keys the commit changed: how many distinct objects the plugins returned
+ * for a key are alive, and whether their states differ from the record. */
+static void
+store_committed_cb (GsStore  *store,
+		    GsCommit *commit,
+		    gpointer  user_data)
+{
+	JsonBuilder *builder = line_begin ("commit");
+	const GsState *state = gs_store_get_state (store);
+	guint max_objects = 0, n_multi = 0, n_differ = 0;
+
+	json_builder_set_member_name (builder, "version");
+	json_builder_add_int_value (builder, gs_state_get_version (state));
+	json_builder_set_member_name (builder, "msgs");
+	json_builder_begin_array (builder);
+	for (guint i = 0; i < commit->msgs->len; i++) {
+		const GsMsg *msg = g_ptr_array_index (commit->msgs, i);
+
+		json_builder_begin_object (builder);
+		json_builder_set_member_name (builder, "type");
+		json_builder_add_string_value (builder, msg_type_to_string (msg->type));
+		json_builder_set_member_name (builder, "source");
+		json_builder_add_int_value (builder, msg->source);
+		json_builder_set_member_name (builder, "gens");
+		json_builder_begin_array (builder);
+		json_builder_add_int_value (builder, msg->gens.meta);
+		json_builder_add_int_value (builder, msg->gens.install);
+		json_builder_end_array (builder);
+
+		switch (msg->type) {
+		case GS_MSG_FACTS:
+			json_builder_set_member_name (builder, "facts");
+			json_builder_begin_array (builder);
+			for (guint j = 0; j < msg->facts.facts->len; j++) {
+				const GsAppFacts *facts = g_ptr_array_index (msg->facts.facts, j);
+
+				json_builder_begin_object (builder);
+				json_builder_set_member_name (builder, "key");
+				json_builder_add_string_value (builder, facts->key);
+				if (facts->install != NULL) {
+					json_builder_set_member_name (builder, "presence");
+					json_builder_add_string_value (builder, gs_app_state_to_string (facts->install->presence));
+					json_builder_set_member_name (builder, "provenance");
+					json_builder_add_int_value (builder, facts->install->provenance);
+					json_builder_set_member_name (builder, "gen");
+					json_builder_add_int_value (builder, facts->install->gen);
+				}
+				if (facts->meta != NULL) {
+					json_builder_set_member_name (builder, "meta_gen");
+					json_builder_add_int_value (builder, facts->meta->gen);
+				}
+				json_builder_end_object (builder);
+			}
+			json_builder_end_array (builder);
+			break;
+		case GS_MSG_RESULT:
+			json_builder_set_member_name (builder, "query");
+			json_builder_add_string_value (builder, msg->result.query);
+			json_builder_set_member_name (builder, "installed");
+			json_builder_add_boolean_value (builder, msg->result.installed);
+			json_builder_set_member_name (builder, "keys");
+			json_builder_begin_array (builder);
+			for (guint j = 0; j < msg->result.keys->len; j++)
+				json_builder_add_string_value (builder, g_ptr_array_index (msg->result.keys, j));
+			json_builder_end_array (builder);
+			break;
+		case GS_MSG_SOURCE_CHANGED:
+			json_builder_set_member_name (builder, "what");
+			json_builder_add_int_value (builder, msg->source_changed.what);
+			break;
+		default:
+			break;
+		}
+		json_builder_end_object (builder);
+	}
+	json_builder_end_array (builder);
+
+	for (guint i = 0; i < commit->changes->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (commit->changes->keys, i);
+		gboolean differ = FALSE;
+		guint n = gs_store_count_objects (store, key, gs_state_lookup_record (state, key), &differ);
+
+		max_objects = MAX (max_objects, n);
+		if (n > 1)
+			n_multi++;
+		if (differ)
+			n_differ++;
+	}
+	json_builder_set_member_name (builder, "changed");
+	json_builder_add_int_value (builder, commit->changes->keys->len);
+	json_builder_set_member_name (builder, "commands");
+	json_builder_add_int_value (builder, commit->commands->len);
+	json_builder_set_member_name (builder, "a0");
+	json_builder_begin_object (builder);
+	json_builder_set_member_name (builder, "max_objects");
+	json_builder_add_int_value (builder, max_objects);
+	json_builder_set_member_name (builder, "keys_with_several");
+	json_builder_add_int_value (builder, n_multi);
+	json_builder_set_member_name (builder, "keys_differing");
+	json_builder_add_int_value (builder, n_differ);
+	json_builder_end_object (builder);
+	line_end (builder);
 }
 
 static void
@@ -1154,6 +1276,8 @@ gs_ui_trace_start (GsShell        *shell,
 			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "updates-changed");
 	g_signal_connect (plugin_loader, "pending-apps-changed",
 			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "pending-apps-changed");
+	g_signal_connect (gs_plugin_loader_get_store (plugin_loader), "committed",
+			  G_CALLBACK (store_committed_cb), NULL);
 
 	if (script != NULL) {
 		trace->steps = script_load (script, &local_error);
