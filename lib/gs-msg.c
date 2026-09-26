@@ -272,6 +272,49 @@ gs_msg_new_need (GRefString                 *key,
 	return msg;
 }
 
+/**
+ * gs_msg_new_watch:
+ * @query: the query's key
+ * @installed: whether the query lists installed apps
+ * @priority: how urgently the view needs the result
+ *
+ * A view shows the result of @query from now on; the store loads it if it
+ * has none, or an out of date one, and loads it again when a source
+ * changes, until the view posts a %GS_MSG_UNWATCH with the same priority.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_watch (const gchar     *query,
+		  gboolean         installed,
+		  GsQueryPriority  priority)
+{
+	GsMsg *msg = msg_new (GS_MSG_WATCH, 0, NULL);
+
+	msg->watch.query = g_strdup (query);
+	msg->watch.installed = installed;
+	msg->watch.priority = priority;
+	return msg;
+}
+
+/**
+ * gs_msg_new_unwatch:
+ * @query: the query's key
+ * @priority: the priority it was watched with
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_unwatch (const gchar     *query,
+		    GsQueryPriority  priority)
+{
+	GsMsg *msg = msg_new (GS_MSG_UNWATCH, 0, NULL);
+
+	msg->watch.query = g_strdup (query);
+	msg->watch.priority = priority;
+	return msg;
+}
+
 GsMsg *
 gs_msg_ref (GsMsg *msg)
 {
@@ -308,6 +351,10 @@ gs_msg_unref (GsMsg *msg)
 		break;
 	case GS_MSG_NEED:
 		g_clear_pointer (&msg->need.key, g_ref_string_release);
+		break;
+	case GS_MSG_WATCH:
+	case GS_MSG_UNWATCH:
+		g_free (msg->watch.query);
 		break;
 	case GS_MSG_SOURCE_CHANGED:
 	case GS_MSG_ENVIRONMENT:

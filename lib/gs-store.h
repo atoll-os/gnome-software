@@ -10,6 +10,7 @@
 
 #include "gs-app.h"
 #include "gs-app-handle.h"
+#include "gs-app-query.h"
 #include "gs-msg.h"
 #include "gs-state.h"
 
@@ -59,6 +60,20 @@ void		 gs_store_need			(GsStore		*self,
 						 GsPluginRefineRequireFlags flags,
 						 gboolean		 lookup_state,
 						 GsNeedPriority		 priority);
+gchar		*gs_store_watch_query		(GsStore		*self,
+						 GsAppQuery		*query,
+						 GsPluginListAppsFlags	 flags,
+						 GsAppListSortFunc	 presort_func,
+						 gpointer		 presort_data,
+						 GsQueryPriority	 priority);
+void		 gs_store_unwatch_query		(GsStore		*self,
+						 const gchar		*key,
+						 GsQueryPriority	 priority);
+GsAppQuery	*gs_store_dup_query_spec	(GsStore		*self,
+						 const gchar		*key,
+						 GsPluginListAppsFlags	*out_flags,
+						 GsAppListSortFunc	*out_presort_func,
+						 gpointer		*out_presort_data);
 GArray		*gs_store_dup_gens		(GsStore		*self);
 void		 gs_store_note_object		(GsStore		*self,
 						 GRefString		*key,

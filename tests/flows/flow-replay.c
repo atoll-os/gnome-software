@@ -162,6 +162,13 @@ msg_from_json (JsonObject *obj)
 					json_object_get_boolean_member (obj, "lookup_state"),
 					json_object_get_int_member (obj, "priority"));
 	}
+	if (g_strcmp0 (type, "watch") == 0)
+		return gs_msg_new_watch (json_object_get_string_member (obj, "query"),
+					 json_object_get_boolean_member (obj, "installed"),
+					 json_object_get_int_member (obj, "priority"));
+	if (g_strcmp0 (type, "unwatch") == 0)
+		return gs_msg_new_unwatch (json_object_get_string_member (obj, "query"),
+					   json_object_get_int_member (obj, "priority"));
 	if (g_strcmp0 (type, "source-changed") == 0)
 		return gs_msg_new_source_changed (source, json_object_get_int_member (obj, "what"));
 

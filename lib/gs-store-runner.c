@@ -14,6 +14,12 @@
 #include "gs-app-key.h"
 #include "gs-store-runner.h"
 
+/* A reference to the runner which the runner clears when it is freed,
+ * so that a load which ends later does not reach it; a GRcBox. */
+typedef struct {
+	GsStoreRunner	*runner;	/* (unowned) (nullable) */
+} RunnerRef;
+
 struct _GsStoreRunner {
 	GsPluginLoader	*plugin_loader;	/* (unowned), owns the runner */
 	GsStore		*store;		/* (owned) */
@@ -21,7 +27,20 @@ struct _GsStoreRunner {
 	gulong		 network_id;
 	gulong		 metered_id;
 	GHashTable	*running;	/* (owned) guint64 job id → (owned) RunningJob */
+	GQueue		 background;	/* (owned) (element-type QueryRun), waiting to load */
+	gboolean	 background_running;	/* a background query loads */
+	RunnerRef	*self_ref;	/* (owned), for the callback of a background load */
 };
+
+/* A load of a watched query's result (ARCHITECTURE.md, 9.5), with what the
+ * store knew of the query when the command was reduced. */
+typedef struct {
+	gchar			*key;		/* (owned) */
+	GsAppQuery		*query;		/* (owned) */
+	GsPluginListAppsFlags	 flags;
+	GsAppListSortFunc	 presort_func;
+	gpointer		 presort_data;
+} QueryRun;
 
 typedef struct {
 	GsStoreRunner	*runner;	/* (unowned) */
@@ -50,6 +69,16 @@ running_job_free (RunningJob *running)
 	g_object_unref (running->plugin_job);
 	g_free (running);
 }
+
+static void
+query_run_free (QueryRun *run)
+{
+	g_free (run->key);
+	g_object_unref (run->query);
+	g_free (run);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (QueryRun, query_run_free)
 
 static void
 observer_data_free (ObserverData *data)
@@ -254,6 +283,97 @@ refine_for_need (GsStoreRunner   *runner,
 		flags |= GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE;
 	plugin_job = gs_plugin_job_refine_new_for_app (app, flags, command->flags);
 	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL, NULL, NULL);
+}
+
+static void run_next_background_query (GsStoreRunner *runner);
+
+static void
+background_query_done_cb (GObject      *source_object,
+			  GAsyncResult *result,
+			  gpointer      user_data)
+{
+	RunnerRef *ref = user_data;
+	GsStoreRunner *runner = ref->runner;
+	g_autoptr(GError) local_error = NULL;
+
+	/* the loader posts the result, or its failure, to the store */
+	gs_plugin_loader_job_process_finish (GS_PLUGIN_LOADER (source_object), result, NULL, &local_error);
+	g_rc_box_release (ref);
+	if (runner == NULL)
+		return;
+	runner->background_running = FALSE;
+	run_next_background_query (runner);
+}
+
+/* Dispatches the list job of @run; the loader posts RESULT_STARTED for its
+ * key, and RESULT or RESULT_FAILED when it ends. */
+static void
+dispatch_query (GsStoreRunner       *runner,
+		const QueryRun      *run,
+		gboolean             interactive,
+		GAsyncReadyCallback  callback,
+		gpointer             callback_data)
+{
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autofree gchar *key = gs_app_query_dup_key (run->query);
+
+	/* a key which changed since, as released-since across midnight,
+	 * ends the load asked for: the job loads under the new key */
+	if (g_strcmp0 (key, run->key) != 0) {
+		gs_store_post (runner->store, gs_msg_new_result_started (run->key, FALSE));
+		gs_store_post (runner->store, gs_msg_new_result_failed (run->key));
+	}
+
+	plugin_job = gs_plugin_job_list_apps_new (run->query,
+						  run->flags |
+						  (interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE : 0));
+	if (run->presort_func != NULL)
+		gs_plugin_job_list_apps_set_presort_func (GS_PLUGIN_JOB_LIST_APPS (plugin_job),
+							  run->presort_func, run->presort_data);
+	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL,
+					    callback, callback_data);
+}
+
+static void
+run_next_background_query (GsStoreRunner *runner)
+{
+	g_autoptr(QueryRun) run = NULL;
+
+	if (runner->background_running)
+		return;
+	run = g_queue_pop_head (&runner->background);
+	if (run == NULL)
+		return;
+	runner->background_running = TRUE;
+	dispatch_query (runner, run, FALSE, background_query_done_cb, g_rc_box_acquire (runner->self_ref));
+}
+
+/* Loads the result of a watched query; one at a time and not interactively
+ * for GS_QUERY_PRIORITY_BACKGROUND, which is the prefetch (15.2) */
+static void
+run_query (GsStoreRunner   *runner,
+	   const GsCommand *command)
+{
+	g_autoptr(QueryRun) run = g_new0 (QueryRun, 1);
+
+	run->query = gs_store_dup_query_spec (runner->store, command->query, &run->flags,
+					      &run->presort_func, &run->presort_data);
+	/* the store keeps a spec until the commit after the last unwatch,
+	 * so there always is one; if not, the load asked for ends */
+	if (run->query == NULL) {
+		g_warning ("no query to run for %s", command->query);
+		gs_store_post (runner->store, gs_msg_new_result_started (command->query, FALSE));
+		gs_store_post (runner->store, gs_msg_new_result_failed (command->query));
+		return;
+	}
+	run->key = g_strdup (command->query);
+
+	if (command->query_priority == GS_QUERY_PRIORITY_BACKGROUND) {
+		g_queue_push_tail (&runner->background, g_steal_pointer (&run));
+		run_next_background_query (runner);
+		return;
+	}
+	dispatch_query (runner, run, TRUE, NULL, NULL);
 }
 
 static gchar *
@@ -518,6 +638,9 @@ committed_cb (GsStore  *store,
 		case GS_COMMAND_REFINE:
 			refine_for_need (runner, command);
 			break;
+		case GS_COMMAND_RUN_QUERY:
+			run_query (runner, command);
+			break;
 		default:
 			break;
 		}
@@ -551,6 +674,8 @@ gs_store_runner_new (GsPluginLoader *plugin_loader,
 
 	runner->plugin_loader = plugin_loader;
 	runner->store = g_object_ref (store);
+	runner->self_ref = g_rc_box_new0 (RunnerRef);
+	runner->self_ref->runner = runner;
 	runner->running = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free,
 						 (GDestroyNotify) running_job_free);
 	runner->committed_id = g_signal_connect (store, "committed", G_CALLBACK (committed_cb), runner);
@@ -568,6 +693,9 @@ gs_store_runner_free (GsStoreRunner *runner)
 	g_clear_signal_handler (&runner->network_id, runner->plugin_loader);
 	g_clear_signal_handler (&runner->metered_id, runner->plugin_loader);
 	g_hash_table_unref (runner->running);
+	g_queue_clear_full (&runner->background, (GDestroyNotify) query_run_free);
+	runner->self_ref->runner = NULL;
+	g_rc_box_release (runner->self_ref);
 	g_object_unref (runner->store);
 	g_free (runner);
 }

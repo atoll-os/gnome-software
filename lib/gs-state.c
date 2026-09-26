@@ -6,6 +6,8 @@
 
 #include "config.h"
 
+#include <string.h>
+
 #include "gs-state.h"
 
 struct _GsState {
@@ -106,6 +108,9 @@ result_set_copy (const GsResultSet *old)
 	result->failed = old->failed;
 	result->n_loading = old->n_loading;
 	result->last_used = old->last_used;
+	memcpy (result->n_watchers, old->n_watchers, sizeof (result->n_watchers));
+	result->requested = old->requested;
+	result->rerun = old->rerun;
 	return result;
 }
 
@@ -125,9 +130,25 @@ result_value_free (gpointer value)
 GsResultStatus
 gs_result_set_get_status (const GsResultSet *result)
 {
-	if (result->n_loading > 0)
+	if (result->n_loading > 0 || result->requested)
 		return result->loaded ? GS_RESULT_STATUS_REFRESHING : GS_RESULT_STATUS_LOADING;
 	return result->failed ? GS_RESULT_STATUS_FAILED : GS_RESULT_STATUS_READY;
+}
+
+/**
+ * gs_result_set_get_n_watchers:
+ * @result: a result set
+ *
+ * Returns: how many views watch @result, at any priority
+ */
+guint
+gs_result_set_get_n_watchers (const GsResultSet *result)
+{
+	guint n = 0;
+
+	for (guint i = 0; i < GS_QUERY_PRIORITY_LAST; i++)
+		n += result->n_watchers[i];
+	return n;
 }
 
 /**
@@ -168,6 +189,7 @@ static void
 command_free (GsCommand *command)
 {
 	g_clear_pointer (&command->key, g_ref_string_release);
+	g_free (command->query);
 	g_free (command);
 }
 
@@ -1438,11 +1460,82 @@ result_is_live (const gchar *query)
 	return g_str_equal (query, GS_QUERY_INSTALLED) || g_str_equal (query, GS_QUERY_FOR_UPDATE);
 }
 
-/* Whether the state may drop @result: nothing loads it, and it is not live */
+/* Whether a load of @result was asked for or runs */
+static gboolean
+result_is_busy (const GsResultSet *result)
+{
+	return result->n_loading > 0 || result->requested;
+}
+
+/* Whether a load now could read other keys than @result has, at the
+ * sums of the generations of every source @sums */
+static gboolean
+result_is_stale_at (const GsResultSet *result,
+		    const GsGens      *sums)
+{
+	return !result->loaded ||
+	       result->gens.install < sums->install ||
+	       result->gens.meta < sums->meta;
+}
+
+/* Whether the state may drop @result: no view watches it, nothing loads
+ * it, and it is not live */
 static gboolean
 result_is_prunable (const GsResultSet *result)
 {
-	return result->n_loading == 0 && !result_is_live (result->query);
+	return gs_result_set_get_n_watchers (result) == 0 &&
+	       !result_is_busy (result) &&
+	       !result_is_live (result->query);
+}
+
+/* The highest priority a view watches @result with */
+static GsQueryPriority
+result_get_priority (const GsResultSet *result)
+{
+	for (gint i = GS_QUERY_PRIORITY_LAST - 1; i > 0; i--) {
+		if (result->n_watchers[i] > 0)
+			return (GsQueryPriority) i;
+	}
+	return GS_QUERY_PRIORITY_BACKGROUND;
+}
+
+/* Asks for a load of @result, an unpublished copy the patch will hold */
+static void
+patch_add_run_query (GsPatch     *patch,
+		     GsResultSet *result)
+{
+	GsCommand *command = g_new0 (GsCommand, 1);
+
+	command->type = GS_COMMAND_RUN_QUERY;
+	command->query = g_strdup (result->query);
+	command->query_priority = result_get_priority (result);
+	g_ptr_array_add (patch->commands, command);
+	result->requested = TRUE;
+	result->rerun = FALSE;
+}
+
+/* A load of @result ended: when a source changed while it ran, a watched
+ * result which is still stale is loaded once more. A burst of changes
+ * during a load so costs one more load, not one per change (9.5).
+ * @loaded is whether the load returned keys: then a result which is still
+ * stale, as one read before a change, is loaded again too; a failed load
+ * is tried again only after a change. */
+static void
+result_load_ended (const GsState *state,
+		   GsPatch       *patch,
+		   GsResultSet   *result,
+		   gboolean       loaded)
+{
+	GsGens sums;
+
+	if (result_is_busy (result))
+		return;
+	patch_sum_gens (patch, state, &sums);
+	if ((result->rerun || loaded) &&
+	    gs_result_set_get_n_watchers (result) > 0 &&
+	    result_is_stale_at (result, &sums))
+		patch_add_run_query (patch, result);
+	result->rerun = FALSE;
 }
 
 static guint64
@@ -1546,6 +1639,7 @@ reduce_result (const GsState *state,
 		result->loaded = TRUE;
 		result->failed = FALSE;
 	}
+	result_load_ended (state, patch, result, TRUE);
 	patch_set_result (patch, state, result);
 	prune_results (state, patch);
 }
@@ -1560,6 +1654,8 @@ reduce_result_started (const GsState *state,
 
 	result = (old != NULL) ? result_set_copy (old) : result_set_new (msg->result.query, msg->result.installed);
 	result->n_loading++;
+	/* the job a GS_COMMAND_RUN_QUERY asked for, or one which does its work */
+	result->requested = FALSE;
 	patch_set_result (patch, state, result);
 }
 
@@ -1577,8 +1673,93 @@ reduce_result_failed (const GsState *state,
 	if (result->n_loading > 0)
 		result->n_loading--;
 	result->failed = TRUE;
+	result_load_ended (state, patch, result, FALSE);
 	patch_set_result (patch, state, result);
 	prune_results (state, patch);
+}
+
+/* A view shows the result: it is loaded if it has no keys, or keys read
+ * before a change, and no load runs (9.5). */
+static void
+reduce_watch (const GsState *state,
+	      const GsMsg   *msg,
+	      GsPatch       *patch)
+{
+	const GsResultSet *old = patch_lookup_result (patch, state, msg->watch.query);
+	GsResultSet *result;
+	GsGens sums;
+
+	g_return_if_fail (msg->watch.priority < GS_QUERY_PRIORITY_LAST);
+
+	result = (old != NULL) ? result_set_copy (old) : result_set_new (msg->watch.query, msg->watch.installed);
+	result->n_watchers[msg->watch.priority]++;
+	patch_sum_gens (patch, state, &sums);
+	if (!result_is_busy (result) && result_is_stale_at (result, &sums))
+		patch_add_run_query (patch, result);
+	patch_set_result (patch, state, result);
+}
+
+/* The keys stay: they are what a view shows at once when it watches the
+ * query again, until a load replaces them. */
+static void
+reduce_unwatch (const GsState *state,
+		const GsMsg   *msg,
+		GsPatch       *patch)
+{
+	const GsResultSet *old = patch_lookup_result (patch, state, msg->watch.query);
+	GsResultSet *result;
+
+	g_return_if_fail (msg->watch.priority < GS_QUERY_PRIORITY_LAST);
+
+	if (old == NULL || old->n_watchers[msg->watch.priority] == 0)
+		return;
+	result = result_set_copy (old);
+	result->n_watchers[msg->watch.priority]--;
+	patch_set_result (patch, state, result);
+	prune_results (state, patch);
+}
+
+/* Every watched result read before the change is loaded again, once a load
+ * which runs has ended if there is one. */
+static void
+rerun_watched_results (const GsState *state,
+		       GsPatch       *patch)
+{
+	g_autoptr(GPtrArray) stale = g_ptr_array_new ();
+	GHashTableIter iter;
+	gpointer query, value;
+	GsGens sums;
+
+	patch_sum_gens (patch, state, &sums);
+	g_hash_table_iter_init (&iter, state->results);
+	while (g_hash_table_iter_next (&iter, &query, &value)) {
+		if (!g_hash_table_contains (patch->results, query) &&
+		    gs_result_set_get_n_watchers (value) > 0 &&
+		    result_is_stale_at (value, &sums))
+			g_ptr_array_add (stale, value);
+	}
+	g_hash_table_iter_init (&iter, patch->results);
+	while (g_hash_table_iter_next (&iter, &query, &value)) {
+		if (value != &result_removed &&
+		    gs_result_set_get_n_watchers (value) > 0 &&
+		    result_is_stale_at (value, &sums))
+			g_ptr_array_add (stale, value);
+	}
+
+	for (guint i = 0; i < stale->len; i++) {
+		const GsResultSet *old = g_ptr_array_index (stale, i);
+		GsResultSet *result;
+
+		if (result_is_busy (old) && old->rerun)
+			continue;
+		result = result_set_copy (old);
+		if (result_is_busy (result))
+			result->rerun = TRUE;
+		else
+			patch_add_run_query (patch, result);
+		/* not a use: a change is not a reason to keep a result */
+		g_hash_table_replace (patch->results, g_strdup (result->query), result);
+	}
 }
 
 /* Keeps the membership of @key in the result of @query as an operation or
@@ -1692,6 +1873,7 @@ reduce_source_changed (const GsState *state,
 	if (msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL)
 		gens->install++;
 	g_hash_table_replace (patch->gens, GUINT_TO_POINTER (msg->source), gens);
+	rerun_watched_results (state, patch);
 }
 
 /**
@@ -1750,6 +1932,12 @@ gs_reduce (const GsState *state,
 		break;
 	case GS_MSG_NEED:
 		reduce_need (state, msg, patch);
+		break;
+	case GS_MSG_WATCH:
+		reduce_watch (state, msg, patch);
+		break;
+	case GS_MSG_UNWATCH:
+		reduce_unwatch (state, msg, patch);
 		break;
 	default:
 		g_assert_not_reached ();

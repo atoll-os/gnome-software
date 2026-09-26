@@ -35,8 +35,8 @@ G_BEGIN_DECLS
 #define GS_STATE_MAX_UNWATCHED_RESULTS	64
 
 /* What a view shows of a result set (ARCHITECTURE.md, 9.5); a query the
- * store has no result set for has never been asked for. Only LOADING is a
- * reason for a spinner. */
+ * store has no result set for has never been asked for, or was dropped.
+ * Only LOADING is a reason for a spinner. */
 typedef enum {
 	GS_RESULT_STATUS_LOADING,	/* the first load runs; no keys yet */
 	GS_RESULT_STATUS_READY,
@@ -58,6 +58,9 @@ typedef struct {
 	gboolean	 failed;	/* whether the last load which ended failed */
 	guint		 n_loading;	/* list jobs dispatched and not ended */
 	guint64		 last_used;	/* when a load or a view last used it, to prune */
+	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views showing it, per priority */
+	gboolean	 requested;	/* a GS_COMMAND_RUN_QUERY whose job did not start yet */
+	gboolean	 rerun;		/* a source changed while it loaded */
 } GsResultSet;
 
 typedef enum {
@@ -66,6 +69,7 @@ typedef enum {
 	GS_COMMAND_CANCEL_JOB,		/* cancel the running operation job */
 	GS_COMMAND_PERSIST_OFFLINE_QUEUE,	/* write the jobs waiting for the network */
 	GS_COMMAND_REFINE,		/* refine the key for a view's need */
+	GS_COMMAND_RUN_QUERY,		/* load the result of a watched query */
 } GsCommandType;
 
 typedef struct {
@@ -76,6 +80,8 @@ typedef struct {
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
+	gchar		*query;		/* (nullable), GS_COMMAND_RUN_QUERY: the query's key */
+	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY */
 } GsCommand;
 
 typedef struct _GsState GsState;
@@ -96,6 +102,7 @@ gboolean		 gs_result_set_is_current	(const GsResultSet	*result,
 							 const GsState		*state);
 gboolean		 gs_result_set_is_stale	(const GsResultSet	*result,
 						 const GsState		*state);
+guint			 gs_result_set_get_n_watchers	(const GsResultSet	*result);
 
 GsState			*gs_state_new		(void);
 void			 gs_state_free		(GsState		*state);
