@@ -17,25 +17,55 @@
 #include "gs-installed-page.h"
 #include "gs-common.h"
 #include "gs-app-row.h"
+#include "gs-derive.h"
+#include "gs-result-model.h"
+#include "gs-store.h"
 #include "gs-utils.h"
 #include "gs-ui-trace.h"
+
+typedef enum {
+	GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING,
+	GS_UPDATE_LIST_SECTION_REMOVABLE_APPS,
+	GS_UPDATE_LIST_SECTION_SYSTEM_APPS,
+	GS_UPDATE_LIST_SECTION_ADDONS,
+	GS_UPDATE_LIST_SECTION_WEB_APPS,
+	GS_UPDATE_LIST_SECTION_LAST
+} GsInstalledPageSection;
+
+/* What the page keeps of an app it shows (ARCHITECTURE.md, 9.1): the
+ * facts its section and its place are computed from, memoised per record
+ * and object, and its one row, which moves between the sections. */
+typedef struct {
+	GRefString		*key;		/* (owned) */
+	GsAppRecord		*record;	/* (owned) (nullable) */
+	GsApp			*app;		/* (owned) (nullable), the object the row shows */
+	gchar			*sort_key;	/* (owned), of @record and @app */
+	gboolean		 shown;		/* whether the page shows the app at all */
+	GsInstalledPageSection	 section;	/* where it is */
+	guint			 rank;		/* its operation, within the section */
+	GtkWidget		*row;		/* (owned) (nullable) */
+	gboolean		 leaving;	/* its row is being unrevealed */
+	gboolean		 gone;		/* its row was unrevealed */
+	gboolean		 placed;	/* in a section after the last refresh */
+} Entry;
 
 struct _GsInstalledPage
 {
 	GsPage			 parent_instance;
 
 	GsPluginLoader		*plugin_loader;
+	GsStore			*store;
+	gulong			 committed_id;
 	GCancellable		*cancellable;
 	GtkSizeGroup		*sizegroup_name;
 	GtkSizeGroup		*sizegroup_button_label;
 	GtkSizeGroup		*sizegroup_button_image;
-	gboolean		 cache_valid;
-	gboolean		 waiting;
-	gboolean		 reload_pending;
 	GsShell			*shell;
 	GSettings		*settings;
-	guint			 pending_apps_counter;
 	gboolean		 is_narrow;
+
+	GHashTable		*entries;	/* (owned) GRefString key → (owned) Entry */
+	GsResultModel		*models[GS_UPDATE_LIST_SECTION_LAST];
 
 	GtkWidget		*group_install_in_progress;
 	GtkWidget		*group_install_apps;
@@ -63,47 +93,69 @@ typedef enum {
 
 static GParamSpec *obj_props[PROP_IS_NARROW + 1] = { NULL, };
 
-static void gs_installed_page_pending_apps_refined_cb (GObject *source,
-						       GAsyncResult *res,
-						       gpointer user_data);
-static GsPluginRefineRequireFlags gs_installed_page_get_refine_require_flags (GsInstalledPage *self);
-static void gs_installed_page_notify_state_changed_cb (GsApp *app,
-						       GParamSpec *pspec,
-						       GsInstalledPage *self);
-static void gs_installed_page_reload (GsPage *page);
+static void gs_installed_page_refresh (GsInstalledPage *self);
 
-/* the sort key kept on each row, see gs_installed_page_get_row_sort_key() */
-static GQuark sort_key_quark;
-/* set on a row which is being removed, see gs_installed_page_unreveal_row() */
-static GQuark unrevealing_quark;
-/* set on a row which was kept although its app was missing from the list,
- * see gs_installed_page_remove_other_rows() */
-static GQuark missing_quark;
+static void
+entry_free (Entry *entry)
+{
+	g_ref_string_release (entry->key);
+	g_clear_pointer (&entry->record, gs_app_record_unref);
+	g_clear_object (&entry->app);
+	g_free (entry->sort_key);
+	g_clear_object (&entry->row);
+	g_free (entry);
+}
 
-typedef enum {
-	GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING,
-	GS_UPDATE_LIST_SECTION_REMOVABLE_APPS,
-	GS_UPDATE_LIST_SECTION_SYSTEM_APPS,
-	GS_UPDATE_LIST_SECTION_ADDONS,
-	GS_UPDATE_LIST_SECTION_WEB_APPS,
-	GS_UPDATE_LIST_SECTION_LAST
-} GsInstalledPageSection;
+static GtkWidget *
+gs_installed_page_get_group (GsInstalledPage        *self,
+			     GsInstalledPageSection  section)
+{
+	switch (section) {
+	case GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING:
+		return self->group_install_in_progress;
+	case GS_UPDATE_LIST_SECTION_REMOVABLE_APPS:
+		return self->group_install_apps;
+	case GS_UPDATE_LIST_SECTION_SYSTEM_APPS:
+		return self->group_install_system_apps;
+	case GS_UPDATE_LIST_SECTION_ADDONS:
+		return self->group_install_addons;
+	case GS_UPDATE_LIST_SECTION_WEB_APPS:
+		return self->group_install_web_apps;
+	case GS_UPDATE_LIST_SECTION_LAST:
+	default:
+		break;
+	}
+	g_return_val_if_reached (NULL);
+}
 
-/* This must mostly mirror gs_installed_page_get_app_sort_key() otherwise apps
- * will end up sorted into a section they don’t belong in. */
+static GtkWidget *
+gs_installed_page_get_list_box (GsInstalledPage        *self,
+				GsInstalledPageSection  section)
+{
+	switch (section) {
+	case GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING:
+		return self->list_box_install_in_progress;
+	case GS_UPDATE_LIST_SECTION_REMOVABLE_APPS:
+		return self->list_box_install_apps;
+	case GS_UPDATE_LIST_SECTION_SYSTEM_APPS:
+		return self->list_box_install_system_apps;
+	case GS_UPDATE_LIST_SECTION_ADDONS:
+		return self->list_box_install_addons;
+	case GS_UPDATE_LIST_SECTION_WEB_APPS:
+		return self->list_box_install_web_apps;
+	case GS_UPDATE_LIST_SECTION_LAST:
+	default:
+		break;
+	}
+	g_return_val_if_reached (NULL);
+}
+
+/* The section of an app by its stable facts; an app with an operation is
+ * in the "in progress" section instead (ARCHITECTURE.md, 9.1). */
 static GsInstalledPageSection
 gs_installed_page_get_app_section (GsApp *app)
 {
-	GsAppState state = gs_app_get_state (app);
 	AsComponentKind kind = gs_app_get_kind (app);
-
-	if (state == GS_APP_STATE_INSTALLING ||
-	    state == GS_APP_STATE_QUEUED_FOR_INSTALL ||
-	    state == GS_APP_STATE_REMOVING ||
-	    state == GS_APP_STATE_DOWNLOADING ||
-	    state == GS_APP_STATE_PENDING_INSTALL ||
-	    state == GS_APP_STATE_PENDING_REMOVE)
-		return GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING;
 
 	if (kind == AS_COMPONENT_KIND_DESKTOP_APP) {
 		if (gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY))
@@ -117,51 +169,26 @@ gs_installed_page_get_app_section (GsApp *app)
 	return GS_UPDATE_LIST_SECTION_ADDONS;
 }
 
-static void
-update_groups (GsInstalledPage *self)
+/* The place of an app with an operation in the "in progress" section, or 0
+ * if it has none: downloading, installing, queued, removing, pending. */
+static guint
+gs_installed_page_get_state_rank (GsAppState state)
 {
-	gtk_widget_set_visible (self->group_install_in_progress,
-				gtk_widget_get_first_child (self->list_box_install_in_progress) != NULL);
-	gtk_widget_set_visible (self->group_install_apps,
-				gtk_widget_get_first_child (self->list_box_install_apps) != NULL);
-	gtk_widget_set_visible (self->group_install_system_apps,
-				gtk_widget_get_first_child (self->list_box_install_system_apps) != NULL);
-	gtk_widget_set_visible (self->group_install_addons,
-				gtk_widget_get_first_child (self->list_box_install_addons) != NULL);
-	gtk_widget_set_visible (self->group_install_web_apps,
-				gtk_widget_get_first_child (self->list_box_install_web_apps) != NULL);
-}
-
-static GsInstalledPageSection
-gs_installed_page_get_row_section (GsInstalledPage *self,
-				   GsAppRow *app_row)
-{
-	GtkWidget *parent;
-
-	g_return_val_if_fail (GS_IS_INSTALLED_PAGE (self), GS_UPDATE_LIST_SECTION_LAST);
-	g_return_val_if_fail (GS_IS_APP_ROW (app_row), GS_UPDATE_LIST_SECTION_LAST);
-
-	parent = gtk_widget_get_parent (GTK_WIDGET (app_row));
-	if (parent == self->list_box_install_in_progress)
-		return GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING;
-	if (parent == self->list_box_install_apps)
-		return GS_UPDATE_LIST_SECTION_REMOVABLE_APPS;
-	if (parent == self->list_box_install_system_apps)
-		return GS_UPDATE_LIST_SECTION_SYSTEM_APPS;
-	if (parent == self->list_box_install_addons)
-		return GS_UPDATE_LIST_SECTION_ADDONS;
-	if (parent == self->list_box_install_web_apps)
-		return GS_UPDATE_LIST_SECTION_WEB_APPS;
-
-	g_warn_if_reached ();
-
-	return GS_UPDATE_LIST_SECTION_LAST;
-}
-
-static void
-gs_installed_page_invalidate (GsInstalledPage *self)
-{
-	self->cache_valid = FALSE;
+	switch (state) {
+	case GS_APP_STATE_DOWNLOADING:
+		return 1;
+	case GS_APP_STATE_INSTALLING:
+		return 2;
+	case GS_APP_STATE_QUEUED_FOR_INSTALL:
+		return 3;
+	case GS_APP_STATE_REMOVING:
+		return 4;
+	case GS_APP_STATE_PENDING_INSTALL:
+	case GS_APP_STATE_PENDING_REMOVE:
+		return 5;
+	default:
+		return 0;
+	}
 }
 
 static void
@@ -175,72 +202,6 @@ gs_installed_page_app_row_activated_cb (GtkListBox *list_box,
 }
 
 static void
-row_unrevealed (GObject *row, GParamSpec *pspec, gpointer data)
-{
-	GsInstalledPage *self = GS_INSTALLED_PAGE (gtk_widget_get_ancestor (GTK_WIDGET (row),
-									    GS_TYPE_INSTALLED_PAGE));
-	GtkWidget *list;
-
-	list = gtk_widget_get_parent (GTK_WIDGET (row));
-	if (list == NULL)
-		return;
-	gtk_list_box_remove (GTK_LIST_BOX (list), GTK_WIDGET (row));
-	update_groups (self);
-}
-
-static void
-gs_installed_page_unreveal_row (GsAppRow *app_row)
-{
-	GsApp *app = gs_app_row_get_app (app_row);
-	if (app != NULL) {
-		g_signal_handlers_disconnect_matched (app, G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
-						      G_CALLBACK (gs_installed_page_notify_state_changed_cb), NULL);
-	}
-
-	g_object_set_qdata (G_OBJECT (app_row), unrevealing_quark, GINT_TO_POINTER (TRUE));
-	g_signal_connect (app_row, "unrevealed",
-			  G_CALLBACK (row_unrevealed), NULL);
-	gs_app_row_unreveal (app_row);
-}
-
-static GsAppRow *  /* (transfer none) */
-gs_installed_page_find_app_row (GsInstalledPage *self,
-				GsApp *app)
-{
-	GtkWidget *lists[] = {
-		self->list_box_install_in_progress,
-		self->list_box_install_apps,
-		self->list_box_install_system_apps,
-		self->list_box_install_addons,
-		self->list_box_install_web_apps,
-		NULL
-	};
-
-	for (gsize i = 0; lists[i]; i++) {
-		for (GtkWidget *child = gtk_widget_get_first_child (lists[i]);
-		     child != NULL;
-		     child = gtk_widget_get_next_sibling (child)) {
-			GsAppRow *app_row = GS_APP_ROW (child);
-			if (gs_app_row_get_app (app_row) == app) {
-				return app_row;
-			}
-		}
-	}
-
-	return NULL;
-}
-
-
-static void
-gs_installed_page_app_removed (GsPage *page, GsApp *app)
-{
-	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
-	GsAppRow *app_row = gs_installed_page_find_app_row (self, app);
-	if (app_row != NULL)
-		gs_installed_page_unreveal_row (app_row);
-}
-
-static void
 gs_installed_page_app_remove_cb (GsAppRow *app_row,
                                  GsInstalledPage *self)
 {
@@ -248,85 +209,6 @@ gs_installed_page_app_remove_cb (GsAppRow *app_row,
 
 	app = gs_app_row_get_app (app_row);
 	gs_page_remove_app (GS_PAGE (self), app, self->cancellable);
-}
-
-static void
-gs_installed_page_maybe_move_app_row (GsInstalledPage *self,
-				      GsAppRow *app_row)
-{
-	GsInstalledPageSection current_section, expected_section;
-
-	current_section = gs_installed_page_get_row_section (self, app_row);
-	g_return_if_fail (current_section != GS_UPDATE_LIST_SECTION_LAST);
-
-	expected_section = gs_installed_page_get_app_section (gs_app_row_get_app (app_row));
-	if (expected_section != current_section) {
-		GtkWidget *widget = GTK_WIDGET (app_row);
-
-		g_object_ref (app_row);
-		gtk_list_box_remove (GTK_LIST_BOX (gtk_widget_get_parent (widget)), widget);
-		switch (expected_section) {
-		case GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING:
-			widget = self->list_box_install_in_progress;
-			break;
-		case GS_UPDATE_LIST_SECTION_REMOVABLE_APPS:
-			widget = self->list_box_install_apps;
-			break;
-		case GS_UPDATE_LIST_SECTION_SYSTEM_APPS:
-			widget = self->list_box_install_system_apps;
-			break;
-		case GS_UPDATE_LIST_SECTION_ADDONS:
-			widget = self->list_box_install_addons;
-			break;
-		case GS_UPDATE_LIST_SECTION_WEB_APPS:
-			widget = self->list_box_install_web_apps;
-			break;
-		default:
-			g_warn_if_reached ();
-			widget = NULL;
-			break;
-		}
-
-		if (widget != NULL)
-			gtk_list_box_append (GTK_LIST_BOX (widget), GTK_WIDGET (app_row));
-
-		g_object_unref (app_row);
-		update_groups (self);
-	}
-}
-
-static void
-gs_installed_page_notify_state_changed_cb (GsApp *app,
-                                           GParamSpec *pspec,
-                                           GsInstalledPage *self)
-{
-	GsAppState state = gs_app_get_state (app);
-	GsAppRow *app_row = gs_installed_page_find_app_row (self, app);
-
-	g_assert (app_row != NULL);
-
-	/* The state is being looked up again, for example because a plugin
-	 * reloaded. The page is loaded again after that, which removes the
-	 * row if the app is gone, so keep it until then. */
-	if (state == GS_APP_STATE_UNKNOWN)
-		return;
-
-	/* the sort key includes the app’s state, so it’s stale now */
-	g_object_set_qdata (G_OBJECT (app_row), sort_key_quark, NULL);
-	gtk_list_box_row_changed (GTK_LIST_BOX_ROW (app_row));
-
-	/* Filter which apps can be shown in the installed page */
-	if (state != GS_APP_STATE_INSTALLING &&
-	    state != GS_APP_STATE_INSTALLED &&
-	    state != GS_APP_STATE_REMOVING &&
-	    state != GS_APP_STATE_DOWNLOADING &&
-	    state != GS_APP_STATE_UPDATABLE &&
-	    state != GS_APP_STATE_UPDATABLE_LIVE &&
-	    state != GS_APP_STATE_PENDING_INSTALL &&
-	    state != GS_APP_STATE_PENDING_REMOVE)
-		gs_installed_page_unreveal_row (app_row);
-	else
-		gs_installed_page_maybe_move_app_row (self, app_row);
 }
 
 static gboolean
@@ -339,6 +221,16 @@ should_show_installed_size (GsInstalledPage *self)
 static gboolean
 gs_installed_page_is_actual_app (GsApp *app)
 {
+	switch (gs_app_get_kind (app)) {
+	case AS_COMPONENT_KIND_OPERATING_SYSTEM:
+	case AS_COMPONENT_KIND_CODEC:
+	case AS_COMPONENT_KIND_FONT:
+		/* an OS upgrade is scheduled and cancelled in GsUpgradeBanner */
+		return FALSE;
+	default:
+		break;
+	}
+
 	if (gs_app_get_description (app) != NULL)
 		return TRUE;
 
@@ -354,392 +246,16 @@ gs_installed_page_is_actual_app (GsApp *app)
 	return FALSE;
 }
 
-static GtkWidget *  /* (transfer none) (nullable) */
-gs_installed_page_add_app (GsInstalledPage *self, GsAppFuzzyIndex *fuzzy_index, GsApp *app)
-{
-	GtkWidget *app_row;
-
-	/* only show if is an actual app */
-	if (!gs_installed_page_is_actual_app (app))
-		return NULL;
-
-	GS_UI_TRACE_EVENT ("row-created", "installed");
-
-	app_row = g_object_new (GS_TYPE_APP_ROW,
-				"app", app,
-				"show-buttons", TRUE,
-				"show-origin", gs_app_fuzzy_index_has_match (fuzzy_index, app),
-				"show-installed-size", !gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY) && should_show_installed_size (self),
-				NULL);
-	gs_app_row_set_store (GS_APP_ROW (app_row), gs_plugin_loader_get_store (self->plugin_loader));
-
-	g_signal_connect (app_row, "button-clicked",
-			  G_CALLBACK (gs_installed_page_app_remove_cb), self);
-	g_signal_connect_object (app, "notify::state",
-				 G_CALLBACK (gs_installed_page_notify_state_changed_cb),
-				 self, 0);
-
-	switch (gs_installed_page_get_app_section (app)) {
-	case GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING:
-		gtk_list_box_append (GTK_LIST_BOX (self->list_box_install_in_progress), app_row);
-		break;
-	case GS_UPDATE_LIST_SECTION_REMOVABLE_APPS:
-		gtk_list_box_append (GTK_LIST_BOX (self->list_box_install_apps), app_row);
-		break;
-	case GS_UPDATE_LIST_SECTION_SYSTEM_APPS:
-		gtk_list_box_append (GTK_LIST_BOX (self->list_box_install_system_apps), app_row);
-		break;
-	case GS_UPDATE_LIST_SECTION_ADDONS:
-		gtk_list_box_append (GTK_LIST_BOX (self->list_box_install_addons), app_row);
-		break;
-	case GS_UPDATE_LIST_SECTION_WEB_APPS:
-		gtk_list_box_append (GTK_LIST_BOX (self->list_box_install_web_apps), app_row);
-		break;
-	default:
-		g_assert_not_reached ();
-	}
-
-	update_groups (self);
-
-	gs_app_row_set_size_groups (GS_APP_ROW (app_row),
-				    self->sizegroup_name,
-				    self->sizegroup_button_label,
-				    self->sizegroup_button_image);
-
-	gs_app_row_set_show_description (GS_APP_ROW (app_row), FALSE);
-	gs_app_row_set_show_origin (GS_APP_ROW (app_row), FALSE);
-	g_object_bind_property (self, "is-narrow", app_row, "is-narrow", G_BINDING_SYNC_CREATE);
-
-	return app_row;
-}
-
-static gboolean
-gs_installed_page_has_rows (GsInstalledPage *self)
-{
-	return gtk_widget_get_first_child (self->list_box_install_in_progress) != NULL ||
-	       gtk_widget_get_first_child (self->list_box_install_apps) != NULL ||
-	       gtk_widget_get_first_child (self->list_box_install_system_apps) != NULL ||
-	       gtk_widget_get_first_child (self->list_box_install_addons) != NULL ||
-	       gtk_widget_get_first_child (self->list_box_install_web_apps) != NULL;
-}
-
-/* Returns the rows which are not being removed, by the unique ID of their
- * app. */
-static GHashTable *
-gs_installed_page_get_rows_by_unique_id (GsInstalledPage *self)
-{
-	GtkWidget *lists[] = {
-		self->list_box_install_in_progress,
-		self->list_box_install_apps,
-		self->list_box_install_system_apps,
-		self->list_box_install_addons,
-		self->list_box_install_web_apps,
-		NULL
-	};
-	GHashTable *rows = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
-
-	for (gsize i = 0; lists[i]; i++) {
-		for (GtkWidget *child = gtk_widget_get_first_child (lists[i]);
-		     child != NULL;
-		     child = gtk_widget_get_next_sibling (child)) {
-			const gchar *unique_id;
-
-			if (g_object_get_qdata (G_OBJECT (child), unrevealing_quark) != NULL)
-				continue;
-
-			unique_id = gs_app_get_unique_id (gs_app_row_get_app (GS_APP_ROW (child)));
-			if (unique_id == NULL)
-				continue;
-
-			g_hash_table_insert (rows, g_strdup (unique_id), child);
-		}
-	}
-
-	return rows;
-}
-
-/* Shows @app, a new instance of the app of @app_row, in that row. */
-static void
-gs_installed_page_update_row (GsInstalledPage *self,
-			      GsAppRow *app_row,
-			      GsApp *app)
-{
-	GsApp *old_app = gs_app_row_get_app (app_row);
-
-	gs_app_row_set_show_installed_size (app_row,
-					    !gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY) &&
-					    should_show_installed_size (self));
-
-	if (old_app == app)
-		return;
-
-	/* an install, update or uninstall of the app is running, and it only
-	 * updates the instance it was given */
-	if (gs_installed_page_get_row_section (self, app_row) == GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING)
-		return;
-
-	g_signal_handlers_disconnect_by_func (old_app, gs_installed_page_notify_state_changed_cb, self);
-	gs_app_row_set_app (app_row, app);
-	g_signal_connect_object (app, "notify::state",
-				 G_CALLBACK (gs_installed_page_notify_state_changed_cb),
-				 self, 0);
-
-	/* the sort key is built from the app */
-	g_object_set_qdata (G_OBJECT (app_row), sort_key_quark, NULL);
-	gtk_list_box_row_changed (GTK_LIST_BOX_ROW (app_row));
-	gs_installed_page_maybe_move_app_row (self, app_row);
-}
-
-/* Removes the rows which are not in @kept_rows, except those of apps which
- * are being installed, updated or removed, which leave the page themselves
- * when their operation is done. */
-static void
-gs_installed_page_remove_other_rows (GsInstalledPage *self,
-				     GHashTable *kept_rows)
-{
-	GtkWidget *lists[] = {
-		self->list_box_install_apps,
-		self->list_box_install_system_apps,
-		self->list_box_install_addons,
-		self->list_box_install_web_apps,
-		NULL
-	};
-
-	for (gsize i = 0; lists[i]; i++) {
-		GtkWidget *next;
-
-		for (GtkWidget *child = gtk_widget_get_first_child (lists[i]); child != NULL; child = next) {
-			GsApp *app = gs_app_row_get_app (GS_APP_ROW (child));
-
-			next = gtk_widget_get_next_sibling (child);
-
-			if (g_hash_table_contains (kept_rows, child) ||
-			    g_object_get_qdata (G_OBJECT (child), unrevealing_quark) != NULL)
-				continue;
-
-			/* A list leaves out the apps whose state is unknown.
-			 * When a plugin reloads while the list is loaded, the
-			 * state of its apps becomes unknown until they are
-			 * refined again, and the page is loaded again after
-			 * the reload. Keep such a row until then. */
-			if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN &&
-			    g_object_get_qdata (G_OBJECT (child), missing_quark) == NULL) {
-				g_object_set_qdata (G_OBJECT (child), missing_quark, GINT_TO_POINTER (TRUE));
-				continue;
-			}
-
-			gs_installed_page_unreveal_row (GS_APP_ROW (child));
-		}
-	}
-}
-
-static void
-gs_installed_page_get_installed_cb (GObject *source_object,
-                                    GAsyncResult *res,
-                                    gpointer user_data)
-{
-	guint i;
-	GsApp *app;
-	GsInstalledPage *self = GS_INSTALLED_PAGE (user_data);
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
-	g_autoptr(GsAppList) pending = gs_plugin_loader_get_pending (plugin_loader);
-	g_autoptr(GsPluginJob) plugin_job = NULL;
-	g_autoptr(GsAppFuzzyIndex) fuzzy_index = NULL;
-	g_autoptr(GHashTable) rows = NULL;
-	g_autoptr(GHashTable) kept_rows = NULL;
-
-	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "view");
-	GS_UI_TRACE_EVENT ("load-done", "installed");
-
-	self->waiting = FALSE;
-	self->cache_valid = TRUE;
-
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			g_warning ("failed to get installed apps: %s", error->message);
-		goto out;
-	}
-
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
-	fuzzy_index = gs_app_fuzzy_index_new (list);
-
-	/* The page is loaded again after every change of the installed apps,
-	 * and while an operation runs. Keep the rows of the apps which are
-	 * still installed, rather than removing all of them and showing the
-	 * spinner in between. */
-	rows = gs_installed_page_get_rows_by_unique_id (self);
-	kept_rows = g_hash_table_new (NULL, NULL);
-
-	for (i = 0; i < gs_app_list_length (list); i++) {
-		const gchar *unique_id;
-		GsAppRow *app_row = NULL;
-
-		app = gs_app_list_index (list, i);
-		if (!gs_installed_page_is_actual_app (app))
-			continue;
-
-		unique_id = gs_app_get_unique_id (app);
-		if (unique_id != NULL)
-			app_row = g_hash_table_lookup (rows, unique_id);
-		if (app_row == NULL) {
-			g_hash_table_add (kept_rows, gs_installed_page_add_app (self, fuzzy_index, app));
-			continue;
-		}
-
-		g_hash_table_add (kept_rows, app_row);
-		g_object_set_qdata (G_OBJECT (app_row), missing_quark, NULL);
-		gs_installed_page_update_row (self, app_row, app);
-	}
-
-	gs_installed_page_remove_other_rows (self, kept_rows);
-out:
-	if (gs_app_list_length (pending) > 0) {
-		plugin_job = gs_plugin_job_refine_new (pending,
-						       GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
-						       gs_installed_page_get_refine_require_flags (self));
-		gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
-						    self->cancellable,
-						    gs_installed_page_pending_apps_refined_cb,
-						    self);
-
-	}
-
-	/* the list may have been loaded before the change which reloaded the
-	 * page while it was loading */
-	if (!self->reload_pending)
-		return;
-	self->reload_pending = FALSE;
-	if (g_cancellable_is_cancelled (self->cancellable))
-		return;
-	gs_installed_page_reload (GS_PAGE (self));
-}
-
-static gboolean
-filter_app_kinds_cb (GsApp    *app,
-                     gpointer  user_data)
-{
-	/* Remove invalid apps. */
-	if (!gs_plugin_loader_app_is_valid (app, GS_PLUGIN_REFINE_FLAGS_NONE))
-		return FALSE;
-
-	switch (gs_app_get_kind (app)) {
-	case AS_COMPONENT_KIND_OPERATING_SYSTEM:
-	case AS_COMPONENT_KIND_CODEC:
-	case AS_COMPONENT_KIND_FONT:
-		g_debug ("app invalid as %s: %s",
-			 as_component_kind_to_string (gs_app_get_kind (app)),
-			 gs_app_get_unique_id (app));
-		return FALSE;
-	default:
-		return TRUE;
-	}
-}
-
-static GsPluginRefineRequireFlags
-gs_installed_page_get_refine_require_flags (GsInstalledPage *self)
-{
-	GsPluginRefineRequireFlags flags;
-
-	flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_HISTORY |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_HOSTNAME |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_PROVENANCE |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING;
-
-	if (should_show_installed_size (self))
-		flags |= GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE;
-
-	return flags;
-}
-
-static void
-gs_installed_page_load (GsInstalledPage *self)
-{
-	g_autoptr(GsAppQuery) query = NULL;
-	g_autoptr(GsPluginJob) plugin_job = NULL;
-
-	if (self->waiting)
-		return;
-	self->waiting = TRUE;
-	GS_UI_TRACE_EVENT ("load-start", "installed");
-
-	/* get installed apps */
-	query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
-				  "refine-require-flags", gs_installed_page_get_refine_require_flags (self),
-				  "filter-func", filter_app_kinds_cb,
-				  NULL);
-	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
-	gs_plugin_loader_job_process_async (self->plugin_loader,
-					    plugin_job,
-					    self->cancellable,
-					    gs_installed_page_get_installed_cb,
-					    self);
-
-	/* the rows shown stay until the new list replaces them */
-	if (!gs_installed_page_has_rows (self))
-		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "spinner");
-}
-
-static void
-gs_installed_page_reload (GsPage *page)
-{
-	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
-	gs_installed_page_invalidate (self);
-
-	/* load again once the list being loaded is shown */
-	if (self->waiting) {
-		self->reload_pending = TRUE;
-		return;
-	}
-
-	gs_installed_page_load (self);
-}
-
-static void
-gs_installed_page_switch_to (GsPage *page)
-{
-	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
-
-	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_INSTALLED) {
-		g_warning ("Called switch_to(installed) when in mode %s",
-			   gs_shell_get_mode_string (self->shell));
-		return;
-	}
-
-	if (gs_shell_get_mode (self->shell) == GS_SHELL_MODE_INSTALLED) {
-		gs_grab_focus_when_mapped (self->scrolledwindow_install);
-	}
-
-	/* no need to refresh */
-	if (self->cache_valid)
-		return;
-
-	gs_installed_page_load (self);
-}
-
 /**
  * gs_installed_page_get_app_sort_key:
  *
  * Get a sort key to achive this:
  *
- * 1. state:installing apps
- * 2. state: apps queued for installing
- * 3. state:removing apps
- * 4. kind:normal apps
- * 5. kind:system apps
+ * 1. kind:normal apps
+ * 2. kind:system apps
  *
- * Within each of these groups, they are sorted by the install date and then
- * by name.
+ * Within each of these groups, they are sorted by name. The operation of
+ * an app is compared before the key, see gs_installed_page_get_state_rank().
  **/
 static gchar *
 gs_installed_page_get_app_sort_key (GsApp *app)
@@ -748,25 +264,6 @@ gs_installed_page_get_app_sort_key (GsApp *app)
 	g_autofree gchar *sort_name = NULL;
 
 	key = g_string_sized_new (64);
-
-	/* sort installed, removing, other */
-	switch (gs_app_get_state (app)) {
-	case GS_APP_STATE_DOWNLOADING:
-		g_string_append (key, "1:");
-		break;
-	case GS_APP_STATE_INSTALLING:
-		g_string_append (key, "2:");
-		break;
-	case GS_APP_STATE_QUEUED_FOR_INSTALL:
-		g_string_append (key, "3:");
-		break;
-	case GS_APP_STATE_REMOVING:
-		g_string_append (key, "4:");
-		break;
-	default:
-		g_string_append (key, "5:");
-		break;
-	}
 
 	/* sort apps by kind */
 	switch (gs_app_get_kind (app)) {
@@ -814,125 +311,395 @@ gs_installed_page_get_app_sort_key (GsApp *app)
 	return g_string_free (key, FALSE);
 }
 
-/* Building the sort key casefolds and collates the app name, which is too
- * costly to do on every comparison, so the key is kept on the row. Of the
- * fields it is built from, only the state is expected to change for an app
- * shown on this page, and gs_installed_page_notify_state_changed_cb() drops
- * the key then. */
-static const gchar *
-gs_installed_page_get_row_sort_key (GsAppRow *app_row)
-{
-	gchar *key = g_object_get_qdata (G_OBJECT (app_row), sort_key_quark);
-
-	if (key == NULL) {
-		key = gs_installed_page_get_app_sort_key (gs_app_row_get_app (app_row));
-		g_object_set_qdata_full (G_OBJECT (app_row), sort_key_quark,
-					 key, g_free);
-	}
-
-	return key;
-}
-
 static gint
-gs_installed_page_sort_func (GtkListBoxRow *a,
-                             GtkListBoxRow *b,
-                             gpointer user_data)
+entry_compare (gconstpointer a,
+	       gconstpointer b)
 {
-	const gchar *key1 = gs_installed_page_get_row_sort_key (GS_APP_ROW (a));
-	const gchar *key2 = gs_installed_page_get_row_sort_key (GS_APP_ROW (b));
+	const Entry *e1 = *(const Entry **) a;
+	const Entry *e2 = *(const Entry **) b;
 
-	/* compare the keys according to the algorithm above */
-	return g_strcmp0 (key1, key2);
-}
-
-static gboolean
-gs_installed_page_has_app (GsInstalledPage *self,
-                           GsApp *app)
-{
-	GtkWidget *lists[] = {
-		self->list_box_install_in_progress,
-		self->list_box_install_apps,
-		self->list_box_install_system_apps,
-		self->list_box_install_addons,
-		self->list_box_install_web_apps,
-		NULL
-	};
-
-	for (gsize i = 0; lists[i]; i++) {
-		for (GtkWidget *child = gtk_widget_get_first_child (lists[i]);
-		     child != NULL;
-		     child = gtk_widget_get_next_sibling (child)) {
-			GsAppRow *app_row = GS_APP_ROW (child);
-			if (gs_app_row_get_app (app_row) == app)
-				return TRUE;
-		}
-	}
-
-	return FALSE;
+	if (e1->rank != e2->rank)
+		return (e1->rank < e2->rank) ? -1 : 1;
+	return g_strcmp0 (e1->sort_key, e2->sort_key);
 }
 
 static void
-gs_installed_page_add_pending_apps (GsInstalledPage *self,
-				    GsAppList *list)
+row_unrevealed_cb (GsAppRow        *row,
+		   GsInstalledPage *self)
 {
-	guint pending_apps_count = 0;
-	g_autoptr(GsAppFuzzyIndex) fuzzy_index = gs_app_fuzzy_index_new (list);
+	GHashTableIter iter;
+	gpointer value;
 
-	for (guint i = 0; i < gs_app_list_length (list); ++i) {
-		GsApp *app = gs_app_list_index (list, i);
-		if (gs_app_is_installed (app) &&
-		    gs_app_get_state (app) != GS_APP_STATE_PENDING_INSTALL &&
-		    gs_app_get_state (app) != GS_APP_STATE_PENDING_REMOVE)
+	g_hash_table_iter_init (&iter, self->entries);
+	while (g_hash_table_iter_next (&iter, NULL, &value)) {
+		Entry *entry = value;
+
+		if (entry->row != GTK_WIDGET (row))
 			continue;
-
-		/* never show OS upgrades, we handle the scheduling and
-		 * cancellation in GsUpgradeBanner */
-		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_OPERATING_SYSTEM)
-			continue;
-
-		if (gs_app_get_state (app) == GS_APP_STATE_AVAILABLE)
-			gs_app_set_state (app, GS_APP_STATE_QUEUED_FOR_INSTALL);
-
-		++pending_apps_count;
-		if (!gs_installed_page_has_app (self, app))
-			gs_installed_page_add_app (self, fuzzy_index, app);
+		entry->leaving = FALSE;
+		entry->gone = TRUE;
+		break;
 	}
-
-	/* update the number of on-going operations */
-	if (pending_apps_count != self->pending_apps_counter) {
-		self->pending_apps_counter = pending_apps_count;
-		g_object_notify (G_OBJECT (self), "counter");
-	}
+	gs_installed_page_refresh (self);
 }
 
-static void
-gs_installed_page_pending_apps_refined_cb (GObject *source,
-					   GAsyncResult *res,
-					   gpointer user_data)
+/* Makes the row of the key of @item, or hands back the row it had in
+ * another section (called by the list boxes for keys entering them) */
+static GtkWidget *
+gs_installed_page_create_row_cb (gpointer item,
+				 gpointer user_data)
 {
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
 	GsInstalledPage *self = GS_INSTALLED_PAGE (user_data);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobRefine) refine_job = NULL;
+	Entry *entry = g_hash_table_lookup (self->entries, gs_app_handle_get_key (GS_APP_HANDLE (item)));
+	GtkWidget *app_row;
 
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &refine_job, &error)) {
-		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
-		    !g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED))
-			g_warning ("failed to refine pending apps: %s", error->message);
+	g_assert (entry != NULL);
+	if (entry->row != NULL)
+		return g_object_ref (entry->row);
+
+	GS_UI_TRACE_EVENT ("row-created", "installed");
+
+	app_row = g_object_new (GS_TYPE_APP_ROW,
+				"app", entry->app,
+				"show-buttons", TRUE,
+				"show-installed-size", !gs_app_has_quirk (entry->app, GS_APP_QUIRK_COMPULSORY) && should_show_installed_size (self),
+				NULL);
+	gs_app_row_set_store (GS_APP_ROW (app_row), self->store);
+
+	g_signal_connect (app_row, "button-clicked",
+			  G_CALLBACK (gs_installed_page_app_remove_cb), self);
+	g_signal_connect_object (app_row, "unrevealed",
+				 G_CALLBACK (row_unrevealed_cb), self, 0);
+
+	gs_app_row_set_size_groups (GS_APP_ROW (app_row),
+				    self->sizegroup_name,
+				    self->sizegroup_button_label,
+				    self->sizegroup_button_image);
+
+	gs_app_row_set_show_description (GS_APP_ROW (app_row), FALSE);
+	gs_app_row_set_show_origin (GS_APP_ROW (app_row), FALSE);
+	g_object_bind_property (self, "is-narrow", app_row, "is-narrow", G_BINDING_SYNC_CREATE);
+
+	entry->row = g_object_ref_sink (app_row);
+	return g_object_ref (app_row);
+}
+
+static GObject *
+gs_installed_page_model_item_cb (GRefString *key,
+				 gpointer    user_data)
+{
+	GsInstalledPage *self = GS_INSTALLED_PAGE (user_data);
+
+	return G_OBJECT (gs_store_get_handle (self->store, key));
+}
+
+/* Brings the facts of @entry up to date; they are computed again only
+ * when its record or its object changed */
+static void
+entry_update (GsInstalledPage *self,
+	      Entry           *entry,
+	      const GsState   *state)
+{
+	const GsAppRecord *record = gs_state_lookup_record (state, entry->key);
+	g_autoptr(GsApp) app = gs_store_dup_object (self->store, entry->key);
+	const GsJobRecord *job;
+	const GsOpState *op = NULL;
+
+	if (app == NULL && entry->app != NULL)
+		app = g_object_ref (entry->app);
+	if (app == NULL) {
+		entry->shown = FALSE;
 		return;
 	}
 
-	/* the store runs the queued installs itself once the network is back */
-	gs_installed_page_add_pending_apps (self, gs_plugin_job_refine_get_result_list (refine_job));
+	if (record != entry->record || app != entry->app || entry->sort_key == NULL) {
+		g_clear_pointer (&entry->record, gs_app_record_unref);
+		if (record != NULL)
+			entry->record = gs_app_record_ref ((GsAppRecord *) record);
+		g_set_object (&entry->app, app);
+		g_free (entry->sort_key);
+		entry->sort_key = gs_installed_page_get_app_sort_key (app);
+		entry->shown = gs_installed_page_is_actual_app (app);
+		if (entry->row != NULL) {
+			gs_app_row_set_app (GS_APP_ROW (entry->row), app);
+			gs_app_row_set_show_installed_size (GS_APP_ROW (entry->row),
+							    !gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY) &&
+							    should_show_installed_size (self));
+		}
+	}
+
+	/* a leaving row keeps its place until it is gone */
+	if (entry->leaving)
+		return;
+
+	job = gs_state_lookup_job_for_key (state, entry->key, &op);
+	entry->rank = gs_installed_page_get_state_rank (gs_compute_state (record, job, op));
+	entry->section = (entry->rank > 0) ? GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING
+					   : gs_installed_page_get_app_section (app);
+}
+
+typedef struct {
+	const GsState	*state;
+	GHashTable	*wanted;	/* (element-type GRefString) */
+} CollectJobsData;
+
+/* The apps being installed or removed are shown, installed or not */
+static void
+collect_job_keys_cb (gpointer key,
+		     gpointer value,
+		     gpointer user_data)
+{
+	const GsJobRecord *job = value;
+	CollectJobsData *data = user_data;
+
+	if (job->kind != GS_JOB_KIND_INSTALL && job->kind != GS_JOB_KIND_UNINSTALL)
+		return;
+	for (guint i = 0; i < job->keys->len; i++) {
+		GRefString *k = g_ptr_array_index (job->keys, i);
+
+		if (gs_state_lookup_job_for_key (data->state, k, NULL) != NULL)
+			g_hash_table_add (data->wanted, k);
+	}
+}
+
+/* Shows the installed apps of the store (ARCHITECTURE.md, 9.5): the
+ * sections are computed from the result set and the job table, and each
+ * section's model changes by keyed diffs, so rows stay while their app
+ * stays, and move with it between the sections. */
+static void
+gs_installed_page_refresh (GsInstalledPage *self)
+{
+	const GsState *state = gs_store_get_state (self->store);
+	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_INSTALLED);
+	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
+	GPtrArray *sections[GS_UPDATE_LIST_SECTION_LAST];
+	CollectJobsData data = { state, wanted };
+	GHashTableIter iter;
+	gpointer key, value;
+
+	/* a spinner only until the first load returned (9.5) */
+	if (result == NULL || gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
+		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "spinner");
+	else
+		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "view");
+
+	for (guint i = 0; result != NULL && i < result->keys->len; i++)
+		g_hash_table_add (wanted, g_ptr_array_index (result->keys, i));
+	gs_state_foreach_job (state, collect_job_keys_cb, &data);
+
+	/* apps which left: their rows are unrevealed first */
+	g_hash_table_iter_init (&iter, self->entries);
+	while (g_hash_table_iter_next (&iter, &key, &value)) {
+		Entry *entry = value;
+
+		if (g_hash_table_contains (wanted, key) || entry->leaving || entry->gone)
+			continue;
+		if (entry->placed && entry->row != NULL && gtk_widget_get_parent (entry->row) != NULL) {
+			entry->leaving = TRUE;
+			gs_app_row_unreveal (GS_APP_ROW (entry->row));
+		} else {
+			entry->gone = TRUE;
+		}
+	}
+
+	g_hash_table_iter_init (&iter, wanted);
+	while (g_hash_table_iter_next (&iter, &key, NULL)) {
+		Entry *entry = g_hash_table_lookup (self->entries, key);
+
+		if (entry == NULL) {
+			entry = g_new0 (Entry, 1);
+			entry->key = g_ref_string_acquire (key);
+			g_hash_table_insert (self->entries, entry->key, entry);
+		}
+		entry_update (self, entry, state);
+	}
+
+	/* the sections, sorted */
+	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++)
+		sections[i] = g_ptr_array_new ();
+	g_hash_table_iter_init (&iter, self->entries);
+	while (g_hash_table_iter_next (&iter, &key, &value)) {
+		Entry *entry = value;
+
+		entry->placed = entry->leaving || (!entry->gone && entry->shown);
+		if (entry->placed)
+			g_ptr_array_add (sections[entry->section], entry);
+	}
+
+	/* keys leave their old sections before they enter new ones, so a
+	 * moved row is free to be put into its new list box; a gone row is
+	 * taken out, and a new one made if its app came back */
+	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
+		GsResultModel *model = self->models[i];
+		g_autoptr(GPtrArray) kept = g_ptr_array_new ();
+
+		for (guint j = 0; j < g_list_model_get_n_items (G_LIST_MODEL (model)); j++) {
+			GRefString *k = gs_result_model_get_key (model, j);
+			Entry *entry = g_hash_table_lookup (self->entries, k);
+
+			if (entry != NULL && entry->placed && entry->section == i)
+				g_ptr_array_add (kept, k);
+		}
+		gs_result_model_set_keys (model, (GRefString **) kept->pdata, kept->len);
+	}
+
+	g_hash_table_iter_init (&iter, self->entries);
+	while (g_hash_table_iter_next (&iter, &key, &value)) {
+		Entry *entry = value;
+
+		if (!entry->gone)
+			continue;
+		if (g_hash_table_contains (wanted, key)) {
+			/* back after its row went: it gets a new one */
+			entry->gone = FALSE;
+			g_clear_object (&entry->row);
+			entry->placed = entry->shown;
+			if (entry->placed)
+				g_ptr_array_add (sections[entry->section], entry);
+			continue;
+		}
+		g_hash_table_iter_remove (&iter);
+	}
+
+	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
+		g_autoptr(GPtrArray) keys = g_ptr_array_sized_new (sections[i]->len);
+
+		g_ptr_array_sort (sections[i], entry_compare);
+		for (guint j = 0; j < sections[i]->len; j++)
+			g_ptr_array_add (keys, ((Entry *) g_ptr_array_index (sections[i], j))->key);
+		gs_result_model_set_keys (self->models[i], (GRefString **) keys->pdata, keys->len);
+		gtk_widget_set_visible (gs_installed_page_get_group (self, i), keys->len > 0);
+		g_ptr_array_unref (sections[i]);
+	}
 }
 
 static void
-gs_installed_page_pending_apps_changed_cb (GsPluginLoader *plugin_loader,
-                                           GsInstalledPage *self)
+gs_installed_page_store_committed_cb (GsStore         *store,
+				      GsCommit        *commit,
+				      GsInstalledPage *self)
 {
-	g_autoptr(GsAppList) pending = gs_plugin_loader_get_pending (plugin_loader);
+	gboolean relevant = commit->changes->job_kinds != 0;
 
-	gs_installed_page_add_pending_apps (self, pending);
+	for (guint i = 0; !relevant && i < commit->changes->queries->len; i++)
+		relevant = g_str_equal (g_ptr_array_index (commit->changes->queries, i), GS_QUERY_INSTALLED);
+	for (guint i = 0; !relevant && i < commit->changes->keys->len; i++)
+		relevant = g_hash_table_contains (self->entries, g_ptr_array_index (commit->changes->keys, i));
+	if (relevant)
+		gs_installed_page_refresh (self);
+}
+
+static void
+gs_installed_page_get_installed_cb (GObject *source_object,
+                                    GAsyncResult *res,
+                                    gpointer user_data)
+{
+	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
+	g_autoptr(GError) error = NULL;
+
+	/* the apps reach the page through the store */
+	GS_UI_TRACE_EVENT ("load-done", "installed");
+	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error) &&
+	    !g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
+	    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		g_warning ("failed to get installed apps: %s", error->message);
+}
+
+static gboolean
+filter_app_kinds_cb (GsApp    *app,
+                     gpointer  user_data)
+{
+	/* Remove invalid apps. */
+	if (!gs_plugin_loader_app_is_valid (app, GS_PLUGIN_REFINE_FLAGS_NONE))
+		return FALSE;
+
+	switch (gs_app_get_kind (app)) {
+	case AS_COMPONENT_KIND_OPERATING_SYSTEM:
+	case AS_COMPONENT_KIND_CODEC:
+	case AS_COMPONENT_KIND_FONT:
+		g_debug ("app invalid as %s: %s",
+			 as_component_kind_to_string (gs_app_get_kind (app)),
+			 gs_app_get_unique_id (app));
+		return FALSE;
+	default:
+		return TRUE;
+	}
+}
+
+static GsPluginRefineRequireFlags
+gs_installed_page_get_refine_require_flags (GsInstalledPage *self)
+{
+	GsPluginRefineRequireFlags flags;
+
+	flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_HISTORY |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_HOSTNAME |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_PROVENANCE |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING;
+
+	if (should_show_installed_size (self))
+		flags |= GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE;
+
+	return flags;
+}
+
+/* Lists the installed apps; the list reaches the page as the store's
+ * result set, however many loads run (ARCHITECTURE.md, 9.5) */
+static void
+gs_installed_page_load (GsInstalledPage *self)
+{
+	g_autoptr(GsAppQuery) query = NULL;
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+
+	GS_UI_TRACE_EVENT ("load-start", "installed");
+
+	/* get installed apps */
+	query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
+				  "refine-require-flags", gs_installed_page_get_refine_require_flags (self),
+				  "filter-func", filter_app_kinds_cb,
+				  NULL);
+	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
+	gs_plugin_loader_job_process_async (self->plugin_loader,
+					    plugin_job,
+					    self->cancellable,
+					    gs_installed_page_get_installed_cb,
+					    self);
+}
+
+static void
+gs_installed_page_reload (GsPage *page)
+{
+	gs_installed_page_load (GS_INSTALLED_PAGE (page));
+}
+
+static void
+gs_installed_page_switch_to (GsPage *page)
+{
+	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
+	const GsState *state;
+	const GsResultSet *result;
+
+	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_INSTALLED) {
+		g_warning ("Called switch_to(installed) when in mode %s",
+			   gs_shell_get_mode_string (self->shell));
+		return;
+	}
+
+	gs_grab_focus_when_mapped (self->scrolledwindow_install);
+
+	/* load only what is out of date and not being loaded again */
+	state = gs_store_get_state (self->store);
+	result = gs_state_lookup_result (state, GS_QUERY_INSTALLED);
+	if (result != NULL &&
+	    (result->n_loading > 0 || gs_result_set_is_current (result, state)))
+		return;
+
+	gs_installed_page_load (self);
 }
 
 static gboolean
@@ -948,28 +715,24 @@ gs_installed_page_setup (GsPage *page,
 
 	self->shell = shell;
 	self->plugin_loader = g_object_ref (plugin_loader);
-	g_signal_connect (self->plugin_loader, "pending-apps-changed",
-			  G_CALLBACK (gs_installed_page_pending_apps_changed_cb),
-			  self);
-
+	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
 	self->cancellable = g_object_ref (cancellable);
 
-	/* setup installed */
-	gtk_list_box_set_sort_func (GTK_LIST_BOX (self->list_box_install_in_progress),
-				    gs_installed_page_sort_func,
-				    self, NULL);
-	gtk_list_box_set_sort_func (GTK_LIST_BOX (self->list_box_install_apps),
-				    gs_installed_page_sort_func,
-				    self, NULL);
-	gtk_list_box_set_sort_func (GTK_LIST_BOX (self->list_box_install_system_apps),
-				    gs_installed_page_sort_func,
-				    self, NULL);
-	gtk_list_box_set_sort_func (GTK_LIST_BOX (self->list_box_install_addons),
-				    gs_installed_page_sort_func,
-				    self, NULL);
-	gtk_list_box_set_sort_func (GTK_LIST_BOX (self->list_box_install_web_apps),
-				    gs_installed_page_sort_func,
-				    self, NULL);
+	/* one model per section, over the keys of the installed apps */
+	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
+		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE,
+						       gs_installed_page_model_item_cb,
+						       self, NULL);
+		gtk_list_box_bind_model (GTK_LIST_BOX (gs_installed_page_get_list_box (self, i)),
+					 G_LIST_MODEL (self->models[i]),
+					 gs_installed_page_create_row_cb,
+					 self, NULL);
+	}
+
+	self->committed_id = g_signal_connect (self->store, "committed",
+					       G_CALLBACK (gs_installed_page_store_committed_cb),
+					       self);
+	gs_installed_page_refresh (self);
 	return TRUE;
 }
 
@@ -1030,6 +793,13 @@ gs_installed_page_dispose (GObject *object)
 	g_clear_object (&self->sizegroup_button_label);
 	g_clear_object (&self->sizegroup_button_image);
 
+	if (self->store != NULL)
+		g_clear_signal_handler (&self->committed_id, self->store);
+	g_clear_object (&self->store);
+	g_clear_pointer (&self->entries, g_hash_table_unref);
+	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++)
+		g_clear_object (&self->models[i]);
+
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
 	g_clear_object (&self->settings);
@@ -1048,11 +818,6 @@ gs_installed_page_class_init (GsInstalledPageClass *klass)
 	object_class->set_property = gs_installed_page_set_property;
 	object_class->dispose = gs_installed_page_dispose;
 
-	sort_key_quark = g_quark_from_static_string ("gs-installed-page-sort-key");
-	unrevealing_quark = g_quark_from_static_string ("gs-installed-page-unrevealing");
-	missing_quark = g_quark_from_static_string ("gs-installed-page-missing");
-
-	page_class->app_removed = gs_installed_page_app_removed;
 	page_class->switch_to = gs_installed_page_switch_to;
 	page_class->reload = gs_installed_page_reload;
 	page_class->setup = gs_installed_page_setup;
@@ -1106,6 +871,8 @@ gs_installed_page_init (GsInstalledPage *self)
 	self->sizegroup_button_image = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
 
 	self->settings = g_settings_new ("org.gnome.software");
+	self->entries = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					       NULL, (GDestroyNotify) entry_free);
 }
 
 /**
