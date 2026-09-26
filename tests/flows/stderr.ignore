@@ -1,0 +1,4 @@
+# Invariant I4 of the flow tests: stderr lines with WARNING, CRITICAL, ERROR
+# or "Bail out!" that are noise of the test environment rather than bugs of
+# GNOME Software. Extended regexes, one per line, matched anywhere in the
+# line. Keep each entry justified; any other such line fails the flow.

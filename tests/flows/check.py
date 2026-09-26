@@ -442,12 +442,32 @@ class Checker:
         return xfail
 
 
+PROBLEM = re.compile(r'WARNING|CRITICAL|ERROR|Bail out!')
+
+
+def is_problem(line):
+    return PROBLEM.search(line) is not None
+
+
+def load_ignore(path):
+    if not path or not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [re.compile(l.rstrip('\n')) for l in f if l.strip() and not l.startswith('#')]
+
+
+def ignored(line, rules):
+    return any(r.search(line) for r in rules)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--flow', required=True)
     parser.add_argument('--trace', required=True)
     parser.add_argument('--stderr')
     parser.add_argument('--rc', type=int, default=0)
+    parser.add_argument('--ignore', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stderr.ignore'),
+                        help='regexes of stderr lines I4 accepts (default: stderr.ignore next to this file)')
     parser.add_argument('--report')
     args = parser.parse_args()
 
@@ -459,6 +479,13 @@ def main():
     checker = Checker(load_trace(args.trace), args.rc, stderr)
     xfail = checker.run(load_expectations(args.flow))
 
+    # I4: no warning, critical or error on stderr, other than the ones the
+    # ignore file lists as noise of the test environment
+    unexpected = [l for l in stderr if is_problem(l) and not ignored(l, load_ignore(args.ignore))]
+    if unexpected:
+        checker.fail('I4: %d warnings, criticals or errors on stderr, first: %s'
+                     % (len(unexpected), unexpected[0]))
+
     if checker.failures:
         result = 'XFAIL' if xfail else 'FAIL'
     else:
@@ -469,9 +496,6 @@ def main():
         report.append('expected to fail: ' + xfail)
     report += checker.failures
     report += checker.notes
-    criticals = [l for l in stderr if 'CRITICAL' in l or 'WARNING' in l]
-    if criticals:
-        report.append('stderr: %d warnings or criticals, first: %s' % (len(criticals), criticals[0]))
     if args.report:
         with open(args.report, 'w') as f:
             f.write('\n'.join(report) + '\n')
