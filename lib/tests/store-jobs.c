@@ -329,6 +329,68 @@ test_uninstall_awaits_lookup (Fixture *fx, gconstpointer data)
 	g_assert_cmpint (actions_of (fx, 3), ==, GS_APP_ACTIONS_INSTALL);
 }
 
+static gboolean
+result_has (Fixture *fx, const gchar *query, guint key)
+{
+	g_autoptr(GRefString) k = key_n (key);
+	const GsResultSet *result = gs_state_lookup_result (fx->state, query);
+
+	g_assert_nonnull (result);
+	return g_ptr_array_find (result->keys, k, NULL);
+}
+
+static void
+test_live_results (Fixture *fx, gconstpointer data)
+{
+	GsGens gens = { 0, 0 };
+	guint64 job;
+
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (1, 3), TRUE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 3), TRUE));
+
+	/* an install adds its app to the installed apps, without a load */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 3));
+	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 1));
+	post (fx, gs_msg_new_job_finished (job));
+
+	/* a load which read the installation before the install is out of date */
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (1, 3), TRUE));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
+
+	/* an uninstall removes it at once, although its state is looked up */
+	post (fx, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys (1, 3), 0));
+	job = job_of (fx, 3);
+	post (fx, gs_msg_new_job_op_started (job, key_n (3), GS_OP_TYPE_REMOVE));
+	post (fx, gs_msg_new_job_op_done (job, key_n (3), NULL));
+	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 3));
+	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
+}
+
+static void
+test_lookup_keeps_results_live (Fixture *fx, gconstpointer data)
+{
+	GsGens gens = { 0, 0 };
+
+	post (fx, facts_msg (3, GS_PROVENANCE_LOOKUP, 0, GS_APP_STATE_UPDATABLE_LIVE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (1, 3), TRUE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 3), TRUE));
+
+	/* the end of an update the store did not observe looks the app up */
+	post (fx, facts_msg (3, GS_PROVENANCE_LOOKUP, 0, GS_APP_STATE_INSTALLED));
+	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 3));
+
+	/* a list carries what a plugin's object says, which is not a lookup */
+	post (fx, facts_msg (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED));
+	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 1));
+}
+
 static void
 test_offline_queue (Fixture *fx, gconstpointer data)
 {
@@ -399,6 +461,8 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/install-done", test_install_done);
 	ADD ("/store-jobs/uninstall-awaits-lookup", test_uninstall_awaits_lookup);
 	ADD ("/store-jobs/offline-queue", test_offline_queue);
+	ADD ("/store-jobs/live-results", test_live_results);
+	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
 #undef ADD
 	g_test_add_func ("/store-jobs/parse-offline-queue", test_parse_offline_queue);
 

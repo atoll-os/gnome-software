@@ -24,6 +24,21 @@ G_BEGIN_DECLS
  * gs_state_apply() commits a patch; only it changes the state.
  */
 
+/* The queries of the result sets the store keeps (ARCHITECTURE.md, 9.1),
+ * as the plugin loader describes them. */
+#define GS_QUERY_INSTALLED	"is-installed=1;is-for-update=0"
+#define GS_QUERY_FOR_UPDATE	"is-installed=0;is-for-update=1"
+
+/* What a view shows of a result set (ARCHITECTURE.md, 9.5); a query the
+ * store has no result set for has never been asked for. Only LOADING is a
+ * reason for a spinner. */
+typedef enum {
+	GS_RESULT_STATUS_LOADING,	/* the first load runs; no keys yet */
+	GS_RESULT_STATUS_READY,
+	GS_RESULT_STATUS_REFRESHING,	/* a newer load runs; the keys are the last ones */
+	GS_RESULT_STATUS_FAILED,	/* the last load failed; the keys are the last ones, if any */
+} GsResultStatus;
+
 typedef struct {
 	gatomicrefcount	 ref_count;
 	gchar		*query;
@@ -31,6 +46,9 @@ typedef struct {
 	GsGens		 gens;		/* the generations the result was read at */
 	gboolean	 installed;	/* whether the query lists installed apps */
 	GPtrArray	*keys;		/* (element-type GRefString), in order, never modified */
+	gboolean	 loaded;	/* whether a load ever returned keys */
+	gboolean	 failed;	/* whether the last load which ended failed */
+	guint		 n_loading;	/* list jobs dispatched and not ended */
 } GsResultSet;
 
 typedef enum {
@@ -64,6 +82,9 @@ typedef struct {
 
 GsResultSet		*gs_result_set_ref	(GsResultSet		*result);
 void			 gs_result_set_unref	(GsResultSet		*result);
+GsResultStatus		 gs_result_set_get_status	(const GsResultSet	*result);
+gboolean		 gs_result_set_is_current	(const GsResultSet	*result,
+							 const GsState		*state);
 
 GsState			*gs_state_new		(void);
 void			 gs_state_free		(GsState		*state);
@@ -75,6 +96,7 @@ void			 gs_state_get_gens	(const GsState		*state,
 						 GsSourceId		 source,
 						 GsGens			*out_gens);
 GArray			*gs_state_dup_gens	(const GsState		*state);
+guint32			 gs_gens_array_sum_install	(GArray		*gens_array);
 guint64			 gs_state_get_version	(const GsState		*state);
 guint			 gs_state_get_n_records	(const GsState		*state);
 gboolean		 gs_state_get_online	(const GsState		*state);

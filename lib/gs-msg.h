@@ -27,6 +27,8 @@ typedef guint GsSourceId;
 typedef enum {
 	GS_MSG_FACTS,		/* what a job read about some apps */
 	GS_MSG_RESULT,		/* the keys a list job returned for a query */
+	GS_MSG_RESULT_STARTED,	/* a list job for a query was dispatched */
+	GS_MSG_RESULT_FAILED,	/* a list job for a query failed */
 	GS_MSG_SOURCE_CHANGED,	/* a source's metadata or installation changed */
 	GS_MSG_INTENT,		/* the user asked for an operation, or to cancel one */
 	GS_MSG_JOB_OP_STARTED,	/* the operation on one app of a job started */
@@ -68,7 +70,7 @@ typedef struct {
 		} facts;
 		struct {
 			gchar *query;		/* (owned), the query's canonical description */
-			GPtrArray *keys;	/* (element-type GRefString) (owned) */
+			GPtrArray *keys;	/* (element-type GRefString) (owned), NULL unless GS_MSG_RESULT */
 			gboolean installed;	/* whether the query lists installed apps */
 		} result;
 		struct {
@@ -108,6 +110,9 @@ GsMsg	*gs_msg_new_result		(GsSourceId	 source,
 					 const gchar	*query,
 					 GPtrArray	*keys,
 					 gboolean	 installed);
+GsMsg	*gs_msg_new_result_started	(const gchar	*query,
+					 gboolean	 installed);
+GsMsg	*gs_msg_new_result_failed	(const gchar	*query);
 GsMsg	*gs_msg_new_source_changed	(GsSourceId	 source,
 					 GsSourceChanged what);
 GsMsg	*gs_msg_new_intent		(GsIntentKind	 kind,

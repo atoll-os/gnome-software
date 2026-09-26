@@ -537,6 +537,10 @@ msg_type_to_string (GsMsgType type)
 		return "facts";
 	case GS_MSG_RESULT:
 		return "result";
+	case GS_MSG_RESULT_STARTED:
+		return "result-started";
+	case GS_MSG_RESULT_FAILED:
+		return "result-failed";
 	case GS_MSG_SOURCE_CHANGED:
 		return "source-changed";
 	case GS_MSG_INTENT:
@@ -627,6 +631,13 @@ store_committed_cb (GsStore  *store,
 			for (guint j = 0; j < msg->result.keys->len; j++)
 				json_builder_add_string_value (builder, g_ptr_array_index (msg->result.keys, j));
 			json_builder_end_array (builder);
+			break;
+		case GS_MSG_RESULT_STARTED:
+		case GS_MSG_RESULT_FAILED:
+			json_builder_set_member_name (builder, "query");
+			json_builder_add_string_value (builder, msg->result.query);
+			json_builder_set_member_name (builder, "installed");
+			json_builder_add_boolean_value (builder, msg->result.installed);
 			break;
 		case GS_MSG_SOURCE_CHANGED:
 			json_builder_set_member_name (builder, "what");

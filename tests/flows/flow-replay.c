@@ -103,6 +103,11 @@ msg_from_json (JsonObject *obj)
 					  json_object_get_string_member (obj, "query"), keys,
 					  json_object_get_boolean_member (obj, "installed"));
 	}
+	if (g_strcmp0 (type, "result-started") == 0)
+		return gs_msg_new_result_started (json_object_get_string_member (obj, "query"),
+						  json_object_get_boolean_member (obj, "installed"));
+	if (g_strcmp0 (type, "result-failed") == 0)
+		return gs_msg_new_result_failed (json_object_get_string_member (obj, "query"));
 	if (g_strcmp0 (type, "intent") == 0) {
 		JsonArray *array = json_object_get_array_member (obj, "keys");
 		GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);

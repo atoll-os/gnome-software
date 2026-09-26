@@ -551,6 +551,7 @@ typedef struct {
 	GsPluginJob *plugin_job;  /* (owned) */
 	unsigned long event_handler_id;
 	GArray *gens;  /* (owned) (element-type GsGens), the store's generations at dispatch */
+	gchar *query;  /* (owned) (nullable), of the result set the store keeps for a list */
 } JobProcessData;
 
 static void
@@ -559,6 +560,7 @@ job_process_data_free (JobProcessData *data)
 	g_clear_signal_handler (&data->event_handler_id, data->plugin_job);
 	g_clear_object (&data->plugin_job);
 	g_clear_pointer (&data->gens, g_array_unref);
+	g_free (data->query);
 	g_free (data);
 }
 
@@ -2457,6 +2459,8 @@ store_query_for_job (GsPluginJob *plugin_job,
 	g_autoptr(GsAppQuery) query = NULL;
 	gboolean installed, for_update;
 
+	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job))
+		return NULL;
 	g_object_get (plugin_job, "query", &query, NULL);
 	if (query == NULL)
 		return NULL;
@@ -2465,6 +2469,7 @@ store_query_for_job (GsPluginJob *plugin_job,
 	if (!installed && !for_update)
 		return NULL;
 	*out_installed = TRUE;
+	/* GS_QUERY_INSTALLED and GS_QUERY_FOR_UPDATE are two of these */
 	return g_strdup_printf ("is-installed=%d;is-for-update=%d", installed, for_update);
 }
 
@@ -2521,8 +2526,12 @@ post_job_facts (GsPluginLoader *plugin_loader,
 			list = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
 		provenance = GS_PROVENANCE_LOOKUP;
 	}
-	if (list == NULL)
+	if (list == NULL) {
+		/* every dispatched list of a kept query ends with one message */
+		if (query != NULL)
+			gs_store_post (store, gs_msg_new_result_failed (query));
 		return;
+	}
 
 	facts_by_source = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
 						 (GDestroyNotify) g_ptr_array_unref);
@@ -2567,10 +2576,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	if (keys != NULL) {
 		/* a list spans sources: its install generation is the sum of
 		 * theirs, which increases whenever any of them changes */
-		GsGens result_gens = { 0, 0 };
-
-		for (guint i = 0; gens != NULL && i < gens->len; i++)
-			result_gens.install += g_array_index (gens, GsGens, i).install;
+		GsGens result_gens = { 0, gs_gens_array_sum_install (gens) };
 		gs_store_post (store, gs_msg_new_result (0, &result_gens, query,
 							 g_steal_pointer (&keys), installed));
 	}
@@ -2595,7 +2601,11 @@ run_job_cb (GObject      *source_object,
 				   gs_plugin_job_to_string (plugin_job));
 
 	if (!gs_plugin_job_run_finish (plugin_job, result, &local_error)) {
+		const gchar *query = ((JobProcessData *) g_task_get_task_data (task))->query;
+
 		g_task_return_error (task, g_steal_pointer (&local_error));
+		if (query != NULL)
+			gs_store_post (plugin_loader->store, gs_msg_new_result_failed (query));
 		return;
 	}
 
@@ -2697,6 +2707,7 @@ gs_plugin_loader_job_process_async (GsPluginLoader *plugin_loader,
 	g_autoptr(GCancellable) cancellable_job = NULL;
 	g_autofree gchar *task_name = NULL;
 	g_autoptr(JobProcessData) data = NULL;
+	gboolean installed = FALSE;
 
 	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
 	g_return_if_fail (GS_IS_PLUGIN_JOB (plugin_job));
@@ -2713,6 +2724,9 @@ gs_plugin_loader_job_process_async (GsPluginLoader *plugin_loader,
 	data->plugin_job = g_object_ref (plugin_job);
 	data->begin_time_nsec = 0;  /* set in job_process_cb() */
 	data->gens = gs_store_dup_gens (plugin_loader->store);
+	data->query = store_query_for_job (plugin_job, &installed);
+	if (data->query != NULL)
+		gs_store_post (plugin_loader->store, gs_msg_new_result_started (data->query, installed));
 	data->event_handler_id = g_signal_connect (plugin_job, "event", G_CALLBACK (job_process_event_cb), task);
 	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) job_process_data_free);
 

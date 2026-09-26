@@ -182,6 +182,75 @@ test_older_result_ignored (void)
 	g_assert_true (g_ptr_array_index (result->keys, 0) == k1);
 }
 
+static void
+test_result_status (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *started[] = { gs_msg_new_result_started ("is-installed", TRUE) };
+	GsMsg *loaded[] = { result_msg ("is-installed", 0, TRUE, 1, 1) };
+	GsMsg *again[] = { gs_msg_new_result_started ("is-installed", TRUE) };
+	GsMsg *failed[] = { gs_msg_new_result_failed ("is-installed") };
+	g_autoptr(GsChangeset) c1 = NULL;
+	g_autoptr(GsChangeset) c2 = NULL;
+	g_autoptr(GsChangeset) c3 = NULL;
+	g_autoptr(GsChangeset) c4 = NULL;
+	const GsResultSet *result;
+
+	/* a first load: no keys, a spinner */
+	c1 = commit (state, patch, 1, started);
+	result = gs_state_lookup_result (state, "is-installed");
+	g_assert_cmpint (gs_result_set_get_status (result), ==, GS_RESULT_STATUS_LOADING);
+	g_assert_cmpuint (result->keys->len, ==, 0);
+	g_assert_cmpuint (c1->queries->len, ==, 1);
+
+	c2 = commit (state, patch, 1, loaded);
+	result = gs_state_lookup_result (state, "is-installed");
+	g_assert_cmpint (gs_result_set_get_status (result), ==, GS_RESULT_STATUS_READY);
+	g_assert_cmpuint (result->keys->len, ==, 1);
+
+	/* a load again keeps the keys; so does its failure */
+	c3 = commit (state, patch, 1, again);
+	result = gs_state_lookup_result (state, "is-installed");
+	g_assert_cmpint (gs_result_set_get_status (result), ==, GS_RESULT_STATUS_REFRESHING);
+	g_assert_cmpuint (result->keys->len, ==, 1);
+	c4 = commit (state, patch, 1, failed);
+	result = gs_state_lookup_result (state, "is-installed");
+	g_assert_cmpint (gs_result_set_get_status (result), ==, GS_RESULT_STATUS_FAILED);
+	g_assert_cmpuint (result->keys->len, ==, 1);
+}
+
+static void
+test_out_of_date_result_ignored (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *first[] = { result_msg ("is-installed", 0, TRUE, 1, 1) };
+	/* the source changed while a load read it: that load cannot replace
+	 * the keys shown, the load after the change does */
+	GsMsg *second[] = {
+		gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL),
+		result_msg ("is-installed", 0, TRUE, 1, 2),
+	};
+	GsMsg *third[] = { result_msg ("is-installed", 1, TRUE, 1, 2) };
+	g_autoptr(GsChangeset) c1 = commit (state, patch, 1, first);
+	g_autoptr(GsChangeset) c2 = NULL;
+	g_autoptr(GsChangeset) c3 = NULL;
+	g_autoptr(GRefString) k1 = key_n (1);
+	g_autoptr(GRefString) k2 = key_n (2);
+	const GsResultSet *result;
+
+	c2 = commit (state, patch, 2, second);
+	result = gs_state_lookup_result (state, "is-installed");
+	g_assert_true (g_ptr_array_index (result->keys, 0) == k1);
+	g_assert_false (gs_result_set_is_current (result, state));
+
+	c3 = commit (state, patch, 1, third);
+	result = gs_state_lookup_result (state, "is-installed");
+	g_assert_true (g_ptr_array_index (result->keys, 0) == k2);
+	g_assert_true (gs_result_set_is_current (result, state));
+}
+
 /* Random message orders and batch splits; after every commit the
  * invariants of the records hold. */
 typedef struct {
@@ -279,6 +348,8 @@ main (int argc, char **argv)
 	g_test_add_func ("/store-reduce/source-changed-drops-older", test_source_changed_drops_older);
 	g_test_add_func ("/store-reduce/result-lookups", test_result_lookups);
 	g_test_add_func ("/store-reduce/older-result-ignored", test_older_result_ignored);
+	g_test_add_func ("/store-reduce/result-status", test_result_status);
+	g_test_add_func ("/store-reduce/out-of-date-result-ignored", test_out_of_date_result_ignored);
 	g_test_add_func ("/store-reduce/shuffled-orders", test_shuffled_orders);
 
 	return g_test_run ();

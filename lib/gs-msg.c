@@ -67,6 +67,44 @@ gs_msg_new_result (GsSourceId    source,
 	return msg;
 }
 
+/**
+ * gs_msg_new_result_started:
+ * @query: the query's canonical description
+ * @installed: whether the query lists installed apps
+ *
+ * A list job for @query was dispatched; its end posts a %GS_MSG_RESULT or
+ * a %GS_MSG_RESULT_FAILED.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_result_started (const gchar *query,
+			   gboolean     installed)
+{
+	GsMsg *msg = msg_new (GS_MSG_RESULT_STARTED, 0, NULL);
+
+	msg->result.query = g_strdup (query);
+	msg->result.installed = installed;
+	return msg;
+}
+
+/**
+ * gs_msg_new_result_failed:
+ * @query: the query's canonical description
+ *
+ * A list job for @query failed or was cancelled.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_result_failed (const gchar *query)
+{
+	GsMsg *msg = msg_new (GS_MSG_RESULT_FAILED, 0, NULL);
+
+	msg->result.query = g_strdup (query);
+	return msg;
+}
+
 GsMsg *
 gs_msg_new_source_changed (GsSourceId      source,
 			   GsSourceChanged what)
@@ -222,6 +260,8 @@ gs_msg_unref (GsMsg *msg)
 		g_clear_pointer (&msg->facts.facts, g_ptr_array_unref);
 		break;
 	case GS_MSG_RESULT:
+	case GS_MSG_RESULT_STARTED:
+	case GS_MSG_RESULT_FAILED:
 		g_free (msg->result.query);
 		g_clear_pointer (&msg->result.keys, g_ptr_array_unref);
 		break;
