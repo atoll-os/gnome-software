@@ -42,6 +42,8 @@ struct _GsScreenshotImage
 	guint		 scale;
 	guint		 load_timeout_id;
 	gboolean	 showing_image;
+	gboolean	 decode;
+	gboolean	 texture_pending;  /* the cache file is not decoded, as @decode is unset */
 };
 
 G_DEFINE_TYPE (GsScreenshotImage, gs_screenshot_image, GTK_TYPE_WIDGET)
@@ -127,6 +129,20 @@ gs_screenshot_image_fit_texture (GsScreenshotImage *ssimg,
 					       &GRAPHENE_SIZE_INIT (width, height));
 }
 
+/* The picture which is not shown keeps the previous image once the
+ * crossfade to the other one finished, so it is dropped then. */
+static void
+gs_screenshot_image_clear_hidden_picture (GsScreenshotImage *ssimg)
+{
+	if (gtk_stack_get_transition_running (GTK_STACK (ssimg->stack)))
+		return;
+
+	if (g_strcmp0 (ssimg->current_image, "image1") != 0)
+		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image1), NULL);
+	if (g_strcmp0 (ssimg->current_image, "image2") != 0)
+		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), NULL);
+}
+
 static void
 gs_screenshot_image_set_texture (GsScreenshotImage *ssimg,
 				 GdkTexture *texture)
@@ -145,6 +161,7 @@ gs_screenshot_image_set_texture (GsScreenshotImage *ssimg,
 	gtk_stack_set_visible_child_name (GTK_STACK (ssimg->stack), ssimg->current_image);
 	gtk_widget_set_visible (GTK_WIDGET (ssimg), TRUE);
 	gs_screenshot_image_stop_spinner (ssimg);
+	gs_screenshot_image_clear_hidden_picture (ssimg);
 }
 
 typedef struct {
@@ -339,18 +356,33 @@ gs_screenshot_image_load_texture_cb (GObject *source_object,
 		return;
 	}
 
+	/* not wanted any more since the load started; the downloaded data
+	 * was saved to the cache file, which is decoded when it is wanted */
+	if (!ssimg->decode) {
+		ssimg->texture_pending = TRUE;
+		return;
+	}
+
 	gs_screenshot_image_set_texture (ssimg, texture);
 }
 
 /* Decodes the image in a thread and shows it. If @bytes is set, it is the
  * downloaded data, which is saved to the cache file once it could be
- * decoded. Otherwise the cache file is loaded. */
+ * decoded. Otherwise the cache file is loaded, unless the image is not to
+ * be decoded now. */
 static void
 gs_screenshot_image_load_texture (GsScreenshotImage *ssimg,
 				  GBytes *bytes)
 {
 	g_autoptr(GTask) task = NULL;
 	LoadTextureData *data;
+
+	ssimg->texture_pending = FALSE;
+	if (bytes == NULL && !ssimg->decode) {
+		ssimg->texture_pending = TRUE;
+		ssimg->showing_image = TRUE;
+		return;
+	}
 
 	/* a new load replaces a running one */
 	if (ssimg->texture_cancellable != NULL) {
@@ -490,6 +522,7 @@ gs_screenshot_image_set_screenshot (GsScreenshotImage *ssimg,
 	 * screenshot, and thus avoids potentially assuming that the new
 	 * screenshot is shown when it is the previous one instead */
 	ssimg->showing_image = FALSE;
+	ssimg->texture_pending = FALSE;
 }
 
 void
@@ -797,6 +830,40 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 					  gs_screenshot_image_complete_cb, g_object_ref (ssimg));
 }
 
+/**
+ * gs_screenshot_image_set_decode:
+ * @ssimg: a #GsScreenshotImage
+ * @decode: whether to decode the image
+ *
+ * Sets whether the image is decoded and kept in memory, which it is by
+ * default. An image which is not decoded is still downloaded to the cache,
+ * and decoded from there once this is set again.
+ */
+void
+gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
+				gboolean decode)
+{
+	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
+
+	if (ssimg->decode == decode)
+		return;
+	ssimg->decode = decode;
+
+	if (decode) {
+		if (ssimg->texture_pending)
+			gs_screenshot_image_load_texture (ssimg, NULL);
+		return;
+	}
+
+	/* a running load drops its texture when it finishes */
+	if (gtk_picture_get_paintable (GTK_PICTURE (ssimg->image1)) != NULL ||
+	    gtk_picture_get_paintable (GTK_PICTURE (ssimg->image2)) != NULL) {
+		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image1), NULL);
+		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), NULL);
+		ssimg->texture_pending = TRUE;
+	}
+}
+
 gboolean
 gs_screenshot_image_is_showing (GsScreenshotImage *ssimg)
 {
@@ -855,8 +922,13 @@ gs_screenshot_image_init (GsScreenshotImage *ssimg)
 
 	ssimg->settings = g_settings_new ("org.gnome.software");
 	ssimg->showing_image = FALSE;
+	ssimg->decode = TRUE;
 
 	gtk_widget_init_template (GTK_WIDGET (ssimg));
+
+	g_signal_connect_object (ssimg->stack, "notify::transition-running",
+				 G_CALLBACK (gs_screenshot_image_clear_hidden_picture), ssimg,
+				 G_CONNECT_SWAPPED);
 
 	gesture = gtk_gesture_click_new ();
 	g_signal_connect_object (gesture, "released",

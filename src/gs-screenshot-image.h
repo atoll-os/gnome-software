@@ -36,6 +36,8 @@ void		 gs_screenshot_image_set_size		(GsScreenshotImage	*ssimg,
 							 guint			 height);
 void		 gs_screenshot_image_load_async		(GsScreenshotImage	*ssimg,
 							 GCancellable		*cancellable);
+void		 gs_screenshot_image_set_decode		(GsScreenshotImage	*ssimg,
+							 gboolean		 decode);
 gboolean	 gs_screenshot_image_is_showing		(GsScreenshotImage	*ssimg);
 void		 gs_screenshot_image_set_description	(GsScreenshotImage	*ssimg,
 							 const gchar		*description);

@@ -292,6 +292,10 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self, GsApp *app,
 		gs_screenshot_image_set_size (GS_SCREENSHOT_IMAGE (ssimg),
 					      GS_IMAGE_NORMAL_WIDTH,
 					      GS_IMAGE_NORMAL_HEIGHT);
+		/* the carousel starts at the first one; the one next to it is
+		 * decoded once the carousel is shown */
+		gs_screenshot_image_set_decode (GS_SCREENSHOT_IMAGE (ssimg),
+						num_screenshots_loaded <= (gtk_widget_get_mapped (GTK_WIDGET (self)) ? 1 : 0));
 		gtk_widget_add_css_class (ssimg, "screenshot-image-main");
 		gs_screenshot_image_load_async (GS_SCREENSHOT_IMAGE (ssimg), cancellable);
 
@@ -374,16 +378,65 @@ gs_screenshot_carousel_update_buttons (GsScreenshotCarousel *self)
 	gtk_revealer_set_reveal_child (GTK_REVEALER (self->button_next_revealer), position < n_pages - 1.5);
 }
 
+/* Decodes the shown screenshot and the ones next to it, so they are shown
+ * straight away when swiping to them, and drops the others, which are
+ * decoded again from the cache when they are next to the shown one. */
+static void
+gs_screenshot_carousel_update_decoded (GsScreenshotCarousel *self)
+{
+	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
+	gdouble position = adw_carousel_get_position (carousel);
+	guint n_pages = adw_carousel_get_n_pages (carousel);
+
+	/* the textures are not needed while the page is not shown */
+	if (!gtk_widget_get_mapped (GTK_WIDGET (self)))
+		return;
+
+	for (guint i = 0; i < n_pages; i++) {
+		GtkWidget *ssimg = adw_carousel_get_nth_page (carousel, i);
+
+		gs_screenshot_image_set_decode (GS_SCREENSHOT_IMAGE (ssimg),
+						i + 1 >= floor (position) && i <= ceil (position) + 1);
+	}
+}
+
 static void
 gs_screenshot_carousel_notify_n_pages_cb (GsScreenshotCarousel *self)
 {
 	gs_screenshot_carousel_update_buttons (self);
+	gs_screenshot_carousel_update_decoded (self);
 }
 
 static void
 gs_screenshot_carousel_notify_position_cb (GsScreenshotCarousel *self)
 {
 	gs_screenshot_carousel_update_buttons (self);
+	gs_screenshot_carousel_update_decoded (self);
+}
+
+static void
+gs_screenshot_carousel_map (GtkWidget *widget)
+{
+	GTK_WIDGET_CLASS (gs_screenshot_carousel_parent_class)->map (widget);
+
+	gs_screenshot_carousel_update_decoded (GS_SCREENSHOT_CAROUSEL (widget));
+}
+
+/* Drops the textures when the details page is left, rather than when the
+ * next app is shown in it, except the shown one, so it is there straight
+ * away if the page of the same app is shown again. */
+static void
+gs_screenshot_carousel_unmap (GtkWidget *widget)
+{
+	GsScreenshotCarousel *self = GS_SCREENSHOT_CAROUSEL (widget);
+	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
+	guint current = (guint) MAX (0, round (adw_carousel_get_position (carousel)));
+
+	GTK_WIDGET_CLASS (gs_screenshot_carousel_parent_class)->unmap (widget);
+
+	for (guint i = 0; i < adw_carousel_get_n_pages (carousel); i++)
+		gs_screenshot_image_set_decode (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, i)),
+						i == current);
 }
 
 static void
@@ -451,6 +504,9 @@ gs_screenshot_carousel_class_init (GsScreenshotCarouselClass *klass)
 	object_class->dispose = gs_screenshot_carousel_dispose;
 	object_class->get_property = gs_screenshot_carousel_get_property;
 	object_class->set_property = gs_screenshot_carousel_set_property;
+
+	widget_class->map = gs_screenshot_carousel_map;
+	widget_class->unmap = gs_screenshot_carousel_unmap;
 
 	/**
 	 * GsScreenshotCarousel:has-screenshots:
