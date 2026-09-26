@@ -153,10 +153,11 @@ Flatpak keys (`[flatpak]`, instead of `[catalog]`): `remote=<name>` (a test
 repository, such as `app-with-runtime`, which has `org.test.Chiron` and its
 runtime), `installed=<IDs>` (space separated, installed before the
 application starts), `metadata_delay_ms` (added to each fetch of an app's
-metadata from the remote, as for its permissions) and `install_tail_ms`
-(the install job goes on after the transaction, as flatpak prunes the
-repository and runs the triggers). The two delays only exist in a build
-with the UI trace.
+metadata from the remote, as for its permissions), `list_delay_ms` (added
+to each listing of the refs of the remote, as for Flathub) and
+`install_tail_ms` (the install job goes on after the transaction, as
+flatpak prunes the repository and runs the triggers). The delays only
+exist in a build with the UI trace.
 
 The flows
 ---------
@@ -183,6 +184,7 @@ The flows
 | F17 leave the page during a check | the page stuck in the checking state, the badge of the Updates tab not counting what the check found |
 | F18 install before the permissions are known (real Flatpak) | an Install button which does nothing while the permissions are fetched |
 | F19 uninstall right after an install (real Flatpak) | an uninstall during the end of the install job taken for leaving the install queue, so never run, and no sign of it on the page |
+| F21 details page after an uninstall (real Flatpak) | the refs of the remote listed again after the uninstall, once or more, which the reload of the pages and a details page opened meanwhile wait for |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -208,6 +210,7 @@ all six fail before the first:
 | F17 | gs-updates-page: Load the updates after a check on any page | its parent: FAIL, the badge stays at 1 after the check and a reload | PASS |
 | F18 | gs-details-page: Allow installing before the permissions are known | its parent: FAIL, `install(off)` for the 3 s of the metadata fetch, the click refused | PASS |
 | F19 | gs-plugin-loader: Uninstall an app whose install job has not ended yet, and gs-details-page: Show an uninstall which waits for another job | before both: FAIL, the uninstall job leaves the job manager at once without running, the app stays installed, `open,trash` for good; with the first only: FAIL, `cancel` 3 s after the click | PASS |
+| F21 | flatpak: Keep the listed refs of the remotes when no remote changed | its parent: FAIL, the refs of the remote listed twice after the uninstall, the details page opened meanwhile shown after 1.5 s and the jobs done after 1.5 s (0.1 s with the fix) | PASS |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was

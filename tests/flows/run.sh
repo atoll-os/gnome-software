@@ -51,7 +51,7 @@ flatpak_key () {
 # plugin, with a user installation which has the test repository of
 # plugins/flatpak/tests named by remote= as its remote "test", the apps of
 # installed= (space separated IDs) installed from it, and the plugin's test
-# delays of metadata_delay_ms= and install_tail_ms=.
+# delays of metadata_delay_ms=, list_delay_ms= and install_tail_ms=.
 setup_flatpak () {
 	local flow=$1 tmp=$2 remote id
 	remote=$(flatpak_key "$flow" remote)
@@ -69,8 +69,9 @@ setup_flatpak () {
 		flatpak --user install --noninteractive test "$id" || return 1
 	done
 
-	export GS_TEST_FLATPAK_METADATA_DELAY_MS GS_TEST_FLATPAK_INSTALL_TAIL_MS
+	export GS_TEST_FLATPAK_METADATA_DELAY_MS GS_TEST_FLATPAK_LIST_DELAY_MS GS_TEST_FLATPAK_INSTALL_TAIL_MS
 	GS_TEST_FLATPAK_METADATA_DELAY_MS=$(flatpak_key "$flow" metadata_delay_ms)
+	GS_TEST_FLATPAK_LIST_DELAY_MS=$(flatpak_key "$flow" list_delay_ms)
 	GS_TEST_FLATPAK_INSTALL_TAIL_MS=$(flatpak_key "$flow" install_tail_ms)
 	export GNOME_SOFTWARE_PLUGINS_ALLOWLIST=appstream,flatpak,generic-updates,hardcoded-blocklist,os-release,provenance,provenance-license
 }

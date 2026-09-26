@@ -728,6 +728,7 @@ gs_flatpak_ensure_remote_listed (GsFlatpak           *self,
 	generation = self->remote_refs_generation;
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
+	gs_flatpak_test_delay ("GS_TEST_FLATPAK_LIST_DELAY_MS");
 	xrefs = flatpak_installation_list_remote_refs_sync (installation, origin,
 							    cancellable, &error_local);
 	if (xrefs != NULL)

@@ -1,0 +1,38 @@
+# F21: uninstall an app with the real Flatpak plugin, then open its details
+# page again while the pages reload after the uninstall. Listing the refs
+# of the remote takes 2 s here (a second or more for Flathub, whose summary
+# is loaded again after each operation). The uninstall changes no remote,
+# so the refs listed before are kept: the page shows at once and the
+# reload is done soon, rather than both waiting for the refs to be listed
+# again, once or more.
+
+auto-confirm on
+mark open
+details org.test.Chiron
+wait details.stack=ready
+wait jobs=0 30
+
+mark remove
+click details.remove
+wait details.buttons=install 15
+sleep 2500
+
+mark reopen
+back
+details org.test.Chiron
+wait details.stack=ready 30
+wait jobs=0 30
+sleep 500
+checkpoint
+quit
+
+[expect]
+sequence details.buttons @remove open,trash( cancel)* install
+time details.stack=ready @reopen < 1000
+time jobs=0 @reopen < 500
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+installed=org.test.Chiron
+list_delay_ms=2000
