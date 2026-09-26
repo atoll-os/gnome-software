@@ -33,6 +33,11 @@ gboolean	 gs_ui_trace_take_confirmation	(void);
 void		 gs_ui_trace_add_app		(JsonBuilder	*builder,
 						 const gchar	*member,
 						 GsApp		*app);
+void		 gs_ui_trace_add_app_as_shown	(JsonBuilder	*builder,
+						 const gchar	*member,
+						 GsApp		*app,
+						 GsAppState	 state,
+						 guint		 progress);
 void		 gs_ui_trace_add_app_row	(JsonBuilder	*builder,
 						 GtkWidget	*row);
 void		 gs_ui_trace_add_button		(JsonBuilder	*builder,

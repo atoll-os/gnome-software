@@ -101,6 +101,54 @@ msg_from_json (JsonObject *obj)
 					  json_object_get_string_member (obj, "query"), keys,
 					  json_object_get_boolean_member (obj, "installed"));
 	}
+	if (g_strcmp0 (type, "intent") == 0) {
+		JsonArray *array = json_object_get_array_member (obj, "keys");
+		GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+
+		for (guint i = 0; i < json_array_get_length (array); i++)
+			g_ptr_array_add (keys, g_ref_string_new_intern (json_array_get_string_element (array, i)));
+		return gs_msg_new_intent (json_object_get_int_member (obj, "kind"),
+					  keys->len > 0 ? keys : NULL,
+					  json_object_get_int_member (obj, "job"));
+	}
+	if (g_str_has_prefix (type, "job-")) {
+		guint64 job_id = json_object_get_int_member (obj, "job");
+		g_autoptr(GRefString) key = NULL;
+
+		if (json_object_has_member (obj, "key"))
+			key = g_ref_string_new_intern (json_object_get_string_member (obj, "key"));
+
+		if (g_strcmp0 (type, "job-op-started") == 0)
+			return gs_msg_new_job_op_started (job_id, key, json_object_get_int_member (obj, "op_type"));
+		if (g_strcmp0 (type, "job-progress") == 0)
+			return gs_msg_new_job_progress (job_id, key,
+							json_object_get_int_member (obj, "progress"),
+							json_object_get_boolean_member (obj, "allow_cancel"));
+		if (g_strcmp0 (type, "job-op-done") == 0) {
+			GsAppFacts *facts = NULL;
+
+			/* the reducer rebuilds the install part at the operation's generation */
+			if (json_object_has_member (obj, "presence"))
+				facts = gs_app_facts_new (key, AS_COMPONENT_KIND_UNKNOWN, 0, NULL,
+							  gs_app_install_new (0, GS_PROVENANCE_OPERATION,
+									      state_from_string (json_object_get_string_member (obj, "presence"))));
+			return gs_msg_new_job_op_done (job_id, key, facts);
+		}
+		if (g_strcmp0 (type, "job-op-failed") == 0)
+			return gs_msg_new_job_op_failed (job_id, key);
+		if (g_strcmp0 (type, "job-finished") == 0)
+			return gs_msg_new_job_finished (job_id);
+		return NULL;
+	}
+	if (g_strcmp0 (type, "environment") == 0)
+		return gs_msg_new_environment (json_object_get_boolean_member (obj, "online"));
+	if (g_strcmp0 (type, "need") == 0) {
+		g_autoptr(GRefString) key = g_ref_string_new_intern (json_object_get_string_member (obj, "key"));
+
+		return gs_msg_new_need (key, json_object_get_int_member (obj, "flags"),
+					json_object_get_boolean_member (obj, "lookup_state"),
+					json_object_get_int_member (obj, "priority"));
+	}
 	if (g_strcmp0 (type, "source-changed") == 0)
 		return gs_msg_new_source_changed (source, json_object_get_int_member (obj, "what"));
 

@@ -3503,6 +3503,10 @@ gs_details_page_describe_pending_ui (GsDetailsPage *self,
 		json_builder_add_string_value (builder, "uninstall");
 	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE))
 		json_builder_add_string_value (builder, "download-upgrade");
+	/* an operation of the store's, which may wait before any loader job
+	 * runs: for the network, or for another operation */
+	if (gs_details_page_get_actions (self) & GS_APP_ACTIONS_CANCEL)
+		json_builder_add_string_value (builder, "store-operation");
 }
 
 /* Adds what the page shows to the object being built, for the UI trace of
@@ -3514,7 +3518,15 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 {
 	json_builder_set_member_name (builder, "stack");
 	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_details)));
-	gs_ui_trace_add_app (builder, "app", self->app);
+	if (self->app != NULL && gs_details_page_has_store_view (self)) {
+		guint progress = gs_app_handle_get_progress (self->handle);
+
+		gs_ui_trace_add_app_as_shown (builder, "app", self->app,
+					      gs_details_page_get_app_state (self),
+					      progress == GS_OP_PROGRESS_UNKNOWN ? GS_APP_PROGRESS_UNKNOWN : progress);
+	} else {
+		gs_ui_trace_add_app (builder, "app", self->app);
+	}
 
 	json_builder_set_member_name (builder, "buttons");
 	json_builder_begin_array (builder);

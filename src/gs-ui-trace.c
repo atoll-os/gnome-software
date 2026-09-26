@@ -324,6 +324,24 @@ gs_ui_trace_add_app (JsonBuilder *builder,
                      const gchar *member,
                      GsApp       *app)
 {
+	if (app == NULL) {
+		json_builder_set_member_name (builder, member);
+		json_builder_add_null_value (builder);
+		return;
+	}
+	gs_ui_trace_add_app_as_shown (builder, member, app,
+				      gs_app_get_state (app), gs_app_get_progress (app));
+}
+
+/* Adds @app as a page shows it, with the state and progress it shows,
+ * which the store derives, rather than its object's */
+void
+gs_ui_trace_add_app_as_shown (JsonBuilder *builder,
+                              const gchar *member,
+                              GsApp       *app,
+                              GsAppState   state,
+                              guint        progress)
+{
 	g_autofree gchar *ptr = NULL;
 
 	json_builder_set_member_name (builder, member);
@@ -339,9 +357,9 @@ gs_ui_trace_add_app (JsonBuilder *builder,
 	json_builder_set_member_name (builder, "ptr");
 	json_builder_add_string_value (builder, ptr);
 	json_builder_set_member_name (builder, "state");
-	json_builder_add_string_value (builder, gs_app_state_to_string (gs_app_get_state (app)));
+	json_builder_add_string_value (builder, gs_app_state_to_string (state));
 	json_builder_set_member_name (builder, "progress");
-	add_progress (builder, gs_app_get_progress (app));
+	add_progress (builder, progress);
 	json_builder_end_object (builder);
 }
 
@@ -613,6 +631,53 @@ store_committed_cb (GsStore  *store,
 		case GS_MSG_SOURCE_CHANGED:
 			json_builder_set_member_name (builder, "what");
 			json_builder_add_int_value (builder, msg->source_changed.what);
+			break;
+		case GS_MSG_INTENT:
+			json_builder_set_member_name (builder, "kind");
+			json_builder_add_int_value (builder, msg->intent.kind);
+			json_builder_set_member_name (builder, "job");
+			json_builder_add_int_value (builder, (gint64) msg->intent.job_id);
+			json_builder_set_member_name (builder, "keys");
+			json_builder_begin_array (builder);
+			for (guint j = 0; msg->intent.keys != NULL && j < msg->intent.keys->len; j++)
+				json_builder_add_string_value (builder, g_ptr_array_index (msg->intent.keys, j));
+			json_builder_end_array (builder);
+			break;
+		case GS_MSG_JOB_OP_STARTED:
+		case GS_MSG_JOB_PROGRESS:
+		case GS_MSG_JOB_OP_DONE:
+		case GS_MSG_JOB_OP_FAILED:
+		case GS_MSG_JOB_FINISHED:
+			json_builder_set_member_name (builder, "job");
+			json_builder_add_int_value (builder, (gint64) msg->job.job_id);
+			if (msg->job.key != NULL) {
+				json_builder_set_member_name (builder, "key");
+				json_builder_add_string_value (builder, msg->job.key);
+			}
+			json_builder_set_member_name (builder, "op_type");
+			json_builder_add_int_value (builder, msg->job.op_type);
+			json_builder_set_member_name (builder, "progress");
+			json_builder_add_int_value (builder, (gint64) msg->job.progress);
+			json_builder_set_member_name (builder, "allow_cancel");
+			json_builder_add_boolean_value (builder, msg->job.allow_cancel);
+			if (msg->job.facts != NULL && msg->job.facts->install != NULL) {
+				json_builder_set_member_name (builder, "presence");
+				json_builder_add_string_value (builder, gs_app_state_to_string (msg->job.facts->install->presence));
+			}
+			break;
+		case GS_MSG_ENVIRONMENT:
+			json_builder_set_member_name (builder, "online");
+			json_builder_add_boolean_value (builder, msg->environment.online);
+			break;
+		case GS_MSG_NEED:
+			json_builder_set_member_name (builder, "key");
+			json_builder_add_string_value (builder, msg->need.key);
+			json_builder_set_member_name (builder, "flags");
+			json_builder_add_int_value (builder, (gint64) msg->need.flags);
+			json_builder_set_member_name (builder, "lookup_state");
+			json_builder_add_boolean_value (builder, msg->need.lookup_state);
+			json_builder_set_member_name (builder, "priority");
+			json_builder_add_int_value (builder, msg->need.priority);
 			break;
 		default:
 			break;

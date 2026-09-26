@@ -93,9 +93,11 @@ gs_compute_actions (const GsAppRecord *record,
 		    job->status == GS_JOB_WAITING ||
 		    op->status == GS_OP_PENDING)
 			actions |= GS_APP_ACTIONS_PENDING;
-		if (job->status != GS_JOB_CANCELLING &&
-		    op->status != GS_OP_DONE_AWAITING_FACTS &&
-		    op->allow_cancel)
+		/* an operation which is done but waits for the lookup of its
+		 * app keeps Cancel as it was: greying it out for that moment
+		 * would only flicker, and cancelling a finished job does
+		 * nothing */
+		if (job->status != GS_JOB_CANCELLING && op->allow_cancel)
 			actions |= GS_APP_ACTIONS_CANCEL_SENSITIVE;
 		return actions;
 	}
