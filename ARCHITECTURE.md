@@ -1220,6 +1220,23 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   the monitor's own `is-for-update` list.
 - **Untouched:** `GsUpdatesSection`'s layout, the upgrade banner, the
   update monitor's timing and notifications, `GsAppRow`'s drawing.
+- **Status:** both pages are views of their result sets, and result sets
+  have the status of 9.5 (the loader posts `RESULT_STARTED` and
+  `RESULT_FAILED` next to `RESULT`). A result read before a change it
+  could not see no longer replaces the keys there, and operations and
+  lookups keep the installed and updatable results live (a lookup for
+  the operations the store does not run, such as the update monitor's
+  auto-updates). The section's Update All is an `UPDATE` intent now, so
+  its rows show the job's progress and the Installed page shows its apps
+  as in progress. The pages' `reload` is one line that loads, until
+  stage 5 removes it. Two things the plan did not foresee stay: the
+  Installed page keeps one row per key, which it hands to the list box of
+  whichever section the key enters, as its sections are five list boxes
+  and a move between them is a removal and an insertion; and the Updates
+  page keeps the spinner through the load after a check for updates,
+  which the user waits for. The update monitor lists with the page's
+  query and reuses a current result instead of listing again. F7 to F9
+  count the rows made and F8 checks the scroll offset.
 
 ### Stage 5: search, category, overview, extras; one change path
 
