@@ -1,0 +1,98 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#pragma once
+
+#include <glib.h>
+
+#include "gs-app-record.h"
+#include "gs-msg.h"
+
+G_BEGIN_DECLS
+
+/*
+ * The store's state (ARCHITECTURE.md, section 6): one record per key, the
+ * result set of each query, and the generations of each source.
+ *
+ * gs_reduce() is pure: it reads the state and a message and writes a patch.
+ * Later messages of the same batch read through the patch, so a batch
+ * reduces exactly as if each message had been applied alone.
+ * gs_state_apply() commits a patch; only it changes the state.
+ */
+
+typedef struct {
+	gatomicrefcount	 ref_count;
+	gchar		*query;
+	GsSourceId	 source;
+	GsGens		 gens;		/* the generations the result was read at */
+	gboolean	 installed;	/* whether the query lists installed apps */
+	GPtrArray	*keys;		/* (element-type GRefString), in order, never modified */
+} GsResultSet;
+
+typedef enum {
+	GS_COMMAND_LOOKUP_STATE,	/* refine the key with a state lookup */
+} GsCommandType;
+
+typedef struct {
+	GsCommandType	 type;
+	GsSourceId	 source;
+	GRefString	*key;
+} GsCommand;
+
+typedef struct _GsState GsState;
+typedef struct _GsPatch GsPatch;
+
+/* What a commit changed. */
+typedef struct {
+	GPtrArray	*keys;		/* (element-type GRefString), records replaced */
+	GPtrArray	*queries;	/* (element-type utf8), result sets replaced */
+	GArray		*sources;	/* (element-type GsSourceId), generations increased */
+} GsChangeset;
+
+GsResultSet		*gs_result_set_ref	(GsResultSet		*result);
+void			 gs_result_set_unref	(GsResultSet		*result);
+
+GsState			*gs_state_new		(void);
+void			 gs_state_free		(GsState		*state);
+const GsAppRecord	*gs_state_lookup_record	(const GsState		*state,
+						 GRefString		*key);
+const GsResultSet	*gs_state_lookup_result	(const GsState		*state,
+						 const gchar		*query);
+void			 gs_state_get_gens	(const GsState		*state,
+						 GsSourceId		 source,
+						 GsGens			*out_gens);
+guint64			 gs_state_get_version	(const GsState		*state);
+guint			 gs_state_get_n_records	(const GsState		*state);
+void			 gs_state_foreach_record	(const GsState		*state,
+						 GHFunc			 func,
+						 gpointer		 user_data);
+GsChangeset		*gs_state_apply		(GsState		*state,
+						 GsPatch		*patch);
+
+GsPatch			*gs_patch_new		(void);
+void			 gs_patch_free		(GsPatch		*patch);
+gboolean		 gs_patch_is_empty	(const GsPatch		*patch);
+const GsAppRecord	*gs_patch_lookup_record	(const GsPatch		*patch,
+						 const GsState		*state,
+						 GRefString		*key);
+void			 gs_patch_get_gens	(const GsPatch		*patch,
+						 const GsState		*state,
+						 GsSourceId		 source,
+						 GsGens			*out_gens);
+GPtrArray		*gs_patch_get_commands	(const GsPatch		*patch);
+
+void			 gs_changeset_free	(GsChangeset		*changes);
+
+void			 gs_reduce		(const GsState		*state,
+						 const GsMsg		*msg,
+						 GsPatch		*patch);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsResultSet, gs_result_set_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsState, gs_state_free)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsPatch, gs_patch_free)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsChangeset, gs_changeset_free)
+
+G_END_DECLS

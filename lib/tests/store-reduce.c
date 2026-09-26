@@ -1,0 +1,285 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "config.h"
+
+#include "gnome-software-private.h"
+#include "gs-app-key.h"
+#include "gs-app-record.h"
+#include "gs-msg.h"
+#include "gs-state.h"
+
+#define SOURCE 1
+
+static GRefString *
+key_n (guint n)
+{
+	g_autofree gchar *id = g_strdup_printf ("org.example.App%u", n);
+
+	return gs_app_key_new (AS_COMPONENT_SCOPE_SYSTEM, AS_BUNDLE_KIND_FLATPAK,
+			       "flathub", id, "stable");
+}
+
+static GsMsg *
+facts_msg (guint key, GsProvenance provenance, guint32 install_gen, GsAppState presence)
+{
+	g_autoptr(GRefString) k = key_n (key);
+	GPtrArray *facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+	GsGens gens = { 0, install_gen };
+
+	g_ptr_array_add (facts, gs_app_facts_new (k, AS_COMPONENT_KIND_DESKTOP_APP, 0, NULL,
+						  gs_app_install_new (install_gen, provenance, presence)));
+	return gs_msg_new_facts (SOURCE, &gens, facts);
+}
+
+static GsMsg *
+result_msg (const gchar *query, guint32 install_gen, gboolean installed, guint n, ...)
+{
+	GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	GsGens gens = { 0, install_gen };
+	va_list args;
+
+	va_start (args, n);
+	for (guint i = 0; i < n; i++)
+		g_ptr_array_add (keys, key_n (va_arg (args, guint)));
+	va_end (args);
+	return gs_msg_new_result (SOURCE, &gens, query, keys, installed);
+}
+
+/* reduces @msgs as one batch and commits it */
+static GsChangeset *
+commit (GsState *state, GsPatch *patch, guint n, GsMsg **msgs)
+{
+	for (guint i = 0; i < n; i++) {
+		gs_reduce (state, msgs[i], patch);
+		gs_msg_unref (msgs[i]);
+	}
+	return gs_state_apply (state, patch);
+}
+
+static GsAppState
+presence_of (GsState *state, guint key)
+{
+	g_autoptr(GRefString) k = key_n (key);
+	const GsAppRecord *record = gs_state_lookup_record (state, k);
+
+	g_assert_nonnull (record);
+	g_assert_nonnull (record->install);
+	return record->install->presence;
+}
+
+static void
+test_facts_create_record (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *msgs[] = { facts_msg (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED) };
+	g_autoptr(GsChangeset) changes = commit (state, patch, 1, msgs);
+
+	g_assert_cmpuint (gs_state_get_n_records (state), ==, 1);
+	g_assert_cmpuint (changes->keys->len, ==, 1);
+	g_assert_cmpuint (gs_state_get_version (state), ==, 1);
+	g_assert_cmpint (presence_of (state, 1), ==, GS_APP_STATE_INSTALLED);
+}
+
+static void
+test_batch_reads_through_patch (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	/* the lookup is in the patch only when the carried state arrives */
+	GsMsg *msgs[] = {
+		facts_msg (1, GS_PROVENANCE_LOOKUP, 0, GS_APP_STATE_AVAILABLE),
+		facts_msg (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED),
+	};
+	g_autoptr(GsChangeset) changes = commit (state, patch, 2, msgs);
+
+	g_assert_cmpint (presence_of (state, 1), ==, GS_APP_STATE_AVAILABLE);
+}
+
+static void
+test_source_changed_drops_older (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *first[] = { facts_msg (1, GS_PROVENANCE_OPERATION, 0, GS_APP_STATE_INSTALLED) };
+	/* an uninstall finished (install generation 1), then a refine which
+	 * read the installation before it reports the app installed (R6) */
+	GsMsg *second[] = {
+		gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL),
+		facts_msg (1, GS_PROVENANCE_OPERATION, 1, GS_APP_STATE_AVAILABLE),
+		facts_msg (1, GS_PROVENANCE_LOOKUP, 0, GS_APP_STATE_INSTALLED),
+	};
+	g_autoptr(GsChangeset) c1 = commit (state, patch, 1, first);
+	g_autoptr(GsChangeset) c2 = commit (state, patch, 3, second);
+	GsGens gens;
+
+	gs_state_get_gens (state, SOURCE, &gens);
+	g_assert_cmpuint (gens.install, ==, 1);
+	g_assert_cmpint (presence_of (state, 1), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpuint (c2->sources->len, ==, 1);
+}
+
+static void
+test_result_lookups (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *first[] = { result_msg ("is-installed", 0, TRUE, 2, 1, 2) };
+	GsMsg *same_gen[] = { result_msg ("is-installed", 0, TRUE, 2, 2, 3) };
+	GsMsg *newer[] = {
+		gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL),
+		result_msg ("is-installed", 1, TRUE, 2, 3, 4),
+	};
+	g_autoptr(GsChangeset) c1 = commit (state, patch, 1, first);
+	g_autoptr(GsChangeset) c2 = NULL;
+	g_autoptr(GsChangeset) c3 = NULL;
+	GPtrArray *commands;
+	const GsResultSet *result;
+
+	g_assert_cmpuint (gs_patch_get_commands (patch)->len, ==, 0);
+
+	/* keys moving at the same generation: no lookups */
+	c2 = commit (state, patch, 1, same_gen);
+	g_assert_cmpuint (gs_patch_get_commands (patch)->len, ==, 0);
+
+	/* at a newer generation, key 4 entered and key 2 left */
+	c3 = commit (state, patch, 2, newer);
+	commands = gs_patch_get_commands (patch);
+	g_assert_cmpuint (commands->len, ==, 2);
+	for (guint i = 0; i < commands->len; i++) {
+		GsCommand *command = g_ptr_array_index (commands, i);
+		g_autoptr(GRefString) k2 = key_n (2);
+		g_autoptr(GRefString) k4 = key_n (4);
+
+		g_assert_cmpint (command->type, ==, GS_COMMAND_LOOKUP_STATE);
+		g_assert_true (command->key == k2 || command->key == k4);
+	}
+
+	result = gs_state_lookup_result (state, "is-installed");
+	g_assert_cmpuint (result->keys->len, ==, 2);
+	g_assert_cmpuint (result->gens.install, ==, 1);
+}
+
+static void
+test_older_result_ignored (void)
+{
+	g_autoptr(GsState) state = gs_state_new ();
+	g_autoptr(GsPatch) patch = gs_patch_new ();
+	GsMsg *msgs[] = {
+		gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL),
+		result_msg ("is-installed", 1, TRUE, 1, 1),
+		result_msg ("is-installed", 0, TRUE, 1, 2),
+	};
+	g_autoptr(GsChangeset) changes = commit (state, patch, 3, msgs);
+	const GsResultSet *result = gs_state_lookup_result (state, "is-installed");
+	g_autoptr(GRefString) k1 = key_n (1);
+
+	g_assert_cmpuint (result->keys->len, ==, 1);
+	g_assert_true (g_ptr_array_index (result->keys, 0) == k1);
+}
+
+/* Random message orders and batch splits; after every commit the
+ * invariants of the records hold. */
+typedef struct {
+	GsState *state;
+	GsGens gens;
+} InvariantData;
+
+static void
+check_record_cb (gpointer key, gpointer value, gpointer user_data)
+{
+	InvariantData *data = user_data;
+	const GsAppRecord *record = value;
+
+	/* at most one record per key, filed under its own key */
+	g_assert_true (record->key == key);
+	if (record->install == NULL)
+		return;
+	/* never a transient state, never newer than the source */
+	g_assert_true (gs_app_state_is_presence (record->install->presence));
+	g_assert_cmpuint (record->install->gen, <=, data->gens.install);
+}
+
+static void
+test_shuffled_orders (void)
+{
+	const GsAppState presences[] = { GS_APP_STATE_INSTALLED, GS_APP_STATE_AVAILABLE, GS_APP_STATE_UPDATABLE };
+
+	for (guint seed = 1; seed <= 200; seed++) {
+		g_autoptr(GRand) rand = g_rand_new_with_seed (seed);
+		g_autoptr(GsState) state = gs_state_new ();
+		g_autoptr(GsPatch) patch = gs_patch_new ();
+		/* per key, the best (generation, provenance) an operation or lookup reported */
+		guint32 best_gen[5] = { 0 };
+		gint best_prov[5] = { -1, -1, -1, -1, -1 };
+
+		for (guint step = 0; step < 50; step++) {
+			guint n = g_rand_int_range (rand, 1, 5);
+			g_autoptr(GsChangeset) changes = NULL;
+			InvariantData data;
+
+			for (guint i = 0; i < n; i++) {
+				GsGens current;
+				g_autoptr(GsMsg) msg = NULL;
+
+				gs_patch_get_gens (patch, state, SOURCE, &current);
+				if (g_rand_int_range (rand, 0, 10) == 0) {
+					msg = gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL);
+				} else {
+					guint key = g_rand_int_range (rand, 0, 5);
+					GsProvenance prov = g_rand_int_range (rand, 0, 3);
+					/* read at the current generation, or at an older one */
+					guint32 back = (guint32) g_rand_int_range (rand, 0, 2);
+					guint32 gen = current.install - MIN (current.install, back);
+
+					msg = facts_msg (key, prov, gen,
+							 presences[g_rand_int_range (rand, 0, G_N_ELEMENTS (presences))]);
+					if (prov != GS_PROVENANCE_CARRIED && gen >= current.install &&
+					    (gen > best_gen[key] || (gen == best_gen[key] && (gint) prov >= best_prov[key]))) {
+						best_gen[key] = gen;
+						best_prov[key] = prov;
+					}
+				}
+				gs_reduce (state, msg, patch);
+			}
+			changes = gs_state_apply (state, patch);
+			g_ptr_array_set_size (gs_patch_get_commands (patch), 0);
+
+			data.state = state;
+			gs_state_get_gens (state, SOURCE, &data.gens);
+			gs_state_foreach_record (state, check_record_cb, &data);
+
+			/* a looked-up or operation presence is never replaced by a carried one */
+			for (guint key = 0; key < 5; key++) {
+				g_autoptr(GRefString) k = key_n (key);
+				const GsAppRecord *record = gs_state_lookup_record (state, k);
+
+				if (best_prov[key] < 0)
+					continue;
+				g_assert_nonnull (record);
+				g_assert_nonnull (record->install);
+				g_assert_cmpint (record->install->provenance, !=, GS_PROVENANCE_CARRIED);
+				g_assert_cmpuint (record->install->gen, ==, best_gen[key]);
+			}
+		}
+	}
+}
+
+int
+main (int argc, char **argv)
+{
+	g_test_init (&argc, &argv, NULL);
+
+	g_test_add_func ("/store-reduce/facts-create-record", test_facts_create_record);
+	g_test_add_func ("/store-reduce/batch-reads-through-patch", test_batch_reads_through_patch);
+	g_test_add_func ("/store-reduce/source-changed-drops-older", test_source_changed_drops_older);
+	g_test_add_func ("/store-reduce/result-lookups", test_result_lookups);
+	g_test_add_func ("/store-reduce/older-result-ignored", test_older_result_ignored);
+	g_test_add_func ("/store-reduce/shuffled-orders", test_shuffled_orders);
+
+	return g_test_run ();
+}

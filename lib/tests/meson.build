@@ -9,6 +9,7 @@ libgnomesoftware_tests = {
   'appstream-search': {},
   'css': {},
   'remote-icon': {},
+  'store-reduce': {},
   'utils': {},
   'worker-thread': {},
 }
