@@ -398,7 +398,8 @@ gs_app_record_merge (const GsAppRecord *old,
 	if (kind == AS_COMPONENT_KIND_UNKNOWN)
 		kind = facts->kind;
 
-	have = (old != NULL) ? old->have : 0;
+	/* what was read at an older generation is not had any more */
+	have = (old != NULL && old->meta->gen >= meta->gen) ? old->have : 0;
 	if (meta_fresh)
 		have |= facts->have;
 

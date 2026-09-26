@@ -7271,5 +7271,6 @@ gs_app_snapshot_facts (GsApp                      *app,
 	if (runtime != NULL)
 		meta->runtime = gs_app_key_for_app (runtime);
 
-	return gs_app_facts_new (key, kind, have, g_steal_pointer (&meta), g_steal_pointer (&install));
+	return gs_app_facts_new (key, kind, have & GS_APP_RECORD_FIELDS,
+				 g_steal_pointer (&meta), g_steal_pointer (&install));
 }

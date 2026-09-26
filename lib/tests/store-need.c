@@ -162,6 +162,14 @@ test_stale_meta (Fixture       *fx,
 	gens.meta = 2;
 	post (fx, facts_msg (fx, &gens, SIZE, GS_PROVENANCE_CARRIED, GS_APP_STATE_UNKNOWN));
 	g_assert_null (need (fx, SIZE, FALSE));
+
+	/* facts at a newer generation which did not read the sizes: what
+	 * was read at the older one is not had any more */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	gens.meta = 3;
+	post (fx, facts_msg (fx, &gens, PERMISSIONS, GS_PROVENANCE_CARRIED, GS_APP_STATE_UNKNOWN));
+	g_assert_null (need (fx, PERMISSIONS, FALSE));
+	g_assert_nonnull (need (fx, SIZE, FALSE));
 }
 
 static void

@@ -2992,6 +2992,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	GsStore *store = plugin_loader->store;
 	GsAppList *list = NULL;
 	GsProvenance provenance = GS_PROVENANCE_CARRIED;
+	GsPluginRefineRequireFlags have = 0;  /* what the job asked the plugins for */
 	g_autofree gchar *query = NULL;
 	gboolean installed = FALSE;
 	g_autoptr(GHashTable) facts_by_source = NULL;
@@ -3000,13 +3001,18 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	gpointer source, facts;
 
 	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
+		g_autoptr(GsAppQuery) app_query = NULL;
+
 		list = gs_plugin_job_list_apps_get_result_list (GS_PLUGIN_JOB_LIST_APPS (plugin_job));
 		query = store_query_for_job (plugin_job, &installed);
+		g_object_get (plugin_job, "query", &app_query, NULL);
+		if (app_query != NULL)
+			have = gs_app_query_get_refine_require_flags (app_query);
 	} else if (GS_IS_PLUGIN_JOB_REFINE (plugin_job)) {
 		GsPluginRefineFlags job_flags = 0;
 
 		list = gs_plugin_job_refine_get_result_list (GS_PLUGIN_JOB_REFINE (plugin_job));
-		g_object_get (plugin_job, "job-flags", &job_flags, NULL);
+		g_object_get (plugin_job, "job-flags", &job_flags, "require-flags", &have, NULL);
 		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE)
 			provenance = GS_PROVENANCE_LOOKUP;
 	} else if (GS_IS_PLUGIN_JOB_FILE_TO_APP (plugin_job)) {
@@ -3045,7 +3051,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		GsGens app_gens;
 
 		gs_gens_array_get (gens, app_source, &app_gens);
-		app_facts = gs_app_snapshot_facts (app, 0, &app_gens, provenance);
+		app_facts = gs_app_snapshot_facts (app, have, &app_gens, provenance);
 		if (app_facts == NULL)
 			continue;
 		app_facts->source = app_source;

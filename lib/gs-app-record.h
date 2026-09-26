@@ -82,6 +82,22 @@ typedef struct {
 	GsAppInstall		*install;	/* (nullable) until something reported presence */
 } GsAppRecord;
 
+/* The fields a record holds; a job's facts claim to have read only these,
+ * so a need for any other field is never answered from the store. */
+#define GS_APP_RECORD_FIELDS (GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_RELATED | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_UI | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_RUNTIME | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_SCREENSHOTS | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_DEVELOPER_NAME | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON_METADATA)
+
 /* What one job read about one app: the parts it has, as candidates. */
 typedef struct {
 	GRefString		*key;
