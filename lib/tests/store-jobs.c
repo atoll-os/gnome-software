@@ -218,9 +218,16 @@ test_cancel (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (gs_state_lookup_job (fx->state, running)->ops != NULL, ==, TRUE);
 	g_assert_cmpuint (gs_job_record_get_op (gs_state_lookup_job (fx->state, running), k1)->progress, ==, 10);
 
-	/* the cancelled job ends; its app was never done */
+	/* the cancelled job ends; its app was never done, so it is looked up
+	 * at a new install generation, which the operation may have changed */
 	post (fx, gs_msg_new_job_finished (running));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
+	{
+		GsGens gens;
+
+		gs_state_get_gens (fx->state, SOURCE, &gens);
+		g_assert_cmpuint (gens.install, ==, 1);
+	}
 }
 
 static void
@@ -288,6 +295,12 @@ test_uninstall_awaits_lookup (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
 	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
 	post (fx, gs_msg_new_job_finished (job));
+	g_assert_nonnull (gs_state_lookup_job (fx->state, job));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
+
+	/* facts read before the operation, such as the job's own end, do
+	 * not settle it */
+	post (fx, facts_msg (3, GS_PROVENANCE_LOOKUP, 0, GS_APP_STATE_INSTALLED));
 	g_assert_nonnull (gs_state_lookup_job (fx->state, job));
 	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
 

@@ -35,6 +35,7 @@
 #include "gs-plugin-private.h"
 #include "gs-profiler.h"
 #include "gs-store.h"
+#include "gs-store-runner.h"
 #include "gs-utils.h"
 
 #define GS_PLUGIN_LOADER_UPDATES_CHANGED_DELAY	3	/* s */
@@ -83,6 +84,7 @@ struct _GsPluginLoader
 
 	GsJobManager		*job_manager;  /* (owned) (not nullable) */
 	GsStore			*store;  /* (owned) (not nullable) */
+	GsStoreRunner		*store_runner;  /* (owned) (not nullable) */
 	GsCategoryManager	*category_manager;
 	GsOdrsProvider		*odrs_provider;  /* (owned) (nullable) */
 	SoupSession		*icon_downloader_soup_session; /* (owned) (not nullable) */
@@ -2263,6 +2265,7 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_object (&plugin_loader->settings);
 	g_clear_object (&plugin_loader->pending_apps);
 	g_clear_object (&plugin_loader->job_manager);
+	g_clear_pointer (&plugin_loader->store_runner, gs_store_runner_free);
 	g_clear_object (&plugin_loader->store);
 	g_clear_object (&plugin_loader->category_manager);
 	g_clear_object (&plugin_loader->odrs_provider);
@@ -2495,6 +2498,7 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	/* get the job manager */
 	plugin_loader->job_manager = gs_job_manager_new ();
 	plugin_loader->store = gs_store_new ();
+	plugin_loader->store_runner = gs_store_runner_new (plugin_loader, plugin_loader->store);
 
 	/* get the category manager */
 	plugin_loader->category_manager = gs_category_manager_new ();

@@ -194,6 +194,20 @@ gs_state_get_n_jobs (const GsState *state)
 	return g_hash_table_size (state->jobs);
 }
 
+/**
+ * gs_state_foreach_job:
+ * @state: the state
+ * @func: called with a job ID pointer and its #GsJobRecord
+ * @user_data: data for @func
+ */
+void
+gs_state_foreach_job (const GsState *state,
+		      GHFunc         func,
+		      gpointer       user_data)
+{
+	g_hash_table_foreach (state->jobs, func, user_data);
+}
+
 static gboolean
 op_is_active (const GsOpState *op)
 {
@@ -928,16 +942,25 @@ reduce_job_finished (const GsState *state,
 	source = job->source;
 
 	/* an operation which started and reported no result is looked up; one
-	 * which never started, such as in a cancelled job, is dropped */
+	 * which never started, such as in a cancelled job, is dropped. It may
+	 * have changed the installation, so the lookup is at a new install
+	 * generation: at the old one it could not replace what an earlier
+	 * operation reported. */
 	for (guint i = 0; i < job->keys->len; i++) {
 		GRefString *key = g_ptr_array_index (job->keys, i);
 		GsOpState op = *gs_job_record_get_op (job, key);
+		GsGens *gens;
 
 		if (op.status != GS_OP_RUNNING)
 			continue;
 		op.status = GS_OP_DONE_AWAITING_FACTS;
 		gs_job_record_set_op (job, key, &op);
 		patch_add_command (patch, GS_COMMAND_LOOKUP_STATE, source, key, 0);
+
+		gens = g_new0 (GsGens, 1);
+		gs_patch_get_gens (patch, state, source, gens);
+		gens->install++;
+		g_hash_table_replace (patch->gens, GUINT_TO_POINTER (source), gens);
 	}
 	set_or_remove_job (patch, job);
 
@@ -1027,7 +1050,10 @@ reduce_facts (const GsState *state,
 		const GsAppRecord *old = gs_patch_lookup_record (patch, state, facts->key);
 		g_autoptr(GsAppRecord) merged = gs_app_record_merge (old, facts, &current);
 
-		settle_awaiting_ops (state, facts, patch);
+		/* only facts read after the operation settle it: older ones
+		 * are dropped by the merge too */
+		if (facts->install != NULL && facts->install->gen >= current.install)
+			settle_awaiting_ops (state, facts, patch);
 		if (merged == old)
 			continue;
 		patch_set_record (patch, g_steal_pointer (&merged));

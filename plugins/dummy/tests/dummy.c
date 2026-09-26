@@ -14,6 +14,9 @@
 #include "gnome-software-private.h"
 
 #include "gs-test.h"
+#include "gs-app-key.h"
+#include "gs-derive.h"
+#include "gs-store.h"
 
 const gchar * const allowlist[] = {
 	"appstream",
@@ -60,6 +63,108 @@ gs_plugins_dummy_install_func (GsPluginLoader *plugin_loader)
 	g_assert_no_error (error);
 	g_assert (ret);
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+}
+
+typedef struct {
+	GRefString *key;
+	guint n_started;
+	guint n_done;
+	guint n_finished;
+	gboolean seen_unknown;
+} StoreRunData;
+
+static void
+store_run_committed_cb (GsStore  *store,
+			GsCommit *commit,
+			gpointer  user_data)
+{
+	StoreRunData *data = user_data;
+	const GsState *state = gs_store_get_state (store);
+	const GsOpState *op = NULL;
+	const GsJobRecord *job;
+
+	for (guint i = 0; i < commit->msgs->len; i++) {
+		const GsMsg *msg = g_ptr_array_index (commit->msgs, i);
+
+		if (msg->type == GS_MSG_JOB_OP_STARTED)
+			data->n_started++;
+		else if (msg->type == GS_MSG_JOB_OP_DONE)
+			data->n_done++;
+		else if (msg->type == GS_MSG_JOB_FINISHED)
+			data->n_finished++;
+	}
+
+	/* what the app shows is never unknown in between (I2) */
+	job = gs_state_lookup_job_for_key (state, data->key, &op);
+	if (gs_compute_state (gs_state_lookup_record (state, data->key), job, op) == GS_APP_STATE_UNKNOWN)
+		data->seen_unknown = TRUE;
+}
+
+static void
+store_run_until_finished (GsStore      *store,
+			  StoreRunData *data,
+			  guint         n_finished)
+{
+	g_autoptr(GMainContext) context = g_main_context_ref_thread_default ();
+
+	while (data->n_finished < n_finished ||
+	       gs_state_get_n_jobs (gs_store_get_state (store)) > 0)
+		g_main_context_iteration (context, TRUE);
+}
+
+/* An install and an uninstall asked for as intents run through the store:
+ * the observer reports the operation, and the record ends with what the
+ * operation did (ARCHITECTURE.md, stage 3). */
+static void
+gs_plugins_dummy_store_intents_func (GsPluginLoader *plugin_loader)
+{
+	GsStore *store = gs_plugin_loader_get_store (plugin_loader);
+	g_autoptr(GsApp) app = gs_app_new ("chiron.desktop");
+	g_autoptr(GsAppList) app_list = gs_app_list_new ();
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GError) error = NULL;
+	StoreRunData data = { NULL, 0, 0, 0, FALSE };
+	const GsAppRecord *record;
+	GPtrArray *keys;
+	gulong handler_id;
+
+	gs_app_set_management_plugin (app, gs_plugin_loader_find_plugin (plugin_loader, "dummy"));
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+	gs_app_list_add (app_list, app);
+
+	/* a job returns the app, which gives the store its record and object */
+	plugin_job = gs_plugin_job_refine_new (app_list, GS_PLUGIN_REFINE_FLAGS_NONE, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	g_assert_no_error (error);
+	gs_test_flush_main_context ();
+	data.key = gs_app_key_for_app (app);
+	g_assert_nonnull (gs_state_lookup_record (gs_store_get_state (store), data.key));
+
+	handler_id = g_signal_connect (store, "committed", G_CALLBACK (store_run_committed_cb), &data);
+
+	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_ptr_array_add (keys, g_ref_string_acquire (data.key));
+	gs_store_post (store, gs_msg_new_intent (GS_INTENT_INSTALL, keys, 0));
+	store_run_until_finished (store, &data, 1);
+
+	g_assert_cmpuint (data.n_started, ==, 1);
+	g_assert_cmpuint (data.n_done, ==, 1);
+	record = gs_state_lookup_record (gs_store_get_state (store), data.key);
+	g_assert_cmpint (record->install->presence, ==, GS_APP_STATE_INSTALLED);
+	g_assert_cmpint (record->install->provenance, ==, GS_PROVENANCE_OPERATION);
+
+	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_ptr_array_add (keys, g_ref_string_acquire (data.key));
+	gs_store_post (store, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys, 0));
+	store_run_until_finished (store, &data, 2);
+
+	g_assert_cmpuint (data.n_started, ==, 2);
+	record = gs_state_lookup_record (gs_store_get_state (store), data.key);
+	g_assert_cmpint (record->install->presence, ==, GS_APP_STATE_AVAILABLE);
+	g_assert_false (data.seen_unknown);
+
+	g_signal_handler_disconnect (store, handler_id);
+	g_ref_string_release (data.key);
 }
 
 static void
@@ -952,6 +1057,9 @@ main (int argc, char **argv)
 	g_assert (gs_plugin_loader_get_enabled (plugin_loader, "dummy"));
 
 	/* plugin tests go here */
+	g_test_add_data_func ("/gnome-software/plugins/dummy/store-intents",
+			      plugin_loader,
+			      (GTestDataFunc) gs_plugins_dummy_store_intents_func);
 	g_test_add_data_func ("/gnome-software/plugins/dummy/wildcard",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_wildcard_func);

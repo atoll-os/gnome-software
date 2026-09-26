@@ -166,6 +166,10 @@ typedef struct
 	gboolean		 key_color_for_dark_set;
 	GdkRGBA			 key_color_for_dark;
 	gboolean		 mok_key_pending;
+	GsOperationObserverFunc	 observer_func;  /* (nullable) */
+	gpointer		 observer_data;
+	GDestroyNotify		 observer_data_free;
+	GThread			*observer_thread;  /* (unowned) (nullable), the operation's thread once known */
 } GsAppPrivate;
 
 typedef enum {
@@ -1162,6 +1166,81 @@ gs_app_set_state_internal (GsApp *app, GsAppState state)
  *
  * Since: 3.22
  **/
+static gboolean
+state_is_operation (GsAppState state)
+{
+	return state == GS_APP_STATE_INSTALLING ||
+	       state == GS_APP_STATE_REMOVING ||
+	       state == GS_APP_STATE_DOWNLOADING;
+}
+
+/* Reports what an operation changed to the app's operation observer
+ * (ARCHITECTURE.md, 7.3). The observer binds to the thread which sets the
+ * first operation state, the thread the plugin runs the operation on; a
+ * refine never sets one. Changes from other threads are not reported: they
+ * are not the operation's. Called without the app's lock held. */
+static void
+gs_app_report_to_observer (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	GsOperationObserverFunc func;
+	gpointer data;
+	GsAppState state;
+	guint progress;
+	gboolean allow_cancel;
+
+	g_mutex_lock (&priv->mutex);
+	func = priv->observer_func;
+	data = priv->observer_data;
+	state = priv->state;
+	progress = priv->progress;
+	allow_cancel = priv->allow_cancel;
+	if (func != NULL && priv->observer_thread == NULL && state_is_operation (state))
+		priv->observer_thread = g_thread_self ();
+	if (priv->observer_thread != g_thread_self ())
+		func = NULL;
+	g_mutex_unlock (&priv->mutex);
+
+	if (func != NULL)
+		func (app, state, progress, allow_cancel, data);
+}
+
+/**
+ * gs_app_set_operation_observer:
+ * @app: a #GsApp
+ * @func: (nullable): the observer, or %NULL to remove it
+ * @user_data: data for @func
+ * @user_data_free: (nullable): frees @user_data
+ *
+ * Sets the function which learns what an operation does to @app: its
+ * state and progress as the thread running the operation sets them
+ * (ARCHITECTURE.md, 7.3). Setting an observer unbinds it from any thread.
+ */
+void
+gs_app_set_operation_observer (GsApp                   *app,
+			       GsOperationObserverFunc  func,
+			       gpointer                 user_data,
+			       GDestroyNotify           user_data_free)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	gpointer old_data;
+	GDestroyNotify old_data_free;
+
+	g_return_if_fail (GS_IS_APP (app));
+
+	g_mutex_lock (&priv->mutex);
+	old_data = priv->observer_data;
+	old_data_free = priv->observer_data_free;
+	priv->observer_func = func;
+	priv->observer_data = user_data;
+	priv->observer_data_free = user_data_free;
+	priv->observer_thread = NULL;
+	g_mutex_unlock (&priv->mutex);
+
+	if (old_data_free != NULL)
+		old_data_free (old_data);
+}
+
 void
 gs_app_set_progress (GsApp *app, guint percentage)
 {
@@ -1178,6 +1257,9 @@ gs_app_set_progress (GsApp *app, guint percentage)
 	}
 	priv->progress = percentage;
 	gs_app_queue_notify (app, obj_props[PROP_PROGRESS]);
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	gs_app_report_to_observer (app);
 }
 
 /**
@@ -1202,6 +1284,9 @@ gs_app_set_allow_cancel (GsApp *app, gboolean allow_cancel)
 		return;
 	priv->allow_cancel = allow_cancel;
 	gs_app_queue_notify (app, obj_props[PROP_CAN_CANCEL_INSTALLATION]);
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	gs_app_report_to_observer (app);
 }
 
 /**
@@ -1238,6 +1323,9 @@ gs_app_set_state (GsApp *app, GsAppState state)
 	locker = g_mutex_locker_new (&priv->mutex);
 
 	gs_app_set_state_internal (app, state);
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	gs_app_report_to_observer (app);
 }
 
 /**
@@ -5670,6 +5758,9 @@ gs_app_dispose (GObject *object)
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 
 	g_clear_object (&priv->runtime);
+	if (priv->observer_data_free != NULL)
+		g_clear_pointer (&priv->observer_data, priv->observer_data_free);
+	priv->observer_func = NULL;
 
 	g_clear_pointer (&priv->addons, g_object_unref);
 	g_clear_pointer (&priv->history, g_object_unref);

@@ -30,6 +30,18 @@ void		 gs_app_add_provided_items	(GsApp		*app,
 						 AsProvidedKind	 kind,
 						 GPtrArray	*items);
 
+/* Learns what an operation does to an app (ARCHITECTURE.md, 7.3); called on
+ * the thread running the operation, without the app's lock held. */
+typedef void (*GsOperationObserverFunc)	(GsApp		*app,
+					 GsAppState	 state,
+					 guint		 progress,
+					 gboolean	 allow_cancel,
+					 gpointer	 user_data);
+
+void		 gs_app_set_operation_observer	(GsApp			*app,
+						 GsOperationObserverFunc func,
+						 gpointer		 user_data,
+						 GDestroyNotify		 user_data_free);
 GsAppFacts	*gs_app_snapshot_facts		(GsApp		*app,
 						 GsPluginRefineRequireFlags have,
 						 const GsGens	*gens,

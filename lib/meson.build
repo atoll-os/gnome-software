@@ -165,6 +165,7 @@ libgnomesoftware = library(
     'gs-silo-wrapper.c',
     'gs-state.c',
     'gs-store.c',
+    'gs-store-runner.c',
     'gs-test.c',
     'gs-utils.c',
     'gs-worker-thread.c',
