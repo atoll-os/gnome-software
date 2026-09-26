@@ -5199,28 +5199,6 @@ gs_flatpak_refine_cached_app_state (GsFlatpak    *self,
 			 unique_id, local_error->message);
 }
 
-/* Looks up the state of @app, and of the instance the plugin cache holds of
- * it, right when an operation of a transaction changed its installed ref,
- * instead of once the whole transaction, its triggers and pruning and the
- * refresh after it are done. The installed refs must have been dropped since
- * the operation. */
-void
-gs_flatpak_refine_app_state_after_operation (GsFlatpak *self,
-					     GsApp     *app,
-					     gboolean   interactive)
-{
-	g_autoptr(GError) local_error = NULL;
-
-	g_return_if_fail (GS_IS_FLATPAK (self));
-	g_return_if_fail (GS_IS_APP (app));
-
-	if (!gs_flatpak_refine_app_state_internal (self, app, interactive, TRUE, NULL, &local_error))
-		g_debug ("Failed to refine the state of %s after its operation: %s",
-			 gs_app_get_unique_id (app), local_error->message);
-
-	gs_flatpak_refine_cached_app_state (self, app, interactive, NULL);
-}
-
 gboolean
 gs_flatpak_purge_sync (GsFlatpak    *self,
 		       GCancellable *cancellable,

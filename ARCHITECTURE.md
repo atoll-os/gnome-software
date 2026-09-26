@@ -993,7 +993,7 @@ failure, not that a guard catches it. The stage column refers to section
 | R14 refine behind a remote listing | stays fixed by 96d48a266; the listing's bound is plugin-internal (14.2) | none |
 | Cancel after an object switch (unfixed) | cancel by job id | 3 |
 | 01-S1 unlocked `state_recover` | failed operations change no record; the function goes | 6 |
-| 01-S2, S3, S4 check-then-act, forced lookups mid-transaction | generations; b78d85802's correction goes, and c1059d105 with it in stage 3 | 0, 6 |
+| 01-S2, S3, S4 check-then-act, forced lookups mid-transaction | generations; c1059d105 goes in stage 3b, b78d85802's correction in stage 6 | 0, 3, 6 |
 | 01-S5 lost `changed_while_busy` | made atomic, as audit 01 B2 proposes; plugin-internal | 2 |
 | 01-S6 borrowed unique ID pointers | keys are refcounted, immutable strings | 2 |
 | 01-S7 AppStream reset to `UNKNOWN` | reset removed | 6 |
@@ -1200,7 +1200,28 @@ Can land before stage 0; it needs only the perf gate.
   description box; every other page apart from its rows' `set_app()`.
 - **Status:** the loader's install queue is deleted, and the offline queue
   is loaded at startup (8.5); the Installed page no longer starts the
-  queued installs itself.
+  queued installs itself. The job table, intents, the observer, derived
+  state and handles are in; the details page's header derives from its
+  handle. Not done, although listed above: the job manager stays (it
+  tracks every plugin job for the shutdown and the trace, and goes in
+  stage 6); the details page keeps its stage 1 and 2 loads, the fast and
+  slow refine split, `reload`, the pending-action helpers, the per-notify
+  idles, and alternates and developer apps as page callbacks with the
+  instance switching; it posts no `need`.
+- **Status of stage 3b** (after stage 4): c1059d105's lookup after an
+  operation is deleted, as the observer and the lookup at
+  `DONE_AWAITING_FACTS` do it. b78d85802's correction of the cached
+  instance stays until stage 6: the lookup refines only the store's
+  object for the key, and pages not yet on handles still read the state
+  of other objects. The details page no longer implements `app_installed`
+  and `app_removed`: it loads the app again after any successful
+  operation on its key (the loader's `operation-finished`), once the
+  handle shows the app settled. The vfuncs stay in `GsPage` for the
+  search page. The trace reads the pending operations from the job
+  table instead of the job manager. The stage 1 refine and the fast and
+  slow split stay: the page reads its fields from the `GsApp`, and the
+  slow fields are not in the record. Left for stage 5 (5.7): alternates
+  and developer apps as watched queries, and deleting `reload`.
 
 After stage 3, B1 to B3 hold by construction, R6 and the unfixed Cancel are
 closed, B6 has its structural fix, and the riskiest fork chain is gone.
