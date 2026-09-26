@@ -78,6 +78,14 @@ GArray		*gs_store_dup_gens		(GsStore		*self);
 void		 gs_store_note_object		(GsStore		*self,
 						 GRefString		*key,
 						 GsApp			*app);
+void		 gs_store_note_facts		(GsStore		*self,
+						 GsApp			*app,
+						 const GsAppFacts	*facts);
+gboolean	 gs_store_has_meta_from		(GsStore		*self,
+						 GRefString		*key,
+						 GsApp			*app,
+						 guint32		 meta_gen,
+						 GsPluginRefineRequireFlags have);
 GsApp		*gs_store_dup_object		(GsStore		*self,
 						 GRefString		*key);
 guint		 gs_store_count_objects		(GsStore		*self,

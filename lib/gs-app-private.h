@@ -45,6 +45,7 @@ void		 gs_app_set_operation_observer	(GsApp			*app,
 GsAppFacts	*gs_app_snapshot_facts		(GsApp		*app,
 						 GsPluginRefineRequireFlags have,
 						 const GsGens	*gens,
-						 GsProvenance	 provenance);
+						 GsProvenance	 provenance,
+						 gboolean	 with_meta);
 
 G_END_DECLS

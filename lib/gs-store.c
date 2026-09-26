@@ -16,6 +16,10 @@
  * so only the trace pays for them. */
 typedef struct {
 	GsApp		*last;		/* (owned) */
+	/* the metadata the store was sent from @last, to send it only once */
+	gboolean	 has_meta;
+	guint32		 meta_gen;
+	GsPluginRefineRequireFlags meta_have;
 #ifdef ENABLE_UI_TRACE
 	GPtrArray	*seen;		/* (owned) (element-type GWeakRef) */
 #endif
@@ -665,19 +669,13 @@ gs_store_dup_gens (GsStore *self)
  * build with the UI trace, counts it among the objects seen for @key. Safe
  * from any thread.
  */
-void
-gs_store_note_object (GsStore    *self,
-		      GRefString *key,
-		      GsApp      *app)
+static ObjectEntry *
+note_object_locked (GsStore    *self,
+		    GRefString *key,
+		    GsApp      *app)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
-	ObjectEntry *entry;
+	ObjectEntry *entry = g_hash_table_lookup (self->objects, key);
 
-	g_return_if_fail (GS_IS_STORE (self));
-	g_return_if_fail (GS_IS_APP (app));
-
-	locker = g_mutex_locker_new (&self->mutex);
-	entry = g_hash_table_lookup (self->objects, key);
 	if (entry == NULL) {
 		entry = g_new0 (ObjectEntry, 1);
 #ifdef ENABLE_UI_TRACE
@@ -685,11 +683,97 @@ gs_store_note_object (GsStore    *self,
 #endif
 		g_hash_table_insert (self->objects, g_ref_string_acquire (key), entry);
 	}
-	if (entry->last != app)
+	if (entry->last != app) {
 		g_set_object (&entry->last, app);
+		entry->has_meta = FALSE;
+	}
 #ifdef ENABLE_UI_TRACE
 	object_entry_add_seen (entry, app);
 #endif
+	return entry;
+}
+
+void
+gs_store_note_object (GsStore    *self,
+		      GRefString *key,
+		      GsApp      *app)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (GS_IS_APP (app));
+
+	locker = g_mutex_locker_new (&self->mutex);
+	note_object_locked (self, key, app);
+}
+
+/**
+ * gs_store_note_facts:
+ * @self: a #GsStore
+ * @app: the object a plugin returned
+ * @facts: the facts about to be posted, snapshotted from @app
+ *
+ * As gs_store_note_object(), and remembers which metadata @facts send from
+ * @app, for gs_store_has_meta_from(). Safe from any thread.
+ */
+void
+gs_store_note_facts (GsStore          *self,
+		     GsApp            *app,
+		     const GsAppFacts *facts)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	ObjectEntry *entry;
+
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (GS_IS_APP (app));
+	g_return_if_fail (facts != NULL);
+
+	locker = g_mutex_locker_new (&self->mutex);
+	entry = note_object_locked (self, facts->key, app);
+	if (facts->meta == NULL)
+		return;
+	if (!entry->has_meta || entry->meta_gen != facts->meta->gen) {
+		entry->has_meta = TRUE;
+		entry->meta_gen = facts->meta->gen;
+		entry->meta_have = 0;
+	}
+	entry->meta_have |= facts->have;
+}
+
+/**
+ * gs_store_has_meta_from:
+ * @self: a #GsStore
+ * @key: the key of @app
+ * @app: an object a plugin returned for @key
+ * @meta_gen: the metadata generation a job read @app at
+ * @have: the fields the job asked for
+ *
+ * Whether facts with the metadata of @app, read at @meta_gen with at least
+ * @have, were posted already, and @app is still the object of @key: a job
+ * which returns the same object again then only needs to send its install
+ * part. Safe from any thread.
+ *
+ * Returns: %TRUE if the metadata part of @app need not be sent again
+ */
+gboolean
+gs_store_has_meta_from (GsStore                    *self,
+			GRefString                 *key,
+			GsApp                      *app,
+			guint32                     meta_gen,
+			GsPluginRefineRequireFlags  have)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	ObjectEntry *entry;
+
+	g_return_val_if_fail (GS_IS_STORE (self), FALSE);
+
+	locker = g_mutex_locker_new (&self->mutex);
+	entry = g_hash_table_lookup (self->objects, key);
+	return entry != NULL &&
+	       entry->last == app &&
+	       entry->has_meta &&
+	       entry->meta_gen == meta_gen &&
+	       (have & ~entry->meta_have) == 0;
 }
 
 /**
