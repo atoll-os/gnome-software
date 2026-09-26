@@ -16,6 +16,7 @@
 
 #include "gs-update-monitor.h"
 #include "gs-common.h"
+#include "gs-store.h"
 
 #define SECONDS_IN_AN_HOUR (60 * 60)
 #define SECONDS_IN_A_DAY (SECONDS_IN_AN_HOUR * 24)
@@ -597,29 +598,15 @@ download_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
 		notify_about_pending_updates (monitor, update_offline, TRUE);
 }
 
+/* Acts on the updates @apps: downloads, auto-updates and notifies */
 static void
-get_updates_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
+got_updates (DownloadUpdatesData *download_updates_data,
+	     GsAppList           *apps)
 {
-	g_autoptr(DownloadUpdatesData) download_updates_data = (DownloadUpdatesData *) user_data;
 	GsUpdateMonitor *monitor = download_updates_data->monitor;
 	guint64 security_timestamp = 0;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *apps;
 	gboolean install_timestamp_outdated;
 	gboolean should_download;
-
-	/* get result */
-	if (!gs_plugin_loader_job_process_finish (GS_PLUGIN_LOADER (object), res, (GsPluginJob **) &list_apps_job, &error)) {
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-			g_warning ("failed to get updates: %s", error->message);
-			notify_about_pending_updates (monitor, NULL, TRUE);
-		}
-		return;
-	}
-
-	apps = gs_plugin_job_list_apps_get_result_list (list_apps_job);
 
 	/* Update the check-timestamp, when this call is part of the auto-update */
 	if (download_updates_data->check_timestamp > 0) {
@@ -736,6 +723,52 @@ get_updates_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
 	}
 }
 
+static void
+get_updates_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
+{
+	g_autoptr(DownloadUpdatesData) download_updates_data = (DownloadUpdatesData *) user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
+
+	/* get result */
+	if (!gs_plugin_loader_job_process_finish (GS_PLUGIN_LOADER (object), res, (GsPluginJob **) &list_apps_job, &error)) {
+		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
+		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+			g_warning ("failed to get updates: %s", error->message);
+			notify_about_pending_updates (download_updates_data->monitor, NULL, TRUE);
+		}
+		return;
+	}
+
+	got_updates (download_updates_data, gs_plugin_job_list_apps_get_result_list (list_apps_job));
+}
+
+/* The updates of the store's result set (ARCHITECTURE.md, 9.5) if it was
+ * read at the current state of every source, so that a list now would
+ * return the same; the Updates page's loads keep it current. */
+static GsAppList *
+dup_current_updates (GsUpdateMonitor *monitor)
+{
+	GsStore *store = gs_plugin_loader_get_store (monitor->plugin_loader);
+	const GsState *state = gs_store_get_state (store);
+	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
+	g_autoptr(GsAppList) apps = NULL;
+
+	if (result == NULL || result->n_loading > 0 || !gs_result_set_is_current (result, state))
+		return NULL;
+
+	apps = gs_app_list_new ();
+	for (guint i = 0; i < result->keys->len; i++) {
+		g_autoptr(GsApp) app = gs_store_dup_object (store, g_ptr_array_index (result->keys, i));
+
+		/* the object is gone: only a list has it */
+		if (app == NULL)
+			return NULL;
+		gs_app_list_add (apps, app);
+	}
+	return g_steal_pointer (&apps);
+}
+
 static gboolean
 should_show_upgrade_notification (GsUpdateMonitor *monitor)
 {
@@ -847,9 +880,9 @@ static void
 get_updates (GsUpdateMonitor *monitor,
 	     gint64 check_timestamp)
 {
-	g_autoptr(GsAppQuery) query = NULL;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	g_autoptr(DownloadUpdatesData) download_updates_data = NULL;
+	g_autoptr(GsAppList) current = NULL;
 
 	/* disabled in gsettings or from a plugin */
 	if (!gs_plugin_loader_get_allow_updates (monitor->plugin_loader)) {
@@ -861,12 +894,20 @@ get_updates (GsUpdateMonitor *monitor,
 	download_updates_data->monitor = g_object_ref (monitor);
 	download_updates_data->check_timestamp = check_timestamp;
 
-	/* NOTE: this doesn't actually do any network access */
+	/* the updates the store has are what a list would return, unless
+	 * the metadata was just refreshed */
+	if (check_timestamp == 0)
+		current = dup_current_updates (monitor);
+	if (current != NULL) {
+		g_debug ("Using the %u updates listed", gs_app_list_length (current));
+		got_updates (download_updates_data, current);
+		return;
+	}
+
+	/* NOTE: this doesn't actually do any network access; it is the
+	 * Updates page's query, so its result updates the page too */
 	g_debug ("Getting updates");
-	query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
-				  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY,
-				  NULL);
-	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+	plugin_job = gs_common_list_updates_job_new (FALSE);
 	gs_plugin_loader_job_process_async (monitor->plugin_loader,
 					    plugin_job,
 					    monitor->update_cancellable,
