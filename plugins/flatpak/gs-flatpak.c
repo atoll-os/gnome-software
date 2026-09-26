@@ -73,7 +73,7 @@ struct _GsFlatpak {
 	gchar			*remotes_state; /* (owned) (nullable); see gs_flatpak_drop_remote_refs_if_changed() */
 	gint			 requires_full_rescan; /* (atomic) */
 	gint			 busy; /* (atomic) */
-	gboolean		 changed_while_busy;
+	gint			 changed_while_busy;  /* (atomic) */
 };
 
 G_DEFINE_TYPE (GsFlatpak, gs_flatpak, G_TYPE_OBJECT)
@@ -859,11 +859,15 @@ gs_plugin_flatpak_changed_cb (GFileMonitor *monitor,
 			      GFileMonitorEvent event_type,
 			      GsFlatpak *self)
 {
-	if (gs_flatpak_get_busy (self)) {
-		self->changed_while_busy = TRUE;
-	} else {
+	/* The worker can end the busy period between the check and setting
+	 * the flag, so set it first and claim it here if the period is over:
+	 * gs_flatpak_set_busy() claims it otherwise, and only one of them
+	 * wins the exchange. */
+	g_atomic_int_set (&self->changed_while_busy, TRUE);
+	if (gs_flatpak_get_busy (self))
+		return;
+	if (g_atomic_int_compare_and_exchange (&self->changed_while_busy, TRUE, FALSE))
 		gs_flatpak_claim_changed_idle_cb (self);
-	}
 }
 
 static gboolean
@@ -5122,12 +5126,10 @@ gs_flatpak_set_busy (GsFlatpak *self,
 		g_atomic_int_inc (&self->busy);
 	} else {
 		g_return_if_fail (g_atomic_int_get (&self->busy) > 0);
-		if (g_atomic_int_dec_and_test (&self->busy)) {
-			if (self->changed_while_busy) {
-				self->changed_while_busy = FALSE;
-				g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, gs_flatpak_claim_changed_idle_cb,
-					g_object_ref (self), g_object_unref);
-			}
+		if (g_atomic_int_dec_and_test (&self->busy) &&
+		    g_atomic_int_compare_and_exchange (&self->changed_while_busy, TRUE, FALSE)) {
+			g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, gs_flatpak_claim_changed_idle_cb,
+				g_object_ref (self), g_object_unref);
 		}
 	}
 }
