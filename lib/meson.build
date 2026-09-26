@@ -160,6 +160,7 @@ libgnomesoftware = library(
     'gs-rewrite-resources.c',
     'gs-silo-wrapper.c',
     'gs-state.c',
+    'gs-store.c',
     'gs-test.c',
     'gs-utils.c',
     'gs-worker-thread.c',
