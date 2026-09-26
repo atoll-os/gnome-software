@@ -1253,6 +1253,19 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
 - **Untouched:** the grid view and header scrollable, tiles, the carousel,
   the search sort functions, the category tree code, the category
   prefetch (kept, 15.2).
+- **Status:** the store side is in; no page uses it yet. Every list job
+  has a key (`gs_app_query_dup_key()`: the selecting properties in a
+  fixed order, released-since in whole days), so every list posts its
+  result, which records the metadata generation next to the install one,
+  whether it was truncated and its peak size. Views watch queries
+  (`gs_store_watch_query()`, `WATCH`/`UNWATCH`); the reducer asks for a
+  load (`RUN_QUERY`) when a watched result is stale and no load runs, and
+  a burst of changes during a load costs one more load. Unwatched keys
+  stay, up to 64 result sets, the least recently used dropped first.
+  `BACKGROUND` loads run one at a time, as the prefetch. Not done here:
+  `repository-changed` does not post `SOURCE_CHANGED` yet, as it would
+  bump the generations the Installed and Updates pages still reload on;
+  it goes with the removal of the direct change paths.
 
 ### Stage 6: delete the legacy paths
 
@@ -1450,6 +1463,7 @@ refine still visibly waits. About +800 lines, 5 days.
 | `SOURCE_CHANGED (source, what)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries |
 | `INTENT (kind, keys or job id)` | UI | job table (8.2) |
 | `NEED (key, flags, priority)` | details page, bound rows | refine command unless fresh or in flight |
+| `WATCH (query, priority)`, `UNWATCH` | views of result sets | count the watchers; a load (`RUN_QUERY`) if stale and none runs; the keys stay on unwatch |
 | `JOB_STARTED (job, kind, keys)` | loader, when an operation job starts | job `RUNNING` |
 | `JOB_OP_STARTED (job, key, op type)` | operation observer | operation running, progress unknown |
 | `JOB_PROGRESS (job, key, percent)` | operation observer | progress, never going down |
