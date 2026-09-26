@@ -447,22 +447,33 @@ typedef struct {
 	GHashTable	*refs;  /* (owned) (element-type RemoteRefEntry RemoteRefEntry) */
 } RemoteRefs;
 
-/* The key points into the strings of @ref, so that no string is allocated
- * for each of the many listed refs. @arch and @branch are %NULL if the ref
- * was looked up without them. */
+/* What the callers read of a ref, which is much smaller than its
+ * FlatpakRemoteRef with the metadata of the ref: a listing of Flathub keeps
+ * thousands of refs. The names, arches, branches and EOL reasons are
+ * interned, as many refs share them. The key is @kind, @name and, if
+ * @with_arch and @with_branch are set, @arch and @branch; they are unset if
+ * the ref was looked up without them. */
 typedef struct {
-	FlatpakRefKind		 kind;
-	const gchar		*name;
-	const gchar		*arch;
-	const gchar		*branch;
-	FlatpakRemoteRef	*ref;  /* (owned) (nullable); %NULL in a key to look up */
+	FlatpakRefKind	 kind;
+	gboolean	 with_arch;
+	gboolean	 with_branch;
+	GRefString	*name;  /* (owned) */
+	GRefString	*arch;  /* (owned) (nullable) */
+	GRefString	*branch;  /* (owned) (nullable) */
+	gchar		*commit;  /* (owned) (nullable) */
+	GRefString	*eol;  /* (owned) (nullable) */
+	GRefString	*eol_rebase;  /* (owned) (nullable) */
+	guint64		 installed_size;
+	guint64		 download_size;
 } RemoteRefEntry;
 
 static guint
 remote_ref_entry_hash (gconstpointer key)
 {
 	const RemoteRefEntry *entry = key;
-	const gchar *fields[] = { entry->name, entry->arch, entry->branch };
+	const gchar *fields[] = { entry->name,
+				  entry->with_arch ? entry->arch : NULL,
+				  entry->with_branch ? entry->branch : NULL };
 	guint hash = entry->kind;
 
 	for (gsize i = 0; i < G_N_ELEMENTS (fields); i++)
@@ -479,9 +490,17 @@ remote_ref_entry_equal (gconstpointer a,
 	const RemoteRefEntry *eb = b;
 
 	return ea->kind == eb->kind &&
+	       ea->with_arch == eb->with_arch &&
+	       ea->with_branch == eb->with_branch &&
 	       g_strcmp0 (ea->name, eb->name) == 0 &&
-	       g_strcmp0 (ea->arch, eb->arch) == 0 &&
-	       g_strcmp0 (ea->branch, eb->branch) == 0;
+	       (!ea->with_arch || g_strcmp0 (ea->arch, eb->arch) == 0) &&
+	       (!ea->with_branch || g_strcmp0 (ea->branch, eb->branch) == 0);
+}
+
+static GRefString *
+ref_string_new_intern_nullable (const gchar *str)
+{
+	return (str != NULL) ? g_ref_string_new_intern (str) : NULL;
 }
 
 static void
@@ -489,7 +508,12 @@ remote_ref_entry_free (gpointer data)
 {
 	RemoteRefEntry *entry = data;
 
-	g_clear_object (&entry->ref);
+	g_clear_pointer (&entry->name, g_ref_string_release);
+	g_clear_pointer (&entry->arch, g_ref_string_release);
+	g_clear_pointer (&entry->branch, g_ref_string_release);
+	g_free (entry->commit);
+	g_clear_pointer (&entry->eol, g_ref_string_release);
+	g_clear_pointer (&entry->eol_rebase, g_ref_string_release);
 	g_free (entry);
 }
 
@@ -502,33 +526,73 @@ remote_refs_free (gpointer data)
 	g_free (remote);
 }
 
+/* The debug info and the sources of the apps are many of the refs of
+ * Flathub, and only looked up if one was installed by other means. They
+ * are not kept when listing a remote, and looked up on their own instead. */
+static gboolean
+remote_ref_name_is_listed (const gchar *name)
+{
+	return !g_str_has_suffix (name, ".Debug") && !g_str_has_suffix (name, ".Sources");
+}
+
 static void
 remote_refs_add (RemoteRefs       *remote,
 		 FlatpakRemoteRef *ref,
 		 gboolean          with_arch,
 		 gboolean          with_branch)
 {
+	FlatpakRef *xref = FLATPAK_REF (ref);
 	RemoteRefEntry *entry = g_new0 (RemoteRefEntry, 1);
 
-	entry->kind = flatpak_ref_get_kind (FLATPAK_REF (ref));
-	entry->name = flatpak_ref_get_name (FLATPAK_REF (ref));
-	entry->arch = with_arch ? flatpak_ref_get_arch (FLATPAK_REF (ref)) : NULL;
-	entry->branch = with_branch ? flatpak_ref_get_branch (FLATPAK_REF (ref)) : NULL;
-	entry->ref = g_object_ref (ref);
+	entry->kind = flatpak_ref_get_kind (xref);
+	entry->with_arch = with_arch;
+	entry->with_branch = with_branch;
+	entry->name = g_ref_string_new_intern (flatpak_ref_get_name (xref));
+	entry->arch = ref_string_new_intern_nullable (flatpak_ref_get_arch (xref));
+	entry->branch = ref_string_new_intern_nullable (flatpak_ref_get_branch (xref));
+	entry->commit = g_strdup (flatpak_ref_get_commit (xref));
+	entry->eol = ref_string_new_intern_nullable (flatpak_remote_ref_get_eol (ref));
+	entry->eol_rebase = ref_string_new_intern_nullable (flatpak_remote_ref_get_eol_rebase (ref));
+	entry->installed_size = flatpak_remote_ref_get_installed_size (ref);
+	entry->download_size = flatpak_remote_ref_get_download_size (ref);
 	g_hash_table_add (remote->refs, entry);
 }
 
+/* Returns a new FlatpakRemoteRef of @origin for the kept ref, which has no
+ * metadata and no collection ID, as the callers do not read them. */
 static FlatpakRemoteRef *
 remote_refs_lookup (RemoteRefs     *remote,
+		    const gchar    *origin,
 		    FlatpakRefKind  kind,
 		    const gchar    *name,
 		    const gchar    *arch,
 		    const gchar    *branch)
 {
-	RemoteRefEntry key = { kind, name, arch, branch, NULL };
+	RemoteRefEntry key = {
+		.kind = kind,
+		.with_arch = (arch != NULL),
+		.with_branch = (branch != NULL),
+		.name = (GRefString *) name,
+		.arch = (GRefString *) arch,
+		.branch = (GRefString *) branch,
+	};
 	RemoteRefEntry *entry = g_hash_table_lookup (remote->refs, &key);
 
-	return (entry != NULL) ? g_object_ref (entry->ref) : NULL;
+	if (entry == NULL)
+		return NULL;
+
+	return g_object_new (FLATPAK_TYPE_REMOTE_REF,
+			     "kind", entry->kind,
+			     "name", entry->name,
+			     "arch", entry->arch,
+			     "branch", entry->branch,
+			     "commit", entry->commit,
+			     "remote-name", origin,
+			     "installed-size", entry->installed_size,
+			     "download-size", entry->download_size,
+			     "end-of-life", entry->eol,
+			     "end-of-life-rebase", entry->eol_rebase,
+			     NULL);
 }
 
 /* Must be called with remote_refs_mutex held. */
@@ -756,8 +820,12 @@ gs_flatpak_ensure_remote_listed (GsFlatpak           *self,
 		return;
 	}
 
-	for (guint i = 0; i < xrefs->len; i++)
-		remote_refs_add (remote, g_ptr_array_index (xrefs, i), TRUE, TRUE);
+	for (guint i = 0; i < xrefs->len; i++) {
+		FlatpakRemoteRef *xref = g_ptr_array_index (xrefs, i);
+
+		if (remote_ref_name_is_listed (flatpak_ref_get_name (FLATPAK_REF (xref))))
+			remote_refs_add (remote, xref, TRUE, TRUE);
+	}
 
 	/* a remote which does not enumerate its refs only lists some of them */
 	if (xremote == NULL || flatpak_remote_get_noenumerate (xremote)) {
@@ -791,13 +859,14 @@ gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
 	g_autoptr(GMutexLocker) locker = NULL;
 	g_autoptr(FlatpakRemoteRef) remote_ref = NULL;
 	RemoteRefs *remote;
-	gboolean listable = (branch != NULL && g_strcmp0 (arch, flatpak_get_default_arch ()) == 0);
+	gboolean listable = (branch != NULL && g_strcmp0 (arch, flatpak_get_default_arch ()) == 0 &&
+			     remote_ref_name_is_listed (name));
 	gboolean listed_as_missing;
 	guint generation;
 
 	locker = g_mutex_locker_new (&self->remote_refs_mutex);
 	remote = gs_flatpak_get_remote_refs_locked (self, origin);
-	remote_ref = remote_refs_lookup (remote, kind, name, arch, branch);
+	remote_ref = remote_refs_lookup (remote, origin, kind, name, arch, branch);
 	if (remote_ref != NULL)
 		return g_steal_pointer (&remote_ref);
 
@@ -808,7 +877,7 @@ gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
 
 		locker = g_mutex_locker_new (&self->remote_refs_mutex);
 		remote = gs_flatpak_get_remote_refs_locked (self, origin);
-		remote_ref = remote_refs_lookup (remote, kind, name, arch, branch);
+		remote_ref = remote_refs_lookup (remote, origin, kind, name, arch, branch);
 		if (remote_ref != NULL)
 			return g_steal_pointer (&remote_ref);
 	}
