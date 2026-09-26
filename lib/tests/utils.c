@@ -705,6 +705,74 @@ gs_app_progress_clamping_func (void)
 	}
 }
 
+typedef struct {
+	guint n_reports;
+	GsAppState state;
+	guint progress;
+} RecoverReports;
+
+static void
+recover_observer_cb (GsApp      *app,
+		     GsAppState  state,
+		     guint       progress,
+		     gboolean    allow_cancel,
+		     gpointer    user_data)
+{
+	RecoverReports *reports = user_data;
+
+	reports->n_reports++;
+	reports->state = state;
+	reports->progress = progress;
+}
+
+static void
+gs_app_state_recover_func (void)
+{
+	g_autoptr(GsApp) app = gs_app_new ("app");
+	RecoverReports reports = { 0, };
+
+	/* nothing saved yet: nothing to recover to */
+	gs_app_set_state (app, GS_APP_STATE_INSTALLING);
+	gs_app_set_state_recover (app);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLING);
+
+	/* transient states are never saved, and recovering resets progress */
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+	gs_app_set_state (app, GS_APP_STATE_QUEUED_FOR_INSTALL);
+	gs_app_set_state (app, GS_APP_STATE_DOWNLOADING);
+	gs_app_set_state (app, GS_APP_STATE_INSTALLING);
+	gs_app_set_progress (app, 42);
+	gs_app_set_state_recover (app);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpuint (gs_app_get_progress (app), ==, GS_APP_PROGRESS_UNKNOWN);
+
+	/* the "state" property saves a state too */
+	g_object_set (app, "state", GS_APP_STATE_INSTALLED, NULL);
+	gs_app_set_state (app, GS_APP_STATE_REMOVING);
+	gs_app_set_state_recover (app);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
+
+	/* the operation observer learns of the progress reset while the
+	 * operation still runs, and never of the recovered state: that would
+	 * report the failed operation as done */
+	gs_app_set_operation_observer (app, recover_observer_cb, &reports, NULL);
+	gs_app_set_state (app, GS_APP_STATE_REMOVING);
+	gs_app_set_progress (app, 10);
+	g_assert_cmpuint (reports.n_reports, ==, 2);
+	gs_app_set_state_recover (app);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
+	g_assert_cmpuint (reports.n_reports, ==, 3);
+	g_assert_cmpint (reports.state, ==, GS_APP_STATE_REMOVING);
+	g_assert_cmpuint (reports.progress, ==, GS_APP_PROGRESS_UNKNOWN);
+
+	/* recovering twice changes nothing */
+	gs_app_set_state_recover (app);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
+	g_assert_cmpuint (reports.n_reports, ==, 3);
+
+	gs_app_set_operation_observer (app, NULL, NULL, NULL);
+}
+
 static void
 gs_app_list_wildcard_dedupe_func (void)
 {
@@ -949,6 +1017,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/os-release", gs_os_release_func);
 	g_test_add_func ("/gnome-software/lib/app", gs_app_func);
 	g_test_add_func ("/gnome-software/lib/app/progress-clamping", gs_app_progress_clamping_func);
+	g_test_add_func ("/gnome-software/lib/app/state-recover", gs_app_state_recover_func);
 	g_test_add_func ("/gnome-software/lib/app{addons}", gs_app_addons_func);
 	g_test_add_func ("/gnome-software/lib/app{unique-id}", gs_app_unique_id_func);
 	g_test_add_func ("/gnome-software/lib/app{provided-items}", gs_app_provided_items_func);
