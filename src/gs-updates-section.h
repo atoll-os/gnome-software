@@ -33,9 +33,10 @@ GsUpdatesSection	*gs_updates_section_new			(GsUpdatesSectionKind	 kind,
 								 GsPluginLoader		*plugin_loader,
 								 GsPage			*page);
 GsAppList		*gs_updates_section_get_list		(GsUpdatesSection	*self);
-void			 gs_updates_section_add_app		(GsUpdatesSection	*self,
-								 GsApp			*app);
-void			 gs_updates_section_remove_all		(GsUpdatesSection	*self);
+void			 gs_updates_section_set_keys		(GsUpdatesSection	*self,
+								 GRefString		**keys,
+								 GsApp			**apps,
+								 guint			 n_keys);
 void			 gs_updates_section_set_size_groups	(GsUpdatesSection	*self,
 								 GtkSizeGroup		*name,
 								 GtkSizeGroup		*button_label,

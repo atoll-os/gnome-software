@@ -19,6 +19,8 @@
 #include "gs-page.h"
 #include "gs-common.h"
 #include "gs-progress-button.h"
+#include "gs-result-model.h"
+#include "gs-store.h"
 #include "gs-updates-section.h"
 #include "gs-utils.h"
 #include "gs-ui-trace.h"
@@ -37,9 +39,12 @@ struct _GsUpdatesSection
 	GtkWidget		*section_header;
 	GtkWidget		*title;
 
-	GsAppList		*list;
+	GsAppList		*list;		/* the apps of @model, in its order */
 	gulong			 list_app_state_changed_id;
 	gulong			 list_notify_progress_id;
+	GsResultModel		*model;		/* (owned), the keys shown */
+	GHashTable		*apps;		/* (owned) GRefString key → (owned) GsApp */
+	GsStore			*store;		/* (owned) */
 
 	GsUpdatesSectionKind	 kind;
 	GCancellable		*cancellable;
@@ -99,91 +104,101 @@ _app_row_button_clicked_cb (GsAppRow *app_row, GsUpdatesSection *self)
 	gs_page_update_app (GS_PAGE (self->page), app, gs_app_get_cancellable (app));
 }
 
-static void
-_row_unrevealed_cb (GObject *row, GParamSpec *pspec, gpointer data)
+static void gs_updates_section_app_state_changed_cb (GsAppList        *list,
+						     GsApp            *in_app,
+						     GsUpdatesSection *self);
+
+/* Makes the row of an app entering the section */
+static GtkWidget *
+_create_row_cb (gpointer item,
+		gpointer user_data)
 {
-	GtkWidget *widget;
-	GsUpdatesSection *self;
-
-	widget = gtk_widget_get_parent (GTK_WIDGET (row));
-	if (widget == NULL)
-		return;
-
-	widget = gtk_widget_get_ancestor (GTK_WIDGET (row), GS_TYPE_UPDATES_SECTION);
-	g_return_if_fail (GS_IS_UPDATES_SECTION (widget));
-	self = GS_UPDATES_SECTION (widget);
-
-	gs_app_list_remove (self->list, gs_app_row_get_app (GS_APP_ROW (row)));
-
-	gtk_list_box_remove (GTK_LIST_BOX (self->listbox), GTK_WIDGET (row));
-
-	if (!gs_app_list_length (self->list))
-		gtk_widget_set_visible (widget, FALSE);
-
-	/* The change in app list has probably changed the update counter. */
-	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_COUNTER]);
-}
-
-static void
-_unreveal_row (GsAppRow *app_row)
-{
-	g_signal_connect (app_row, "unrevealed",
-	                  G_CALLBACK (_row_unrevealed_cb), NULL);
-	gs_app_row_unreveal (app_row);
-}
-
-static void
-_app_state_notify_cb (GsApp *app, GParamSpec *pspec, gpointer user_data)
-{
-	if (gs_app_get_state (app) == GS_APP_STATE_INSTALLED) {
-		GsAppRow *app_row = GS_APP_ROW (user_data);
-		_unreveal_row (app_row);
-	}
-}
-
-void
-gs_updates_section_add_app (GsUpdatesSection *self, GsApp *app)
-{
+	GsUpdatesSection *self = GS_UPDATES_SECTION (user_data);
+	GsApp *app = g_hash_table_lookup (self->apps, gs_app_handle_get_key (GS_APP_HANDLE (item)));
 	GtkWidget *app_row;
+
+	g_assert (app != NULL);
+	GS_UI_TRACE_EVENT ("row-created", "updates");
+
 	app_row = gs_app_row_new (app);
-	gs_app_row_set_store (GS_APP_ROW (app_row), gs_plugin_loader_get_store (self->plugin_loader));
+	gs_app_row_set_store (GS_APP_ROW (app_row), self->store);
 	gs_app_row_set_show_description (GS_APP_ROW (app_row), FALSE);
 	gs_app_row_set_show_update (GS_APP_ROW (app_row), TRUE);
 	gs_app_row_set_show_buttons (GS_APP_ROW (app_row), TRUE);
 	g_signal_connect (app_row, "button-clicked",
 			  G_CALLBACK (_app_row_button_clicked_cb),
 			  self);
-	gtk_list_box_append (GTK_LIST_BOX (self->listbox), app_row);
-	gs_app_list_add (self->list, app);
-
 	gs_app_row_set_size_groups (GS_APP_ROW (app_row),
 				    self->sizegroup_name,
 				    self->sizegroup_button_label,
 				    self->sizegroup_button_image);
-	g_signal_connect_object (app, "notify::state",
-	                         G_CALLBACK (_app_state_notify_cb),
-	                         app_row, 0);
 	g_object_bind_property (G_OBJECT (self), "is-narrow",
 				app_row, "is-narrow",
 				G_BINDING_SYNC_CREATE);
-	gtk_widget_set_visible (GTK_WIDGET (self), TRUE);
-
-	/* The change in app list has probably changed the update counter. */
-	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_COUNTER]);
+	return app_row;
 }
 
-void
-gs_updates_section_remove_all (GsUpdatesSection *self)
+static GObject *
+_model_item_cb (GRefString *key,
+		gpointer    user_data)
 {
-	GtkWidget *child;
-	while ((child = gtk_widget_get_first_child (self->listbox)) != NULL)
-		gtk_list_box_remove (GTK_LIST_BOX (self->listbox), child);
-	gs_app_list_remove_all (self->list);
-	gtk_widget_set_visible (GTK_WIDGET (self), FALSE);
-	g_clear_object (&self->cancellable);
+	GsUpdatesSection *self = GS_UPDATES_SECTION (user_data);
 
-	/* The change in app list has probably changed the update counter. */
-	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_COUNTER]);
+	return G_OBJECT (gs_store_get_handle (self->store, key));
+}
+
+/**
+ * gs_updates_section_set_keys:
+ * @self: a #GsUpdatesSection
+ * @keys: (array length=n_keys): the keys of the updates the section shows,
+ *   in order
+ * @apps: (array length=n_keys): the object shown for each key
+ * @n_keys: the number of @keys
+ *
+ * Shows the updates of @keys. The section's model changes by a keyed diff
+ * (ARCHITECTURE.md, 9.2), so the rows of the updates which stay are kept,
+ * and a row is made only for an update which entered.
+ */
+void
+gs_updates_section_set_keys (GsUpdatesSection  *self,
+			     GRefString       **keys,
+			     GsApp            **apps,
+			     guint              n_keys)
+{
+	g_return_if_fail (GS_IS_UPDATES_SECTION (self));
+
+	gtk_widget_set_visible (GTK_WIDGET (self), n_keys > 0);
+
+	/* nothing changed */
+	if (n_keys == gs_app_list_length (self->list)) {
+		guint i;
+
+		for (i = 0; i < n_keys && gs_app_list_index (self->list, i) == apps[i]; i++)
+			;
+		if (i == n_keys)
+			return;
+	}
+
+	/* the objects are needed by the rows made in the diff */
+	g_hash_table_remove_all (self->apps);
+	gs_app_list_remove_all (self->list);
+	for (guint i = 0; i < n_keys; i++) {
+		g_hash_table_replace (self->apps, g_ref_string_acquire (keys[i]), g_object_ref (apps[i]));
+		gs_app_list_add (self->list, apps[i]);
+	}
+	gs_result_model_set_keys (self->model, keys, n_keys);
+
+	/* a row shows another object of its app, as the list which listed it */
+	for (guint i = 0; i < n_keys; i++) {
+		GtkListBoxRow *row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (self->listbox), (gint) i);
+
+		if (GS_IS_APP_ROW (row) && gs_app_row_get_app (GS_APP_ROW (row)) != apps[i])
+			gs_app_row_set_app (GS_APP_ROW (row), apps[i]);
+	}
+
+	/* the buttons and the counter follow the apps, as when a state
+	 * changes; this also clears a Cancel whose apps all left */
+	gs_updates_section_app_state_changed_cb (self->list, NULL, self);
 }
 
 typedef struct {
@@ -192,15 +207,6 @@ typedef struct {
 	gboolean		 do_reboot_notification;
 	GsPluginJob		*job;  /* (owned) */
 } GsUpdatesSectionUpdateHelper;
-
-static gint
-_list_sort_func (GtkListBoxRow *a, GtkListBoxRow *b, gpointer user_data)
-{
-	GsApp *a1 = gs_app_row_get_app (GS_APP_ROW (a));
-	GsApp *a2 = gs_app_row_get_app (GS_APP_ROW (b));
-
-	return gs_utils_app_sort_kind (a1, a2);
-}
 
 static void
 _update_helper_free (GsUpdatesSectionUpdateHelper *helper)
@@ -388,7 +394,7 @@ _perform_update_cb (GsPluginLoader *plugin_loader, GAsyncResult *res, gpointer u
 	/* when we are not doing an offline update, show a notification
 	 * if any app requires a reboot */
 	} else if (helper->do_reboot_notification) {
-		gs_utils_reboot_notify (self->list, TRUE);
+		gs_utils_reboot_notify (gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (helper->job)), TRUE);
 	}
 
 out:
@@ -449,7 +455,8 @@ gs_updates_section_run_download (GsUpdatesSection *self,
 		list = gs_app_list_new ();
 		gs_app_list_add (list, only_app);
 	} else {
-		list = g_object_ref (self->list);
+		/* the section's list follows the store while the job runs */
+		list = gs_app_list_copy (self->list);
 	}
 
 	g_set_object (&self->cancellable, cancellable);
@@ -476,6 +483,7 @@ _button_update_all_clicked_cb (GsUpdatesSection *self)
 {
 	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
 	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GsAppList) apps = NULL;
 	GsUpdatesSectionUpdateHelper *helper = g_new0 (GsUpdatesSectionUpdateHelper, 1);
 
 	helper->self = g_object_ref (self);
@@ -495,7 +503,9 @@ _button_update_all_clicked_cb (GsUpdatesSection *self)
 	}
 
 	g_set_object (&self->cancellable, cancellable);
-	plugin_job = gs_plugin_job_update_apps_new (self->list,
+	/* the section's list follows the store while the job runs */
+	apps = gs_app_list_copy (self->list);
+	plugin_job = gs_plugin_job_update_apps_new (apps,
 						    GS_PLUGIN_UPDATE_APPS_FLAGS_INTERACTIVE);
 	helper->job = g_object_ref (plugin_job);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
@@ -610,6 +620,9 @@ gs_updates_section_dispose (GObject *object)
 	g_clear_signal_handler (&self->list_app_state_changed_id, self->list);
 	g_clear_signal_handler (&self->list_notify_progress_id, self->list);
 	g_clear_object (&self->list);
+	g_clear_object (&self->model);
+	g_clear_pointer (&self->apps, g_hash_table_unref);
+	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->sizegroup_name);
 	g_clear_object (&self->sizegroup_button_label);
@@ -767,9 +780,12 @@ gs_updates_section_init (GsUpdatesSection *self)
 
 	gtk_list_box_set_selection_mode (GTK_LIST_BOX (self->listbox),
 					 GTK_SELECTION_NONE);
-	gtk_list_box_set_sort_func (GTK_LIST_BOX (self->listbox),
-				    _list_sort_func,
-				    self, NULL);
+
+	self->apps = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					    (GDestroyNotify) g_ref_string_release, g_object_unref);
+	self->model = gs_result_model_new (GS_TYPE_APP_HANDLE, _model_item_cb, self, NULL);
+	gtk_list_box_bind_model (GTK_LIST_BOX (self->listbox), G_LIST_MODEL (self->model),
+				 _create_row_cb, self, NULL);
 }
 
 /**
@@ -850,6 +866,7 @@ gs_updates_section_new (GsUpdatesSectionKind kind,
 	self = g_object_new (GS_TYPE_UPDATES_SECTION, NULL);
 	self->kind = kind;
 	self->plugin_loader = g_object_ref (plugin_loader);
+	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
 	self->page = page;
 	_setup_section_header (self);
 

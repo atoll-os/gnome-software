@@ -18,6 +18,7 @@
 #include "gs-app-row.h"
 #include "gs-plugin-private.h"
 #include "gs-removal-dialog.h"
+#include "gs-store.h"
 #include "gs-update-monitor.h"
 #include "gs-updates-section.h"
 #include "gs-upgrade-banner.h"
@@ -25,11 +26,6 @@
 #include "gs-ui-trace.h"
 #include "gtk/gtk.h"
 #include "gtk/gtkshortcut.h"
-
-/* The "updates-changed" is delays by 3 seconds; give it twice time to be delivered
-   and the page reload ignored when the signal comes within this time limit. It's
-   because the plugins can emit the signal when the they are refreshing metadata. */
-#define IGNORE_UPDATES_CHANGED_WITHIN_SECS 6
 
 typedef enum {
 	GS_UPDATES_PAGE_FLAG_NONE		= 0,
@@ -53,16 +49,15 @@ struct _GsUpdatesPage
 	GsPage			 parent_instance;
 
 	GsPluginLoader		*plugin_loader;
+	GsStore			*store;
+	gulong			 committed_id;
 	GCancellable		*cancellable;
 	GCancellable		*cancellable_refresh;
 	GCancellable		*cancellable_upgrade;
 	GSettings		*settings;
 	gulong			 settings_changed_id;
 	GSettings		*desktop_settings;
-	gboolean		 cache_valid;
-	guint			 action_cnt;
-	gboolean		 load_again;
-	gboolean		 load_failed;  /* the last load failed, and the page shows its error */
+	gboolean		 load_after_check;  /* the spinner stays until the load after a check ends */
 	GsShell			*shell;
 	GsUpdatesPageState	 state;
 	GsUpdatesPageFlags	 result_flags;
@@ -93,9 +88,9 @@ struct _GsUpdatesPage
 	GtkSizeGroup		*sizegroup_button_image;
 	GtkSizeGroup		*sizegroup_header;
 	GsUpdatesSection	*sections[GS_UPDATES_SECTION_KIND_LAST];
+	GHashTable		*sections_by_key;	/* (owned) (nullable) GRefString → GsUpdatesSectionKind */
 
 	guint			 refresh_last_checked_id;
-	gint64			 last_loaded_time;
 };
 
 enum {
@@ -147,27 +142,32 @@ gs_updates_page_state_to_string (GsUpdatesPageState state)
 	return NULL;
 }
 
-static void
-gs_updates_page_invalidate (GsUpdatesPage *self)
+static gboolean
+record_is_update (const GsAppRecord *record)
 {
-	self->cache_valid = FALSE;
-
-	/* a running load may have missed the change, so load again after it */
-	if (self->action_cnt > 0)
-		self->load_again = TRUE;
+	return record != NULL && record->install != NULL &&
+	       (record->install->presence == GS_APP_STATE_UPDATABLE ||
+		record->install->presence == GS_APP_STATE_UPDATABLE_LIVE);
 }
 
+/* The section of an update by stable facts (ARCHITECTURE.md, 9.1): its
+ * kind and whether it is live or offline, as the store's record says
+ * rather than the state an operation gives the object */
 static GsUpdatesSectionKind
-_get_app_section (GsApp *app)
+_get_app_section (GsApp             *app,
+		  const GsAppRecord *record)
 {
+	GsAppState state = record_is_update (record) ? record->install->presence :
+						       gs_app_get_state (app);
+
 	if (gs_app_get_kind (app) == AS_COMPONENT_KIND_OPERATING_SYSTEM &&
 	    gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT))
 		return GS_UPDATES_SECTION_KIND_OFFLINE;
 
 	if (!gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT) &&
-	    (gs_app_get_state (app) == GS_APP_STATE_UPDATABLE_LIVE ||
-	     gs_app_get_state (app) == GS_APP_STATE_INSTALLING ||
-	     gs_app_get_state (app) == GS_APP_STATE_DOWNLOADING)) {
+	    (state == GS_APP_STATE_UPDATABLE_LIVE ||
+	     state == GS_APP_STATE_INSTALLING ||
+	     state == GS_APP_STATE_DOWNLOADING)) {
 		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_FIRMWARE)
 			return GS_UPDATES_SECTION_KIND_ONLINE_FIRMWARE;
 		return GS_UPDATES_SECTION_KIND_ONLINE;
@@ -175,17 +175,6 @@ _get_app_section (GsApp *app)
 	if (gs_app_get_kind (app) == AS_COMPONENT_KIND_FIRMWARE)
 		return GS_UPDATES_SECTION_KIND_OFFLINE_FIRMWARE;
 	return GS_UPDATES_SECTION_KIND_OFFLINE;
-}
-
-static GsAppList *
-_get_all_apps (GsUpdatesPage *self)
-{
-	GsAppList *apps = gs_app_list_new ();
-	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
-		GsAppList *list = gs_updates_section_get_list (self->sections[i]);
-		gs_app_list_add_list (apps, list);
-	}
-	return apps;
 }
 
 static gchar *
@@ -226,18 +215,6 @@ refresh_headerbar_updates_counter (GsUpdatesPage *self)
 
 static void gs_updates_page_update_ui_state (GsUpdatesPage *self);
 
-static gboolean
-gs_updates_page_has_rows (GsUpdatesPage *self)
-{
-	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
-		if (self->sections[i] != NULL &&
-		    gs_app_list_length (gs_updates_section_get_list (self->sections[i])) > 0)
-			return TRUE;
-	}
-
-	return FALSE;
-}
-
 static void
 section_notify_counter_cb (GObject    *obj,
                            GParamSpec *pspec,
@@ -246,20 +223,6 @@ section_notify_counter_cb (GObject    *obj,
 	GsUpdatesPage *self = GS_UPDATES_PAGE (user_data);
 
 	refresh_headerbar_updates_counter (self);
-
-	/* The row of an update goes away once it is installed. After the
-	 * last one, show that the system is up to date, rather than an empty
-	 * list until the page is loaded again, which only happens when the
-	 * plugins report the change, seconds later. A load empties the
-	 * sections before adding the new updates, so leave it alone. */
-	if (self->state != GS_UPDATES_PAGE_STATE_IDLE || self->action_cnt > 0)
-		return;
-	if ((self->result_flags & GS_UPDATES_PAGE_FLAG_HAS_UPDATES) == 0 ||
-	    gs_updates_page_has_rows (self))
-		return;
-
-	gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
-	gs_updates_page_update_ui_state (self);
 }
 
 static void
@@ -460,27 +423,150 @@ gs_updates_page_set_state (GsUpdatesPage *self, GsUpdatesPageState state)
 static void
 gs_updates_page_load (GsUpdatesPage *self);
 
-static void
-gs_updates_page_decrement_refresh_count (GsUpdatesPage *self)
+typedef struct {
+	GRefString	*key;
+	GsApp		*app;	/* (owned) */
+} SectionItem;
+
+static gint
+section_item_compare (gconstpointer a,
+		      gconstpointer b)
 {
-	/* every job increments this */
-	if (self->action_cnt == 0) {
-		g_warning ("action_cnt already zero!");
-		return;
+	const SectionItem *i1 = a;
+	const SectionItem *i2 = b;
+
+	return gs_utils_app_sort_kind (i1->app, i2->app);
+}
+
+/* What the page shows while a load of the updates runs, runs again, failed
+ * or ended (ARCHITECTURE.md, 9.5): the spinner for a first load, and for
+ * the load after a check for updates, which the user waits for; any other
+ * load keeps the updates shown. */
+static GsUpdatesPageState
+gs_updates_page_next_state (GsUpdatesPage     *self,
+			    const GsResultSet *result)
+{
+	GsResultStatus status;
+
+	if (result == NULL)
+		return self->state;
+
+	switch (self->state) {
+	case GS_UPDATES_PAGE_STATE_STARTUP:
+	case GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES:
+	case GS_UPDATES_PAGE_STATE_IDLE:
+	case GS_UPDATES_PAGE_STATE_FAILED:
+		break;
+	case GS_UPDATES_PAGE_STATE_ACTION_REFRESH:
+	case GS_UPDATES_PAGE_STATE_MANAGED:
+	case GS_UPDATES_PAGE_STATE_LAST:
+	default:
+		return self->state;
 	}
-	if (--self->action_cnt > 0)
-		return;
 
-	GS_UI_TRACE_EVENT ("load-done", "updates");
+	status = gs_result_set_get_status (result);
+	switch (status) {
+	case GS_RESULT_STATUS_LOADING:
+		return GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES;
+	case GS_RESULT_STATUS_REFRESHING:
+		if (self->load_after_check || self->state == GS_UPDATES_PAGE_STATE_FAILED)
+			return GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES;
+		if (self->state == GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES)
+			return GS_UPDATES_PAGE_STATE_IDLE;
+		return self->state;
+	case GS_RESULT_STATUS_FAILED:
+		self->load_after_check = FALSE;
+		return GS_UPDATES_PAGE_STATE_FAILED;
+	case GS_RESULT_STATUS_READY:
+	default:
+		self->load_after_check = FALSE;
+		return GS_UPDATES_PAGE_STATE_IDLE;
+	}
+}
 
-	/* all done */
-	gs_updates_page_set_state (self, self->load_failed ? GS_UPDATES_PAGE_STATE_FAILED :
-							     GS_UPDATES_PAGE_STATE_IDLE);
+/* Shows the store's updates (ARCHITECTURE.md, 9.5): the sections are
+ * computed from the result set, and each section's model changes by a
+ * keyed diff, so the rows of the updates which stay are kept. An update
+ * leaves the page when its operation is done, and the page shows that the
+ * system is up to date in the same frame as the last row goes. */
+static void
+gs_updates_page_refresh (GsUpdatesPage *self)
+{
+	const GsState *state = gs_store_get_state (self->store);
+	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
+	GArray *sections[GS_UPDATES_SECTION_KIND_LAST];
+	GsUpdatesPageState next_state;
+	guint n_shown = 0;
+	g_autoptr(GHashTable) old_sections = g_steal_pointer (&self->sections_by_key);
 
-	if (!self->load_again)
-		return;
-	self->load_again = FALSE;
-	gs_updates_page_load (self);
+	self->sections_by_key = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+						       (GDestroyNotify) g_ref_string_release, NULL);
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
+		sections[i] = g_array_new (FALSE, FALSE, sizeof (SectionItem));
+
+	for (guint i = 0; result != NULL && i < result->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (result->keys, i);
+		SectionItem item = { key, gs_store_dup_object (self->store, key) };
+		const GsAppRecord *record = gs_state_lookup_record (state, key);
+		gpointer old_section = NULL;
+		GsUpdatesSectionKind section;
+
+		if (item.app == NULL)
+			continue;
+
+		/* an update stays in its section until it leaves the list,
+		 * whatever state its record goes through meanwhile */
+		if (!record_is_update (record) && old_sections != NULL &&
+		    g_hash_table_lookup_extended (old_sections, key, NULL, &old_section))
+			section = GPOINTER_TO_UINT (old_section);
+		else
+			section = _get_app_section (item.app, record);
+		g_hash_table_insert (self->sections_by_key, g_ref_string_acquire (key), GUINT_TO_POINTER (section));
+		g_array_append_val (sections[section], item);
+	}
+
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+		GArray *items = sections[i];
+		g_autoptr(GPtrArray) keys = g_ptr_array_sized_new (items->len);
+		g_autoptr(GPtrArray) apps = g_ptr_array_new_full (items->len, g_object_unref);
+
+		g_array_sort (items, section_item_compare);
+		for (guint j = 0; j < items->len; j++) {
+			SectionItem *item = &g_array_index (items, SectionItem, j);
+
+			g_ptr_array_add (keys, item->key);
+			g_ptr_array_add (apps, item->app);
+		}
+		gs_updates_section_set_keys (self->sections[i], (GRefString **) keys->pdata,
+					     (GsApp **) apps->pdata, items->len);
+		n_shown += items->len;
+		g_array_unref (items);
+	}
+
+	if (n_shown > 0)
+		gs_updates_page_set_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
+	else
+		gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
+
+	next_state = gs_updates_page_next_state (self, result);
+	if (next_state != self->state)
+		gs_updates_page_set_state (self, next_state);
+	else
+		gs_updates_page_update_ui_state (self);
+	refresh_headerbar_updates_counter (self);
+}
+
+static void
+gs_updates_page_store_committed_cb (GsStore       *store,
+				    GsCommit      *commit,
+				    GsUpdatesPage *self)
+{
+	for (guint i = 0; i < commit->changes->queries->len; i++) {
+		if (g_str_equal (g_ptr_array_index (commit->changes->queries, i), GS_QUERY_FOR_UPDATE)) {
+			gs_updates_page_refresh (self);
+			return;
+		}
+	}
 }
 
 static void
@@ -497,56 +583,19 @@ gs_updates_page_get_updates_cb (GsPluginLoader *plugin_loader,
                                 GsUpdatesPage *self)
 {
 	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
 
-	self->cache_valid = TRUE;
-
-	/* get the results */
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
+	/* the updates reach the page through the store, and so does the
+	 * failure; the page only has the message to show */
+	GS_UI_TRACE_EVENT ("load-done", "updates");
+	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error)) {
 		g_autofree gchar *escaped_text = NULL;
-		for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
-			gs_updates_section_remove_all (self->sections[i]);
-		gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
+
 		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
 		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			g_warning ("updates-shell: failed to get updates: %s", error->message);
 		escaped_text = g_markup_escape_text (error->message, -1);
 		adw_status_page_set_description (ADW_STATUS_PAGE (self->updates_failed_page), escaped_text);
-		self->load_failed = TRUE;
-		gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_FAILED);
-		refresh_headerbar_updates_counter (self);
-		gs_updates_page_decrement_refresh_count (self);
-		return;
 	}
-
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
-	self->last_loaded_time = g_get_real_time ();
-
-	/* replace the apps of the last load */
-	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
-		gs_updates_section_remove_all (self->sections[i]);
-
-	/* add the results */
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		GsUpdatesSectionKind section = _get_app_section (app);
-		gs_updates_section_add_app (self->sections[section], app);
-	}
-
-	/* update the counter in headerbar */
-	refresh_headerbar_updates_counter (self);
-
-	/* no results */
-	if (gs_app_list_length (list) == 0) {
-		g_debug ("updates-shell: no updates to show");
-		gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
-	} else {
-		gs_updates_page_set_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
-	}
-
-	/* only when both set */
-	gs_updates_page_decrement_refresh_count (self);
 }
 
 static void
@@ -585,8 +634,7 @@ gs_updates_page_get_upgrades_cb (GObject *source_object,
 		gtk_widget_set_visible (self->upgrade_banner, TRUE);
 	}
 
-	/* only when both set */
-	gs_updates_page_decrement_refresh_count (self);
+	gs_updates_page_update_ui_state (self);
 }
 
 typedef struct {
@@ -698,24 +746,15 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
 					    helper);
 }
 
-/* Whether the page shows the result of a finished load, which it can keep
- * showing while the updates are loaded again. */
-static gboolean
-gs_updates_page_shows_loaded_updates (GsUpdatesPage *self)
-{
-	return self->state == GS_UPDATES_PAGE_STATE_IDLE && self->last_loaded_time != 0;
-}
-
+/* Lists the updates; the list reaches the page as the store's result set,
+ * which the update monitor's list of the same query also updates, however
+ * many loads run (ARCHITECTURE.md, 9.5) */
 static void
 gs_updates_page_load (GsUpdatesPage *self)
 {
 	guint64 require_flags;
 	gboolean interactive;
-	g_autoptr(GsAppQuery) query = NULL;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
-
-	if (self->action_cnt > 0)
-		return;
 
 	GS_UI_TRACE_EVENT ("load-start", "updates");
 
@@ -724,22 +763,7 @@ gs_updates_page_load (GsUpdatesPage *self)
 	 * user is doing on another page */
 	interactive = gs_shell_get_mode (self->shell) == GS_SHELL_MODE_UPDATES;
 
-	require_flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-		        GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE |
-		        GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY |
-		        GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION;
-
-	/* when reloading, keep showing the updates of the last load until
-	 * the new ones are there, rather than the spinner */
-	if (!gs_updates_page_shows_loaded_updates (self))
-		gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES);
-	self->load_failed = FALSE;
-	self->action_cnt++;
-	query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
-				  "refine-require-flags", require_flags,
-				  NULL);
-	plugin_job = gs_plugin_job_list_apps_new (query, interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE :
-								       GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+	plugin_job = gs_common_list_updates_job_new (interactive);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 					    self->cancellable,
 					    (GAsyncReadyCallback) gs_updates_page_get_updates_cb,
@@ -751,7 +775,11 @@ gs_updates_page_load (GsUpdatesPage *self)
 
 	/* don't refresh every each time */
 	if ((self->result_flags & GS_UPDATES_PAGE_FLAG_HAS_UPGRADES) == 0) {
-		require_flags |= GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPGRADE_REMOVED;
+		require_flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
+				GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE |
+				GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY |
+				GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
+				GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPGRADE_REMOVED;
 		g_object_unref (plugin_job);
 		plugin_job = gs_plugin_job_list_distro_upgrades_new (interactive ? GS_PLUGIN_LIST_DISTRO_UPGRADES_FLAGS_INTERACTIVE :
 										   GS_PLUGIN_LIST_DISTRO_UPGRADES_FLAGS_NONE,
@@ -761,39 +789,21 @@ gs_updates_page_load (GsUpdatesPage *self)
 						    self->cancellable,
 						    gs_updates_page_get_upgrades_cb,
 						    self);
-		self->action_cnt++;
 	}
 }
-
-static gboolean
-gs_shell_update_are_updates_in_progress (GsUpdatesPage *self);
 
 static void
 gs_updates_page_reload (GsPage *page)
 {
-	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
-
-	if (self->state == GS_UPDATES_PAGE_STATE_ACTION_REFRESH) {
-		g_debug ("ignoring reload as refresh is already in progress");
-		return;
-	}
-
-	/* do not replace the apps which are being updated; the page loads
-	 * again when it is reloaded or shown after the update */
-	if (gs_shell_update_are_updates_in_progress (self)) {
-		g_debug ("ignoring reload as updates are in progress");
-		gs_updates_page_invalidate (self);
-		return;
-	}
-
-	gs_updates_page_invalidate (self);
-	gs_updates_page_load (self);
+	gs_updates_page_load (GS_UPDATES_PAGE (page));
 }
 
 static void
 gs_updates_page_switch_to (GsPage *page)
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
+	const GsState *state;
+	const GsResultSet *result;
 
 	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_UPDATES) {
 		g_warning ("Called switch_to(updates) when in mode %s",
@@ -801,18 +811,14 @@ gs_updates_page_switch_to (GsPage *page)
 		return;
 	}
 
-	/* no need to refresh */
-	if (self->cache_valid) {
-		gs_updates_page_update_ui_state (self);
-		return;
-	}
+	/* load only what is out of date and not being loaded again */
+	state = gs_store_get_state (self->store);
+	result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
+	if (result == NULL ||
+	    (result->n_loading == 0 && !gs_result_set_is_current (result, state)))
+		gs_updates_page_load (self);
 
-	/* a load is already running, possibly in the background */
-	if (self->action_cnt > 0) {
-		gs_updates_page_update_ui_state (self);
-		return;
-	}
-	gs_updates_page_load (self);
+	gs_updates_page_update_ui_state (self);
 }
 
 static void
@@ -863,9 +869,11 @@ gs_updates_page_refresh_cb (GsPluginLoader *plugin_loader,
 			g_date_time_to_unix (now));
 
 	/* get the new list, also when the user went to another page
-	 * meanwhile, so that the page does not stay in the checking state */
-	gs_updates_page_invalidate (self);
+	 * meanwhile, so that the page does not stay in the checking state;
+	 * the spinner stays until it is there */
+	self->load_after_check = TRUE;
 	gs_updates_page_load (self);
+	gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES);
 	gs_page_scroll_up (GS_PAGE (self));
 }
 
@@ -989,13 +997,6 @@ gs_updates_page_button_stop_cb (GtkWidget     *widget,
 	/* cancel existing action? */
 	g_cancellable_cancel (self->cancellable_refresh);
 	g_clear_object (&self->cancellable_refresh);
-}
-
-static void
-gs_updates_page_pending_apps_changed_cb (GsPluginLoader *plugin_loader,
-                                         GsUpdatesPage *self)
-{
-	gs_updates_page_invalidate (self);
 }
 
 static void
@@ -1218,48 +1219,16 @@ gs_updates_page_invalidate_downloaded_upgrade (GsUpdatesPage *self)
 		 gs_app_get_id (app));
 }
 
-static gboolean
-gs_shell_update_are_updates_in_progress (GsUpdatesPage *self)
-{
-	g_autoptr(GsAppList) list = _get_all_apps (self);
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		switch (gs_app_get_state (app)) {
-		case GS_APP_STATE_INSTALLING:
-		case GS_APP_STATE_REMOVING:
-		case GS_APP_STATE_DOWNLOADING:
-			return TRUE;
-			break;
-		default:
-			break;
-		}
-	}
-	return FALSE;
-}
-
 static void
 gs_updates_page_changed_cb (GsPluginLoader *plugin_loader,
                             GsUpdatesPage *self)
 {
-	gint64 diff_secs;
-
 	/* if we do a live update and the upgrade is waiting to be deployed
 	 * then make sure all new packages are downloaded */
 	gs_updates_page_invalidate_downloaded_upgrade (self);
 
-	/* check to see if any apps in the app list are in a processing state */
-	if (gs_shell_update_are_updates_in_progress (self)) {
-		g_debug ("updates-page: ignoring updates-changed as updates in progress");
-		return;
-	}
-
-	diff_secs = (g_get_real_time () - self->last_loaded_time) / G_USEC_PER_SEC;
-	if (diff_secs <= IGNORE_UPDATES_CHANGED_WITHIN_SECS) {
-		g_debug ("updates-page: ignoring updates-changed as did load only %" G_GINT64_FORMAT " secs ago", diff_secs);
-		return;
-	}
-
-	/* refresh updates list */
+	/* a load during an update, or right after another one, is harmless:
+	 * the store keeps the newest result and the rows which stay */
 	gs_updates_page_reload (GS_PAGE (self));
 }
 
@@ -1314,9 +1283,7 @@ gs_updates_page_setup (GsPage *page,
 	self->shell = shell;
 
 	self->plugin_loader = g_object_ref (plugin_loader);
-	g_signal_connect (self->plugin_loader, "pending-apps-changed",
-			  G_CALLBACK (gs_updates_page_pending_apps_changed_cb),
-			  self);
+	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
 	g_signal_connect (self->plugin_loader, "updates-changed",
 			  G_CALLBACK (gs_updates_page_changed_cb),
 			  self);
@@ -1352,6 +1319,11 @@ gs_updates_page_setup (GsPage *page,
 	/* set initial state */
 	if (!gs_plugin_loader_get_allow_updates (self->plugin_loader))
 		self->state = GS_UPDATES_PAGE_STATE_MANAGED;
+
+	self->committed_id = g_signal_connect (self->store, "committed",
+					       G_CALLBACK (gs_updates_page_store_committed_cb),
+					       self);
+	gs_updates_page_refresh (self);
 	return TRUE;
 }
 
@@ -1428,6 +1400,10 @@ gs_updates_page_dispose (GObject *object)
 		}
 	}
 
+	if (self->store != NULL)
+		g_clear_signal_handler (&self->committed_id, self->store);
+	g_clear_object (&self->store);
+	g_clear_pointer (&self->sections_by_key, g_hash_table_unref);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
 	g_clear_signal_handler (&self->settings_changed_id, self->settings);

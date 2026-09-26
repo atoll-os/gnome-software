@@ -902,6 +902,32 @@ gs_app_fuzzy_index_free (GsAppFuzzyIndex *index)
 	g_free (index);
 }
 
+/**
+ * gs_common_list_updates_job_new:
+ * @interactive: whether the user waits for the list
+ *
+ * The list of the updates, with what the Updates page and the update
+ * monitor read of them. Both use this one query, whose result set the
+ * store keeps (ARCHITECTURE.md, 9.5), so a list either of them runs
+ * updates what both show.
+ *
+ * Returns: (transfer full): a new list job
+ */
+GsPluginJob *
+gs_common_list_updates_job_new (gboolean interactive)
+{
+	g_autoptr(GsAppQuery) query = NULL;
+
+	query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
+				  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
+							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE |
+							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY |
+							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION,
+				  NULL);
+	return gs_plugin_job_list_apps_new (query, interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE :
+								 GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+}
+
 void
 gs_utils_reboot_notify (GsAppList *list,
 			gboolean is_install)
