@@ -18,8 +18,10 @@
 #include "gs-common.h"
 #include "gs-utils.h"
 #include "gs-vendor.h"
+#include "gs-ui-trace.h"
 
 #include <glib/gi18n.h>
+#include <string.h>
 
 typedef enum {
 	GS_EXTRAS_PAGE_STATE_LOADING,
@@ -1453,3 +1455,55 @@ gs_extras_page_new (void)
 	self = g_object_new (GS_TYPE_EXTRAS_PAGE, NULL);
 	return GS_EXTRAS_PAGE (self);
 }
+
+#ifdef ENABLE_UI_TRACE
+/* Adds what the page shows to the object being built, for the UI trace of
+ * the flow tests */
+void
+gs_extras_page_describe_ui (GsExtrasPage *self,
+                            JsonBuilder  *builder)
+{
+	json_builder_set_member_name (builder, "stack");
+	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack)));
+	json_builder_set_member_name (builder, "rows");
+	json_builder_begin_array (builder);
+	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_results);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row))
+		gs_ui_trace_add_app_row (builder, row);
+	json_builder_end_array (builder);
+
+	json_builder_set_member_name (builder, "ids");
+	json_builder_begin_array (builder);
+	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_results);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row)) {
+		if (GS_IS_APP_ROW (row))
+			json_builder_add_string_value (builder, gs_app_get_id (gs_app_row_get_app (GS_APP_ROW (row))));
+	}
+	json_builder_end_array (builder);
+}
+
+/* Presses a button of the page: "install <id>" is the button of the row of
+ * the app */
+gboolean
+gs_extras_page_click_ui (GsExtrasPage *self,
+                         const gchar  *button)
+{
+	const gchar *id;
+
+	if (!g_str_has_prefix (button, "install "))
+		return FALSE;
+
+	id = button + strlen ("install ");
+	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_results);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row)) {
+		if (GS_IS_APP_ROW (row) &&
+		    g_strcmp0 (gs_app_get_id (gs_app_row_get_app (GS_APP_ROW (row))), id) == 0)
+			return gs_ui_trace_click_row_button (row);
+	}
+
+	return FALSE;
+}
+#endif  /* ENABLE_UI_TRACE */

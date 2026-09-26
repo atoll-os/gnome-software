@@ -38,4 +38,11 @@ void			 gs_extras_page_search			(GsExtrasPage		 *self,
 								 const gchar             *desktop_id,
 								 const gchar		 *ident);
 
+#ifdef ENABLE_UI_TRACE
+void			 gs_extras_page_describe_ui		(GsExtrasPage		 *self,
+								 JsonBuilder		 *builder);
+gboolean		 gs_extras_page_click_ui		(GsExtrasPage		 *self,
+								 const gchar		 *button);
+#endif
+
 G_END_DECLS

@@ -20,6 +20,8 @@
 #include "gs-category-tile.h"
 #include "gs-common.h"
 #include "gs-summary-tile.h"
+#include "gs-feature-tile.h"
+#include "gs-ui-trace.h"
 
 /* Chosen as it has 2 and 3 as factors, so will form an even 2-column and
  * 3-column layout. */
@@ -979,6 +981,7 @@ gs_overview_page_read_deployment_featured_keys (gchar **out_label,
 static void
 gs_overview_page_load (GsOverviewPage *self)
 {
+	GS_UI_TRACE_EVENT ("load-start", "overview");
 	self->empty = TRUE;
 
 	if (!self->loading_featured) {
@@ -1380,3 +1383,122 @@ gs_overview_page_override_featured (GsOverviewPage	*self,
 	gs_app_list_add (list, app);
 	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->featured_carousel), list);
 }
+
+#ifdef ENABLE_UI_TRACE
+/* Whether @widget is a tile, of a section or of the carousel, and its app */
+static gboolean
+widget_get_tile_app (GtkWidget  *widget,
+                     GsApp     **app)
+{
+	if (GS_IS_APP_TILE (widget)) {
+		*app = gs_app_tile_get_app (GS_APP_TILE (widget));
+		return TRUE;
+	}
+	if (GS_IS_FEATURE_TILE (widget)) {
+		*app = gs_feature_tile_get_app (GS_FEATURE_TILE (widget));
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* Adds the IDs of the apps the tiles in @widget show, and counts them in
+ * @n_apps */
+static void
+add_tile_ids (JsonBuilder *builder,
+              GtkWidget   *widget,
+              guint       *n_apps)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		GsApp *app = NULL;
+
+		if (!widget_get_tile_app (child, &app)) {
+			add_tile_ids (builder, child, n_apps);
+			continue;
+		}
+		if (app == NULL)
+			continue;
+		(*n_apps)++;
+		json_builder_add_string_value (builder, gs_app_get_id (app));
+	}
+}
+
+/* Adds a row for each tile with an app in @widget, identified by the tile,
+ * so that a check sees a tile made again for the same app */
+static void
+add_tile_rows (JsonBuilder *builder,
+               const gchar *section,
+               GtkWidget   *widget)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		GsApp *app = NULL;
+		g_autofree gchar *ptr = NULL;
+
+		if (!widget_get_tile_app (child, &app)) {
+			add_tile_rows (builder, section, child);
+			continue;
+		}
+		if (app == NULL)
+			continue;
+
+		ptr = g_strdup_printf ("%p", (void *) child);
+		json_builder_begin_object (builder);
+		json_builder_set_member_name (builder, "row");
+		json_builder_add_string_value (builder, ptr);
+		json_builder_set_member_name (builder, "section");
+		json_builder_add_string_value (builder, section);
+		gs_ui_trace_add_app (builder, "app", app);
+		json_builder_end_object (builder);
+	}
+}
+
+/* Adds what the page shows to the object being built, for the UI trace of
+ * the flow tests: "stack" is "empty" when the page says there is nothing
+ * to show, "loading" while no section shows an app, and "ready" once one
+ * does; "featured", "curated" and "recent" are the IDs each section shows
+ * (none while it is hidden), "tiles" their number and "rows" one entry per
+ * tile with an app. */
+void
+gs_overview_page_describe_ui (GsOverviewPage *self,
+                              JsonBuilder    *builder)
+{
+	struct {
+		const gchar	*name;
+		GtkWidget	*widget;
+	} sections[] = {
+		{ "featured", self->featured_carousel },
+		{ "curated", self->box_curated },
+		{ "recent", self->box_recent },
+	};
+	const gchar *stack = "loading";
+	guint n_apps = 0;
+
+	for (gsize i = 0; i < G_N_ELEMENTS (sections); i++) {
+		json_builder_set_member_name (builder, sections[i].name);
+		json_builder_begin_array (builder);
+		if (gtk_widget_get_visible (sections[i].widget))
+			add_tile_ids (builder, sections[i].widget, &n_apps);
+		json_builder_end_array (builder);
+	}
+
+	json_builder_set_member_name (builder, "rows");
+	json_builder_begin_array (builder);
+	for (gsize i = 0; i < G_N_ELEMENTS (sections); i++) {
+		if (gtk_widget_get_visible (sections[i].widget))
+			add_tile_rows (builder, sections[i].name, sections[i].widget);
+	}
+	json_builder_end_array (builder);
+
+	if (g_strcmp0 (gtk_stack_get_visible_child_name (GTK_STACK (self->stack_overview)), "no-results") == 0)
+		stack = "empty";
+	else if (n_apps > 0)
+		stack = "ready";
+	json_builder_set_member_name (builder, "stack");
+	json_builder_add_string_value (builder, stack);
+	json_builder_set_member_name (builder, "tiles");
+	json_builder_add_int_value (builder, n_apps);
+}
+#endif  /* ENABLE_UI_TRACE */

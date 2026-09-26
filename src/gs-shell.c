@@ -3177,6 +3177,18 @@ gs_shell_describe_page_ui (GsShell     *self,
 		gs_category_page_describe_ui (GS_CATEGORY_PAGE (page), builder);
 		json_builder_end_object (builder);
 		return;
+	case GS_SHELL_MODE_OVERVIEW:
+		json_builder_set_member_name (builder, "overview");
+		json_builder_begin_object (builder);
+		gs_overview_page_describe_ui (GS_OVERVIEW_PAGE (page), builder);
+		json_builder_end_object (builder);
+		return;
+	case GS_SHELL_MODE_EXTRAS:
+		json_builder_set_member_name (builder, "extras");
+		json_builder_begin_object (builder);
+		gs_extras_page_describe_ui (GS_EXTRAS_PAGE (page), builder);
+		json_builder_end_object (builder);
+		return;
 	default:
 		return;
 	}
@@ -3231,6 +3243,8 @@ gs_shell_click_ui (GsShell     *self,
 		return gs_details_page_click_ui (GS_DETAILS_PAGE (self->pages[mode]), button);
 	case GS_SHELL_MODE_UPDATES:
 		return gs_updates_page_click_ui (GS_UPDATES_PAGE (self->pages[mode]), button);
+	case GS_SHELL_MODE_EXTRAS:
+		return gs_extras_page_click_ui (GS_EXTRAS_PAGE (self->pages[mode]), button);
 	default:
 		return FALSE;
 	}
@@ -3298,6 +3312,17 @@ gs_shell_type_search_ui (GsShell     *self,
                          const gchar *text)
 {
 	gtk_editable_set_text (GTK_EDITABLE (self->entry_search), text);
+}
+
+/* Opens the extras page to look for what provides @resources, as a
+ * request of another application over D-Bus does */
+void
+gs_shell_show_extras_ui (GsShell     *self,
+                         const gchar *mode,
+                         gchar      **resources)
+{
+	gs_shell_reset_state (self);
+	gs_shell_show_extras_search (self, mode, resources, NULL, NULL);
 }
 
 /* Goes back to the previous page, as the back button does */

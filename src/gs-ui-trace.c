@@ -443,6 +443,17 @@ gs_ui_trace_click (GtkWidget *button)
 	return TRUE;
 }
 
+/* Presses the button of an app row, the way a user does */
+gboolean
+gs_ui_trace_click_row_button (GtkWidget *row)
+{
+	GtkWidget *button = find_progress_button (row);
+
+	if (button == NULL)
+		return FALSE;
+	return gs_ui_trace_click (button);
+}
+
 /* Events from the job manager and the plugin loader */
 
 static gboolean
@@ -1120,6 +1131,14 @@ script_run_step (Step *step)
 	if (g_str_equal (step->cmd, "category")) {
 		gs_shell_reset_state (trace->shell);
 		return gs_shell_show_category_ui (trace->shell, step->arg) ? STEP_DONE : STEP_FAILED;
+	}
+	if (g_str_equal (step->cmd, "extras")) {
+		g_auto(GStrv) args = g_strsplit (step->arg != NULL ? step->arg : "", " ", -1);
+		/* the page asserts that it knows the mode */
+		if (args[0] == NULL || args[1] == NULL || !g_str_has_prefix (args[0], "install-"))
+			return STEP_FAILED;
+		gs_shell_show_extras_ui (trace->shell, args[0], args + 1);
+		return STEP_DONE;
 	}
 	if (g_str_equal (step->cmd, "type")) {
 		gs_shell_type_search_ui (trace->shell, step->arg);

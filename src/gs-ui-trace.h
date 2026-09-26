@@ -44,6 +44,7 @@ void		 gs_ui_trace_add_button		(JsonBuilder	*builder,
 						 GtkWidget	*button,
 						 const gchar	*name);
 gboolean	 gs_ui_trace_click		(GtkWidget	*button);
+gboolean	 gs_ui_trace_click_row_button	(GtkWidget	*row);
 
 #define GS_UI_TRACE_EVENT(event, detail) gs_ui_trace_event ((event), (detail))
 

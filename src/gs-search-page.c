@@ -632,6 +632,8 @@ void
 gs_search_page_describe_ui (GsSearchPage *self,
                             JsonBuilder  *builder)
 {
+	GtkWidget *last;
+
 	json_builder_set_member_name (builder, "stack");
 	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_search)));
 	json_builder_set_member_name (builder, "rows");
@@ -641,6 +643,14 @@ gs_search_page_describe_ui (GsSearchPage *self,
 	     row = gtk_widget_get_next_sibling (row))
 		gs_ui_trace_add_app_row (builder, row);
 	json_builder_end_array (builder);
+
+	/* the scroll position, and whether the row saying how many more
+	 * matches there are is shown */
+	json_builder_set_member_name (builder, "scroll");
+	json_builder_add_int_value (builder, (gint64) gtk_adjustment_get_value (gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (self->scrolledwindow_search))));
+	json_builder_set_member_name (builder, "more");
+	last = gtk_widget_get_last_child (self->list_box_search);
+	json_builder_add_boolean_value (builder, last != NULL && !GS_IS_APP_ROW (last));
 
 	/* the IDs of the results shown, for sequences and predicates */
 	json_builder_set_member_name (builder, "ids");

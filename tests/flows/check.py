@@ -26,8 +26,15 @@ TIME_SCALE = float(os.environ.get('FLOW_TIME_SCALE', '1'))
 # runs. Unset or empty, the longest frame is only reported.
 FRAME_BUDGET_MS = os.environ.get('FLOW_FRAME_BUDGET_MS') or None
 
-# The name of the stack page which shows a page's list
-LIST_SHOWN = {'installed': 'view', 'updates': 'view', 'search': 'results'}
+# The member of a page and its value while the page shows its list
+LIST_SHOWN = {
+    'installed': ('stack', 'view'),
+    'updates': ('stack', 'view'),
+    'search': ('stack', 'results'),
+    'extras': ('stack', 'results'),
+    'overview': ('stack', 'ready'),
+    'category': ('state', 'ready'),
+}
 
 OPS = {
     '==': lambda a, b: a == b,
@@ -71,7 +78,13 @@ def load_expectations(path):
 
 
 def lookup(obj, path):
+    """The member at a dotted path; a number is an index into a list."""
     for part in path.split('.'):
+        if isinstance(obj, list) and part.isdigit():
+            if int(part) >= len(obj):
+                return None
+            obj = obj[int(part)]
+            continue
         if not isinstance(obj, dict) or part not in obj:
             return None
         obj = obj[part]
@@ -370,7 +383,7 @@ class Checker:
         empty list, and no row of an app replaced by a new one."""
         mark, rest = self.split_mark(args)
         page = rest[0]
-        view = LIST_SHOWN.get(page, 'view')
+        member, view = LIST_SHOWN.get(page, ('stack', 'view'))
         shown = {}
         in_view = False
         for f in self.segment_with_start(mark):
@@ -379,20 +392,21 @@ class Checker:
                 continue
             rows = self.page_rows(f, page)
             if not in_view:
-                if p.get('stack') != view or not rows:
+                if p.get(member) != view or not rows:
                     continue
                 in_view = True
-            if p.get('stack') != view:
+            if p.get(member) != view:
                 self.fail('rows-kept %s: the list was replaced by "%s" at %.0f ms (mark %s)'
-                          % (page, p.get('stack'), f['t'], f['mark']))
+                          % (page, p.get(member), f['t'], f['mark']))
                 return
             if not rows:
                 self.fail('rows-kept %s: the list was empty at %.0f ms (mark %s)'
                           % (page, f['t'], f['mark']))
                 return
+            # a page with sections may show an app in more than one
             for row in rows:
                 app_id = (row.get('app') or {}).get('id')
-                old = shown.setdefault(app_id, row['row'])
+                old = shown.setdefault((row.get('section'), app_id), row['row'])
                 if old != row['row']:
                     self.fail('rows-kept %s: the row of %s was rebuilt at %.0f ms (mark %s)'
                               % (page, app_id, f['t'], f['mark']))

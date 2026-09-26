@@ -1511,10 +1511,44 @@ count_flow_box (TileCount *count,
 	}
 }
 
+/* Adds a row for each tile with an app in @widget, the tiles the grid has
+ * bound or those of a flow box. A row is identified by the app it shows,
+ * not by its tile: the grid binds its tiles to other apps as it scrolls. */
+static void
+add_tile_rows (JsonBuilder *builder,
+               const gchar *section,
+               GtkWidget   *widget)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		GsApp *app;
+		g_autofree gchar *ptr = NULL;
+
+		if (!GS_IS_APP_TILE (child)) {
+			/* a cell of the grid holds the tile */
+			add_tile_rows (builder, section, child);
+			continue;
+		}
+		app = gs_app_tile_get_app (GS_APP_TILE (child));
+		if (app == NULL)
+			continue;
+
+		ptr = g_strdup_printf ("%p", (void *) app);
+		json_builder_begin_object (builder);
+		json_builder_set_member_name (builder, "row");
+		json_builder_add_string_value (builder, ptr);
+		json_builder_set_member_name (builder, "section");
+		json_builder_add_string_value (builder, section);
+		gs_ui_trace_add_app (builder, "app", app);
+		json_builder_end_object (builder);
+	}
+}
+
 /* Adds what the page shows to the object being built, for the UI trace of
  * the flow tests: the number of tiles with an app and of loading tiles, the
- * number of distinct apps among them, the first app of the grid and the
- * scroll position */
+ * number of distinct apps among them, the first app of the grid, the
+ * scroll position, and a row for each tile on screen */
 void
 gs_category_page_describe_ui (GsCategoryPage *self,
                               JsonBuilder    *builder)
@@ -1567,6 +1601,18 @@ gs_category_page_describe_ui (GsCategoryPage *self,
 	json_builder_add_int_value (builder, (gint64) gtk_adjustment_get_value (adjustment));
 	json_builder_set_member_name (builder, "at_end");
 	json_builder_add_boolean_value (builder, end > 0 && gtk_adjustment_get_value (adjustment) >= end - 1);
+
+	json_builder_set_member_name (builder, "rows");
+	json_builder_begin_array (builder);
+	if (gtk_widget_get_visible (self->featured_flow_box))
+		add_tile_rows (builder, "featured", self->featured_flow_box);
+	if (gtk_widget_get_visible (self->recently_updated_flow_box))
+		add_tile_rows (builder, "recent", self->recently_updated_flow_box);
+	if (gtk_widget_get_visible (self->web_apps_flow_box))
+		add_tile_rows (builder, "web", self->web_apps_flow_box);
+	if (gtk_widget_get_visible (self->other_apps_grid))
+		add_tile_rows (builder, "other", self->other_apps_grid);
+	json_builder_end_array (builder);
 }
 
 /* Scrolls the page; the value is clamped to the end */

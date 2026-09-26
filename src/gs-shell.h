@@ -121,6 +121,9 @@ gboolean	 gs_shell_show_category_ui	(GsShell	*shell,
 						 const gchar	*id);
 void		 gs_shell_type_search_ui	(GsShell	*shell,
 						 const gchar	*text);
+void		 gs_shell_show_extras_ui	(GsShell	*shell,
+						 const gchar	*mode,
+						 gchar		**resources);
 void		 gs_shell_back_ui		(GsShell	*shell);
 #endif  /* ENABLE_UI_TRACE */
 

@@ -22,4 +22,9 @@ void		 gs_overview_page_override_featured
 						(GsOverviewPage	*self,
 						 GsApp		*app);
 
+#ifdef ENABLE_UI_TRACE
+void		 gs_overview_page_describe_ui	(GsOverviewPage	*self,
+						 JsonBuilder	*builder);
+#endif
+
 G_END_DECLS
