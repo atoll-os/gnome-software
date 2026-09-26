@@ -1311,6 +1311,28 @@ frame show the overview before any plugin runs. The gain is an estimate
 (startup perhaps well under 1 s), not a measurement. Build a prototype and
 measure before planning it; about +500 lines, 4 days.
 
+### 14.5 Separate silos for the remotes and the installation
+
+The Flatpak plugin compiles one silo from every remote's AppStream and the
+installation's exported desktop files. libxmlb keys its cache on the
+sources' paths and ctimes, and every install, update or uninstall adds,
+removes or re-points a desktop file, so every operation re-parses all of
+Flathub: about 1.6 s, during which a search or a refine that needs the
+silo waits (measured 2026-09-26; upstream compiles exactly as often, and
+after an uninstall also downloads the AppStream data again first).
+
+The two parts cannot simply be split: the `ApplyMerges` fixup in
+`gs-appstream.c` copies each installed app's desktop data into the remote's
+component at compile time, so the compiled remote components depend on what
+is installed. The fix is a silo per remote, rebuilt only when its AppStream
+changes, and a small one for the installation, rebuilt on every operation,
+with the merge moved from compile time to the queries that need it. Serving
+the old silo while the new one compiles was considered and rejected: apps
+built from it would stay in the plugin cache after the rebuild. With the
+store (stage 3 on), a view no longer waits for a refine, so the cost moves
+off the screen; measure again then, and plan this only if a search or a
+refine still visibly waits. About +800 lines, 5 days.
+
 ## 15. Risks and open questions
 
 ### 15.1 Risks
