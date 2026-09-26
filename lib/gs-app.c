@@ -68,6 +68,7 @@
 #include "gs-os-release.h"
 #include "gs-plugin.h"
 #include "gs-plugin-private.h"
+#include "gs-app-key.h"
 #include "gs-remote-icon.h"
 #include "gs-utils.h"
 
@@ -7045,4 +7046,139 @@ gs_app_set_mok_key_pending (GsApp    *app,
 	#else
 	g_return_if_fail (GS_IS_APP (app));
 	#endif
+}
+
+/* References to the apps of @list; takes the list's lock only */
+static GPtrArray *
+ref_list_apps (GsAppList *list)
+{
+	GPtrArray *apps;
+
+	if (list == NULL || gs_app_list_length (list) == 0)
+		return NULL;
+
+	apps = g_ptr_array_new_with_free_func (g_object_unref);
+	for (guint i = 0; i < gs_app_list_length (list); i++)
+		g_ptr_array_add (apps, g_object_ref (gs_app_list_index (list, i)));
+	return apps;
+}
+
+static GPtrArray *
+keys_for_apps (GPtrArray *apps)
+{
+	GPtrArray *keys;
+
+	if (apps == NULL)
+		return NULL;
+
+	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	for (guint i = 0; i < apps->len; i++) {
+		GRefString *key = gs_app_key_for_app (g_ptr_array_index (apps, i));
+
+		if (key != NULL)
+			g_ptr_array_add (keys, key);
+	}
+	return keys;
+}
+
+static GRefString *
+ref_string_or_null (const gchar *str)
+{
+	return (str != NULL) ? g_ref_string_new (str) : NULL;
+}
+
+/**
+ * gs_app_snapshot_facts:
+ * @app: a #GsApp
+ * @have: which fields the job that returned @app asked for
+ * @gens: the generations the job was dispatched with
+ * @provenance: where the install state comes from
+ *
+ * Copies what @app says into facts for the store (ARCHITECTURE.md, 7.1).
+ * Takes the app's lock once, so the fields are consistent; the facts share
+ * no mutable memory with @app. A transient or unknown state is not copied:
+ * the facts then have no install part.
+ *
+ * Returns: (transfer full) (nullable): the facts, or %NULL for an app which
+ *   has no key, such as a wildcard
+ */
+GsAppFacts *
+gs_app_snapshot_facts (GsApp                      *app,
+		       GsPluginRefineRequireFlags  have,
+		       const GsGens               *gens,
+		       GsProvenance                provenance)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GsAppMeta) meta = NULL;
+	g_autoptr(GsAppInstall) install = NULL;
+	g_autoptr(GPtrArray) addons = NULL;
+	g_autoptr(GPtrArray) related = NULL;
+	g_autoptr(GsApp) runtime = NULL;
+	AsComponentKind kind;
+
+	g_return_val_if_fail (GS_IS_APP (app), NULL);
+	g_return_val_if_fail (gens != NULL, NULL);
+
+	if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD))
+		return NULL;
+
+	g_mutex_lock (&priv->mutex);
+
+	if (gs_app_get_unique_id_unlocked (app) == NULL) {
+		g_mutex_unlock (&priv->mutex);
+		return NULL;
+	}
+	key = g_ref_string_new_intern (priv->unique_id);
+	kind = priv->kind;
+
+	meta = gs_app_meta_new (gens->meta);
+	meta->name = ref_string_or_null (priv->name);
+	meta->name_quality = priv->name_quality;
+	meta->summary = ref_string_or_null (priv->summary);
+	meta->summary_quality = priv->summary_quality;
+	meta->description = g_strdup (priv->description);
+	meta->description_quality = priv->description_quality;
+	meta->license = ref_string_or_null (priv->license);
+	meta->license_quality = priv->license_quality;
+	meta->developer = ref_string_or_null (priv->developer_name);
+	meta->origin_ui = ref_string_or_null (priv->origin_ui);
+	if (priv->icons != NULL && priv->icons->len > 0)
+		meta->icons = g_ptr_array_copy (priv->icons, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+	if (meta->icons != NULL)
+		g_ptr_array_set_free_func (meta->icons, g_object_unref);
+	if (priv->screenshots != NULL && priv->screenshots->len > 0) {
+		meta->screenshots = g_ptr_array_copy (priv->screenshots, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+		g_ptr_array_set_free_func (meta->screenshots, g_object_unref);
+	}
+	/* only a sealed set of permissions is immutable, and so shareable */
+	if (priv->permissions != NULL && gs_app_permissions_is_sealed (priv->permissions))
+		meta->permissions = g_object_ref (priv->permissions);
+
+	if (gs_app_state_is_presence (priv->state)) {
+		install = gs_app_install_new (gens->install, provenance, priv->state);
+		install->version = ref_string_or_null (priv->version);
+		install->update_version = ref_string_or_null (priv->update_version);
+		install->urgency = priv->update_urgency;
+		if (priv->size_installed_type == GS_SIZE_TYPE_VALID)
+			install->size_installed = priv->size_installed;
+		if (priv->size_download_type == GS_SIZE_TYPE_VALID)
+			install->size_download = priv->size_download;
+	}
+
+	/* the relations become keys once the lock is released, so that no
+	 * two apps' locks are held at once */
+	addons = ref_list_apps (priv->addons);
+	related = ref_list_apps (priv->related);
+	if (priv->runtime != NULL)
+		runtime = g_object_ref (priv->runtime);
+
+	g_mutex_unlock (&priv->mutex);
+
+	meta->addons = keys_for_apps (addons);
+	meta->related = keys_for_apps (related);
+	if (runtime != NULL)
+		meta->runtime = gs_app_key_for_app (runtime);
+
+	return gs_app_facts_new (key, kind, have, g_steal_pointer (&meta), g_steal_pointer (&install));
 }

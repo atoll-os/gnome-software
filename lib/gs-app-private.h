@@ -9,6 +9,7 @@
 #pragma once
 
 #include "gs-app.h"
+#include "gs-app-record.h"
 #include "gs-plugin-types.h"
 
 G_BEGIN_DECLS
@@ -28,5 +29,10 @@ void		 gs_app_set_icons_state		(GsApp		*app,
 void		 gs_app_add_provided_items	(GsApp		*app,
 						 AsProvidedKind	 kind,
 						 GPtrArray	*items);
+
+GsAppFacts	*gs_app_snapshot_facts		(GsApp		*app,
+						 GsPluginRefineRequireFlags have,
+						 const GsGens	*gens,
+						 GsProvenance	 provenance);
 
 G_END_DECLS
