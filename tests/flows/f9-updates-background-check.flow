@@ -3,10 +3,12 @@
 # and the update monitor says so: one spinner phase, and the page ends
 # with the new list (8873ddeaf).
 # (b) A background check finds a new update while the page is shown: the
-# list is replaced without showing the spinner again (bug B5).
+# list is replaced without showing the spinner again (bug B5), and only the
+# row of the new update is made.
 
-# The plugin loader passes updates-changed on 3 s after the plugin, and
-# the page ignores it within 6 s of its last load, hence the long sleeps.
+# The plugin loader passes updates-changed on 3 s after the plugin, hence
+# the long sleeps (they also spanned the 6 s in which the page used to
+# ignore updates-changed after a load).
 mark c
 fake updatable org.flows.Later
 mode updates
@@ -30,6 +32,8 @@ spinner-phases updates @c <= 1
 eventually updates.n_rows=3 @c
 spinner-phases updates @b == 0
 eventually updates.n_rows=4 @b
+# one update entered: one row is made, the other three are kept
+count row-created:updates @b == 1
 
 [catalog]
 list_updates_ms=3500

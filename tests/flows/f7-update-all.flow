@@ -30,6 +30,9 @@ spinner-phases updates @after == 0
 never updates.stack=view&updates.n_rows=0 @update
 never updates.stack=view&updates.n_rows=0 @after
 spinner-phases installed @installed <= 1
+# the updates leave; no row is made for them again
+count row-created:updates @update == 0
+count row-created:updates @after == 0
 
 [catalog]
 profile=flatpak

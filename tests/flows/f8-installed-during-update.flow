@@ -1,21 +1,24 @@
 # F8: open the Installed page while an update runs. Once it shows its list,
 # it keeps it: no spinner, no empty list and no row rebuilt, while the
-# updated apps move between the sections (bug B4).
+# updated apps move between the sections (bug B4). No row is made at all,
+# as no app entered, and the scroll offset is kept. (Switching to a page
+# scrolls it up, so the offset is set once the page is shown again.)
 
 mark load-installed
 mode installed
 wait installed.stack=view
 wait jobs=0
-scroll installed 400
 
 mark load-updates
 mode updates
 wait updates.stack=view
 wait jobs=0
 click updates.update-all
+mode installed
+scroll installed 400
+sleep 200
 
 mark during
-mode installed
 wait ops=0 30
 sleep 7000
 checkpoint
@@ -24,6 +27,9 @@ quit
 [expect]
 rows-kept installed @during
 count load-start:installed @during <= 3
+# no app entered, so no row was made, and the list stayed where it was
+count row-created:installed @during == 0
+sequence installed.scroll @during ^400$
 
 [catalog]
 profile=flatpak
@@ -124,4 +130,164 @@ state=installed
 
 [app org.flows.Installed20]
 name=Installed 20
+state=installed
+
+[app org.flows.Installed21]
+name=Installed 21
+state=installed
+
+[app org.flows.Installed22]
+name=Installed 22
+state=installed
+
+[app org.flows.Installed23]
+name=Installed 23
+state=installed
+
+[app org.flows.Installed24]
+name=Installed 24
+state=installed
+
+[app org.flows.Installed25]
+name=Installed 25
+state=installed
+
+[app org.flows.Installed26]
+name=Installed 26
+state=installed
+
+[app org.flows.Installed27]
+name=Installed 27
+state=installed
+
+[app org.flows.Installed28]
+name=Installed 28
+state=installed
+
+[app org.flows.Installed29]
+name=Installed 29
+state=installed
+
+[app org.flows.Installed30]
+name=Installed 30
+state=installed
+
+[app org.flows.Installed31]
+name=Installed 31
+state=installed
+
+[app org.flows.Installed32]
+name=Installed 32
+state=installed
+
+[app org.flows.Installed33]
+name=Installed 33
+state=installed
+
+[app org.flows.Installed34]
+name=Installed 34
+state=installed
+
+[app org.flows.Installed35]
+name=Installed 35
+state=installed
+
+[app org.flows.Installed36]
+name=Installed 36
+state=installed
+
+[app org.flows.Installed37]
+name=Installed 37
+state=installed
+
+[app org.flows.Installed38]
+name=Installed 38
+state=installed
+
+[app org.flows.Installed39]
+name=Installed 39
+state=installed
+
+[app org.flows.Installed40]
+name=Installed 40
+state=installed
+
+[app org.flows.Installed41]
+name=Installed 41
+state=installed
+
+[app org.flows.Installed42]
+name=Installed 42
+state=installed
+
+[app org.flows.Installed43]
+name=Installed 43
+state=installed
+
+[app org.flows.Installed44]
+name=Installed 44
+state=installed
+
+[app org.flows.Installed45]
+name=Installed 45
+state=installed
+
+[app org.flows.Installed46]
+name=Installed 46
+state=installed
+
+[app org.flows.Installed47]
+name=Installed 47
+state=installed
+
+[app org.flows.Installed48]
+name=Installed 48
+state=installed
+
+[app org.flows.Installed49]
+name=Installed 49
+state=installed
+
+[app org.flows.Installed50]
+name=Installed 50
+state=installed
+
+[app org.flows.Installed51]
+name=Installed 51
+state=installed
+
+[app org.flows.Installed52]
+name=Installed 52
+state=installed
+
+[app org.flows.Installed53]
+name=Installed 53
+state=installed
+
+[app org.flows.Installed54]
+name=Installed 54
+state=installed
+
+[app org.flows.Installed55]
+name=Installed 55
+state=installed
+
+[app org.flows.Installed56]
+name=Installed 56
+state=installed
+
+[app org.flows.Installed57]
+name=Installed 57
+state=installed
+
+[app org.flows.Installed58]
+name=Installed 58
+state=installed
+
+[app org.flows.Installed59]
+name=Installed 59
+state=installed
+
+[app org.flows.Installed60]
+name=Installed 60
 state=installed
