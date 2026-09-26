@@ -471,6 +471,60 @@ gs_app_handle_get_progress (GsAppHandle *self)
 	return self->progress;
 }
 
+/**
+ * gs_app_handle_is_known:
+ * @self: (nullable): a #GsAppHandle
+ *
+ * Whether the store knows the handle's app: it has a record of it, or an
+ * operation of it runs or waits.
+ *
+ * Returns: %TRUE if the handle's state is the one to show
+ */
+gboolean
+gs_app_handle_is_known (GsAppHandle *self)
+{
+	return self != NULL &&
+	       (self->record != NULL || (self->actions & GS_APP_ACTIONS_CANCEL));
+}
+
+/**
+ * gs_app_handle_state_to_show:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ *
+ * The state a widget shows for @app: the one the store derived, so never a
+ * transient state left behind (ARCHITECTURE.md, 8.4), or the object's own
+ * while the store does not know the app yet.
+ *
+ * Returns: a #GsAppState
+ */
+GsAppState
+gs_app_handle_state_to_show (GsAppHandle *self,
+			     GsApp       *app)
+{
+	if (gs_app_handle_is_known (self))
+		return self->state;
+	return gs_app_get_state (app);
+}
+
+/**
+ * gs_app_handle_progress_to_show:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ *
+ * The progress a widget shows for @app, as gs_app_handle_state_to_show().
+ *
+ * Returns: a percentage, or %GS_APP_PROGRESS_UNKNOWN
+ */
+guint
+gs_app_handle_progress_to_show (GsAppHandle *self,
+				GsApp       *app)
+{
+	if (gs_app_handle_is_known (self))
+		return self->progress;
+	return gs_app_get_progress (app);
+}
+
 GsAppActions
 gs_app_handle_get_actions (GsAppHandle *self)
 {

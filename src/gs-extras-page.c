@@ -262,18 +262,20 @@ app_row_button_clicked_cb (GsAppRow *app_row,
                            GsExtrasPage *self)
 {
 	GsApp *app = gs_app_row_get_app (app_row);
+	/* act on what the row shows */
+	GsAppState state = gs_app_row_get_state (app_row);
 
-	if (gs_app_get_state (app) == GS_APP_STATE_UNAVAILABLE &&
+	if (state == GS_APP_STATE_UNAVAILABLE &&
 	    gs_app_get_url_missing (app) != NULL) {
 		gs_shell_show_uri (self->shell,
 	                           gs_app_get_url_missing (app));
 	} else if (gs_extras_page_can_install_app (app)) {
 		gs_page_install_app (GS_PAGE (self), app, GS_SHELL_INTERACTION_FULL,
 				     self->search_cancellable);
-	} else if (gs_app_get_state (app) == GS_APP_STATE_INSTALLED) {
+	} else if (state == GS_APP_STATE_INSTALLED) {
 		gs_page_remove_app (GS_PAGE (self), app, self->search_cancellable);
 	} else {
-		g_critical ("extras: app in unexpected state %u", gs_app_get_state (app));
+		g_critical ("extras: app in unexpected state %u", state);
 	}
 }
 
@@ -373,6 +375,7 @@ gs_extras_page_add_app (GsExtrasPage *self, GsApp *app, SearchData *search_data)
 		n_codecs++;
 
 	app_row = gs_app_row_new (app);
+	gs_app_row_set_store (GS_APP_ROW (app_row), gs_plugin_loader_get_store (self->plugin_loader));
 	gs_app_row_set_colorful (GS_APP_ROW (app_row), TRUE);
 	gs_app_row_set_show_buttons (GS_APP_ROW (app_row), TRUE);
 

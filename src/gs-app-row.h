@@ -12,6 +12,7 @@
 #include <gtk/gtk.h>
 
 #include "gnome-software-private.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -44,6 +45,9 @@ void		 gs_app_row_set_show_update		(GsAppRow	*app_row,
 void		 gs_app_row_set_show_installed		(GsAppRow	*app_row,
 							 gboolean	 show_installed);
 GsApp		*gs_app_row_get_app			(GsAppRow	*app_row);
+GsAppState	 gs_app_row_get_state			(GsAppRow	*app_row);
+void		 gs_app_row_set_store			(GsAppRow	*app_row,
+							 GsStore	*store);
 void		 gs_app_row_set_app			(GsAppRow	*app_row,
 							 GsApp		*app);
 void		 gs_app_row_set_size_groups		(GsAppRow	*app_row,

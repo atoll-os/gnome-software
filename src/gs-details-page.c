@@ -271,25 +271,11 @@ gs_details_page_set_state (GsDetailsPage *self,
 	g_object_notify (G_OBJECT (self), "title");
 }
 
-/* Whether the store knows the app: its handle has a record or a job */
-static gboolean
-gs_details_page_has_store_view (GsDetailsPage *self)
-{
-	return self->handle != NULL &&
-	       (gs_app_handle_get_record (self->handle) != NULL ||
-		gs_app_handle_get_actions (self->handle) & GS_APP_ACTIONS_CANCEL);
-}
-
-/* The state the header shows: derived by the store from the app's record
- * and its operation (ARCHITECTURE.md, 8.4), so it is never a transient
- * state left behind and never unknown between an operation and the lookup
- * after it. An app the store does not know yet shows its object's state. */
+/* The state the header shows: derived by the store (ARCHITECTURE.md, 8.4) */
 static GsAppState
 gs_details_page_get_app_state (GsDetailsPage *self)
 {
-	if (gs_details_page_has_store_view (self))
-		return gs_app_handle_get_state (self->handle);
-	return gs_app_get_state (self->app);
+	return gs_app_handle_state_to_show (self->handle, self->app);
 }
 
 static GsAppActions
@@ -1425,6 +1411,7 @@ gs_details_page_search_developer_apps_cb (GObject *source_object,
 		GsApp *app = gs_app_list_index (list, i);
 		if (app != self->app && !gs_details_page_app_id_equal (app, self->app)) {
 			GtkWidget *tile = gs_summary_tile_new (app);
+			gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
 			gtk_flow_box_insert (GTK_FLOW_BOX (self->box_developer_apps), tile, -1);
 
 			n_added++;
@@ -3518,7 +3505,7 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 {
 	json_builder_set_member_name (builder, "stack");
 	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_details)));
-	if (self->app != NULL && gs_details_page_has_store_view (self)) {
+	if (self->app != NULL && gs_app_handle_is_known (self->handle)) {
 		guint progress = gs_app_handle_get_progress (self->handle);
 
 		gs_ui_trace_add_app_as_shown (builder, "app", self->app,

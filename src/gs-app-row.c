@@ -13,6 +13,9 @@
 #include <glib/gi18n.h>
 
 #include "gs-app-row.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
+#include "gs-store.h"
 #include "gs-star-widget.h"
 #include "gs-progress-button.h"
 #include "gs-common.h"
@@ -20,6 +23,9 @@
 typedef struct
 {
 	GsApp		*app;
+	GsStore		*store;  /* (owned) (nullable) */
+	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
+	gulong		 handle_notify_id;
 	GtkWidget	*image;
 	GtkWidget	*name_box;
 	GtkWidget	*name_label;
@@ -81,6 +87,27 @@ typedef enum {
 
 static GParamSpec *obj_props[PROP_IS_NARROW + 1] = { NULL, };
 
+/**
+ * gs_app_row_get_state:
+ * @app_row: a #GsAppRow
+ *
+ * The state the row shows, and the one a click acts on: the store's derived
+ * state once it knows the app (ARCHITECTURE.md, 8.4), else the object's.
+ *
+ * Returns: a #GsAppState
+ */
+GsAppState
+gs_app_row_get_state (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	g_return_val_if_fail (GS_IS_APP_ROW (app_row), GS_APP_STATE_UNKNOWN);
+
+	if (priv->app == NULL)
+		return GS_APP_STATE_UNKNOWN;
+	return gs_app_handle_state_to_show (priv->handle, priv->app);
+}
+
 /*
  * gs_app_row_get_description:
  *
@@ -106,7 +133,7 @@ gs_app_row_get_description (GsAppRow *app_row,
 
 	/* if missing summary is set, return it without escaping in order to
 	 * correctly show hyperlinks */
-	if (gs_app_get_state (priv->app) == GS_APP_STATE_UNAVAILABLE) {
+	if (gs_app_row_get_state (app_row) == GS_APP_STATE_UNAVAILABLE) {
 		tmp = gs_app_get_summary_missing (priv->app);
 		if (tmp != NULL && tmp[0] != '\0')
 			return g_string_new (tmp);
@@ -148,15 +175,15 @@ gs_app_row_refresh_button (GsAppRow *app_row, gboolean missing_search_result)
 	/* The state is being looked up again, for example because a plugin
 	 * reloaded. Keep the button of the last known state until the new one
 	 * is known, rather than hiding it in between. */
-	if (gs_app_get_state (priv->app) == GS_APP_STATE_UNKNOWN &&
+	if (gs_app_row_get_state (app_row) == GS_APP_STATE_UNKNOWN &&
 	    priv->button_shows_state)
 		return;
-	priv->button_shows_state = (gs_app_get_state (priv->app) != GS_APP_STATE_UNKNOWN);
+	priv->button_shows_state = (gs_app_row_get_state (app_row) != GS_APP_STATE_UNKNOWN);
 
 	gtk_widget_set_sensitive (priv->button, TRUE);
 
 	/* label */
-	switch (gs_app_get_state (priv->app)) {
+	switch (gs_app_row_get_state (app_row)) {
 	case GS_APP_STATE_UNAVAILABLE:
 		gtk_widget_set_visible (priv->button, TRUE);
 		if (missing_search_result) {
@@ -251,7 +278,7 @@ gs_app_row_refresh_button (GsAppRow *app_row, gboolean missing_search_result)
 	}
 
 	/* visible */
-	switch (gs_app_get_state (priv->app)) {
+	switch (gs_app_row_get_state (app_row)) {
 	case GS_APP_STATE_UNAVAILABLE:
 	case GS_APP_STATE_QUEUED_FOR_INSTALL:
 	case GS_APP_STATE_AVAILABLE:
@@ -277,7 +304,7 @@ gs_app_row_refresh_button (GsAppRow *app_row, gboolean missing_search_result)
 	if (!priv->colorful) {
 		gtk_widget_remove_css_class (priv->button, "destructive-action");
 	} else {
-		switch (gs_app_get_state (priv->app)) {
+		switch (gs_app_row_get_state (app_row)) {
 		case GS_APP_STATE_UPDATABLE:
 		case GS_APP_STATE_INSTALLED:
 			gtk_widget_add_css_class (priv->button, "destructive-action");
@@ -295,7 +322,7 @@ gs_app_row_refresh_button (GsAppRow *app_row, gboolean missing_search_result)
 	}
 
 	/* always insensitive when in selection mode */
-	switch (gs_app_get_state (priv->app)) {
+	switch (gs_app_row_get_state (app_row)) {
 	case GS_APP_STATE_INSTALLING:
 	case GS_APP_STATE_REMOVING:
 	case GS_APP_STATE_DOWNLOADING:
@@ -381,15 +408,15 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 		return;
 
 	/* is this a missing search result from the extras page? */
-	missing_search_result = (gs_app_get_state (priv->app) == GS_APP_STATE_UNAVAILABLE &&
+	missing_search_result = (gs_app_row_get_state (app_row) == GS_APP_STATE_UNAVAILABLE &&
 	                         gs_app_get_url_missing (priv->app) != NULL);
 
 	/* do a fill bar for the current progress */
-	switch (gs_app_get_state (priv->app)) {
+	switch (gs_app_row_get_state (app_row)) {
 	case GS_APP_STATE_INSTALLING:
 	case GS_APP_STATE_DOWNLOADING:
 		gs_progress_button_set_progress (GS_PROGRESS_BUTTON (priv->button),
-		                                 gs_app_get_progress (priv->app));
+		                                 gs_app_handle_progress_to_show (priv->handle, priv->app));
 		gs_progress_button_set_show_progress (GS_PROGRESS_BUTTON (priv->button), TRUE);
 		break;
 	default:
@@ -441,7 +468,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 
 	/* installed tag */
 	if (!priv->show_buttons) {
-		switch (gs_app_get_state (priv->app)) {
+		switch (gs_app_row_get_state (app_row)) {
 		case GS_APP_STATE_UPDATABLE:
 		case GS_APP_STATE_UPDATABLE_LIVE:
 		case GS_APP_STATE_INSTALLED:
@@ -546,7 +573,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 		gtk_widget_remove_css_class (priv->image, "dimmer-label");
 
 	/* pending label */
-	switch (gs_app_get_state (priv->app)) {
+	switch (gs_app_row_get_state (app_row)) {
 	case GS_APP_STATE_QUEUED_FOR_INSTALL:
 		gtk_widget_set_visible (priv->label, TRUE);
 		gtk_label_set_label (GTK_LABEL (priv->label), _("Pending"));
@@ -565,7 +592,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 	}
 
 	/* spinner */
-	switch (gs_app_get_state (priv->app)) {
+	switch (gs_app_row_get_state (app_row)) {
 	case GS_APP_STATE_REMOVING:
 		gtk_widget_set_visible (priv->spinner, TRUE);
 		break;
@@ -578,7 +605,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 	gs_app_row_refresh_button (app_row, missing_search_result);
 
 	/* hide buttons in the update list, unless the app is live updatable */
-	switch (gs_app_get_state (priv->app)) {
+	switch (gs_app_row_get_state (app_row)) {
 	case GS_APP_STATE_UPDATABLE_LIVE:
 		gtk_widget_set_visible (priv->button_box,
 					!priv->show_update ||
@@ -800,10 +827,44 @@ gs_app_row_schedule_refresh (GsAppRow *app_row)
 }
 
 static void
+gs_app_row_handle_notify_cb (GObject    *object,
+			     GParamSpec *pspec,
+			     gpointer    user_data)
+{
+	gs_app_row_schedule_refresh (GS_APP_ROW (user_data));
+}
+
+/* Takes the store's handle for the key of the app; the key can change while
+ * the plugins learn more about the app, such as its origin. */
+static void
+gs_app_row_update_handle (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+	g_autoptr(GRefString) key = NULL;
+
+	if (priv->store != NULL && priv->app != NULL)
+		key = gs_app_key_for_app (priv->app);
+	if (priv->handle != NULL && key != NULL && gs_app_handle_get_key (priv->handle) == key)
+		return;
+
+	if (priv->handle != NULL) {
+		g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
+		g_clear_object (&priv->handle);
+	}
+	if (key == NULL)
+		return;
+
+	priv->handle = gs_store_get_handle (priv->store, key);
+	priv->handle_notify_id = g_signal_connect (priv->handle, "notify",
+						   G_CALLBACK (gs_app_row_handle_notify_cb), app_row);
+}
+
+static void
 gs_app_row_notify_props_changed_cb (GsApp *app,
 				    GParamSpec *pspec,
 				    GsAppRow *app_row)
 {
+	gs_app_row_update_handle (app_row);
 	gs_app_row_schedule_refresh (app_row);
 }
 
@@ -836,8 +897,10 @@ gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
 
 	g_object_notify_by_pspec (G_OBJECT (app_row), obj_props[PROP_APP]);
 
-	if (priv->app == NULL)
+	if (priv->app == NULL) {
+		gs_app_row_update_handle (app_row);
 		return;
+	}
 
 	g_signal_connect_object (priv->app, "notify::state",
 				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
@@ -855,6 +918,29 @@ gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
 				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
 				 app_row, 0);
 
+	gs_app_row_update_handle (app_row);
+	gs_app_row_schedule_refresh (app_row);
+}
+
+/**
+ * gs_app_row_set_store:
+ * @app_row: a #GsAppRow
+ * @store: (nullable): the #GsStore to take the app's state from
+ *
+ * Makes the row show the state, progress and actions the store derives for
+ * its app (ARCHITECTURE.md, 9.3) rather than the app object's own.
+ */
+void
+gs_app_row_set_store (GsAppRow *app_row, GsStore *store)
+{
+	GsAppRowPrivate *priv;
+
+	g_return_if_fail (GS_IS_APP_ROW (app_row));
+
+	priv = gs_app_row_get_instance_private (app_row);
+	if (!g_set_object (&priv->store, store))
+		return;
+	gs_app_row_update_handle (app_row);
 	gs_app_row_schedule_refresh (app_row);
 }
 
@@ -952,6 +1038,10 @@ gs_app_row_dispose (GObject *object)
 	if (priv->app)
 		g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
 
+	if (priv->handle != NULL)
+		g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
+	g_clear_object (&priv->handle);
+	g_clear_object (&priv->store);
 	g_clear_object (&priv->app);
 	g_clear_handle_id (&priv->pending_refresh_id, g_source_remove);
 	g_clear_handle_id (&priv->unreveal_in_idle_id, g_source_remove);

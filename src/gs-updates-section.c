@@ -89,7 +89,7 @@ static void
 _app_row_button_clicked_cb (GsAppRow *app_row, GsUpdatesSection *self)
 {
 	GsApp *app = gs_app_row_get_app (app_row);
-	if (gs_app_get_state (app) != GS_APP_STATE_UPDATABLE_LIVE)
+	if (gs_app_row_get_state (app_row) != GS_APP_STATE_UPDATABLE_LIVE)
 		return;
 	if (gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT) &&
 	    !gs_app_is_downloaded (app)) {
@@ -146,6 +146,7 @@ gs_updates_section_add_app (GsUpdatesSection *self, GsApp *app)
 {
 	GtkWidget *app_row;
 	app_row = gs_app_row_new (app);
+	gs_app_row_set_store (GS_APP_ROW (app_row), gs_plugin_loader_get_store (self->plugin_loader));
 	gs_app_row_set_show_description (GS_APP_ROW (app_row), FALSE);
 	gs_app_row_set_show_update (GS_APP_ROW (app_row), TRUE);
 	gs_app_row_set_show_buttons (GS_APP_ROW (app_row), TRUE);

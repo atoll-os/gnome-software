@@ -12,6 +12,7 @@
 #include <gtk/gtk.h>
 
 #include "gnome-software-private.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -28,5 +29,8 @@ struct _GsAppTileClass
 GsApp		*gs_app_tile_get_app	(GsAppTile	*self);
 void		 gs_app_tile_set_app	(GsAppTile	*self,
 					 GsApp		*app);
+GsAppState	 gs_app_tile_get_state	(GsAppTile	*self);
+void		 gs_app_tile_set_store	(GsAppTile	*self,
+					 GsStore	*store);
 
 G_END_DECLS

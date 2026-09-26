@@ -133,7 +133,7 @@ gs_summary_tile_refresh (GsAppTile *self)
 		tile->current_app_icons_state = app_icons_state;
 	}
 
-	switch (gs_app_get_state (app)) {
+	switch (gs_app_tile_get_state (self)) {
 	case GS_APP_STATE_INSTALLED:
 	case GS_APP_STATE_UPDATABLE:
 	case GS_APP_STATE_UPDATABLE_LIVE:

@@ -187,6 +187,7 @@ gs_overview_page_get_curated_cb (GObject *source_object,
 	for (i = 0; i < gs_app_list_length (list); i++) {
 		app = gs_app_list_index (list, i);
 		tile = gs_summary_tile_new (app);
+		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
 		gtk_flow_box_insert (GTK_FLOW_BOX (self->box_curated), tile, -1);
 	}
 	gtk_widget_set_visible (self->box_curated, TRUE);
@@ -259,6 +260,7 @@ gs_overview_page_get_recent_cb (GObject *source_object, GAsyncResult *res, gpoin
 
 		app = gs_app_list_index (list, i);
 		tile = gs_summary_tile_new (app);
+		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
 
 		/* Shows the latest release date of the app in
 		   relative format (e.g. "10 days ago") on hover. */
@@ -370,6 +372,7 @@ gs_overview_page_get_deployment_featured_cb (GObject *source_object,
 	for (i = 0; i < gs_app_list_length (list); i++) {
 		app = gs_app_list_index (list, i);
 		tile = gs_summary_tile_new (app);
+		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
 		gtk_flow_box_insert (GTK_FLOW_BOX (self->box_deployment_featured), tile, -1);
 	}
 	gtk_widget_set_visible (self->box_deployment_featured, TRUE);
@@ -405,6 +408,7 @@ decrement_gather_apps (GatherAppsData *data)
 		GtkWidget *tile;
 
 		tile = gs_summary_tile_new (app);
+		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (data->self->plugin_loader));
 		gtk_flow_box_insert (GTK_FLOW_BOX (data->self->box_all_apps), tile, -1);
 	}
 

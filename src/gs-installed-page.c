@@ -371,6 +371,7 @@ gs_installed_page_add_app (GsInstalledPage *self, GsAppFuzzyIndex *fuzzy_index, 
 				"show-origin", gs_app_fuzzy_index_has_match (fuzzy_index, app),
 				"show-installed-size", !gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY) && should_show_installed_size (self),
 				NULL);
+	gs_app_row_set_store (GS_APP_ROW (app_row), gs_plugin_loader_get_store (self->plugin_loader));
 
 	g_signal_connect (app_row, "button-clicked",
 			  G_CALLBACK (gs_installed_page_app_remove_cb), self);

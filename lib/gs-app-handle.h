@@ -8,6 +8,7 @@
 
 #include <glib-object.h>
 
+#include "gs-app.h"
 #include "gs-app-record.h"
 #include "gs-derive.h"
 #include "gs-job-record.h"
@@ -35,6 +36,12 @@ GsAppState		 gs_app_handle_get_state	(GsAppHandle		*self);
 guint			 gs_app_handle_get_progress	(GsAppHandle		*self);
 GsAppActions		 gs_app_handle_get_actions	(GsAppHandle		*self);
 GPtrArray		*gs_app_handle_get_icons	(GsAppHandle		*self);
+
+gboolean		 gs_app_handle_is_known		(GsAppHandle		*self);
+GsAppState		 gs_app_handle_state_to_show	(GsAppHandle		*self,
+							 GsApp			*app);
+guint			 gs_app_handle_progress_to_show	(GsAppHandle		*self,
+							 GsApp			*app);
 
 /* For GsStore only. */
 GsAppHandle		*gs_app_handle_new		(GRefString		*key,

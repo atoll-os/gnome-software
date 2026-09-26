@@ -10,11 +10,16 @@
 #include "config.h"
 
 #include "gs-app-tile.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
 #include "gs-common.h"
 
 typedef struct {
 	GsApp				*app;
 	guint				 app_notify_idle_id;
+	GsStore				*store;  /* (owned) (nullable) */
+	GsAppHandle			*handle;  /* (owned) (nullable), of app's key in store */
+	gulong				 handle_notify_id;
 } GsAppTilePrivate;
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (GsAppTile, gs_app_tile, GTK_TYPE_FLOW_BOX_CHILD)
@@ -60,8 +65,10 @@ static void
 gs_app_tile_dispose (GObject *object)
 {
 	GsAppTile *self = GS_APP_TILE (object);
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
 	gs_app_tile_set_app (self, NULL);
+	g_clear_object (&priv->store);
 
 	G_OBJECT_CLASS (gs_app_tile_parent_class)->dispose (object);
 }
@@ -96,15 +103,96 @@ gs_app_tile_app_notify_idle_cb (gpointer user_data)
 }
 
 static void
-gs_app_tile_app_notify_cb (GsApp *app, GParamSpec *pspec, GsAppTile *self)
+gs_app_tile_schedule_refresh (GsAppTile *self)
 {
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
-	/* Already pending */
-	if (priv->app_notify_idle_id != 0)
+	/* Already pending, or nothing to refresh */
+	if (priv->app_notify_idle_id != 0 || GS_APP_TILE_GET_CLASS (self)->refresh == NULL)
 		return;
 
 	priv->app_notify_idle_id = g_idle_add (gs_app_tile_app_notify_idle_cb, self);
+}
+
+static void
+gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_data)
+{
+	gs_app_tile_schedule_refresh (GS_APP_TILE (user_data));
+}
+
+/* Takes the store's handle for the key of the app; the key can change while
+ * the plugins learn more about the app, such as its origin. */
+static void
+gs_app_tile_update_handle (GsAppTile *self)
+{
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+	g_autoptr(GRefString) key = NULL;
+
+	if (priv->store != NULL && priv->app != NULL)
+		key = gs_app_key_for_app (priv->app);
+	if (priv->handle != NULL && key != NULL && gs_app_handle_get_key (priv->handle) == key)
+		return;
+
+	if (priv->handle != NULL) {
+		g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
+		g_clear_object (&priv->handle);
+	}
+	if (key == NULL)
+		return;
+
+	priv->handle = gs_store_get_handle (priv->store, key);
+	priv->handle_notify_id = g_signal_connect (priv->handle, "notify",
+						   G_CALLBACK (gs_app_tile_handle_notify_cb), self);
+}
+
+static void
+gs_app_tile_app_notify_cb (GsApp *app, GParamSpec *pspec, GsAppTile *self)
+{
+	if (g_strcmp0 (pspec->name, "state") == 0)
+		gs_app_tile_update_handle (self);
+	gs_app_tile_schedule_refresh (self);
+}
+
+/**
+ * gs_app_tile_get_state:
+ * @self: a #GsAppTile
+ *
+ * The state the tile shows: the store's derived state once it knows the
+ * app (ARCHITECTURE.md, 8.4), else the object's.
+ *
+ * Returns: a #GsAppState
+ */
+GsAppState
+gs_app_tile_get_state (GsAppTile *self)
+{
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+
+	g_return_val_if_fail (GS_IS_APP_TILE (self), GS_APP_STATE_UNKNOWN);
+
+	if (priv->app == NULL)
+		return GS_APP_STATE_UNKNOWN;
+	return gs_app_handle_state_to_show (priv->handle, priv->app);
+}
+
+/**
+ * gs_app_tile_set_store:
+ * @self: a #GsAppTile
+ * @store: (nullable): the #GsStore to take the app's state from
+ *
+ * Makes the tile show the state the store derives for its app
+ * (ARCHITECTURE.md, 9.3) rather than the app object's own.
+ */
+void
+gs_app_tile_set_store (GsAppTile *self, GsStore *store)
+{
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_APP_TILE (self));
+
+	if (!g_set_object (&priv->store, store))
+		return;
+	gs_app_tile_update_handle (self);
+	gs_app_tile_schedule_refresh (self);
 }
 
 /**
@@ -130,6 +218,7 @@ gs_app_tile_set_app (GsAppTile *self, GsApp *app)
 	if (priv->app != NULL)
 		g_signal_handlers_disconnect_by_func (priv->app, gs_app_tile_app_notify_cb, self);
 	g_set_object (&priv->app, app);
+	gs_app_tile_update_handle (self);
 
 	/* optional refresh */
 	if (klass->refresh != NULL && priv->app != NULL) {

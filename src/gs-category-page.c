@@ -500,9 +500,13 @@ static GtkWidget *
 gs_category_page_new_tile (GsCategoryPage *self,
                            GsApp          *app)
 {
+	GtkWidget *tile;
+
 	queue_icon_download (self, app);
 
-	return gs_summary_tile_new (app);
+	tile = gs_summary_tile_new (app);
+	gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
+	return tile;
 }
 
 /* The grid of the other apps creates tiles only for the apps it shows, and
@@ -514,6 +518,8 @@ other_apps_setup_cb (GtkSignalListItemFactory *factory,
 {
 	GtkListItem *item = GTK_LIST_ITEM (object);
 	GtkWidget *tile = gs_summary_tile_new (NULL);
+
+	gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
 
 	/* The grid cell takes the focus and activates the tile. The tile is a
 	 * GtkFlowBoxChild, which can take the focus only in a flow box. */
