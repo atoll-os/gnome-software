@@ -71,13 +71,16 @@ Steps:
 | `search <text>` | search, as `gnome-software --search` does |
 | `type <text>` | set the text of the search entry, as typing does (the search starts 500 ms later) |
 | `category <id>` | open the category page of a main category, such as `play` |
+| `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh` |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `extras.install <id>` (the button of the app's row) |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
 | `fake updates-changed\|reload` | emit the plugin loader signal |
+| `fake source-changed` | the dummy plugin says its data changed (`gs_plugin_reload()`), as a real plugin does: the store gets `SOURCE_CHANGED` at once, the pages the loader's `reload` 5 s later. In Stage 5 (5.9), when the loader signal goes, `fake reload` becomes this |
+| `fake repository <name> off\|on` | disable or enable a repository of the dummy catalogue: its available apps become unavailable, or available again, when their state is looked up; the plugin reports the repository changed and asks for a reload |
 | `fake network off\|on` | take the network away or give it back |
 | `fake refresh` | run a background check for updates |
 | `fake invalidate-cache` | empty the plugin cache, as Flatpak does |
@@ -94,7 +97,9 @@ A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
 where the path names a member of the frame (`mode`, `updates_badge` (the
 number on the Updates tab), `details.buttons`,
 `details.app.state`, `installed.stack`, `updates.n_rows`, `search.ids`,
-`category.tiles`, …; a list is compared as its items joined with commas)
+`category.tiles`, …; a list is compared as its items joined with commas,
+and in `[expect]` a number picks an item of a list, as in
+`extras.rows.0.app.state`)
 or `jobs`, `ops` (pending install, uninstall, update and upgrade jobs) or
 `network`.
 
@@ -102,8 +107,25 @@ The category page is described by counts rather than by its tiles, as it
 has hundreds: `state` (`loading` while it shows only loading tiles,
 `ready`, `empty`), `tiles` (tiles with an app, in all sections),
 `placeholders`, `distinct` and `duplicates` (apps shown more than once),
-`first` (the first app of the grid), `scroll` and `at_end`. Its events are
-`load-start`, `refresh-start` and `tiles-replaced`.
+`first` (the first app of the grid), `scroll` and `at_end`, plus `rows`,
+one per tile on screen with an app (the tiles the grid has bound, and those
+of the sections above it), for `rows-kept`. A category row is identified
+by the app object its tile shows, as the grid binds its tiles to other apps
+while it scrolls. Its events are `load-start`, `refresh-start` and
+`tiles-replaced`.
+
+The search page has `stack`, `rows`, `ids`, `scroll` and `more` (the row
+saying how many more matches there are is shown).
+
+The overview has `stack` (`empty` when it says there is nothing to show,
+`loading` while no section shows an app, `ready`), `featured`, `curated`
+and `recent` (the IDs each section shows, none while it is hidden), `tiles`
+(their number) and `rows`, one per tile with an app, identified by the
+tile widget, so that a tile made again for the same app counts as rebuilt.
+Its event is `load-start`.
+
+The extras page has `stack` (`spinner`, `results`, `no-results`,
+`failed`), `rows` and `ids`.
 
 Rules of `[expect]`:
 
@@ -112,9 +134,9 @@ Rules of `[expect]`:
 | `sequence <path> [@mark] <regex>` | the de-duplicated values of the path over the segment, joined with spaces, match; a list is written as its items joined with commas, `(off)` as `:off`; for `details.*` only frames of the ready page of the app shown last count, starting with the frame on screen when the segment began |
 | `never <predicate> [@mark]` | never holds in the segment |
 | `eventually <predicate> [@mark]` | holds at some point of the segment |
-| `count <event>[:<detail or job type or app id>] [@mark] <op> <n>` | number of events |
+| `count <event>[:<detail or job type or app id>] [@mark] <op> <n>` | number of events; `count job-added:GsPluginJobListApps @op <= 2` counts the jobs of one type the job manager got, `count job-added @op <= 8` all of them |
 | `spinner-phases <page> [@mark] <op> <n>` | times the page's stack went to the spinner while shown |
-| `rows-kept <page> [@mark]` | once the page shows its list, no spinner, no empty list and no row rebuilt for an app (installed, updates, search) |
+| `rows-kept <page> [@mark]` | once the page shows its list, no spinner, no empty list and no row rebuilt for an app (installed, updates, search, extras, category and overview; the last two show their list while `state=ready` and `stack=ready`, and an app is compared within its section) |
 | `time <predicate> [@mark] <op> <ms>` | time from the start of the segment to the first frame where the predicate holds (scaled) |
 | `xfail <reason>` | the flow is expected to fail, for a known bug |
 
@@ -147,8 +169,14 @@ state it read when it started, over one set meanwhile), `export_desktop_ms`,
 `generate_categories=<list>` for n available apps `org.flows.Tile001` on.
 App groups take `name`, `summary`, `state=available|installed|updatable`,
 `kind=desktop|addon|runtime`, `desktop=false` (no desktop file, so no Open
-button) and `categories=<list>` (desktop categories, such as
-`Game;ActionGame`).
+button), `categories=<list>` (desktop categories, such as
+`Game;ActionGame`), `featured=true` and `curated=true` (found by the
+overview's featured and curated queries; a featured app has a 128 px icon,
+which the carousel needs), `released_days_ago=<n>` (its release date,
+found by the overview's recent query for up to 30 days), `provides=<list>`
+(tags such as MIME types, found by the extras page) and
+`repository=<name>` (for `fake repository`). The overview shows the
+curated section with 6 apps or more and the recent one with 12.
 
 Flatpak keys (`[flatpak]`, instead of `[catalog]`): `remote=<name>` (a test
 repository, such as `app-with-runtime`, which has `org.test.Chiron` and its
@@ -186,6 +214,13 @@ The flows
 | F18 install before the permissions are known (real Flatpak) | an Install button which does nothing while the permissions are fetched |
 | F19 uninstall right after an install (real Flatpak) | an uninstall during the end of the install job taken for leaving the install queue, so never run, and no sign of it on the page |
 | F21 details page after an uninstall (real Flatpak) | the refs of the remote listed again after the uninstall, once or more, which the reload of the pages and a details page opened meanwhile wait for |
+| F23 search kept across a change | the search rows made again, the scroll position lost or the spinner shown when the plugin's data changes (02-S15) |
+| F24 category kept across an install | the tiles replaced, the page loading again or losing its scroll position after an install from a details page opened from it, every query run again for the install (02-S16, S19) |
+| F25 overview without an empty flash | a section of the overview empty, its tiles made again or the page loading again after an install (02-S17) |
+| F26 far fewer jobs after an operation | every page loading again after an install (02-S19: 12 to 15 jobs) |
+| F26b the same with the real Flatpak plugin | the burst of changes the installation's monitor reports running the shown queries once per change, once the loader's 5 s delay is gone |
+| F27 a repository disabled | an app of a disabled repository shown as available until its page is loaded again |
+| F28 extras kept across an install | the extras page searching again and making its rows again after an install from one of them |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -218,6 +253,21 @@ changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was
 written for b78d85802, 0e22264e6 and c1059d105, which are in the Flatpak
 plugin, where the dummy catalogue cannot see them; b78d85802 is covered by
 the `app-with-runtime` case of the Flatpak tests.
+
+F23 to F28 describe the target of Stages 5 and 6 and were written before
+it (2026-09-27, on `wip/stage4`); each is marked `xfail` until the commit
+named below, which must turn it into a PASS and drop the mark (an XPASS
+fails the run). On the base, each fails as follows:
+
+| Flow | On the base | Expected to pass after |
+|---|---|---|
+| F23 | rows of the search made again 5 s after the change; 6 list jobs for it | 5.3 (rows), 5.9 (jobs) |
+| F24 | 7 list jobs while the details page shows, the reload loading every page | 5.4, 5.9 |
+| F25 | the overview loads again (`load-start`), its tiles are made again, 5 list jobs | 5.6, 5.9 |
+| F26 | @op: 7 list jobs, 14 refines, 24 jobs in all | 5.9 |
+| F26b | @op: 6 list jobs, 10 refines, 19 jobs in all (real Flatpak) | 5.9, which must not merge before it passes |
+| F27 | the app stays available on its page after its repository is disabled | 6.1 to 6.3 |
+| F28 | the extras page's rows made again by the reload after the install | 5.10 |
 
 The frame budget
 ----------------

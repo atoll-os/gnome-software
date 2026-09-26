@@ -1,0 +1,51 @@
+# F24: open a category, scroll it, install an app from its details page, go
+# back: the tiles and the scroll position are kept, and the page does not
+# load again (02-S16, S19).
+#
+# Expected to fail until Stage 5 (commit 5.4, the category page on the
+# store's result models; the job bound needs 5.9): the reload after the
+# install marks the page's cache stale, coming back refreshes it and the
+# installed app's changed state makes it replace the tiles.
+#
+# List jobs @install: the base (wip/stage4) runs 7, as the reload after the
+# install loads every page again. After Stage 5 the installed and updatable results stay live without a
+# job, the category results are not watched while the details page shows,
+# and the details page runs 1 for the alternates, so the bound is 3.
+
+mark open
+category play
+wait category.state=ready 20
+wait jobs=0
+scroll category 2000
+sleep 500
+
+mark install
+details org.flows.Tile150
+wait details.stack=ready
+click details.install
+wait details.buttons~trash 10
+wait ops=0 10
+sleep 6000
+
+mark back
+back
+wait mode=category
+sleep 1500
+quit
+
+[expect]
+xfail a reload after the install runs every page's queries (Stage 5, 5.4 and 5.9)
+count tiles-replaced:category @back == 0
+count load-start:category @back == 0
+never category.state!=ready @back
+sequence category.scroll @back 2000
+eventually category.tiles=300 @back
+rows-kept category @back
+count job-added:GsPluginJobListApps @install <= 3
+
+[catalog]
+category_ms=300
+install_ms=1000
+installed_changed_after_op=true
+generate=300
+generate_categories=Game;ActionGame

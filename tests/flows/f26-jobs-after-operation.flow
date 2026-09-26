@@ -1,0 +1,53 @@
+# F26: every page visited once, then an install on the details page. After
+# it, only what is shown or kept live runs again (02-S19: 12 to 15 jobs).
+#
+# Expected to fail until Stage 5 (commit 5.9, SOURCE_CHANGED the only
+# change path): the reload after the operation makes every page load again.
+#
+# The base (wip/stage4) runs, @op: 7 list jobs, 14 refines, 24 jobs in
+# all. The bounds are what the plan sets for Stage 5; the flow's job is
+# then to fail if the fan-out comes back.
+
+mode installed
+wait installed.stack=view
+mode updates
+wait updates.stack=uptodate 20
+category play
+wait category.state=ready 20
+search chiron
+wait search.stack=results
+details org.flows.Chiron
+wait details.stack=ready
+wait jobs=0
+
+mark op
+click details.install
+wait details.buttons~trash 10
+wait ops=0 10
+sleep 7000
+quit
+
+[expect]
+xfail every page loads again after the operation (Stage 5, 5.9)
+count job-added:GsPluginJobInstallApps @op == 1
+count job-added:GsPluginJobListApps @op <= 2
+count job-added:GsPluginJobRefine @op <= 3
+count job-added @op <= 8
+
+[catalog]
+profile=flatpak
+install_ms=1000
+installed_changed_after_op=true
+search_ms=300
+category_ms=300
+generate=50
+generate_categories=Game;ActionGame
+
+[app org.flows.Chiron]
+name=Chiron
+state=available
+categories=Game;ActionGame
+
+[app org.flows.Installed]
+name=Installed
+state=installed

@@ -1,0 +1,44 @@
+# F23: search with many results, scroll down, then the plugin says its data
+# changed and the results are looked up again. The rows and the scroll
+# position stay, and the page never shows the spinner (02-S15).
+#
+# Expected to fail until Stage 5 (commit 5.3, the search page on the
+# store's result model): the page's reload removes every row and makes
+# them again (gs_search_page_get_search_cb()), and the reload runs 6 list
+# jobs on the base (wip/stage4), one per page.
+#
+# "search tile" matches all 120 generated apps, "Tile 001" on; the page
+# asks for 50 at most, so it shows the row saying how many more there are.
+
+mark open
+search tile
+wait search.stack=results
+wait jobs=0
+sleep 300
+
+mark scroll
+scroll search 1500
+sleep 300
+
+# the store learns at once, the pages 5 s later (the plugin loader's delay)
+mark change
+fake source-changed
+sleep 6000
+wait jobs=0 10
+sleep 1000
+quit
+
+[expect]
+xfail the page makes its rows again on a reload (Stage 5, 5.3; the job bound 5.9)
+count load-start:search @open == 1
+eventually search.more=true @open
+sequence search.scroll @scroll 0 1500
+rows-kept search @change
+sequence search.scroll @change 1500
+never search.stack=spinner @change
+count job-added:GsPluginJobListApps @change <= 1
+
+[catalog]
+search_ms=500
+generate=120
+generate_categories=Game;ActionGame

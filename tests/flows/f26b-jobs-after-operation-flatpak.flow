@@ -1,0 +1,37 @@
+# F26b: F26 with the real Flatpak plugin. Every page with a list visited
+# once, then an install on the details page. The install makes the
+# installation's file monitor fire, and the plugin reports its changes in a
+# burst; without the plugin loader's 5 s delay (Stage 5 removes it), each
+# shown query may run once more for it, not once per change.
+#
+# Expected to fail until Stage 5 (commit 5.9). The base (wip/stage4) runs,
+# @op: 6 list jobs, 10 refines, 19 jobs in all. The bounds are what the
+# plan sets for Stage 5, and 5.9 must not merge unless this passes.
+
+mode installed
+wait installed.stack=view 20
+mode updates
+wait updates.stack=uptodate 20
+search chiron
+wait search.stack=results 20
+details org.test.Chiron
+wait details.stack=ready 20
+wait jobs=0 30
+
+mark op
+click details.install
+wait details.app.state=installed 15
+wait jobs=0 15
+sleep 7000
+quit
+
+[expect]
+xfail every page loads again after the operation (Stage 5, 5.9)
+count job-added:GsPluginJobInstallApps @op == 1
+count job-added:GsPluginJobListApps @op <= 2
+count job-added:GsPluginJobRefine @op <= 3
+count job-added @op <= 8
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime

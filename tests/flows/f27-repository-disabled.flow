@@ -1,0 +1,31 @@
+# F27: the details page of an app from a repository shows Install; the
+# repository is disabled; the page shows the app as unavailable, without a
+# reload of the page.
+#
+# Expected to fail until Stage 6 (commits 6.1 to 6.3: a plugin looks the
+# state up when asked, and the appstream plugin stops correcting the states
+# of cached apps for a repository): today the plugin's object keeps the
+# state it had, and nothing looks it up again.
+
+mark open
+details org.flows.RepoApp
+wait details.stack=ready
+wait jobs=0
+
+mark off
+fake repository extra off
+wait details.app.state=unavailable 10
+sleep 500
+quit
+
+[expect]
+xfail nothing looks the state up again (Stage 6, 6.1 to 6.3)
+eventually details.app.state=unavailable @off
+count load-start:details @off == 0
+
+[catalog]
+
+[app org.flows.RepoApp]
+name=Repo App
+state=available
+repository=extra

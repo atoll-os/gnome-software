@@ -1,0 +1,153 @@
+# F25: the overview loaded, install an app from its details page, go back
+# to the overview: no section is ever empty, the tiles are kept and the page
+# does not load again (02-S17).
+#
+# Expected to fail until Stage 5 (commit 5.6, the overview on the store's
+# result models; the job bound needs 5.9): the reload after the install
+# loads the whole page again and makes every tile again.
+#
+# List jobs @back: the base (wip/stage4) runs 5 of them. After
+# Stage 5, at most the featured, curated and recent results run again, once
+# each, plus one for the categories' sizes: the bound is 4.
+
+mark open
+mode overview
+wait overview.stack=ready 20
+wait jobs=0
+sleep 500
+
+mark install
+details org.flows.Curated01
+wait details.stack=ready
+click details.install
+wait details.buttons~trash 10
+wait ops=0 10
+
+mark back
+back
+wait mode=overview
+sleep 7000
+quit
+
+[expect]
+xfail the overview loads again and makes its tiles again (Stage 5, 5.6 and 5.9)
+eventually overview.curated~org.flows.Curated01 @open
+eventually overview.featured~org.flows.Featured1 @open
+eventually overview.recent~org.flows.Recent01 @open
+never overview.curated= @back
+never overview.stack!=ready @back
+count load-start:overview @back == 0
+rows-kept overview @back
+count job-added:GsPluginJobListApps @back <= 4
+
+[catalog]
+install_ms=1000
+installed_changed_after_op=true
+
+[app org.flows.Featured1]
+name=Featured One
+featured=true
+
+[app org.flows.Featured2]
+name=Featured Two
+featured=true
+
+[app org.flows.Featured3]
+name=Featured Three
+featured=true
+
+[app org.flows.Curated01]
+name=Curated 01
+curated=true
+
+[app org.flows.Curated02]
+name=Curated 02
+curated=true
+
+[app org.flows.Curated03]
+name=Curated 03
+curated=true
+
+[app org.flows.Curated04]
+name=Curated 04
+curated=true
+
+[app org.flows.Curated05]
+name=Curated 05
+curated=true
+
+[app org.flows.Curated06]
+name=Curated 06
+curated=true
+
+[app org.flows.Curated07]
+name=Curated 07
+curated=true
+
+[app org.flows.Curated08]
+name=Curated 08
+curated=true
+
+[app org.flows.Curated09]
+name=Curated 09
+curated=true
+
+[app org.flows.Curated10]
+name=Curated 10
+curated=true
+
+[app org.flows.Curated11]
+name=Curated 11
+curated=true
+
+[app org.flows.Curated12]
+name=Curated 12
+curated=true
+
+[app org.flows.Recent01]
+name=Recent 01
+released_days_ago=1
+
+[app org.flows.Recent02]
+name=Recent 02
+released_days_ago=2
+
+[app org.flows.Recent03]
+name=Recent 03
+released_days_ago=3
+
+[app org.flows.Recent04]
+name=Recent 04
+released_days_ago=4
+
+[app org.flows.Recent05]
+name=Recent 05
+released_days_ago=5
+
+[app org.flows.Recent06]
+name=Recent 06
+released_days_ago=6
+
+[app org.flows.Recent07]
+name=Recent 07
+released_days_ago=7
+
+[app org.flows.Recent08]
+name=Recent 08
+released_days_ago=8
+
+[app org.flows.Recent09]
+name=Recent 09
+released_days_ago=9
+
+[app org.flows.Recent10]
+name=Recent 10
+released_days_ago=10
+
+[app org.flows.Recent11]
+name=Recent 11
+released_days_ago=11
+
+[app org.flows.Recent12]
+name=Recent 12
+released_days_ago=12
