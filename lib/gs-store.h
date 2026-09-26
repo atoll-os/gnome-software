@@ -54,6 +54,11 @@ void		 gs_store_flush			(GsStore		*self);
 const GsState	*gs_store_get_state		(GsStore		*self);
 GsAppHandle	*gs_store_get_handle		(GsStore		*self,
 						 GRefString		*key);
+void		 gs_store_need			(GsStore		*self,
+						 GRefString		*key,
+						 GsPluginRefineRequireFlags flags,
+						 gboolean		 lookup_state,
+						 GsNeedPriority		 priority);
 GArray		*gs_store_dup_gens		(GsStore		*self);
 void		 gs_store_note_object		(GsStore		*self,
 						 GRefString		*key,

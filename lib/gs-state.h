@@ -15,7 +15,8 @@ G_BEGIN_DECLS
 
 /*
  * The store's state (ARCHITECTURE.md, section 6): one record per key, the
- * result set of each query, and the generations of each source.
+ * result set of each query, the generations of each source, the job table
+ * and the refines in flight for the needs of views (6.6).
  *
  * gs_reduce() is pure: it reads the state and a message and writes a patch.
  * Later messages of the same batch read through the patch, so a batch
@@ -37,6 +38,7 @@ typedef enum {
 	GS_COMMAND_RUN_JOB,		/* run the operation job */
 	GS_COMMAND_CANCEL_JOB,		/* cancel the running operation job */
 	GS_COMMAND_PERSIST_OFFLINE_QUEUE,	/* write the jobs waiting for the network */
+	GS_COMMAND_REFINE,		/* refine the key for a view's need */
 } GsCommandType;
 
 typedef struct {
@@ -44,6 +46,9 @@ typedef struct {
 	GsSourceId	 source;
 	GRefString	*key;		/* (nullable) */
 	guint64		 job_id;	/* for the job commands */
+	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
+	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
+	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
 } GsCommand;
 
 typedef struct _GsState GsState;

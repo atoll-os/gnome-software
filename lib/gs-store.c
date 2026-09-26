@@ -396,6 +396,35 @@ gs_store_get_handle (GsStore    *self,
 }
 
 /**
+ * gs_store_need:
+ * @self: a #GsStore
+ * @key: the app a view shows
+ * @flags: the fields the view needs
+ * @lookup_state: whether the view needs a looked-up state (ARCHITECTURE.md, 7.2)
+ * @priority: how urgently
+ *
+ * Posts what a view needs of @key (ARCHITECTURE.md, 6.6). The reducer
+ * drops the need if the record already has it at the source's current
+ * generations, or if a refine asked for at those generations covers it;
+ * otherwise it asks for a %GS_COMMAND_REFINE. A need is never released:
+ * a refine asked for finishes, and its facts land in the store. Main
+ * thread only.
+ */
+void
+gs_store_need (GsStore                    *self,
+	       GRefString                 *key,
+	       GsPluginRefineRequireFlags  flags,
+	       gboolean                    lookup_state,
+	       GsNeedPriority              priority)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	gs_store_post (self, gs_msg_new_need (key, flags, lookup_state, priority));
+}
+
+/**
  * gs_store_get_state:
  * @self: a #GsStore
  *

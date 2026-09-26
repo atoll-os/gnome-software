@@ -13,6 +13,7 @@ struct _GsState {
 	GHashTable	*results;	/* (owned) utf8 query → (owned) GsResultSet */
 	GArray		*sources;	/* (owned) (element-type GsGens), indexed by GsSourceId */
 	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord */
+	GHashTable	*inflight;	/* (owned) GRefString key → (owned) GArray of InflightEntry */
 	guint64		 next_job_id;
 	gboolean	 online;
 	guint64		 version;	/* increases with every commit */
@@ -23,10 +24,20 @@ struct _GsPatch {
 	GHashTable	*results;	/* (owned) utf8 query → (owned) GsResultSet */
 	GHashTable	*gens;		/* (owned) GsSourceId → (owned) GsGens */
 	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord, or job_removed */
+	GHashTable	*inflight;	/* (owned) GRefString key → (owned) GArray of InflightEntry,
+					 * replacing the state's; empty to remove them */
 	guint64		 next_job_id;	/* 0 if unchanged */
 	gint		 online;	/* -1 if unchanged */
 	GPtrArray	*commands;	/* (owned) (element-type GsCommand) */
 };
+
+/* A refine a need asked for which has not reported back yet (6.6). */
+typedef struct {
+	GsSourceId			 source;
+	GsPluginRefineRequireFlags	 flags;
+	gboolean			 lookup_state;
+	GsGens				 gens;	/* the source's generations when it was asked for */
+} InflightEntry;
 
 /* The value of a job the patch removes. */
 static GsJobRecord job_removed;
@@ -86,6 +97,9 @@ gs_state_new (void)
 						(GDestroyNotify) gs_result_set_unref);
 	state->sources = g_array_new (FALSE, TRUE, sizeof (GsGens));
 	state->jobs = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, job_value_free);
+	state->inflight = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+						 (GDestroyNotify) g_ref_string_release,
+						 (GDestroyNotify) g_array_unref);
 	state->next_job_id = 1;
 	state->online = TRUE;
 	return state;
@@ -98,6 +112,7 @@ gs_state_free (GsState *state)
 	g_hash_table_unref (state->results);
 	g_array_unref (state->sources);
 	g_hash_table_unref (state->jobs);
+	g_hash_table_unref (state->inflight);
 	g_free (state);
 }
 
@@ -340,6 +355,18 @@ gs_state_apply (GsState *state,
 	}
 	g_hash_table_remove_all (patch->jobs);
 
+	/* the refines in flight change no record, so no key */
+	g_hash_table_iter_init (&iter, patch->inflight);
+	while (g_hash_table_iter_next (&iter, &k, &v)) {
+		GArray *entries = v;
+
+		if (entries->len == 0)
+			g_hash_table_remove (state->inflight, k);
+		else
+			g_hash_table_replace (state->inflight, g_ref_string_acquire (k), g_array_ref (entries));
+	}
+	g_hash_table_remove_all (patch->inflight);
+
 	if (patch->next_job_id != 0)
 		state->next_job_id = patch->next_job_id;
 	patch->next_job_id = 0;
@@ -375,6 +402,9 @@ gs_patch_new (void)
 						(GDestroyNotify) gs_result_set_unref);
 	patch->gens = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_free);
 	patch->jobs = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, job_value_free);
+	patch->inflight = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+						 (GDestroyNotify) g_ref_string_release,
+						 (GDestroyNotify) g_array_unref);
 	patch->online = -1;
 	patch->commands = g_ptr_array_new_with_free_func ((GDestroyNotify) command_free);
 	return patch;
@@ -387,6 +417,7 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->results);
 	g_hash_table_unref (patch->gens);
 	g_hash_table_unref (patch->jobs);
+	g_hash_table_unref (patch->inflight);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
 }
@@ -398,6 +429,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       g_hash_table_size (patch->results) == 0 &&
 	       g_hash_table_size (patch->gens) == 0 &&
 	       g_hash_table_size (patch->jobs) == 0 &&
+	       g_hash_table_size (patch->inflight) == 0 &&
 	       patch->next_job_id == 0 &&
 	       patch->online < 0 &&
 	       patch->commands->len == 0;
@@ -1036,6 +1068,137 @@ reduce_environment (const GsState *state,
 		start_offline_jobs (patch, state);
 }
 
+/* ------------------------------------------------------------------------ */
+/* needs (ARCHITECTURE.md, 6.6) */
+
+static GArray *
+patch_lookup_inflight (const GsPatch *patch,
+		       const GsState *state,
+		       GRefString    *key)
+{
+	GArray *entries = g_hash_table_lookup (patch->inflight, key);
+
+	return (entries != NULL) ? entries : g_hash_table_lookup (state->inflight, key);
+}
+
+/* Whether @record already has what a need asks for, read at @current. */
+static gboolean
+need_is_fresh (const GsAppRecord          *record,
+	       GsPluginRefineRequireFlags  flags,
+	       gboolean                    lookup_state,
+	       const GsGens               *current)
+{
+	if (record == NULL)
+		return FALSE;
+	if ((record->have & flags) != flags || record->meta->gen < current->meta)
+		return FALSE;
+	if (!lookup_state)
+		return TRUE;
+	return record->install != NULL &&
+	       record->install->provenance >= GS_PROVENANCE_LOOKUP &&
+	       record->install->gen >= current->install;
+}
+
+/* Whether @entry was asked for at @current, not before it. */
+static gboolean
+inflight_is_current (const InflightEntry *entry,
+		     GsSourceId           source,
+		     const GsGens        *current)
+{
+	return entry->source == source &&
+	       entry->gens.meta >= current->meta &&
+	       entry->gens.install >= current->install;
+}
+
+static void
+reduce_need (const GsState *state,
+	     const GsMsg   *msg,
+	     GsPatch       *patch)
+{
+	GRefString *key = msg->need.key;
+	GsPluginRefineRequireFlags flags = msg->need.flags;
+	gboolean lookup_state = msg->need.lookup_state;
+	const GsAppRecord *record = gs_patch_lookup_record (patch, state, key);
+	GsSourceId source = (record != NULL) ? record->source : 0;
+	GArray *old;
+	GArray *entries;
+	InflightEntry entry = { 0, };
+	GsCommand *command;
+	GsGens current;
+
+	gs_patch_get_gens (patch, state, source, &current);
+	if (need_is_fresh (record, flags, lookup_state, &current))
+		return;
+
+	/* a refine asked for at this generation covers it */
+	old = patch_lookup_inflight (patch, state, key);
+	for (guint i = 0; old != NULL && i < old->len; i++) {
+		const InflightEntry *e = &g_array_index (old, InflightEntry, i);
+
+		if (inflight_is_current (e, source, &current) &&
+		    (e->flags & flags) == flags &&
+		    (e->lookup_state || !lookup_state))
+			return;
+	}
+
+	/* keep the refines of this generation; older ones cannot cover a
+	 * need any more, whether or not they report back */
+	entries = g_array_new (FALSE, FALSE, sizeof (InflightEntry));
+	for (guint i = 0; old != NULL && i < old->len; i++) {
+		const InflightEntry *e = &g_array_index (old, InflightEntry, i);
+
+		if (e->source != source || inflight_is_current (e, source, &current))
+			g_array_append_val (entries, *e);
+	}
+	entry.source = source;
+	entry.flags = flags;
+	entry.lookup_state = lookup_state;
+	entry.gens = current;
+	g_array_append_val (entries, entry);
+	g_hash_table_replace (patch->inflight, g_ref_string_acquire (key), entries);
+
+	command = g_new0 (GsCommand, 1);
+	command->type = GS_COMMAND_REFINE;
+	command->source = source;
+	command->key = g_ref_string_acquire (key);
+	command->flags = flags;
+	command->lookup_state = lookup_state;
+	command->priority = msg->need.priority;
+	g_ptr_array_add (patch->commands, command);
+}
+
+/* Facts for @key from @source at @gens answer the refines asked for at
+ * those generations or before. */
+static void
+clear_inflight (const GsState *state,
+		GsPatch       *patch,
+		GRefString    *key,
+		GsSourceId     source,
+		const GsGens  *gens)
+{
+	GArray *old = patch_lookup_inflight (patch, state, key);
+	GArray *entries;
+
+	if (old == NULL || old->len == 0)
+		return;
+
+	entries = g_array_new (FALSE, FALSE, sizeof (InflightEntry));
+	for (guint i = 0; i < old->len; i++) {
+		const InflightEntry *e = &g_array_index (old, InflightEntry, i);
+		gboolean answered = (e->source == 0 || e->source == source) &&
+				    gens->meta >= e->gens.meta &&
+				    gens->install >= e->gens.install;
+
+		if (!answered)
+			g_array_append_val (entries, *e);
+	}
+	if (entries->len == old->len) {
+		g_array_unref (entries);
+		return;
+	}
+	g_hash_table_replace (patch->inflight, g_ref_string_acquire (key), entries);
+}
+
 static void
 reduce_facts (const GsState *state,
 	      const GsMsg   *msg,
@@ -1054,6 +1217,7 @@ reduce_facts (const GsState *state,
 		 * are dropped by the merge too */
 		if (facts->install != NULL && facts->install->gen >= current.install)
 			settle_awaiting_ops (state, facts, patch);
+		clear_inflight (state, patch, facts->key, msg->source, &msg->gens);
 		if (merged == old)
 			continue;
 		patch_set_record (patch, g_steal_pointer (&merged));
@@ -1184,6 +1348,9 @@ gs_reduce (const GsState *state,
 		break;
 	case GS_MSG_ENVIRONMENT:
 		reduce_environment (state, msg, patch);
+		break;
+	case GS_MSG_NEED:
+		reduce_need (state, msg, patch);
 		break;
 	default:
 		g_assert_not_reached ();

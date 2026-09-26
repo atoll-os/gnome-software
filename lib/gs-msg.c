@@ -178,6 +178,30 @@ gs_msg_new_environment (gboolean online)
 	return msg;
 }
 
+/**
+ * gs_msg_new_need:
+ * @key: the app
+ * @flags: the fields needed
+ * @lookup_state: whether its state has to be looked up (ARCHITECTURE.md, 7.2)
+ * @priority: how urgently
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_need (GRefString                 *key,
+		 GsPluginRefineRequireFlags  flags,
+		 gboolean                    lookup_state,
+		 GsNeedPriority              priority)
+{
+	GsMsg *msg = msg_new (GS_MSG_NEED, 0, NULL);
+
+	msg->need.key = g_ref_string_acquire (key);
+	msg->need.flags = flags;
+	msg->need.lookup_state = lookup_state;
+	msg->need.priority = priority;
+	return msg;
+}
+
 GsMsg *
 gs_msg_ref (GsMsg *msg)
 {
@@ -209,6 +233,9 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_JOB_FINISHED:
 		g_clear_pointer (&msg->job.key, g_ref_string_release);
 		g_clear_pointer (&msg->job.facts, gs_app_facts_free);
+		break;
+	case GS_MSG_NEED:
+		g_clear_pointer (&msg->need.key, g_ref_string_release);
 		break;
 	case GS_MSG_SOURCE_CHANGED:
 	case GS_MSG_ENVIRONMENT:

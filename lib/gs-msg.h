@@ -35,7 +35,14 @@ typedef enum {
 	GS_MSG_JOB_OP_FAILED,	/* it failed */
 	GS_MSG_JOB_FINISHED,	/* the loader job ended */
 	GS_MSG_ENVIRONMENT,	/* the network came or went */
+	GS_MSG_NEED,		/* a view needs fields or the state of an app */
 } GsMsgType;
+
+/* How urgently a view needs something (ARCHITECTURE.md, 6.6). */
+typedef enum {
+	GS_NEED_PRIORITY_VISIBLE,	/* a row or tile on screen */
+	GS_NEED_PRIORITY_FOCUS,		/* the subject of the page the user looks at */
+} GsNeedPriority;
 
 typedef enum {
 	GS_INTENT_INSTALL,
@@ -83,6 +90,12 @@ typedef struct {
 		struct {
 			gboolean online;
 		} environment;
+		struct {
+			GRefString *key;	/* (owned) */
+			GsPluginRefineRequireFlags flags;
+			gboolean lookup_state;	/* refine with a state lookup (7.2) */
+			GsNeedPriority priority;
+		} need;
 	};
 } GsMsg;
 
@@ -113,6 +126,10 @@ GsMsg	*gs_msg_new_job_op_failed	(guint64	 job_id,
 					 GRefString	*key);
 GsMsg	*gs_msg_new_job_finished	(guint64	 job_id);
 GsMsg	*gs_msg_new_environment		(gboolean	 online);
+GsMsg	*gs_msg_new_need		(GRefString	*key,
+					 GsPluginRefineRequireFlags flags,
+					 gboolean	 lookup_state,
+					 GsNeedPriority	 priority);
 GsMsg	*gs_msg_ref			(GsMsg		*msg);
 void	 gs_msg_unref			(GsMsg		*msg);
 
