@@ -625,7 +625,10 @@ the end of a job, and that no page ever reads one again.
   `FACTS` message (and, for a list, one `RESULT` with the keys) stamped
   with the generations the job was dispatched with. Pages that have not
   moved yet still get their `GsAppList` callback as today, so the adapter
-  is permanent code from the first stage, not a bridge.
+  is permanent code from the first stage, not a bridge. The plugin object
+  table remembers which metadata generation and fields it was sent from
+  the object it holds, so a list that returns the same object again, at
+  that generation and with no new fields, sends only its install part.
 - **Provenance.** A snapshot's presence is `CARRIED`, unless the job was a
   refine with `GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE`, which makes it
   `LOOKUP`.
@@ -1042,10 +1045,12 @@ These are estimates; the merge gate measures the real ones.
   Not built yet; what is built instead keeps records from being made at
   all: a job marked with `gs_plugin_job_set_skip_store()` posts neither
   facts nor a result. The refine a list runs before its end is marked
-  (the list posts the same apps, filtered, with its result), and so is the
-  category page's prefetch, which fills the page's own cache: before, it
-  gave the store a record of nearly every app of the catalogue at startup
-  (about 3,000: 1.8 MB of heap, and the fragmentation of their allocations).
+  (the list posts the same apps, filtered, with its result), and so are
+  the category page's prefetch, which fills the page's own cache, and the
+  overview's lists of each category, which only count the apps: before,
+  they gave the store a record of nearly every app of the catalogue at
+  startup (about 3,000: 1.8 MB of heap, and the fragmentation of their
+  allocations).
   Tiles of a prefetched category show the object's state until a job
   gives the store a record of the app.
 - **Diff and notify.** The diff over 763 keys takes microseconds. An update
