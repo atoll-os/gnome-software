@@ -1170,7 +1170,8 @@ Can land before stage 0; it needs only the perf gate.
   `changed_while_busy` (01-S5). The trace records each commit's messages
   (the message log) and, per commit, the number of distinct legacy objects
   per key and whether their states differ from the record (audit 01's A0
-  metric). Nothing in the UI reads the store yet.
+  metric; only a build with `-Dui_trace` keeps the weak references this
+  needs). Nothing in the UI reads the store yet.
 - **Proof:** table tests of the merge, provenance and generation rules; a
   test that applies shuffled message orders and checks the invariants;
   replays of the message logs of flows F1 to F11 through `gs_reduce()`

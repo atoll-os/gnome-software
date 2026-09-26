@@ -10,27 +10,55 @@
 #include "gs-store.h"
 
 /* What the plugins returned for a key: the object a job for the key is run
- * on (ARCHITECTURE.md, 7.1), and every object seen, to measure how many
- * there are (audit 01, A0). Views never read these. */
+ * on (ARCHITECTURE.md, 7.1), and, in a build with the UI trace, every
+ * object seen, to measure how many there are (audit 01, A0). Views never
+ * read these. The weak references cost more than the rest of the table,
+ * so only the trace pays for them. */
 typedef struct {
 	GsApp		*last;		/* (owned) */
+#ifdef ENABLE_UI_TRACE
 	GPtrArray	*seen;		/* (owned) (element-type GWeakRef) */
+#endif
 } ObjectEntry;
 
 static void
 object_entry_free (ObjectEntry *entry)
 {
 	g_clear_object (&entry->last);
+#ifdef ENABLE_UI_TRACE
 	g_ptr_array_unref (entry->seen);
+#endif
 	g_free (entry);
 }
 
+#ifdef ENABLE_UI_TRACE
 static void
 weak_ref_free (GWeakRef *ref)
 {
 	g_weak_ref_clear (ref);
 	g_free (ref);
 }
+
+/* Counts @app among the objects seen for @entry's key. */
+static void
+object_entry_add_seen (ObjectEntry *entry,
+		       GsApp       *app)
+{
+	GWeakRef *ref;
+
+	for (guint i = 0; i < entry->seen->len; i++) {
+		g_autoptr(GsApp) seen = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
+
+		if (seen == app)
+			return;
+		if (seen == NULL)
+			g_ptr_array_remove_index_fast (entry->seen, i--);
+	}
+	ref = g_new0 (GWeakRef, 1);
+	g_weak_ref_init (ref, app);
+	g_ptr_array_add (entry->seen, ref);
+}
+#endif
 
 /* How to load the result of a watched query (ARCHITECTURE.md, 9.5): it
  * holds functions and objects, so it is not in the state. */
@@ -633,8 +661,9 @@ gs_store_dup_gens (GsStore *self)
  * @key: the key of @app
  * @app: an object a plugin returned for @key
  *
- * Records @app as the object to run the next job for @key on, and counts it
- * among the objects seen for @key. Safe from any thread.
+ * Records @app as the object to run the next job for @key on, and, in a
+ * build with the UI trace, counts it among the objects seen for @key. Safe
+ * from any thread.
  */
 void
 gs_store_note_object (GsStore    *self,
@@ -643,7 +672,6 @@ gs_store_note_object (GsStore    *self,
 {
 	g_autoptr(GMutexLocker) locker = NULL;
 	ObjectEntry *entry;
-	GWeakRef *ref;
 
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
@@ -652,23 +680,16 @@ gs_store_note_object (GsStore    *self,
 	entry = g_hash_table_lookup (self->objects, key);
 	if (entry == NULL) {
 		entry = g_new0 (ObjectEntry, 1);
+#ifdef ENABLE_UI_TRACE
 		entry->seen = g_ptr_array_new_with_free_func ((GDestroyNotify) weak_ref_free);
+#endif
 		g_hash_table_insert (self->objects, g_ref_string_acquire (key), entry);
 	}
 	if (entry->last != app)
 		g_set_object (&entry->last, app);
-
-	for (guint i = 0; i < entry->seen->len; i++) {
-		g_autoptr(GsApp) seen = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
-
-		if (seen == app)
-			return;
-		if (seen == NULL)
-			g_ptr_array_remove_index_fast (entry->seen, i--);
-	}
-	ref = g_new0 (GWeakRef, 1);
-	g_weak_ref_init (ref, app);
-	g_ptr_array_add (entry->seen, ref);
+#ifdef ENABLE_UI_TRACE
+	object_entry_add_seen (entry, app);
+#endif
 }
 
 /**
@@ -695,6 +716,25 @@ gs_store_dup_object (GsStore    *self,
 	return (entry != NULL && entry->last != NULL) ? g_object_ref (entry->last) : NULL;
 }
 
+/* Counts @app, if alive, and whether its state differs from @record's
+ * presence (transient and unknown states do not count). */
+static void
+count_object (GsApp             *app,
+	      const GsAppRecord *record,
+	      guint             *n,
+	      gboolean          *differ)
+{
+	GsAppState state;
+
+	if (app == NULL)
+		return;
+	(*n)++;
+	state = gs_app_get_state (app);
+	if (record != NULL && record->install != NULL &&
+	    gs_app_state_is_presence (state) && state != record->install->presence)
+		*differ = TRUE;
+}
+
 /**
  * gs_store_count_objects:
  * @self: a #GsStore
@@ -704,7 +744,9 @@ gs_store_dup_object (GsStore    *self,
  *   presence (transient and unknown states do not count)
  *
  * Audit 01's A0 metric: how many distinct objects the plugins returned
- * for @key are alive, and whether they disagree with the store.
+ * for @key are alive, and whether they disagree with the store. Only a
+ * build with the UI trace keeps every object seen; any other counts the
+ * last one only.
  *
  * Returns: the number of objects alive
  */
@@ -727,17 +769,14 @@ gs_store_count_objects (GsStore           *self,
 	if (entry == NULL)
 		return 0;
 
+#ifdef ENABLE_UI_TRACE
 	for (guint i = 0; i < entry->seen->len; i++) {
 		g_autoptr(GsApp) app = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
-		GsAppState state;
 
-		if (app == NULL)
-			continue;
-		n++;
-		state = gs_app_get_state (app);
-		if (record != NULL && record->install != NULL &&
-		    gs_app_state_is_presence (state) && state != record->install->presence)
-			*out_differ = TRUE;
+		count_object (app, record, &n, out_differ);
 	}
+#else
+	count_object (entry->last, record, &n, out_differ);
+#endif
 	return n;
 }
