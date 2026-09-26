@@ -33,6 +33,7 @@ fi
 mkdir -p _build/flows
 env -u G_MESSAGES_DEBUG \
 	FLOW_TIME_SCALE=${FLOW_TIME_SCALE:-3} \
+	FLOW_REPLAY="$PWD/_build/tests/flows/flow-replay" \
 	MUTTER_LOG="$PWD/_build/flows/mutter.log" \
 	FLOW_SESSION_WRAPPER="dbus-run-session -- $here/flow-session.sh" \
 	tests/flows/run.sh --log _build/flows "$@"

@@ -466,6 +466,7 @@ def main():
     parser.add_argument('--trace', required=True)
     parser.add_argument('--stderr')
     parser.add_argument('--rc', type=int, default=0)
+    parser.add_argument('--replay', help='the output of flow-replay for the trace')
     parser.add_argument('--ignore', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stderr.ignore'),
                         help='regexes of stderr lines I4 accepts (default: stderr.ignore next to this file)')
     parser.add_argument('--report')
@@ -478,6 +479,16 @@ def main():
 
     checker = Checker(load_trace(args.trace), args.rc, stderr)
     xfail = checker.run(load_expectations(args.flow))
+
+    # the store's message log replays with the records' invariants holding
+    if args.replay:
+        with open(args.replay, errors='replace') as f:
+            replay = [l.strip() for l in f if l.startswith('replay:')]
+        failures = [l for l in replay if 'FAIL' in l or 'failures' in l]
+        if failures:
+            checker.fail(failures[0])
+        elif not any(l.startswith('replay: OK') for l in replay):
+            checker.fail('replay: no result')
 
     # I4: no warning, critical or error on stderr, other than the ones the
     # ignore file lists as noise of the test environment

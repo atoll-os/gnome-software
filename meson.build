@@ -338,6 +338,9 @@ add_test_setup('default',
 
 subdir('data')
 subdir('lib')
+if get_option('ui_trace')
+  subdir('tests/flows')
+endif
 subdir('src')
 subdir('plugins')
 if get_option('external_appstream')

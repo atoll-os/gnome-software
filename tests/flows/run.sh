@@ -13,6 +13,8 @@
 #        FLOWS                 comma separated names, instead of arguments
 #        FLOW_FRAME_BUDGET_MS  the longest a frame may take (default: 250;
 #                              empty to only report the longest)
+#        FLOW_REPLAY           flow-replay from the build (-Dui_trace): replays
+#                              each flow's store messages and checks them
 # exit:  0 all flows passed or failed as expected, 1 otherwise
 set -u
 here=$(dirname "$(readlink -f "$0")")
@@ -141,9 +143,16 @@ for f in "${flows[@]}"; do
 	# shellcheck disable=SC2086
 	${FLOW_SESSION_WRAPPER:-dbus-run-session --} "$0" --log "$log" --one "$path" >"$log/$name.session" 2>&1
 	secs=$(awk "BEGIN { printf \"%.1f\", $(date +%s.%N) - $start }")
+	# the store's message log, replayed through the reducer (flow-replay.c)
+	replay_opt=
+	if [ -n "${FLOW_REPLAY:-}" ] && [ -x "$FLOW_REPLAY" ]; then
+		"$FLOW_REPLAY" "$log/$name.jsonl" >"$log/$name.replay" 2>&1
+		replay_opt="--replay $log/$name.replay"
+	fi
+	# shellcheck disable=SC2086
 	result=$(python3 "$here/check.py" --flow "$path" --trace "$log/$name.jsonl" \
 		--stderr "$log/$name.err" --rc "$(cat "$log/$name.rc" 2>/dev/null || echo 125)" \
-		--report "$log/$name.report")
+		--report "$log/$name.report" $replay_opt)
 	rc=$?
 	printf 'flow: %-8s %-28s %6ss\n' "$result" "$name" "$secs"
 	if [ $rc = 0 ]; then
