@@ -521,6 +521,22 @@ msg_type_to_string (GsMsgType type)
 		return "result";
 	case GS_MSG_SOURCE_CHANGED:
 		return "source-changed";
+	case GS_MSG_INTENT:
+		return "intent";
+	case GS_MSG_JOB_OP_STARTED:
+		return "job-op-started";
+	case GS_MSG_JOB_PROGRESS:
+		return "job-progress";
+	case GS_MSG_JOB_OP_DONE:
+		return "job-op-done";
+	case GS_MSG_JOB_OP_FAILED:
+		return "job-op-failed";
+	case GS_MSG_JOB_FINISHED:
+		return "job-finished";
+	case GS_MSG_ENVIRONMENT:
+		return "environment";
+	case GS_MSG_NEED:
+		return "need";
 	default:
 		return "unknown";
 	}

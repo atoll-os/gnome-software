@@ -230,6 +230,24 @@ lookup_state (GsStoreRunner *runner,
 	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL, NULL, NULL);
 }
 
+/* A refine for what a view needs (ARCHITECTURE.md, 6.6); its facts reach
+ * the store as every job's do. */
+static void
+refine_for_need (GsStoreRunner   *runner,
+		 const GsCommand *command)
+{
+	g_autoptr(GsApp) app = gs_store_dup_object (runner->store, command->key);
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	GsPluginRefineFlags flags = GS_PLUGIN_REFINE_FLAGS_INTERACTIVE;
+
+	if (app == NULL)
+		return;
+	if (command->lookup_state)
+		flags |= GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE;
+	plugin_job = gs_plugin_job_refine_new_for_app (app, flags, command->flags);
+	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL, NULL, NULL);
+}
+
 static gchar *
 offline_queue_path (void)
 {
@@ -291,6 +309,9 @@ committed_cb (GsStore  *store,
 			break;
 		case GS_COMMAND_PERSIST_OFFLINE_QUEUE:
 			persist_offline_queue (runner);
+			break;
+		case GS_COMMAND_REFINE:
+			refine_for_need (runner, command);
 			break;
 		default:
 			break;
