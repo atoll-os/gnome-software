@@ -45,6 +45,12 @@
  * desktop categories of generate_categories, for flows which need many
  * apps, such as a category page.
  *
+ * An app can be featured and curated (featured=true, curated=true), have
+ * been released some days ago (released_days_ago=<n>), provide tags such as
+ * MIME types (provides=<list>), which the overview and the extras page ask
+ * for, and come from a repository (repository=<name>), which the flow can
+ * disable.
+ *
  * It runs entirely in the main thread, so it needs no locking. A flow can
  * inject failures and changes through the "fake" action of the action
  * group set as the "gs-ui-trace-fake" data of the plugin.
@@ -64,6 +70,12 @@ typedef struct {
 	CatalogState	 state;
 	gboolean	 desktop;
 	gchar		**categories;  /* (nullable), desktop categories */
+	gboolean	 featured;
+	gboolean	 curated;
+	gint		 released_days_ago;  /* < 0 when unset */
+	gchar		**provides;  /* (nullable), such as MIME types */
+	gchar		*repository;  /* (nullable) */
+	gboolean	 repository_off;
 } CatalogEntry;
 
 struct _GsPluginDummyCatalog {
@@ -110,6 +122,8 @@ catalog_entry_free (CatalogEntry *entry)
 	g_free (entry->name);
 	g_free (entry->summary);
 	g_strfreev (entry->categories);
+	g_strfreev (entry->provides);
+	g_free (entry->repository);
 	g_free (entry);
 }
 
@@ -253,6 +267,7 @@ catalog_generate (GsPluginDummyCatalog *self,
 		entry->state = CATALOG_STATE_AVAILABLE;
 		entry->desktop = TRUE;
 		entry->categories = g_strdupv (categories);
+		entry->released_days_ago = -1;
 		catalog_add_entry (self, entry);
 	}
 }
@@ -323,6 +338,13 @@ catalog_load (GsPluginDummyCatalog  *self,
 		if (g_key_file_has_key (key_file, groups[i], "desktop", NULL))
 			entry->desktop = g_key_file_get_boolean (key_file, groups[i], "desktop", NULL);
 		entry->categories = g_key_file_get_string_list (key_file, groups[i], "categories", NULL, NULL);
+		entry->featured = g_key_file_get_boolean (key_file, groups[i], "featured", NULL);
+		entry->curated = g_key_file_get_boolean (key_file, groups[i], "curated", NULL);
+		entry->released_days_ago = -1;
+		if (g_key_file_has_key (key_file, groups[i], "released_days_ago", NULL))
+			entry->released_days_ago = MAX (0, g_key_file_get_integer (key_file, groups[i], "released_days_ago", NULL));
+		entry->provides = g_key_file_get_string_list (key_file, groups[i], "provides", NULL, NULL);
+		entry->repository = g_key_file_get_string (key_file, groups[i], "repository", NULL);
 
 		catalog_add_entry (self, entry);
 	}
@@ -342,6 +364,9 @@ catalog_entry_get_app_state (CatalogEntry *entry)
 		return GS_APP_STATE_UPDATABLE_LIVE;
 	case CATALOG_STATE_AVAILABLE:
 	default:
+		/* no longer available from a disabled repository */
+		if (entry->repository_off)
+			return GS_APP_STATE_UNAVAILABLE;
 		return GS_APP_STATE_AVAILABLE;
 	}
 }
@@ -386,7 +411,13 @@ get_app (GsPluginDummyCatalog *self,
 	for (guint i = 0; entry->categories != NULL && entry->categories[i] != NULL; i++)
 		gs_app_add_category (app, entry->categories[i]);
 	icon = g_themed_icon_new ("application-x-executable");
+	/* the carousel of the overview shows only apps with a large icon */
+	if (entry->featured)
+		gs_icon_set_width (icon, 128);
 	gs_app_add_icon (app, icon);
+	if (entry->released_days_ago >= 0)
+		gs_app_set_release_date (app, (guint64) (g_get_real_time () / G_USEC_PER_SEC) -
+					 (guint64) entry->released_days_ago * 24 * 60 * 60);
 	if (entry->state == CATALOG_STATE_UPDATABLE)
 		gs_app_set_update_details_text (app, "Fixes from the flow tests.");
 	gs_app_set_state (app, catalog_entry_get_app_state (entry));
@@ -628,6 +659,22 @@ entry_matches_category (CatalogEntry *entry,
 	return FALSE;
 }
 
+/* Whether the app was released at @since or later */
+static gboolean
+entry_released_since (CatalogEntry *entry,
+                      GDateTime    *since)
+{
+	g_autoptr(GDateTime) now = NULL;
+	g_autoptr(GDateTime) released = NULL;
+
+	if (entry->released_days_ago < 0)
+		return FALSE;
+
+	now = g_date_time_new_now_local ();
+	released = g_date_time_add_days (now, -entry->released_days_ago);
+	return g_date_time_compare (released, since) >= 0;
+}
+
 static gboolean
 entry_matches_keywords (CatalogEntry        *entry,
                         const gchar * const *keywords)
@@ -656,6 +703,10 @@ list_apps (GsPluginDummyCatalog *self,
 	GsCategory *category = NULL;
 	GsAppQueryTristate is_installed = GS_APP_QUERY_TRISTATE_UNSET;
 	GsAppQueryTristate is_for_update = GS_APP_QUERY_TRISTATE_UNSET;
+	GsAppQueryTristate is_featured = GS_APP_QUERY_TRISTATE_UNSET;
+	GsAppQueryTristate is_curated = GS_APP_QUERY_TRISTATE_UNSET;
+	GDateTime *released_since = NULL;
+	const gchar *provides_tag = NULL;
 
 	if (query != NULL) {
 		keywords = gs_app_query_get_keywords (query);
@@ -663,12 +714,20 @@ list_apps (GsPluginDummyCatalog *self,
 		alternate_of = gs_app_query_get_alternate_of (query);
 		is_installed = gs_app_query_get_is_installed (query);
 		is_for_update = gs_app_query_get_is_for_update (query);
+		is_featured = gs_app_query_get_is_featured (query);
+		is_curated = gs_app_query_get_is_curated (query);
+		released_since = gs_app_query_get_released_since (query);
+		if (gs_app_query_get_provides (query, &provides_tag) == GS_APP_QUERY_PROVIDES_UNKNOWN)
+			provides_tag = NULL;
 	}
 
-	/* anything else, such as curated apps, finds nothing */
+	/* anything else, such as the apps of some developers, finds nothing */
 	if (keywords == NULL && alternate_of == NULL && category == NULL &&
 	    is_installed == GS_APP_QUERY_TRISTATE_UNSET &&
-	    is_for_update == GS_APP_QUERY_TRISTATE_UNSET)
+	    is_for_update == GS_APP_QUERY_TRISTATE_UNSET &&
+	    is_featured == GS_APP_QUERY_TRISTATE_UNSET &&
+	    is_curated == GS_APP_QUERY_TRISTATE_UNSET &&
+	    released_since == NULL && provides_tag == NULL)
 		return g_steal_pointer (&list);
 
 	for (guint i = 0; i < self->order->len; i++) {
@@ -686,6 +745,17 @@ list_apps (GsPluginDummyCatalog *self,
 		if (is_installed == GS_APP_QUERY_TRISTATE_FALSE && entry->state != CATALOG_STATE_AVAILABLE)
 			continue;
 		if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE && entry->state != CATALOG_STATE_UPDATABLE)
+			continue;
+		if (is_featured != GS_APP_QUERY_TRISTATE_UNSET &&
+		    entry->featured != (is_featured == GS_APP_QUERY_TRISTATE_TRUE))
+			continue;
+		if (is_curated != GS_APP_QUERY_TRISTATE_UNSET &&
+		    entry->curated != (is_curated == GS_APP_QUERY_TRISTATE_TRUE))
+			continue;
+		if (released_since != NULL && !entry_released_since (entry, released_since))
+			continue;
+		if (provides_tag != NULL &&
+		    (entry->provides == NULL || !g_strv_contains ((const gchar * const *) entry->provides, provides_tag)))
 			continue;
 
 		app = get_app (self, entry);
@@ -1301,9 +1371,36 @@ gs_plugin_dummy_catalog_refresh_metadata_finish (GsPlugin      *plugin,
 	return g_task_propagate_boolean (G_TASK (result), error);
 }
 
+/* Disables or enables a repository, as the repositories dialog does: its
+ * apps are no longer available, or available again. As a real plugin does,
+ * this says the repository changed and asks for a reload; the objects the
+ * plugin already made keep the state they had, until it is looked up. */
+static void
+set_repository (GsPluginDummyCatalog *self,
+                const gchar          *name,
+                gboolean              enabled)
+{
+	GsPlugin *plugin = GS_PLUGIN (self);
+	g_autoptr(GsApp) repository = gs_app_new (name);
+	GHashTableIter iter;
+	CatalogEntry *entry;
+
+	g_hash_table_iter_init (&iter, self->entries);
+	while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &entry)) {
+		if (g_strcmp0 (entry->repository, name) == 0)
+			entry->repository_off = !enabled;
+	}
+
+	gs_app_set_kind (repository, AS_COMPONENT_KIND_REPOSITORY);
+	gs_app_set_management_plugin (repository, plugin);
+	gs_app_set_state (repository, enabled ? GS_APP_STATE_INSTALLED : GS_APP_STATE_AVAILABLE);
+	gs_plugin_repository_changed (plugin, repository);
+	gs_plugin_reload (plugin);
+}
+
 /* The "fake" action: "fail next install|uninstall|update",
- * "fail list-updates on|off",
- * "invalidate-cache" or "updatable <id>" */
+ * "fail list-updates on|off", "invalidate-cache", "updatable <id>",
+ * "source-changed" or "repository <name> off|on" */
 static void
 fake_activate_cb (GSimpleAction *action,
                   GVariant      *parameter,
@@ -1338,6 +1435,20 @@ fake_activate_cb (GSimpleAction *action,
 	if (g_str_has_prefix (what, "updatable ")) {
 		make_updatable (self, what + strlen ("updatable "));
 		return;
+	}
+	/* what the plugin posts when its data changed: the store learns at
+	 * once, the pages after the plugin loader's delay */
+	if (g_str_equal (what, "source-changed")) {
+		gs_plugin_reload (GS_PLUGIN (self));
+		return;
+	}
+	if (g_str_has_prefix (what, "repository ")) {
+		g_auto(GStrv) args = g_strsplit (what + strlen ("repository "), " ", 2);
+		if (args[0] != NULL && args[1] != NULL &&
+		    (g_str_equal (args[1], "off") || g_str_equal (args[1], "on"))) {
+			set_repository (self, args[0], g_str_equal (args[1], "on"));
+			return;
+		}
 	}
 
 	g_warning ("Unknown fake event ‘%s’", what);
