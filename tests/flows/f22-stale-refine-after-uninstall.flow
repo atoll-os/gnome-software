@@ -1,0 +1,32 @@
+# F22: uninstall an app while the slow refine of its details page runs.
+# The refine read the app's state before the uninstall and writes it after
+# it, as a Flatpak refine which listed the installed refs before the
+# transaction ended (race R6). The page must stay on Install and never go
+# back to Open and Uninstall.
+
+auto-confirm on
+mark open
+details org.flows.First
+wait details.buttons=open,trash
+
+mark remove
+click details.remove
+wait details.buttons=install 15
+sleep 4000
+checkpoint
+quit
+
+[expect]
+sequence details.buttons @remove open,trash( cancel(:off)?)* install
+
+[catalog]
+profile=flatpak
+uninstall_ms=500
+slow_refine_ms=3000
+refine_state_at_start=true
+# the page keeps its object, as Flatpak does for an app in its cache
+new_object_after_op=false
+
+[app org.flows.First]
+name=First
+state=installed

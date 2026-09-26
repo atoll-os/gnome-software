@@ -90,6 +90,7 @@ struct _GsPluginDummyCatalog {
 	gboolean		 installed_changed_after_op;
 	gboolean		 serial_ops;
 	gboolean		 refresh_cached_after_op;
+	gboolean		 refine_state_at_start;
 	GQueue			 waiting_ops;  /* (element-type GTask) */
 	gboolean		 op_running;
 
@@ -289,6 +290,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 	self->installed_changed_after_op = get_switch (key_file, "installed_changed_after_op", flatpak);
 	self->serial_ops = get_switch (key_file, "serial_ops", flatpak);
 	self->refresh_cached_after_op = get_switch (key_file, "refresh_cached_after_op", TRUE);
+	self->refine_state_at_start = get_switch (key_file, "refine_state_at_start", FALSE);
 	state_at = g_key_file_get_string (key_file, "catalog", "state_at", NULL);
 	self->state_at_job_end = g_strcmp0 (state_at, "job-end") == 0;
 	uninstall_progress = g_key_file_get_string (key_file, "catalog", "uninstall_progress", NULL);
@@ -396,12 +398,24 @@ get_app (GsPluginDummyCatalog *self,
 static void
 refine_app (GsPluginDummyCatalog       *self,
             GsApp                      *app,
-            GsPluginRefineRequireFlags  require_flags)
+            GsPluginRefineRequireFlags  require_flags,
+            GsAppState                  state_at_start)
 {
 	CatalogEntry *entry = lookup_entry (self, app);
+	GsAppState state;
 
 	if (entry == NULL || !gs_app_has_management_plugin (app, GS_PLUGIN (self)))
 		return;
+
+	/* with refine_state_at_start, the refine sets the state it read when
+	 * it started, whatever happened to the app meanwhile, as a Flatpak
+	 * refine which read the installed refs before an operation finished
+	 * does (race R6) */
+	state = gs_app_get_state (app);
+	if (state_at_start != GS_APP_STATE_UNKNOWN &&
+	    state != GS_APP_STATE_INSTALLING && state != GS_APP_STATE_REMOVING &&
+	    state != GS_APP_STATE_DOWNLOADING && state != GS_APP_STATE_QUEUED_FOR_INSTALL)
+		gs_app_set_state (app, state_at_start);
 
 	/* the state is only looked up when unknown, as with Flatpak */
 	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
@@ -491,12 +505,14 @@ gs_plugin_dummy_catalog_adopt_app (GsPlugin *plugin,
 typedef struct {
 	GsAppList			*list;
 	GsPluginRefineRequireFlags	 require_flags;
+	GArray				*states_at_start;  /* (nullable) (element-type GsAppState) */
 } RefineData;
 
 static void
 refine_data_free (RefineData *data)
 {
 	g_object_unref (data->list);
+	g_clear_pointer (&data->states_at_start, g_array_unref);
 	g_free (data);
 }
 
@@ -532,6 +548,15 @@ gs_plugin_dummy_catalog_refine_async (GsPlugin                   *plugin,
 	data = g_new0 (RefineData, 1);
 	data->list = g_object_ref (list);
 	data->require_flags = require_flags;
+	if (self->refine_state_at_start) {
+		data->states_at_start = g_array_new (FALSE, FALSE, sizeof (GsAppState));
+		for (guint i = 0; i < gs_app_list_length (list); i++) {
+			CatalogEntry *entry = lookup_entry (self, gs_app_list_index (list, i));
+			GsAppState state = (entry != NULL) ? catalog_entry_get_app_state (entry) : GS_APP_STATE_UNKNOWN;
+
+			g_array_append_val (data->states_at_start, state);
+		}
+	}
 	g_task_set_task_data (task, data, (GDestroyNotify) refine_data_free);
 
 	delay = g_task_new (plugin, cancellable, refine_delay_cb, g_steal_pointer (&task));
@@ -555,7 +580,9 @@ refine_delay_cb (GObject      *source_object,
 	}
 
 	for (guint i = 0; i < gs_app_list_length (data->list); i++)
-		refine_app (self, gs_app_list_index (data->list, i), data->require_flags);
+		refine_app (self, gs_app_list_index (data->list, i), data->require_flags,
+			    data->states_at_start != NULL ?
+			    g_array_index (data->states_at_start, GsAppState, i) : GS_APP_STATE_UNKNOWN);
 
 	g_task_return_boolean (task, TRUE);
 }

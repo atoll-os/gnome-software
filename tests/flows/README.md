@@ -141,7 +141,8 @@ permissions or the data size are asked for), `list_updates_ms`,
 category), `job_tail_ms` (the job goes on after the operation),
 `state_at=op-done|job-end`, `uninstall_progress=none`,
 `new_object_after_op`, `installed_changed_after_op`, `serial_ops`,
-`refresh_cached_after_op`, `export_desktop_ms`,
+`refresh_cached_after_op`, `refine_state_at_start` (a refine sets the
+state it read when it started, over one set meanwhile), `export_desktop_ms`,
 `refresh_makes_updatable=<id>`, and `generate=<n>` with
 `generate_categories=<list>` for n available apps `org.flows.Tile001` on.
 App groups take `name`, `summary`, `state=available|installed|updatable`,
