@@ -71,6 +71,7 @@ struct _GsPluginLoader
 	guint			 updates_changed_cnt;
 	guint			 reload_id;
 	GHashTable		*disallow_updates;	/* GsPlugin : const char *name */
+	GHashTable		*set_up_plugins;	/* (owned) (element-type GsPlugin); plugins whose setup was started */
 
 	GNetworkMonitor		*network_monitor;
 	gulong			 network_changed_handler;
@@ -1450,7 +1451,10 @@ gs_plugin_loader_shutdown (GsPluginLoader *plugin_loader,
 	for (guint i = 0; i < plugin_loader->plugins->len; i++) {
 		GsPlugin *plugin = GS_PLUGIN (plugin_loader->plugins->pdata[i]);
 
-		if (!gs_plugin_get_enabled (plugin))
+		/* A plugin whose setup failed is disabled, but its setup may
+		 * have started a worker thread, which has to be stopped. */
+		if (!gs_plugin_get_enabled (plugin) &&
+		    !g_hash_table_contains (plugin_loader->set_up_plugins, plugin))
 			continue;
 
 		gs_plugin_shutdown_async (plugin, cancellable, plugin_shutdown_cb, &shutdown_data);
@@ -1472,6 +1476,7 @@ gs_plugin_loader_shutdown (GsPluginLoader *plugin_loader,
 	g_clear_pointer (&shutdown_data.context, g_main_context_unref);
 
 	/* Clear some internal data structures. */
+	g_hash_table_remove_all (plugin_loader->set_up_plugins);
 	gs_plugin_loader_remove_all_plugins (plugin_loader);
 	gs_plugin_loader_remove_all_file_monitors (plugin_loader);
 	plugin_loader->setup_complete = FALSE;
@@ -1932,6 +1937,7 @@ finish_setup_get_bus (GTask *task)
 			continue;
 
 		if (GS_PLUGIN_GET_CLASS (plugin)->setup_async != NULL) {
+			g_hash_table_add (plugin_loader->set_up_plugins, plugin);
 			data->n_pending++;
 			GS_PLUGIN_GET_CLASS (plugin)->setup_async (plugin, cancellable,
 								   plugin_setup_cb, g_object_ref (task));
@@ -2273,6 +2279,7 @@ gs_plugin_loader_finalize (GObject *object)
 	g_ptr_array_unref (plugin_loader->file_monitors);
 	g_hash_table_unref (plugin_loader->events_by_id);
 	g_hash_table_unref (plugin_loader->disallow_updates);
+	g_hash_table_unref (plugin_loader->set_up_plugins);
 
 	g_mutex_clear (&plugin_loader->pending_apps_mutex);
 	g_mutex_clear (&plugin_loader->events_by_id_mutex);
@@ -2517,6 +2524,7 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 
 	/* the settings key sets the initial override */
 	plugin_loader->disallow_updates = g_hash_table_new (g_direct_hash, g_direct_equal);
+	plugin_loader->set_up_plugins = g_hash_table_new (g_direct_hash, g_direct_equal);
 	gs_plugin_loader_allow_updates_recheck (plugin_loader);
 
 	/* get the language from the locale (i.e. strip the territory, codeset
