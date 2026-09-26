@@ -20,6 +20,7 @@
 
 #include "gs-common.h"
 #include "gs-shell.h"
+#include "gs-store.h"
 #include "gs-basic-auth-dialog.h"
 #include "gs-details-page.h"
 #include "gs-installed-page.h"
@@ -67,6 +68,7 @@ struct _GsShell
 	AdwApplicationWindow	 parent_object;
 
 	GSettings		*settings;
+	guint			 store_tick_id;
 	gulong			 settings_changed_download_updates_id;
 
 	GCancellable		*cancellable;
@@ -2378,6 +2380,37 @@ gs_shell_is_running (GsShell *self)
 	return self->plugin_loader != NULL;
 }
 
+/* The store's commits are tied to the frame clock (ARCHITECTURE.md, 6.4):
+ * the tick runs in the update phase, before layout and paint, so everything
+ * reduced in a frame is drawn in it. Without a mapped window, the store
+ * flushes at once. */
+static gboolean
+gs_shell_store_tick_cb (GtkWidget     *widget,
+			GdkFrameClock *frame_clock,
+			gpointer       user_data)
+{
+	GsShell *shell = GS_SHELL (widget);
+
+	shell->store_tick_id = 0;
+	gs_store_flush (gs_plugin_loader_get_store (shell->plugin_loader));
+	return G_SOURCE_REMOVE;
+}
+
+static void
+gs_shell_store_schedule_cb (GsStore  *store,
+			    gpointer  user_data)
+{
+	GsShell *shell = GS_SHELL (user_data);
+
+	if (!gtk_widget_get_mapped (GTK_WIDGET (shell))) {
+		gs_store_flush (store);
+		return;
+	}
+	if (shell->store_tick_id != 0)
+		return;
+	shell->store_tick_id = gtk_widget_add_tick_callback (GTK_WIDGET (shell), gs_shell_store_tick_cb, NULL, NULL);
+}
+
 void
 gs_shell_setup (GsShell *shell, GsPluginLoader *plugin_loader, GCancellable *cancellable)
 {
@@ -2386,6 +2419,8 @@ gs_shell_setup (GsShell *shell, GsPluginLoader *plugin_loader, GCancellable *can
 	g_return_if_fail (GS_IS_SHELL (shell));
 
 	shell->plugin_loader = g_object_ref (plugin_loader);
+	gs_store_set_scheduler (gs_plugin_loader_get_store (plugin_loader),
+				gs_shell_store_schedule_cb, shell, NULL);
 	g_signal_connect_object (shell->plugin_loader, "notify::events",
 				 G_CALLBACK (gs_shell_events_notify_cb),
 				 shell, 0);
@@ -2773,6 +2808,14 @@ static void
 gs_shell_dispose (GObject *object)
 {
 	GsShell *shell = GS_SHELL (object);
+
+	/* the store outlives the window */
+	if (shell->store_tick_id != 0) {
+		gtk_widget_remove_tick_callback (GTK_WIDGET (shell), shell->store_tick_id);
+		shell->store_tick_id = 0;
+	}
+	if (shell->plugin_loader != NULL)
+		gs_store_set_scheduler (gs_plugin_loader_get_store (shell->plugin_loader), NULL, NULL, NULL);
 
 	if (shell->installed_updates_dialog != NULL)
 		adw_dialog_force_close (ADW_DIALOG (shell->installed_updates_dialog));
