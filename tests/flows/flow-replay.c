@@ -143,7 +143,8 @@ msg_from_json (JsonObject *obj)
 		return NULL;
 	}
 	if (g_strcmp0 (type, "environment") == 0)
-		return gs_msg_new_environment (json_object_get_boolean_member (obj, "online"));
+		return gs_msg_new_environment (json_object_get_boolean_member (obj, "online"),
+					       json_object_get_boolean_member_with_default (obj, "metered", FALSE));
 	if (g_strcmp0 (type, "need") == 0) {
 		g_autoptr(GRefString) key = g_ref_string_new_intern (json_object_get_string_member (obj, "key"));
 

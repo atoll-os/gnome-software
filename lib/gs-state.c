@@ -16,6 +16,7 @@ struct _GsState {
 	GHashTable	*inflight;	/* (owned) GRefString key → (owned) GArray of InflightEntry */
 	guint64		 next_job_id;
 	gboolean	 online;
+	gboolean	 metered;
 	guint64		 version;	/* increases with every commit */
 };
 
@@ -28,6 +29,7 @@ struct _GsPatch {
 					 * replacing the state's; empty to remove them */
 	guint64		 next_job_id;	/* 0 if unchanged */
 	gint		 online;	/* -1 if unchanged */
+	gint		 metered;	/* -1 if unchanged */
 	GPtrArray	*commands;	/* (owned) (element-type GsCommand) */
 };
 
@@ -375,6 +377,9 @@ gs_state_apply (GsState *state,
 	if (patch->online >= 0)
 		state->online = patch->online;
 	patch->online = -1;
+	if (patch->metered >= 0)
+		state->metered = patch->metered;
+	patch->metered = -1;
 
 	state->version++;
 	return changes;
@@ -408,6 +413,7 @@ gs_patch_new (void)
 						 (GDestroyNotify) g_ref_string_release,
 						 (GDestroyNotify) g_array_unref);
 	patch->online = -1;
+	patch->metered = -1;
 	patch->commands = g_ptr_array_new_with_free_func ((GDestroyNotify) command_free);
 	return patch;
 }
@@ -434,6 +440,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       g_hash_table_size (patch->inflight) == 0 &&
 	       patch->next_job_id == 0 &&
 	       patch->online < 0 &&
+	       patch->metered < 0 &&
 	       patch->commands->len == 0;
 }
 
@@ -567,6 +574,17 @@ patch_get_online (const GsPatch *patch,
 		  const GsState *state)
 {
 	return (patch->online >= 0) ? patch->online : state->online;
+}
+
+/* Whether the jobs queued for the network may run: online, and not on a
+ * metered connection, as the old install queue was flushed */
+static gboolean
+patch_get_can_run_queued (const GsPatch *patch,
+			  const GsState *state)
+{
+	gboolean metered = (patch->metered >= 0) ? patch->metered : state->metered;
+
+	return patch_get_online (patch, state) && !metered;
 }
 
 static guint64
@@ -1010,10 +1028,11 @@ reduce_environment (const GsState *state,
 		    const GsMsg   *msg,
 		    GsPatch       *patch)
 {
-	gboolean was_online = patch_get_online (patch, state);
+	gboolean could_run_queued = patch_get_can_run_queued (patch, state);
 
 	patch->online = msg->environment.online;
-	if (!was_online && msg->environment.online)
+	patch->metered = msg->environment.metered;
+	if (!could_run_queued && patch_get_can_run_queued (patch, state))
 		start_offline_jobs (patch, state);
 }
 

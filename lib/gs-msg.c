@@ -170,11 +170,13 @@ gs_msg_new_job_finished (guint64 job_id)
 }
 
 GsMsg *
-gs_msg_new_environment (gboolean online)
+gs_msg_new_environment (gboolean online,
+			gboolean metered)
 {
 	GsMsg *msg = msg_new (GS_MSG_ENVIRONMENT, 0, NULL);
 
 	msg->environment.online = online;
+	msg->environment.metered = metered;
 	return msg;
 }
 

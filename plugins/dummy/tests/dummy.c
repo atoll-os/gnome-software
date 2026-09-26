@@ -226,7 +226,7 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 				       G_CALLBACK (count_signal_cb), &n_pending_changed);
 
 	/* offline, the install waits */
-	gs_store_post (store, gs_msg_new_environment (FALSE));
+	gs_store_post (store, gs_msg_new_environment (FALSE, FALSE));
 	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	g_ptr_array_add (keys, g_ref_string_acquire (data.key));
 	gs_store_post (store, gs_msg_new_intent (GS_INTENT_INSTALL, keys, 0));
@@ -248,7 +248,7 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 	g_clear_pointer (&queue, g_free);
 
 	/* back online, it runs, and is no longer pending or persisted */
-	gs_store_post (store, gs_msg_new_environment (TRUE));
+	gs_store_post (store, gs_msg_new_environment (TRUE, FALSE));
 	store_run_until_finished (store, &data, 1);
 
 	g_assert_cmpuint (data.n_finished, ==, 1);

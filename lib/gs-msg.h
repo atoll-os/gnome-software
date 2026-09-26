@@ -89,6 +89,7 @@ typedef struct {
 		} job;
 		struct {
 			gboolean online;
+			gboolean metered;
 		} environment;
 		struct {
 			GRefString *key;	/* (owned) */
@@ -125,7 +126,8 @@ GsMsg	*gs_msg_new_job_op_done		(guint64	 job_id,
 GsMsg	*gs_msg_new_job_op_failed	(guint64	 job_id,
 					 GRefString	*key);
 GsMsg	*gs_msg_new_job_finished	(guint64	 job_id);
-GsMsg	*gs_msg_new_environment		(gboolean	 online);
+GsMsg	*gs_msg_new_environment		(gboolean	 online,
+					 gboolean	 metered);
 GsMsg	*gs_msg_new_need		(GRefString	*key,
 					 GsPluginRefineRequireFlags flags,
 					 gboolean	 lookup_state,

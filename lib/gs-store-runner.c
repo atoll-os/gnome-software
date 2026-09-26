@@ -19,6 +19,7 @@ struct _GsStoreRunner {
 	GsStore		*store;		/* (owned) */
 	gulong		 committed_id;
 	gulong		 network_id;
+	gulong		 metered_id;
 	GHashTable	*running;	/* (owned) guint64 job id → (owned) RunningJob */
 };
 
@@ -420,6 +421,19 @@ load_offline_queue_refined_cb (GObject      *source_object,
 		    !g_ptr_array_find (asked->keys, key, NULL) ||
 		    g_ptr_array_find (found->keys, key, NULL))
 			continue;
+
+		/* a repository is installed outside the store, as the pages
+		 * do; only an old queue file can hold one */
+		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_REPOSITORY) {
+			g_autoptr(GsPluginJob) plugin_job = NULL;
+
+			plugin_job = gs_plugin_job_manage_repository_new (app,
+									  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INTERACTIVE |
+									  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INSTALL);
+			gs_plugin_loader_job_process_async (plugin_loader, plugin_job, NULL, NULL, NULL);
+			continue;
+		}
+
 		gs_store_note_object (found->store, key, app);
 		g_ptr_array_add (found->keys, g_steal_pointer (&key));
 	}
@@ -518,7 +532,8 @@ network_available_notify_cb (GObject    *object,
 	GsStoreRunner *runner = user_data;
 
 	gs_store_post (runner->store,
-		       gs_msg_new_environment (gs_plugin_loader_get_network_available (runner->plugin_loader)));
+		       gs_msg_new_environment (gs_plugin_loader_get_network_available (runner->plugin_loader),
+					       gs_plugin_loader_get_network_metered (runner->plugin_loader)));
 }
 
 /**
@@ -541,6 +556,8 @@ gs_store_runner_new (GsPluginLoader *plugin_loader,
 	runner->committed_id = g_signal_connect (store, "committed", G_CALLBACK (committed_cb), runner);
 	runner->network_id = g_signal_connect (plugin_loader, "notify::network-available",
 					       G_CALLBACK (network_available_notify_cb), runner);
+	runner->metered_id = g_signal_connect (plugin_loader, "notify::network-metered",
+					       G_CALLBACK (network_available_notify_cb), runner);
 	return runner;
 }
 
@@ -549,6 +566,7 @@ gs_store_runner_free (GsStoreRunner *runner)
 {
 	g_clear_signal_handler (&runner->committed_id, runner->store);
 	g_clear_signal_handler (&runner->network_id, runner->plugin_loader);
+	g_clear_signal_handler (&runner->metered_id, runner->plugin_loader);
 	g_hash_table_unref (runner->running);
 	g_object_unref (runner->store);
 	g_free (runner);

@@ -668,6 +668,8 @@ store_committed_cb (GsStore  *store,
 		case GS_MSG_ENVIRONMENT:
 			json_builder_set_member_name (builder, "online");
 			json_builder_add_boolean_value (builder, msg->environment.online);
+			json_builder_set_member_name (builder, "metered");
+			json_builder_add_boolean_value (builder, msg->environment.metered);
 			break;
 		case GS_MSG_NEED:
 			json_builder_set_member_name (builder, "key");

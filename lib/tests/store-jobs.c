@@ -217,7 +217,7 @@ test_cancel (Fixture *fx, gconstpointer data)
 	running = job_of (fx, 1);
 
 	/* a job queued for the network is removed */
-	post (fx, gs_msg_new_environment (FALSE));
+	post (fx, gs_msg_new_environment (FALSE, FALSE));
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
 	g_assert_cmpint (state_of (fx, 2), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
 	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job_of (fx, 2)));
@@ -332,7 +332,7 @@ test_uninstall_awaits_lookup (Fixture *fx, gconstpointer data)
 static void
 test_offline_queue (Fixture *fx, gconstpointer data)
 {
-	post (fx, gs_msg_new_environment (FALSE));
+	post (fx, gs_msg_new_environment (FALSE, FALSE));
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_PERSIST_OFFLINE_QUEUE), ==, 1);
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
@@ -340,13 +340,19 @@ test_offline_queue (Fixture *fx, gconstpointer data)
 	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
 	g_assert_true (actions_of (fx, 1) & GS_APP_ACTIONS_PENDING);
 
-	/* the network comes back: the job starts, once (R3) */
-	post (fx, gs_msg_new_environment (TRUE));
+	/* the network comes back, metered: the queued job waits, as the old
+	 * install queue did */
+	post (fx, gs_msg_new_environment (TRUE, TRUE));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
+
+	/* and unmetered: the job starts, once (R3) */
+	post (fx, gs_msg_new_environment (TRUE, FALSE));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
 	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLING);
 	/* a job which changes its status is not a job added or removed */
 	g_assert_cmpuint (fx->job_kinds, ==, 0);
-	post (fx, gs_msg_new_environment (TRUE));
+	post (fx, gs_msg_new_environment (TRUE, FALSE));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
 }
 
