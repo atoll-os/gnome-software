@@ -64,6 +64,9 @@ typedef enum {
  *   filtered to remove non-valid apps; if this flag is set, that won’t happen.
  *   This is intended to be used by internal #GsPluginLoader code.
  * @GS_PLUGIN_REFINE_FLAGS_ALLOW_REPOSITORIES: Allow repositories to be returned (Since: 51)
+ * @GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE: Look the install state up from the
+ *   installation, whatever state the app has. A plugin which otherwise looks
+ *   the state up only while it is unknown honours it. (Since: 51)
  *
  * Flags for an operation to refine apps.
  *
@@ -78,6 +81,7 @@ typedef enum {
 	GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES		= 1 << 1,
 	GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING	= 1 << 2,
 	GS_PLUGIN_REFINE_FLAGS_ALLOW_REPOSITORIES	= 1 << 3,
+	GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE		= 1 << 4,
 } GsPluginRefineFlags;
 
 /**

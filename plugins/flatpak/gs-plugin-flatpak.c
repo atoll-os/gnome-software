@@ -656,6 +656,7 @@ gs_plugin_flatpak_refine_app (GsPluginFlatpak             *self,
                               GsApp                       *app,
                               GsPluginRefineRequireFlags   require_flags,
                               gboolean                     interactive,
+                              gboolean                     lookup_state,
                               GsPluginEventCallback        event_callback,
                               void                        *event_user_data,
                               GCancellable                *cancellable,
@@ -688,7 +689,7 @@ gs_plugin_flatpak_refine_app (GsPluginFlatpak             *self,
 	}
 	if (flatpak == NULL)
 		return TRUE;
-	return gs_flatpak_refine_app (flatpak, app, require_flags, interactive, FALSE, event_callback, event_user_data, cancellable, error);
+	return gs_flatpak_refine_app (flatpak, app, require_flags, interactive, lookup_state, event_callback, event_user_data, cancellable, error);
 }
 
 static gboolean
@@ -696,6 +697,7 @@ refine_app (GsPluginFlatpak             *self,
             GsApp                       *app,
             GsPluginRefineRequireFlags   require_flags,
             gboolean                     interactive,
+            gboolean                     lookup_state,
             GsPluginEventCallback        event_callback,
             void                        *event_user_data,
             GCancellable                *cancellable,
@@ -708,7 +710,7 @@ refine_app (GsPluginFlatpak             *self,
 		return TRUE;
 
 	/* get the runtime first */
-	if (!gs_plugin_flatpak_refine_app (self, app, require_flags, interactive, event_callback, event_user_data, cancellable, error))
+	if (!gs_plugin_flatpak_refine_app (self, app, require_flags, interactive, lookup_state, event_callback, event_user_data, cancellable, error))
 		return FALSE;
 
 	GS_PROFILER_END_SCOPED (FlatpakRefineApp);
@@ -722,6 +724,7 @@ refine_app (GsPluginFlatpak             *self,
 			if (!gs_plugin_flatpak_refine_app (self, runtime,
 							   require_flags,
 							   interactive,
+							   FALSE,
 							   event_callback,
 							   event_user_data,
 							   cancellable,
@@ -775,6 +778,7 @@ refine_thread_cb (GTask        *task,
 	GsAppList *list = data->list;
 	GsPluginRefineRequireFlags require_flags = data->require_flags;
 	gboolean interactive = (data->job_flags & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0;
+	gboolean lookup_state = (data->job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE) != 0;
 	GsPluginEventCallback event_callback = data->event_callback;
 	void *event_user_data = data->event_user_data;
 	g_autoptr(GPtrArray) wildcard_apps = g_ptr_array_new_with_free_func (g_object_unref); /* (element-type GsApp) (owned) */
@@ -784,7 +788,7 @@ refine_thread_cb (GTask        *task,
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);
-		if (!refine_app (self, app, require_flags, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		if (!refine_app (self, app, require_flags, interactive, lookup_state, event_callback, event_user_data, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
@@ -2547,7 +2551,7 @@ gs_plugin_flatpak_file_to_app (GsPluginFlatpak *self,
 		/* Ensure the origin for the runtime is set */
 		if (runtime != NULL && gs_app_get_origin (runtime) == NULL) {
 			g_autoptr(GError) error_local = NULL;
-			if (!gs_plugin_flatpak_refine_app (self, runtime, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN, interactive, event_callback, event_user_data, cancellable, &error_local))
+			if (!gs_plugin_flatpak_refine_app (self, runtime, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN, interactive, FALSE, event_callback, event_user_data, cancellable, &error_local))
 				g_debug ("Failed to refine runtime: %s", error_local->message);
 		}
 		gs_plugin_flatpak_ensure_scope (GS_PLUGIN (self), app);
