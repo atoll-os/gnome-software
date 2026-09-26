@@ -607,72 +607,6 @@ patch_foreach_job (const GsPatch *patch,
 /* ------------------------------------------------------------------------ */
 /* jobs (ARCHITECTURE.md, section 8) */
 
-typedef struct {
-	GsSourceId	 source;
-	gboolean	 busy;
-} SourceBusyData;
-
-static void
-source_busy_cb (const GsJobRecord *job,
-		gpointer           user_data)
-{
-	SourceBusyData *data = user_data;
-
-	if (job->source == data->source && !job->finished &&
-	    (job->status == GS_JOB_RUNNING || job->status == GS_JOB_CANCELLING))
-		data->busy = TRUE;
-}
-
-/* Whether an operation job runs on @source: operations on one source run
- * one at a time, the others wait and show as pending. */
-static gboolean
-source_is_busy (const GsPatch *patch,
-		const GsState *state,
-		GsSourceId     source)
-{
-	SourceBusyData data = { source, FALSE };
-
-	patch_foreach_job (patch, state, source_busy_cb, &data);
-	return data.busy;
-}
-
-typedef struct {
-	GsSourceId	 source;
-	guint64		 first_id;
-} NextWaitingData;
-
-static void
-next_waiting_cb (const GsJobRecord *job,
-		 gpointer           user_data)
-{
-	NextWaitingData *data = user_data;
-
-	if (job->source == data->source && job->status == GS_JOB_WAITING &&
-	    (data->first_id == 0 || job->id < data->first_id))
-		data->first_id = job->id;
-}
-
-/* Starts the job waiting longest on @source, if the source is free. */
-static void
-start_next_waiting (GsPatch       *patch,
-		    const GsState *state,
-		    GsSourceId     source)
-{
-	NextWaitingData data = { source, 0 };
-	GsJobRecord *job;
-
-	if (source_is_busy (patch, state, source))
-		return;
-	patch_foreach_job (patch, state, next_waiting_cb, &data);
-	if (data.first_id == 0)
-		return;
-
-	job = gs_job_record_copy (patch_lookup_job (patch, state, data.first_id));
-	job->status = GS_JOB_RUNNING;
-	patch_add_command (patch, GS_COMMAND_RUN_JOB, source, NULL, job->id);
-	patch_set_job (patch, job);
-}
-
 static void
 collect_offline_cb (const GsJobRecord *job,
 		    gpointer           user_data)
@@ -693,11 +627,10 @@ start_offline_jobs (GsPatch       *patch,
 	patch_foreach_job (patch, state, collect_offline_cb, offline);
 	for (guint i = 0; i < offline->len; i++) {
 		GsJobRecord *job = gs_job_record_copy (g_ptr_array_index (offline, i));
-		GsSourceId source = job->source;
 
-		job->status = GS_JOB_WAITING;
+		job->status = GS_JOB_RUNNING;
+		patch_add_command (patch, GS_COMMAND_RUN_JOB, job->source, NULL, job->id);
 		patch_set_job (patch, job);
-		start_next_waiting (patch, state, source);
 	}
 	if (offline->len > 0)
 		patch_add_command (patch, GS_COMMAND_PERSIST_OFFLINE_QUEUE, 0, NULL, 0);
@@ -709,12 +642,26 @@ remove_unstarted_key (GsPatch       *patch,
 		      const GsState *state,
 		      GRefString    *key)
 {
-	const GsJobRecord *queued = patch_lookup_job_for_key (patch, state, key, NULL);
+	const GsOpState *op = NULL;
+	const GsJobRecord *queued = patch_lookup_job_for_key (patch, state, key, &op);
 	g_autoptr(GPtrArray) keys = NULL;
 	GsJobRecord *job;
 
-	if (queued == NULL ||
-	    (queued->status != GS_JOB_QUEUED_OFFLINE && queued->status != GS_JOB_WAITING))
+	if (queued == NULL)
+		return FALSE;
+
+	/* a running install of only this app, which the plugin has not
+	 * started yet as it runs another operation, is cancelled */
+	if (queued->status == GS_JOB_RUNNING && op->status == GS_OP_PENDING &&
+	    queued->kind == GS_JOB_KIND_INSTALL && queued->keys->len == 1) {
+		job = gs_job_record_copy (queued);
+		job->status = GS_JOB_CANCELLING;
+		patch_add_command (patch, GS_COMMAND_CANCEL_JOB, queued->source, NULL, queued->id);
+		patch_set_job (patch, job);
+		return TRUE;
+	}
+
+	if (queued->status != GS_JOB_QUEUED_OFFLINE && queued->status != GS_JOB_WAITING)
 		return FALSE;
 
 	if (queued->status == GS_JOB_QUEUED_OFFLINE)
@@ -788,10 +735,12 @@ reduce_operation_intent (const GsState *state,
 	if (keys->len == 0)
 		return;
 
+	/* the plugin runs the operations on one installation one at a time,
+	 * as its long running worker always did, while the rest of a job, such
+	 * as refining its apps, overlaps the next: so a job runs at once, and
+	 * its operation shows as pending until the plugin starts it */
 	if (kind == GS_JOB_KIND_INSTALL && !patch_get_online (patch, state))
 		status = GS_JOB_QUEUED_OFFLINE;
-	else if (source_is_busy (patch, state, source))
-		status = GS_JOB_WAITING;
 	else
 		status = GS_JOB_RUNNING;
 
@@ -995,8 +944,6 @@ reduce_job_finished (const GsState *state,
 		g_hash_table_replace (patch->gens, GUINT_TO_POINTER (source), gens);
 	}
 	set_or_remove_job (patch, job);
-
-	start_next_waiting (patch, state, source);
 }
 
 /* Facts with an install part settle an operation which waited for them. */

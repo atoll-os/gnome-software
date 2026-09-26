@@ -168,7 +168,6 @@ check_after_msg (const GsState *state,
 	if (msg->type != GS_MSG_FACTS)
 		return;
 
-	gs_state_get_gens (state, msg->source, &gens);
 	for (guint i = 0; i < msg->facts.facts->len; i++) {
 		const GsAppFacts *facts = g_ptr_array_index (msg->facts.facts, i);
 		const GsAppRecord *record = gs_state_lookup_record (state, facts->key);
@@ -176,6 +175,9 @@ check_after_msg (const GsState *state,
 
 		if (record == NULL || record->install == NULL)
 			continue;
+		/* the install part may come from another source than this
+		 * message, such as an operation's */
+		gs_state_get_gens (state, record->source, &gens);
 		if (!gs_app_state_is_presence (record->install->presence))
 			fail ("message %u: %s has presence %s", n_msg, facts->key,
 			      gs_app_state_to_string (record->install->presence));

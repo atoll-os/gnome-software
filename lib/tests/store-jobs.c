@@ -162,49 +162,62 @@ test_one_install_per_app (Fixture *fx, gconstpointer data)
 }
 
 static void
-test_serial_per_source (Fixture *fx, gconstpointer data)
+test_jobs_run_at_once (Fixture *fx, gconstpointer data)
 {
 	guint64 first;
 
+	/* the plugin runs the operations one at a time; a job runs at once and
+	 * its operation shows as pending until the plugin starts it */
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
 	first = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (first, key_n (1), GS_OP_TYPE_INSTALL));
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
-	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
-	g_assert_true (actions_of (fx, 2) & GS_APP_ACTIONS_PENDING);
-
-	/* the first one's end starts the waiting one */
-	post (fx, gs_msg_new_job_finished (first));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
-	g_assert_cmpuint (gs_state_lookup_job (fx->state, job_of (fx, 2))->status, ==, GS_JOB_RUNNING);
+	g_assert_true (actions_of (fx, 2) & GS_APP_ACTIONS_PENDING);
+	g_assert_false (actions_of (fx, 1) & GS_APP_ACTIONS_PENDING);
+
+	post (fx, gs_msg_new_job_op_started (job_of (fx, 2), key_n (2), GS_OP_TYPE_INSTALL));
+	g_assert_false (actions_of (fx, 2) & GS_APP_ACTIONS_PENDING);
 }
 
 static void
 test_uninstall_unstarted (Fixture *fx, gconstpointer data)
 {
-	/* R2: uninstalling an app which waits to be installed takes it out
-	 * of the queue, and runs nothing */
+	guint64 second;
+
+	/* R2: uninstalling an app whose install the plugin has not started
+	 * cancels the install, and runs no uninstall */
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	post (fx, gs_msg_new_job_op_started (job_of (fx, 1), key_n (1), GS_OP_TYPE_INSTALL));
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	second = job_of (fx, 2);
 	post (fx, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys (1, 2), 0));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
-	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 1);
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_CANCEL_JOB), ==, 1);
+	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 2);
+
+	/* the cancelled job ends; its operation never started, so nothing is
+	 * looked up and the app is as it was */
+	post (fx, gs_msg_new_job_finished (second));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 0);
 	g_assert_cmpint (state_of (fx, 2), ==, GS_APP_STATE_AVAILABLE);
 }
 
 static void
 test_cancel (Fixture *fx, gconstpointer data)
 {
-	guint64 running, waiting;
+	guint64 running;
 	g_autoptr(GRefString) k1 = key_n (1);
 
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
 	running = job_of (fx, 1);
-	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
-	waiting = job_of (fx, 2);
 
-	/* a waiting job is removed */
-	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, waiting));
-	g_assert_null (gs_state_lookup_job (fx->state, waiting));
+	/* a job queued for the network is removed */
+	post (fx, gs_msg_new_environment (FALSE));
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	g_assert_cmpint (state_of (fx, 2), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
+	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job_of (fx, 2)));
+	g_assert_cmpuint (job_of (fx, 2), ==, 0);
 	g_assert_cmpint (state_of (fx, 2), ==, GS_APP_STATE_AVAILABLE);
 
 	/* a running one is cancelled; its progress no longer counts */
@@ -338,7 +351,7 @@ main (int argc, char **argv)
 #define ADD(path, func) g_test_add ((path), Fixture, NULL, fixture_setup, (func), fixture_teardown)
 	ADD ("/store-jobs/install-runs", test_install_runs);
 	ADD ("/store-jobs/one-install-per-app", test_one_install_per_app);
-	ADD ("/store-jobs/serial-per-source", test_serial_per_source);
+	ADD ("/store-jobs/jobs-run-at-once", test_jobs_run_at_once);
 	ADD ("/store-jobs/uninstall-unstarted", test_uninstall_unstarted);
 	ADD ("/store-jobs/cancel", test_cancel);
 	ADD ("/store-jobs/progress-never-goes-down", test_progress_never_goes_down);

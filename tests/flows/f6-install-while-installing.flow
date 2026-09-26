@@ -7,8 +7,8 @@
 #
 # The reload comes a few seconds after the first job, as the plugin loader
 # delays it. With serial_ops, the second job runs then and only the third
-# app still waits in the queued state, so the flow stays on the third. The
-# long job tail keeps the third app queued until well after the reload.
+# app still waits, shown as pending, so the flow stays on the third. The
+# long job tail keeps the third app pending until well after the reload.
 
 mark first
 details org.flows.First
@@ -45,7 +45,7 @@ quit
 sequence details.buttons @wait (install )?(cancel(:off)? )+open,trash
 never details.buttons=install @wait
 never details.app.state=available @wait
-eventually details.app.state=queued @wait
+eventually details.progress.status~Pending @wait
 count reload @wait >= 1
 sequence details.buttons @back open,trash
 
