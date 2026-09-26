@@ -873,8 +873,7 @@ gs_installed_page_has_app (GsInstalledPage *self,
 
 static void
 gs_installed_page_add_pending_apps (GsInstalledPage *self,
-				    GsAppList *list,
-				    gboolean should_install)
+				    GsAppList *list)
 {
 	guint pending_apps_count = 0;
 	g_autoptr(GsAppFuzzyIndex) fuzzy_index = gs_app_fuzzy_index_new (list);
@@ -893,14 +892,6 @@ gs_installed_page_add_pending_apps (GsInstalledPage *self,
 
 		if (gs_app_get_state (app) == GS_APP_STATE_AVAILABLE)
 			gs_app_set_state (app, GS_APP_STATE_QUEUED_FOR_INSTALL);
-
-		if (should_install &&
-		    gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL &&
-		    gs_plugin_loader_get_network_available (self->plugin_loader) &&
-		    !gs_plugin_loader_get_network_metered (self->plugin_loader))
-			gs_page_install_app (GS_PAGE (self), app,
-					     GS_SHELL_INTERACTION_FULL,
-					     gs_app_get_cancellable (app));
 
 		++pending_apps_count;
 		if (!gs_installed_page_has_app (self, app))
@@ -931,10 +922,8 @@ gs_installed_page_pending_apps_refined_cb (GObject *source,
 		return;
 	}
 
-	/* we add the pending apps and install them because this is called after we
-	 * populate the page, and there may be pending apps coming from the saved list
-	 * (i.e. after loading the saved pending apps from the disk) */
-	gs_installed_page_add_pending_apps (self, gs_plugin_job_refine_get_result_list (refine_job), TRUE);
+	/* the store runs the queued installs itself once the network is back */
+	gs_installed_page_add_pending_apps (self, gs_plugin_job_refine_get_result_list (refine_job));
 }
 
 static void
@@ -942,9 +931,8 @@ gs_installed_page_pending_apps_changed_cb (GsPluginLoader *plugin_loader,
                                            GsInstalledPage *self)
 {
 	g_autoptr(GsAppList) pending = gs_plugin_loader_get_pending (plugin_loader);
-	/* we don't call install every time the pending apps list changes because
-	 * it may be queued in the plugin loader */
-	gs_installed_page_add_pending_apps (self, pending, FALSE);
+
+	gs_installed_page_add_pending_apps (self, pending);
 }
 
 static gboolean

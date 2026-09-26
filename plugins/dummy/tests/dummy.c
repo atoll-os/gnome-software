@@ -168,42 +168,106 @@ gs_plugins_dummy_store_intents_func (GsPluginLoader *plugin_loader)
 }
 
 static void
+count_signal_cb (GObject  *object,
+		 gpointer  user_data)
+{
+	guint *count = user_data;
+
+	(*count)++;
+}
+
+static gboolean
+list_has_key (GsAppList  *list,
+	      GRefString *key)
+{
+	for (guint i = 0; i < gs_app_list_length (list); i++) {
+		g_autoptr(GRefString) app_key = gs_app_key_for_app (gs_app_list_index (list, i));
+
+		if (app_key == key)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* An install asked for while offline waits in the store's job table, is
+ * pending and persisted; once the network is back it runs (ARCHITECTURE.md,
+ * 8.5). */
+static void
 gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 {
-	gboolean ret;
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (plugin_loader);
-	g_autoptr(GsApp) app = NULL;
-	g_autoptr(GsAppList) app_list = NULL;
+	GsStore *store = gs_plugin_loader_get_store (plugin_loader);
+	g_autoptr(GsApp) app = gs_app_new ("chiron.desktop");
+	g_autoptr(GsAppList) app_list = gs_app_list_new ();
+	g_autoptr(GsAppList) pending = NULL;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	g_autoptr(GError) error = NULL;
-	GsPlugin *plugin;
+	g_autofree gchar *queue_path = NULL;
+	g_autofree gchar *queue = NULL;
+	StoreRunData data = { NULL, 0, 0, 0, FALSE };
+	const GsJobRecord *job;
+	GPtrArray *keys;
+	gulong committed_id, pending_id;
+	guint n_pending_changed = 0;
+	guint n_queued_changed;
 
-	/* the dummy plugin does not install this app, so it stays in the
-	 * install queue, as when there is no network */
-	app = gs_app_new ("queued.desktop");
-	plugin = gs_plugin_loader_find_plugin (plugin_loader, "dummy");
-	gs_app_set_management_plugin (app, plugin);
+	gs_app_set_management_plugin (app, gs_plugin_loader_find_plugin (plugin_loader, "dummy"));
 	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
-	app_list = gs_app_list_new ();
 	gs_app_list_add (app_list, app);
-	plugin_job = gs_plugin_job_install_apps_new (app_list,
-						     GS_PLUGIN_INSTALL_APPS_FLAGS_NONE);
-	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
-	gs_test_flush_main_context ();
-	g_assert_no_error (error);
-	g_assert_true (ret);
-	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
 
-	/* removing it from the queue does not leave a pending job behind */
-	g_object_unref (plugin_job);
-	plugin_job = gs_plugin_job_uninstall_apps_new (app_list,
-						       GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE);
-	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
-	gs_test_flush_main_context ();
+	/* a job returns the app, which gives the store its record and object */
+	plugin_job = gs_plugin_job_refine_new (app_list, GS_PLUGIN_REFINE_FLAGS_NONE, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
 	g_assert_no_error (error);
-	g_assert_true (ret);
-	g_assert_cmpint (gs_app_get_state (app), !=, GS_APP_STATE_QUEUED_FOR_INSTALL);
-	g_assert_false (gs_job_manager_app_has_pending_job_type (job_manager, app, GS_TYPE_PLUGIN_JOB));
+	gs_test_flush_main_context ();
+	data.key = gs_app_key_for_app (app);
+
+	committed_id = g_signal_connect (store, "committed", G_CALLBACK (store_run_committed_cb), &data);
+	pending_id = g_signal_connect (plugin_loader, "pending-apps-changed",
+				       G_CALLBACK (count_signal_cb), &n_pending_changed);
+
+	/* offline, the install waits */
+	gs_store_post (store, gs_msg_new_environment (FALSE));
+	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_ptr_array_add (keys, g_ref_string_acquire (data.key));
+	gs_store_post (store, gs_msg_new_intent (GS_INTENT_INSTALL, keys, 0));
+	gs_test_flush_main_context ();
+
+	job = gs_state_lookup_job_for_key (gs_store_get_state (store), data.key, NULL);
+	g_assert_nonnull (job);
+	g_assert_cmpint (job->status, ==, GS_JOB_QUEUED_OFFLINE);
+	g_assert_cmpuint (n_pending_changed, >=, 1);
+	n_queued_changed = n_pending_changed;
+	pending = gs_plugin_loader_get_pending (plugin_loader);
+	g_assert_true (list_has_key (pending, data.key));
+	g_clear_object (&pending);
+
+	queue_path = g_build_filename (g_get_user_cache_dir (), "gnome-software", "install-queue-keys", NULL);
+	g_assert_true (g_file_get_contents (queue_path, &queue, NULL, &error));
+	g_assert_no_error (error);
+	g_assert_nonnull (g_strstr_len (queue, -1, data.key));
+	g_clear_pointer (&queue, g_free);
+
+	/* back online, it runs, and is no longer pending or persisted */
+	gs_store_post (store, gs_msg_new_environment (TRUE));
+	store_run_until_finished (store, &data, 1);
+
+	g_assert_cmpuint (data.n_finished, ==, 1);
+	g_assert_cmpuint (n_pending_changed, >, n_queued_changed);
+	pending = gs_plugin_loader_get_pending (plugin_loader);
+	g_assert_false (list_has_key (pending, data.key));
+	g_assert_true (g_file_get_contents (queue_path, &queue, NULL, &error));
+	g_assert_no_error (error);
+	g_assert_cmpstr (queue, ==, "");
+
+	/* leave the app as it was */
+	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_ptr_array_add (keys, g_ref_string_acquire (data.key));
+	gs_store_post (store, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys, 0));
+	store_run_until_finished (store, &data, 2);
+
+	g_signal_handler_disconnect (plugin_loader, pending_id);
+	g_signal_handler_disconnect (store, committed_id);
+	g_ref_string_release (data.key);
 }
 
 static void

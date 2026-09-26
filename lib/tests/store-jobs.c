@@ -11,6 +11,7 @@
 #include "gs-derive.h"
 #include "gs-msg.h"
 #include "gs-state.h"
+#include "gs-store-runner.h"
 
 #define SOURCE 1
 
@@ -18,6 +19,7 @@ typedef struct {
 	GsState *state;
 	GsPatch *patch;
 	GPtrArray *commands;	/* (element-type GsCommand), of the last commit */
+	guint job_kinds;	/* of the last commit */
 } Fixture;
 
 static GRefString *
@@ -70,11 +72,13 @@ post (Fixture *fx, GsMsg *msg)
 {
 	g_autoptr(GsMsg) owned = msg;
 	GPtrArray *commands = gs_patch_get_commands (fx->patch);
+	g_autoptr(GsChangeset) changes = NULL;
 
 	g_ptr_array_set_size (commands, 0);
 	gs_reduce (fx->state, owned, fx->patch);
-	gs_changeset_free (gs_state_apply (fx->state, fx->patch));
+	changes = gs_state_apply (fx->state, fx->patch);
 	fx->commands = commands;
+	fx->job_kinds = changes->job_kinds;
 }
 
 static guint
@@ -332,6 +336,7 @@ test_offline_queue (Fixture *fx, gconstpointer data)
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_PERSIST_OFFLINE_QUEUE), ==, 1);
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+	g_assert_cmpuint (fx->job_kinds, ==, 1u << GS_JOB_KIND_INSTALL);
 	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_QUEUED_FOR_INSTALL);
 	g_assert_true (actions_of (fx, 1) & GS_APP_ACTIONS_PENDING);
 
@@ -339,8 +344,38 @@ test_offline_queue (Fixture *fx, gconstpointer data)
 	post (fx, gs_msg_new_environment (TRUE));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
 	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLING);
+	/* a job which changes its status is not a job added or removed */
+	g_assert_cmpuint (fx->job_kinds, ==, 0);
 	post (fx, gs_msg_new_environment (TRUE));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+}
+
+/* The runner's file has a key per line, the plugin loader's old one a
+ * unique ID and a kind per line; both can end without a newline. */
+static void
+test_parse_offline_queue (void)
+{
+	g_auto(GStrv) keys = NULL;
+	g_auto(GStrv) legacy = NULL;
+	const gchar * const expected[] = {
+		"system/flatpak/flathub/org.example.App1/stable",
+		"user/flatpak/flathub/org.example.App2/stable",
+		NULL
+	};
+
+	keys = gs_store_runner_parse_offline_queue ("system/flatpak/flathub/org.example.App1/stable\n"
+						    "\n"
+						    "user/flatpak/flathub/org.example.App2/stable", FALSE);
+	g_assert_cmpstrv (keys, expected);
+
+	legacy = gs_store_runner_parse_offline_queue ("system/flatpak/flathub/org.example.App1/stable\tdesktop-app\n"
+						      "no-kind\n"
+						      "user/flatpak/flathub/org.example.App2/stable\taddon\n", TRUE);
+	g_assert_cmpstrv (legacy, expected);
+
+	g_clear_pointer (&keys, g_strfreev);
+	keys = gs_store_runner_parse_offline_queue ("", FALSE);
+	g_assert_cmpuint (g_strv_length (keys), ==, 0);
 }
 
 int
@@ -359,6 +394,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/uninstall-awaits-lookup", test_uninstall_awaits_lookup);
 	ADD ("/store-jobs/offline-queue", test_offline_queue);
 #undef ADD
+	g_test_add_func ("/store-jobs/parse-offline-queue", test_parse_offline_queue);
 
 	return g_test_run ();
 }

@@ -7,8 +7,11 @@
 #include "config.h"
 
 #include <errno.h>
+#include <string.h>
+#include <glib/gstdio.h>
 
 #include "gnome-software-private.h"
+#include "gs-app-key.h"
 #include "gs-store-runner.h"
 
 struct _GsStoreRunner {
@@ -289,6 +292,190 @@ persist_offline_queue (GsStoreRunner *runner)
 	    !g_file_set_contents (path, contents->str, contents->len, &local_error))
 		g_warning ("failed to write the offline install queue: %s",
 			   local_error != NULL ? local_error->message : g_strerror (errno));
+}
+
+/**
+ * gs_store_runner_parse_offline_queue:
+ * @contents: the contents of a queue file
+ * @legacy: whether it is the plugin loader's old file, whose lines are
+ *   `unique-id<TAB>kind`, rather than one key per line
+ *
+ * Returns: (transfer full): the unique IDs in @contents, in order
+ */
+gchar **
+gs_store_runner_parse_offline_queue (const gchar *contents,
+				     gboolean     legacy)
+{
+	g_autoptr(GStrvBuilder) builder = g_strv_builder_new ();
+	g_auto(GStrv) lines = g_strsplit (contents, "\n", -1);
+
+	for (guint i = 0; lines[i] != NULL; i++) {
+		g_autofree gchar *id = NULL;
+
+		if (legacy) {
+			const gchar *tab = strchr (lines[i], '\t');
+
+			/* the loader skipped a line without a kind */
+			if (tab == NULL)
+				continue;
+			id = g_strndup (lines[i], tab - lines[i]);
+		} else {
+			id = g_strdup (lines[i]);
+		}
+		g_strstrip (id);
+		if (*id != '\0')
+			g_strv_builder_add (builder, id);
+	}
+	return g_strv_builder_end (builder);
+}
+
+/* Adds the unique IDs of a queue file to @keys; a missing file, or a
+ * missing directory, is an empty queue. */
+static void
+read_offline_queue (const gchar *path,
+		    gboolean     legacy,
+		    GPtrArray   *keys)
+{
+	g_autofree gchar *contents = NULL;
+	g_auto(GStrv) ids = NULL;
+	g_autoptr(GError) local_error = NULL;
+
+	if (!g_file_get_contents (path, &contents, NULL, &local_error)) {
+		if (!g_error_matches (local_error, G_FILE_ERROR, G_FILE_ERROR_NOENT) &&
+		    !g_error_matches (local_error, G_FILE_ERROR, G_FILE_ERROR_NOTDIR))
+			g_warning ("failed to read the offline install queue: %s", local_error->message);
+		return;
+	}
+	ids = gs_store_runner_parse_offline_queue (contents, legacy);
+	for (guint i = 0; ids[i] != NULL; i++) {
+		GRefString *key = g_ref_string_new_intern (ids[i]);
+
+		if (g_ptr_array_find (keys, key, NULL))
+			g_ref_string_release (key);
+		else
+			g_ptr_array_add (keys, key);
+	}
+}
+
+typedef struct {
+	GsStore		*store;		/* (owned) */
+	GPtrArray	*keys;		/* (owned) (element-type GRefString) */
+} QueueLoad;
+
+static void
+queue_load_free (QueueLoad *load)
+{
+	g_object_unref (load->store);
+	g_ptr_array_unref (load->keys);
+	g_free (load);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (QueueLoad, queue_load_free)
+
+/* One intent per app, as each was asked for alone; the reducer queues it
+ * for the network or runs it. */
+static gboolean
+post_queue_intents_cb (gpointer user_data)
+{
+	QueueLoad *load = user_data;
+
+	for (guint i = 0; i < load->keys->len; i++) {
+		GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+
+		g_ptr_array_add (keys, g_ref_string_acquire (g_ptr_array_index (load->keys, i)));
+		gs_store_post (load->store, gs_msg_new_intent (GS_INTENT_INSTALL, keys, 0));
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void
+load_offline_queue_refined_cb (GObject      *source_object,
+			       GAsyncResult *result,
+			       gpointer      user_data)
+{
+	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
+	g_autoptr(QueueLoad) asked = user_data;
+	g_autoptr(QueueLoad) found = NULL;
+	g_autoptr(GsPluginJobRefine) refine_job = NULL;
+	g_autoptr(GError) local_error = NULL;
+	GsAppList *list;
+
+	if (!gs_plugin_loader_job_process_finish (plugin_loader, result, (GsPluginJob **) &refine_job, &local_error)) {
+		g_warning ("failed to refine the offline install queue: %s", local_error->message);
+		return;
+	}
+
+	found = g_new0 (QueueLoad, 1);
+	found->store = g_object_ref (asked->store);
+	found->keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+
+	/* the apps asked for which are still to be installed; a wildcard
+	 * can resolve to other apps, too */
+	list = gs_plugin_job_refine_get_result_list (refine_job);
+	for (guint i = 0; i < gs_app_list_length (list); i++) {
+		GsApp *app = gs_app_list_index (list, i);
+		g_autoptr(GRefString) key = gs_app_key_for_app (app);
+
+		if (key == NULL || gs_app_get_state (app) != GS_APP_STATE_AVAILABLE ||
+		    !g_ptr_array_find (asked->keys, key, NULL) ||
+		    g_ptr_array_find (found->keys, key, NULL))
+			continue;
+		gs_store_note_object (found->store, key, app);
+		g_ptr_array_add (found->keys, g_steal_pointer (&key));
+	}
+	if (found->keys->len == 0)
+		return;
+
+	/* the loader posts the refine's facts once this returns: the intents
+	 * follow them, so the apps have their records when the jobs start */
+	g_idle_add_full (G_PRIORITY_DEFAULT, post_queue_intents_cb,
+			 g_steal_pointer (&found), (GDestroyNotify) queue_load_free);
+}
+
+/**
+ * gs_store_runner_load_offline_queue:
+ * @runner: a #GsStoreRunner
+ *
+ * Asks again for the installs which waited for the network when the last
+ * run ended (ARCHITECTURE.md, 8.5): the keys the runner persisted, and the
+ * plugin loader's old install queue, which is removed once read. Call it
+ * once the plugins are set up.
+ */
+void
+gs_store_runner_load_offline_queue (GsStoreRunner *runner)
+{
+	g_autofree gchar *path = offline_queue_path ();
+	g_autofree gchar *legacy_path = g_build_filename (g_get_user_data_dir (), "gnome-software",
+							  "install-queue", NULL);
+	g_autoptr(QueueLoad) load = g_new0 (QueueLoad, 1);
+	g_autoptr(GsAppList) list = gs_app_list_new ();
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+
+	load->store = g_object_ref (runner->store);
+	load->keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	read_offline_queue (path, FALSE, load->keys);
+	read_offline_queue (legacy_path, TRUE, load->keys);
+	if (g_unlink (legacy_path) != 0 && errno != ENOENT && errno != ENOTDIR)
+		g_warning ("failed to remove the old install queue: %s", g_strerror (errno));
+
+	if (load->keys->len == 0)
+		return;
+
+	for (guint i = 0; i < load->keys->len; i++) {
+		g_autoptr(GsApp) app = gs_app_new (NULL);
+
+		gs_app_set_from_unique_id (app, g_ptr_array_index (load->keys, i), AS_COMPONENT_KIND_UNKNOWN);
+		gs_app_add_quirk (app, GS_APP_QUIRK_IS_WILDCARD);
+		gs_app_list_add (list, app);
+	}
+
+	/* ID and origin to get complete unique IDs */
+	plugin_job = gs_plugin_job_refine_new (list,
+					       GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
+					       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID |
+					       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN);
+	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL,
+					    load_offline_queue_refined_cb, g_steal_pointer (&load));
 }
 
 static void

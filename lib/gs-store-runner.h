@@ -24,6 +24,9 @@ typedef struct _GsStoreRunner GsStoreRunner;
 GsStoreRunner	*gs_store_runner_new	(GsPluginLoader	*plugin_loader,
 					 GsStore	*store);
 void		 gs_store_runner_free	(GsStoreRunner	*runner);
+void		 gs_store_runner_load_offline_queue	(GsStoreRunner	*runner);
+gchar		**gs_store_runner_parse_offline_queue	(const gchar	*contents,
+							 gboolean	 legacy);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsStoreRunner, gs_store_runner_free)
 

@@ -54,10 +54,6 @@ struct _GsPluginLoader
 	gboolean		 plugin_dir_dirty;
 	GPtrArray		*file_monitors;
 
-	GMutex			 pending_apps_mutex;
-	GsAppList		*pending_apps;		/* (nullable) (owned) */
-	GCancellable		*pending_apps_cancellable;  /* (nullable) (owned) */
-
 	gint			 active_jobs;
 
 	GSettings		*settings;
@@ -84,6 +80,7 @@ struct _GsPluginLoader
 
 	GsJobManager		*job_manager;  /* (owned) (not nullable) */
 	GsStore			*store;  /* (owned) (not nullable) */
+	gulong			 store_committed_id;
 	GsStoreRunner		*store_runner;  /* (owned) (not nullable) */
 	GsCategoryManager	*category_manager;
 	GsOdrsProvider		*odrs_provider;  /* (owned) (nullable) */
@@ -98,8 +95,6 @@ struct _GsPluginLoader
 };
 
 static void gs_plugin_loader_monitor_network (GsPluginLoader *plugin_loader);
-static void add_app_to_install_queue (GsPluginLoader *plugin_loader, GsApp *app);
-static gboolean remove_apps_from_install_queue (GsPluginLoader *plugin_loader, GsAppList *apps);
 
 G_DEFINE_TYPE (GsPluginLoader, gs_plugin_loader, G_TYPE_OBJECT)
 
@@ -635,293 +630,6 @@ gs_plugin_loader_job_process_finish (GsPluginLoader *plugin_loader,
 
 /******************************************************************************/
 
-static gboolean
-emit_pending_apps_idle (void *user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (user_data);
-	gboolean keep_current_source = G_SOURCE_REMOVE;
-
-	g_signal_emit (plugin_loader, signals[SIGNAL_PENDING_APPS_CHANGED], 0);
-
-	gs_plugin_loader_clean_idle_queue (plugin_loader, keep_current_source);
-
-	return keep_current_source;
-}
-
-/* If the plugin job is an uninstall, returns whether it only took its apps
- * out of the install queue, so that it does not need to run. */
-static gboolean
-gs_plugin_loader_pending_apps_add (GsPluginLoader *plugin_loader,
-                                   GsPluginJob    *plugin_job)
-{
-	GsAppList *list;
-	gboolean retval = TRUE;
-
-	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job)) {
-		list = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
-		g_assert (gs_app_list_length (list) > 0);
-
-		for (guint i = 0; i < gs_app_list_length (list); i++) {
-			GsApp *app = gs_app_list_index (list, i);
-			if (gs_app_get_state (app) != GS_APP_STATE_AVAILABLE_LOCAL)
-				add_app_to_install_queue (plugin_loader, app);
-		}
-	} else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
-		g_autoptr(GsAppList) queued = gs_app_list_new ();
-
-		list = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
-		g_assert (gs_app_list_length (list) > 0);
-
-		/* The apps of a running install job are in the install queue
-		 * as well, but they can be installed already: a plugin can set
-		 * the new state once the operation is done, before the job
-		 * ends. Only an app which still waits to be installed is
-		 * uninstalled by taking it out of the queue. */
-		for (guint i = 0; i < gs_app_list_length (list); i++) {
-			GsApp *app = gs_app_list_index (list, i);
-			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL)
-				gs_app_list_add (queued, app);
-		}
-
-		retval = remove_apps_from_install_queue (plugin_loader, queued) &&
-			 gs_app_list_length (queued) == gs_app_list_length (list);
-	} else {
-		g_assert_not_reached ();
-	}
-
-	gs_plugin_loader_queue_idle_callback (plugin_loader,
-					      emit_pending_apps_idle,
-					      plugin_loader,
-					      NULL);
-
-	return retval;
-}
-
-static void
-gs_plugin_loader_pending_apps_remove (GsPluginLoader *plugin_loader,
-                                      GsPluginJob    *plugin_job)
-{
-	GsAppList *list;
-
-	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
-		list = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
-	else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job))
-		list = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
-	else
-		g_assert_not_reached ();
-
-	g_assert (gs_app_list_length (list) > 0);
-
-	remove_apps_from_install_queue (plugin_loader, list);
-
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		GsAppState state = gs_app_get_state (app);
-		gboolean left_in_helper;
-
-		/* check the app is not still in an action helper of this job;
-		 * the state of another job, such as an install started once
-		 * an uninstall was done, is not this job's to reset */
-		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
-			left_in_helper = (state == GS_APP_STATE_DOWNLOADING || state == GS_APP_STATE_INSTALLING);
-		else
-			left_in_helper = (state == GS_APP_STATE_REMOVING);
-
-		if (!left_in_helper)
-			continue;
-
-		g_warning ("application %s left in %s helper",
-			   gs_app_get_unique_id (app),
-			   gs_app_state_to_string (state));
-		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
-	}
-
-	gs_plugin_loader_queue_idle_callback (plugin_loader,
-					      emit_pending_apps_idle,
-					      plugin_loader,
-					      NULL);
-}
-
-/* This will load the install queue and add it to #GsPluginLoader.pending_apps,
- * but it won’t refine the loaded apps. */
-static GsAppList *
-load_install_queue (GsPluginLoader  *plugin_loader,
-                    GError         **error)
-{
-	g_autofree gchar *contents = NULL;
-	g_autofree gchar *file = NULL;
-	g_auto(GStrv) names = NULL;
-	g_autoptr(GsAppList) list = NULL;
-
-	/* load from file */
-	file = g_build_filename (g_get_user_data_dir (),
-				 "gnome-software",
-				 "install-queue",
-				 NULL);
-	if (!g_file_test (file, G_FILE_TEST_EXISTS))
-		return gs_app_list_new ();
-
-	g_debug ("loading install queue from %s", file);
-	if (!g_file_get_contents (file, &contents, NULL, error))
-		return NULL;
-
-	/* add to GsAppList, deduplicating if required */
-	list = gs_app_list_new ();
-	names = g_strsplit (contents, "\n", 0);
-	for (guint i = 0; names[i] != NULL; i++) {
-		g_autoptr(GsApp) app = NULL;
-		g_auto(GStrv) split = g_strsplit (names[i], "\t", -1);
-		if (split[0] == NULL || split[1] == NULL)
-			continue;
-		app = gs_app_new (NULL);
-		gs_app_set_from_unique_id (app, split[0], as_component_kind_from_string (split[1]));
-		gs_app_set_state (app, GS_APP_STATE_QUEUED_FOR_INSTALL);
-		gs_app_add_quirk (app, GS_APP_QUIRK_IS_WILDCARD);
-		gs_app_list_add (list, app);
-	}
-
-	/* add to pending list */
-	g_mutex_lock (&plugin_loader->pending_apps_mutex);
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		g_debug ("adding pending app %s", gs_app_get_unique_id (app));
-		if (plugin_loader->pending_apps == NULL)
-			plugin_loader->pending_apps = gs_app_list_new ();
-		gs_app_list_add (plugin_loader->pending_apps, app);
-	}
-	g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-
-	return g_steal_pointer (&list);
-}
-
-static void
-save_install_queue (GsPluginLoader *plugin_loader)
-{
-	gboolean ret;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GString) s = NULL;
-	g_autofree gchar *file = NULL;
-
-	s = g_string_new ("");
-	g_mutex_lock (&plugin_loader->pending_apps_mutex);
-	for (guint i = 0; plugin_loader->pending_apps != NULL && i < gs_app_list_length (plugin_loader->pending_apps); i++) {
-		GsApp *app = gs_app_list_index (plugin_loader->pending_apps, i);
-		if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL &&
-		    gs_app_get_unique_id (app) != NULL) {
-			g_string_append (s, gs_app_get_unique_id (app));
-			g_string_append_c (s, '\t');
-			g_string_append (s, as_component_kind_to_string (gs_app_get_kind (app)));
-			g_string_append_c (s, '\n');
-		}
-	}
-	g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-
-	/* save file */
-	file = g_build_filename (g_get_user_data_dir (),
-				 "gnome-software",
-				 "install-queue",
-				 NULL);
-	if (s->len == 0) {
-		if (g_unlink (file) == -1 && errno != ENOENT) {
-			gint errn = errno;
-			g_warning ("Failed to unlink '%s': %s", file, g_strerror (errn));
-		}
-		return;
-	}
-
-	if (!gs_mkdir_parent (file, &error)) {
-		g_warning ("failed to create dir for %s: %s",
-			   file, error->message);
-		return;
-	}
-	g_debug ("saving install queue to %s", file);
-	ret = g_file_set_contents (file, s->str, (gssize) s->len, &error);
-	if (!ret)
-		g_warning ("failed to save install queue: %s", error->message);
-}
-
-static void
-add_app_to_install_queue (GsPluginLoader *plugin_loader, GsApp *app)
-{
-	g_autoptr(GsAppList) addons = NULL;
-	guint i;
-
-	/* queue the app itself */
-	g_mutex_lock (&plugin_loader->pending_apps_mutex);
-	if (plugin_loader->pending_apps == NULL)
-		plugin_loader->pending_apps = gs_app_list_new ();
-	gs_app_list_add (plugin_loader->pending_apps, app);
-	g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-
-	gs_app_set_state (app, GS_APP_STATE_QUEUED_FOR_INSTALL);
-
-	gs_plugin_loader_queue_idle_callback (plugin_loader,
-					      emit_pending_apps_idle,
-					      plugin_loader,
-					      NULL);
-
-	save_install_queue (plugin_loader);
-
-	/* recursively queue any addons */
-	addons = gs_app_dup_addons (app);
-	for (i = 0; addons != NULL && i < gs_app_list_length (addons); i++) {
-		GsApp *addon = gs_app_list_index (addons, i);
-		if (gs_app_get_to_be_installed (addon))
-			add_app_to_install_queue (plugin_loader, addon);
-	}
-}
-
-/* Returns %TRUE if *all* the @apps were found and removed from the install queue. */
-static gboolean
-remove_apps_from_install_queue (GsPluginLoader *plugin_loader, GsAppList *apps)
-{
-	g_autoptr(GsAppList) removed_apps = gs_app_list_new ();
-	gboolean all_removed;
-	gboolean any_removed;
-
-	g_mutex_lock (&plugin_loader->pending_apps_mutex);
-	all_removed = plugin_loader->pending_apps != NULL;
-	any_removed = FALSE;
-	for (guint i = 0; plugin_loader->pending_apps != NULL && i < gs_app_list_length (apps); i++) {
-		GsApp *app = gs_app_list_index (apps, i);
-
-		if (gs_app_list_remove (plugin_loader->pending_apps, app)) {
-			gs_app_list_add (removed_apps, app);
-			any_removed = TRUE;
-		} else {
-			all_removed = FALSE;
-		}
-	}
-	g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-
-	if (any_removed) {
-		for (guint i = 0; i < gs_app_list_length (removed_apps); i++) {
-			GsApp *app = gs_app_list_index (removed_apps, i);
-			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL)
-				gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
-		}
-
-		gs_plugin_loader_queue_idle_callback (plugin_loader,
-						      emit_pending_apps_idle,
-						      plugin_loader,
-						      NULL);
-
-		save_install_queue (plugin_loader);
-
-		/* recursively remove any queued addons */
-		for (guint i = 0; i < gs_app_list_length (removed_apps); i++) {
-			GsApp *app = gs_app_list_index (removed_apps, i);
-			g_autoptr(GsAppList) addons = gs_app_dup_addons (app);
-			if (addons != NULL && gs_app_list_length (addons) > 0)
-				remove_apps_from_install_queue (plugin_loader, addons);
-		}
-	}
-
-	return all_removed;
-}
-
-/******************************************************************************/
-
 gboolean
 gs_plugin_loader_get_allow_updates (GsPluginLoader *plugin_loader)
 {
@@ -941,18 +649,43 @@ gs_plugin_loader_get_allow_updates (GsPluginLoader *plugin_loader)
 	return FALSE;
 }
 
+static void
+add_pending_objects_cb (gpointer key,
+			gpointer value,
+			gpointer user_data)
+{
+	const GsJobRecord *job = value;
+	GsPluginLoader *plugin_loader = ((gpointer *) user_data)[0];
+	GsAppList *list = ((gpointer *) user_data)[1];
+
+	if (job->kind != GS_JOB_KIND_INSTALL && job->kind != GS_JOB_KIND_UNINSTALL)
+		return;
+	for (guint i = 0; i < job->keys->len; i++) {
+		g_autoptr(GsApp) app = gs_store_dup_object (plugin_loader->store,
+							    g_ptr_array_index (job->keys, i));
+
+		if (app != NULL)
+			gs_app_list_add (list, app);
+	}
+}
+
+/**
+ * gs_plugin_loader_get_pending:
+ * @plugin_loader: a #GsPluginLoader
+ *
+ * Get the apps with an install or uninstall job in the store, whether it
+ * runs, waits or is queued for the network. Main thread only.
+ *
+ * Returns: (transfer full): the apps, possibly empty
+ */
 GsAppList *
 gs_plugin_loader_get_pending (GsPluginLoader *plugin_loader)
 {
-	GsAppList *array;
+	GsAppList *list = gs_app_list_new ();
+	gpointer data[] = { plugin_loader, list };
 
-	array = gs_app_list_new ();
-	g_mutex_lock (&plugin_loader->pending_apps_mutex);
-	if (plugin_loader->pending_apps != NULL)
-		gs_app_list_add_list (array, plugin_loader->pending_apps);
-	g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-
-	return array;
+	gs_state_foreach_job (gs_store_get_state (plugin_loader->store), add_pending_objects_cb, data);
+	return list;
 }
 
 gboolean
@@ -1596,9 +1329,6 @@ static void plugin_setup_cb (GObject      *source_object,
                              GAsyncResult *result,
                              gpointer      user_data);
 static void finish_setup_op (GTask *task);
-static void finish_setup_install_queue_cb (GObject      *source_object,
-                                           GAsyncResult *result,
-                                           gpointer      user_data);
 
 /* Mark the asynchronous setup operation as complete. This will notify any
  * waiting tasks by cancelling the #GCancellable. It’s safe to clear the
@@ -1998,9 +1728,6 @@ finish_setup_op (GTask *task)
 {
 	SetupData *data = g_task_get_task_data (task);
 	GsPluginLoader *plugin_loader = g_task_get_source_object (task);
-	GCancellable *cancellable = g_task_get_cancellable (task);
-	g_autoptr(GsAppList) install_queue = NULL;
-	g_autoptr(GError) local_error = NULL;
 
 	g_assert (data->n_pending > 0);
 	data->n_pending--;
@@ -2008,93 +1735,15 @@ finish_setup_op (GTask *task)
 	if (data->n_pending > 0)
 		return;
 
-	/* now we can load the install-queue */
-	install_queue = load_install_queue (plugin_loader, &local_error);
-	if (install_queue == NULL) {
-		notify_setup_complete (plugin_loader);
-		g_task_return_error (task, g_steal_pointer (&local_error));
-		return;
-	}
-
 	/* Mark setup as complete as it’s now safe for other jobs to be
-	 * processed. Indeed, the final step in setup is to refine the install
-	 * queue apps, which requires @setup_complete to be %TRUE. */
+	 * processed, such as the refine of the offline install queue. */
 	notify_setup_complete (plugin_loader);
 
 	GS_PROFILER_ADD_MARK (PluginLoader, data->setup_begin_time_nsec, "setup", NULL);
 
-	/* Refine the install queue. */
-	if (gs_app_list_length (install_queue) > 0) {
-		g_autoptr(GsPluginJob) refine_job = NULL;
+	gs_store_runner_load_offline_queue (plugin_loader->store_runner);
 
-		/* Require ID and Origin to get complete unique IDs */
-		refine_job = gs_plugin_job_refine_new (install_queue,
-						       GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
-						       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID |
-						       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN);
-		gs_plugin_loader_job_process_async (plugin_loader, refine_job,
-						    cancellable,
-						    finish_setup_install_queue_cb,
-						    g_object_ref (task));
-	} else {
-		g_task_return_boolean (task, TRUE);
-	}
-}
-
-static void gs_plugin_loader_maybe_flush_pending_install_queue (GsPluginLoader *plugin_loader);
-
-static void
-finish_setup_install_queue_cb (GObject      *source_object,
-                               GAsyncResult *result,
-                               gpointer      user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	g_autoptr(GTask) task = g_steal_pointer (&user_data);
-	g_autoptr(GsPluginJobRefine) refine_job = NULL;
-	g_autoptr(GError) local_error = NULL;
-
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, result, (GsPluginJob **) &refine_job, &local_error)) {
-		g_task_return_error (task, g_steal_pointer (&local_error));
-	} else {
-		g_autoptr(GsAppList) old_pending_apps = NULL;
-		gboolean has_pending_apps = FALSE;
-		gboolean changed;
-		GsAppList *new_list = gs_plugin_job_refine_get_result_list (refine_job);
-
-		g_mutex_lock (&plugin_loader->pending_apps_mutex);
-		changed = plugin_loader->pending_apps != NULL;
-		/* Merge the existing and newly-loaded lists, in case pending apps were added
-		   while the install-queue file was being loaded */
-		old_pending_apps = g_steal_pointer (&plugin_loader->pending_apps);
-		if (old_pending_apps != NULL && gs_app_list_length (new_list) > 0) {
-			g_autoptr(GHashTable) expected_unique_ids = g_hash_table_new (g_str_hash, g_str_equal);
-			for (guint i = 0; i < gs_app_list_length (old_pending_apps); i++) {
-				GsApp *app = gs_app_list_index (old_pending_apps, i);
-				if (gs_app_get_unique_id (app) != NULL)
-					g_hash_table_add (expected_unique_ids, (gpointer) gs_app_get_unique_id (app));
-			}
-			for (guint i = 0; i < gs_app_list_length (new_list); i++) {
-				GsApp *app = gs_app_list_index (new_list, i);
-				if (gs_app_get_state (app) == GS_APP_STATE_AVAILABLE &&
-				    gs_app_get_unique_id (app) != NULL &&
-				    g_hash_table_contains (expected_unique_ids, gs_app_get_unique_id (app))) {
-					if (plugin_loader->pending_apps == NULL)
-						plugin_loader->pending_apps = gs_app_list_new ();
-					gs_app_set_state (app, GS_APP_STATE_QUEUED_FOR_INSTALL);
-					gs_app_list_add (plugin_loader->pending_apps, app);
-				}
-			}
-			has_pending_apps = plugin_loader->pending_apps != NULL;
-			changed = TRUE;
-		}
-		g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-		g_task_return_boolean (task, TRUE);
-
-		if (changed)
-			save_install_queue (plugin_loader);
-		if (has_pending_apps)
-			gs_plugin_loader_maybe_flush_pending_install_queue (plugin_loader);
-	}
+	g_task_return_boolean (task, TRUE);
 }
 
 /**
@@ -2217,8 +1866,6 @@ gs_plugin_loader_dispose (GObject *object)
 {
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (object);
 
-	g_cancellable_cancel (plugin_loader->pending_apps_cancellable);
-
 	if (plugin_loader->plugins != NULL) {
 		/* Shut down all the plugins first. */
 		gs_plugin_loader_shutdown (plugin_loader, NULL);
@@ -2264,16 +1911,16 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_object (&plugin_loader->network_monitor);
 	g_clear_object (&plugin_loader->power_profile_monitor);
 	g_clear_object (&plugin_loader->settings);
-	g_clear_object (&plugin_loader->pending_apps);
 	g_clear_object (&plugin_loader->job_manager);
 	g_clear_pointer (&plugin_loader->store_runner, gs_store_runner_free);
+	if (plugin_loader->store != NULL)
+		g_clear_signal_handler (&plugin_loader->store_committed_id, plugin_loader->store);
 	g_clear_object (&plugin_loader->store);
 	g_clear_object (&plugin_loader->category_manager);
 	g_clear_object (&plugin_loader->odrs_provider);
 	g_clear_object (&plugin_loader->icon_downloader);
 	g_clear_object (&plugin_loader->icon_downloader_soup_session);
 	g_clear_object (&plugin_loader->setup_complete_cancellable);
-	g_clear_object (&plugin_loader->pending_apps_cancellable);
 
 	g_clear_object (&plugin_loader->session_bus_connection);
 	g_clear_object (&plugin_loader->system_bus_connection);
@@ -2300,7 +1947,6 @@ gs_plugin_loader_finalize (GObject *object)
 	g_hash_table_unref (plugin_loader->disallow_updates);
 	g_hash_table_unref (plugin_loader->set_up_plugins);
 
-	g_mutex_clear (&plugin_loader->pending_apps_mutex);
 	g_mutex_clear (&plugin_loader->events_by_id_mutex);
 
 	G_OBJECT_CLASS (gs_plugin_loader_parent_class)->finalize (object);
@@ -2478,6 +2124,20 @@ gs_plugin_loader_settings_changed_cb (GSettings *settings,
 		gs_plugin_loader_allow_updates_recheck (plugin_loader);
 }
 
+/* The pending apps are those of the install and uninstall jobs, so they
+ * change when such a job is added or removed; commits are on the main
+ * thread. */
+static void
+store_committed_cb (GsStore  *store,
+		    GsCommit *commit,
+		    gpointer  user_data)
+{
+	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (user_data);
+
+	if (commit->changes->job_kinds & ((1u << GS_JOB_KIND_INSTALL) | (1u << GS_JOB_KIND_UNINSTALL)))
+		g_signal_emit (plugin_loader, signals[SIGNAL_PENDING_APPS_CHANGED], 0);
+}
+
 static void
 gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 {
@@ -2496,7 +2156,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	plugin_loader->scale = 1;
 	plugin_loader->cpu_priority = G_PRIORITY_DEFAULT;
 	plugin_loader->plugins = g_ptr_array_new_with_free_func (g_object_unref);
-	plugin_loader->pending_apps = NULL;
 	plugin_loader->file_monitors = g_ptr_array_new_with_free_func (g_object_unref);
 	plugin_loader->locations = g_ptr_array_new_with_free_func (g_free);
 	plugin_loader->settings = g_settings_new ("org.gnome.software");
@@ -2514,6 +2173,8 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	plugin_loader->job_manager = gs_job_manager_new ();
 	plugin_loader->store = gs_store_new ();
 	plugin_loader->store_runner = gs_store_runner_new (plugin_loader, plugin_loader->store);
+	plugin_loader->store_committed_id = g_signal_connect (plugin_loader->store, "committed",
+							      G_CALLBACK (store_committed_cb), plugin_loader);
 
 	/* get the category manager */
 	plugin_loader->category_manager = gs_category_manager_new ();
@@ -2572,7 +2233,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 
 	g_debug ("Using locale = %s, language = %s", locale, plugin_loader->language);
 
-	g_mutex_init (&plugin_loader->pending_apps_mutex);
 	g_mutex_init (&plugin_loader->events_by_id_mutex);
 
 	/* monitor the network as the many UI operations need the network */
@@ -2667,31 +2327,6 @@ gs_plugin_loader_get_system_bus_connection (GsPluginLoader *plugin_loader)
 	return plugin_loader->system_bus_connection;
 }
 
-static void
-gs_plugin_loader_apps_installed_cb (GObject *source,
-				    GAsyncResult *res,
-				    gpointer user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
-	gboolean ret;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsAppList) apps = GS_APP_LIST (user_data);
-
-	ret = gs_plugin_loader_job_process_finish (plugin_loader,
-						   res,
-						   NULL,
-						   &error);
-	remove_apps_from_install_queue (plugin_loader, apps);
-	if (!ret) {
-		for (guint i = 0; i < gs_app_list_length (apps); i++) {
-			GsApp *app = gs_app_list_index (apps, i);
-			gs_app_set_state_recover (app);
-			g_warning ("failed to install %s: %s",
-				   gs_app_get_unique_id (app), error->message);
-		}
-	}
-}
-
 gboolean
 gs_plugin_loader_get_network_available (GsPluginLoader *plugin_loader)
 {
@@ -2750,152 +2385,6 @@ gs_plugin_loader_get_game_mode (GsPluginLoader *plugin_loader)
 }
 
 static void
-gs_plugin_loader_pending_apps_refined_cb (GObject      *source,
-                                          GAsyncResult *res,
-                                          gpointer      user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
-	g_autoptr(GsAppList) old_queue = GS_APP_LIST (user_data);
-	g_autoptr(GCancellable) cancellable = g_steal_pointer (&plugin_loader->pending_apps_cancellable);
-	g_autoptr(GsPluginJobRefine) refine_job = NULL;
-	GsAppList *refined_queue;
-	g_autoptr(GsAppList) to_remove = NULL;
-	g_autoptr(GsAppList) to_install = NULL;
-	g_autoptr(GError) error = NULL;
-
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &refine_job, &error)) {
-		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
-		    !g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED)) {
-			g_debug ("failed to refine pending apps: %s", error->message);
-
-			g_mutex_lock (&plugin_loader->pending_apps_mutex);
-			g_clear_object (&plugin_loader->pending_apps);
-			g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-
-			save_install_queue (plugin_loader);
-		}
-		return;
-	}
-
-	/* Remove no-longer-queued apps */
-	refined_queue = gs_plugin_job_refine_get_result_list (refine_job);
-	to_remove = gs_app_list_new ();
-
-	for (guint i = 0; i < gs_app_list_length (old_queue); i++) {
-		GsApp *app = gs_app_list_index (old_queue, i);
-
-		if (gs_app_get_unique_id (app) == NULL ||
-		    gs_app_list_lookup (refined_queue, gs_app_get_unique_id (app)) == NULL)
-			gs_app_list_add (to_remove, app);
-	}
-
-	if (gs_app_list_length (to_remove) > 0)
-		remove_apps_from_install_queue (plugin_loader, to_remove);
-
-	/* Install apps */
-	to_install = gs_app_list_new ();
-
-	for (guint i = 0; i < gs_app_list_length (refined_queue); i++) {
-		GsApp *app = gs_app_list_index (refined_queue, i);
-
-		/* The app is available while it is refined, so it may have
-		 * been installed from a page meanwhile. */
-		if (gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
-							     GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
-		    gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
-							     GS_TYPE_PLUGIN_JOB_MANAGE_REPOSITORY))
-			continue;
-
-		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_REPOSITORY) {
-			g_autoptr(GsPluginJob) plugin_job = NULL;
-			g_autoptr(GsAppList) single_element_app_list = gs_app_list_new ();
-			gs_app_list_add (single_element_app_list, app);
-
-			plugin_job = gs_plugin_job_manage_repository_new (app,
-									  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INTERACTIVE |
-									  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INSTALL);
-			gs_plugin_loader_job_process_async (plugin_loader, plugin_job,
-							    cancellable,
-							    gs_plugin_loader_apps_installed_cb,
-							    g_steal_pointer (&single_element_app_list));
-		} else {
-			gs_app_list_add (to_install, app);
-		}
-	}
-
-	if (gs_app_list_length (to_install) > 0) {
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-
-		/* The 'interactive' is needed for credentials prompt, otherwise it just fails */
-		plugin_job = gs_plugin_job_install_apps_new (to_install,
-							     GS_PLUGIN_INSTALL_APPS_FLAGS_INTERACTIVE);
-		gs_plugin_loader_job_process_async (plugin_loader, plugin_job,
-						    cancellable,
-						    gs_plugin_loader_apps_installed_cb,
-						    g_steal_pointer (&to_install));
-	}
-}
-
-static void
-gs_plugin_loader_maybe_flush_pending_install_queue (GsPluginLoader *plugin_loader)
-{
-	g_autoptr(GsPluginJob) plugin_job = NULL;
-	g_autoptr(GsAppList) obsolete = NULL;
-	g_autoptr(GsAppList) queue = NULL;
-
-	if (!gs_plugin_loader_get_network_available (plugin_loader) ||
-	    gs_plugin_loader_get_network_metered (plugin_loader)) {
-		/* Print the debug message only when had anything to skip */
-		g_mutex_lock (&plugin_loader->pending_apps_mutex);
-		if (plugin_loader->pending_apps != NULL) {
-			g_debug ("Cannot flush pending install queue, because is %sonline and is %smetered",
-				 !gs_plugin_loader_get_network_available (plugin_loader) ? "not " : "",
-				 gs_plugin_loader_get_network_metered (plugin_loader) ? "" : "not ");
-		}
-		g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-		return;
-	}
-
-	/* Already flushing pending queue */
-	if (plugin_loader->pending_apps_cancellable)
-		return;
-
-	queue = gs_app_list_new ();
-	obsolete = gs_app_list_new ();
-	g_mutex_lock (&plugin_loader->pending_apps_mutex);
-	for (guint i = 0; plugin_loader->pending_apps != NULL && i < gs_app_list_length (plugin_loader->pending_apps); i++) {
-		GsApp *app = gs_app_list_index (plugin_loader->pending_apps, i);
-
-		/* Apps are queued while their install job waits to run, so
-		 * leave them to that job. */
-		if (gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
-							     GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
-		    gs_job_manager_app_has_pending_job_type (plugin_loader->job_manager, app,
-							     GS_TYPE_PLUGIN_JOB_MANAGE_REPOSITORY))
-			continue;
-
-		if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL) {
-			gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
-			gs_app_list_add (queue, app);
-		} else {
-			gs_app_list_add (obsolete, app);
-		}
-	}
-	g_mutex_unlock (&plugin_loader->pending_apps_mutex);
-
-	if (gs_app_list_length (obsolete) > 0)
-		remove_apps_from_install_queue (plugin_loader, obsolete);
-
-	plugin_loader->pending_apps_cancellable = g_cancellable_new ();
-
-	plugin_job = gs_plugin_job_refine_new (queue, GS_PLUGIN_REFINE_FLAGS_NONE, GS_PLUGIN_REFINE_REQUIRE_FLAGS_NONE);
-	gs_plugin_loader_job_process_async (plugin_loader, plugin_job,
-					    plugin_loader->pending_apps_cancellable,
-					    gs_plugin_loader_pending_apps_refined_cb,
-					    g_steal_pointer (&queue));
-}
-
-static void
 gs_plugin_loader_network_changed_cb (GNetworkMonitor *monitor,
 				     gboolean available,
 				     GsPluginLoader *plugin_loader)
@@ -2908,8 +2397,6 @@ gs_plugin_loader_network_changed_cb (GNetworkMonitor *monitor,
 
 	g_object_notify_by_pspec (G_OBJECT (plugin_loader), obj_props[PROP_NETWORK_AVAILABLE]);
 	g_object_notify_by_pspec (G_OBJECT (plugin_loader), obj_props[PROP_NETWORK_METERED]);
-
-	gs_plugin_loader_maybe_flush_pending_install_queue (plugin_loader);
 }
 
 static void
@@ -3108,17 +2595,12 @@ run_job_cb (GObject      *source_object,
 				   gs_plugin_job_to_string (plugin_job));
 
 	if (!gs_plugin_job_run_finish (plugin_job, result, &local_error)) {
-		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
-		    GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job))
-			gs_plugin_loader_pending_apps_remove (plugin_loader, plugin_job);
-
 		g_task_return_error (task, g_steal_pointer (&local_error));
 		return;
 	}
 
 	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
 	    GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
-		/* add apps to the pending installation queue if necessary */
 		GsAppList *apps = NULL;
 
 		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
@@ -3126,25 +2608,20 @@ run_job_cb (GObject      *source_object,
 		else
 			apps = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
 
+		/* unstage the addons of the apps the operation was done on;
+		 * an app the plugin left queued for the network keeps them */
 		for (guint i = 0; i < gs_app_list_length (apps); i++) {
 			GsApp *app = gs_app_list_index (apps, i);
+			g_autoptr(GsAppList) addons = NULL;
 
-			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL) {
-				add_app_to_install_queue (plugin_loader, app);
-			} else {
-				/* The plugin can left the app queued for install when there is no network available,
-				   in which case the app cannot be removed from the install queue. */
-				g_autoptr(GsAppList) addons = NULL;
+			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL)
+				continue;
 
-				gs_plugin_loader_pending_apps_remove (plugin_loader, plugin_job);
-
-				/* unstage addons */
-				addons = gs_app_dup_addons (app);
-				for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++) {
-					GsApp *addon = gs_app_list_index (addons, j);
-					if (gs_app_get_to_be_installed (addon))
-						gs_app_set_to_be_installed (addon, FALSE);
-				}
+			addons = gs_app_dup_addons (app);
+			for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++) {
+				GsApp *addon = gs_app_list_index (addons, j);
+				if (gs_app_get_to_be_installed (addon))
+					gs_app_set_to_be_installed (addon, FALSE);
 			}
 		}
 	}
@@ -3292,20 +2769,6 @@ job_process_cb (GTask *task)
 #ifdef HAVE_SYSPROF
 	data->begin_time_nsec = SYSPROF_CAPTURE_CURRENT_TIME;
 #endif
-
-	/* these change the pending count on the installed panel */
-	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
-		gs_plugin_loader_pending_apps_add (plugin_loader, plugin_job);
-	else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
-		if (gs_plugin_loader_pending_apps_add (plugin_loader, plugin_job)) {
-			/* The job only took the apps out of the install queue,
-			 * so it never runs and never signals that it completed.
-			 * Stop tracking it here instead. */
-			gs_job_manager_remove_job (plugin_loader->job_manager, plugin_job);
-			g_task_return_boolean (task, TRUE);
-			return;
-		}
-	}
 
 	gs_plugin_job_run_async (plugin_job, plugin_loader, cancellable,
 				 run_job_cb, g_object_ref (task));

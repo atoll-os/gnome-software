@@ -59,6 +59,7 @@ typedef struct {
 	GPtrArray	*keys;		/* (element-type GRefString), records replaced, or in a changed job */
 	GPtrArray	*queries;	/* (element-type utf8), result sets replaced */
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
+	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
 } GsChangeset;
 
 GsResultSet		*gs_result_set_ref	(GsResultSet		*result);

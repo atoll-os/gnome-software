@@ -828,11 +828,17 @@ change, no layout change, and no wait in the progress logic (R13, without
 
 ### 8.5 The offline install queue
 
-Today it is the loader's `pending_apps` list, a file, and state writes on
-the main thread; dequeuing is by object pointer, so another object of the
-same app is not dequeued (audit 01, cache 26). After: the `QUEUED_OFFLINE`
-jobs. A command writes the file whenever that subset changes; at startup
-the file becomes `INSTALL` intents. Dequeuing is by key.
+It was the loader's `pending_apps` list, a file, and state writes on
+the main thread; dequeuing was by object pointer, so another object of the
+same app was not dequeued (audit 01, cache 26). Now it is the
+`QUEUED_OFFLINE` jobs. A command writes the file
+(`~/.cache/gnome-software/install-queue-keys`, one key per line) whenever
+that subset changes; once the plugins are set up, the runner refines its
+keys and they become `INSTALL` intents. The loader's old file is read
+the same way once, then removed. Dequeuing is by key.
+`gs_plugin_loader_get_pending()` and `pending-apps-changed` remain as views
+of the job table: the apps of its install and uninstall jobs, and a commit
+that added or removed one.
 
 ## 9. Lists and pages
 
@@ -1192,6 +1198,9 @@ Can land before stage 0; it needs only the perf gate.
 - **Untouched:** the Flatpak transaction and every other plugin; the
   details page's `.ui`, context bars, dialogs, screenshot carousel,
   description box; every other page apart from its rows' `set_app()`.
+- **Status:** the loader's install queue is deleted, and the offline queue
+  is loaded at startup (8.5); the Installed page no longer starts the
+  queued installs itself.
 
 After stage 3, B1 to B3 hold by construction, R6 and the unfixed Cancel are
 closed, B6 has its structural fix, and the riskiest fork chain is gone.

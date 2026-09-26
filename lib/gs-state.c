@@ -348,6 +348,8 @@ gs_state_apply (GsState *state,
 			if (!g_ptr_array_find (changes->keys, key, NULL))
 				g_ptr_array_add (changes->keys, g_ref_string_acquire (key));
 		}
+		if (job != NULL && (v == &job_removed || !g_hash_table_contains (state->jobs, k)))
+			changes->job_kinds |= 1u << job->kind;
 		if (v == &job_removed)
 			g_hash_table_remove (state->jobs, k);
 		else
