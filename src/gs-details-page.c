@@ -93,6 +93,7 @@ static void gs_details_page_refresh_all (GsDetailsPage *self);
 static void gs_details_page_refresh_progress (GsDetailsPage *self);
 static void gs_details_page_refresh_buttons (GsDetailsPage *self);
 static void gs_details_page_update_handle (GsDetailsPage *self);
+static void gs_details_page_maybe_refresh_after_operation (GsDetailsPage *self);
 static void gs_details_page_app_refine_cb (GObject *source, GAsyncResult *res, gpointer user_data);
 static void gs_details_page_refine_slow (GsDetailsPage *self);
 
@@ -131,6 +132,9 @@ struct _GsDetailsPage
 	 * (ARCHITECTURE.md, 8.4 and 9.3) */
 	GsAppHandle		*handle;  /* (owned) (nullable) */
 	gulong			 handle_notify_id;
+	/* an operation on self->app finished; what depends on the
+	 * installation is fetched again once the handle is settled */
+	gboolean		 refresh_after_operation;
 
 	GtkWidget		*application_details_icon;
 	GtkWidget		*application_details_summary;
@@ -727,6 +731,9 @@ handle_notify_cb (GObject    *object,
 	 * actions: the header shows it in the same frame */
 	gs_details_page_refresh_progress (self);
 	gs_details_page_refresh_buttons (self);
+
+	/* an uninstall is settled once the lookup after it landed */
+	gs_details_page_maybe_refresh_after_operation (self);
 }
 
 /* Takes the store's handle for the key of self->app; the key can change
@@ -2290,6 +2297,7 @@ gs_details_page_cancel_loading (GsDetailsPage *self)
 {
 	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
 
+	self->refresh_after_operation = FALSE;
 	g_cancellable_cancel (self->cancellable);
 	g_cancellable_cancel (self->slow_refine_cancellable);
 	g_set_object (&self->cancellable, cancellable);
@@ -2366,24 +2374,87 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
 	gs_details_page_refresh_all (self);
 }
 
+/* Whether the app is "doing something", or waits to. The page is not
+ * loaded again then: that can switch it to another instance of the app,
+ * which the job does not update. */
+static gboolean
+gs_details_page_app_is_busy (GsDetailsPage *self)
+{
+	GsAppState state = gs_details_page_get_app_state (self);
+
+	return (gs_details_page_get_actions (self) & GS_APP_ACTIONS_CANCEL) ||
+	       state == GS_APP_STATE_INSTALLING ||
+	       state == GS_APP_STATE_REMOVING ||
+	       state == GS_APP_STATE_DOWNLOADING ||
+	       state == GS_APP_STATE_PURCHASING ||
+	       state == GS_APP_STATE_QUEUED_FOR_INSTALL ||
+	       gs_details_page_app_has_pending_action (self);
+}
+
 static void
 gs_details_page_reload (GsPage *page)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (page);
 	if (self->app != NULL && gs_shell_get_mode (self->shell) == GS_SHELL_MODE_DETAILS) {
-		GsAppState state = gs_details_page_get_app_state (self);
-		/* Do not reload the page when the app is "doing something",
-		 * or waits to: the reload can switch the page to another
-		 * instance of the app, which the job does not update */
-		if ((gs_details_page_get_actions (self) & GS_APP_ACTIONS_CANCEL) ||
-		    state == GS_APP_STATE_INSTALLING ||
-		    state == GS_APP_STATE_REMOVING ||
-		    state == GS_APP_STATE_DOWNLOADING ||
-		    state == GS_APP_STATE_PURCHASING ||
-		    state == GS_APP_STATE_QUEUED_FOR_INSTALL ||
-		    gs_details_page_app_has_pending_action (self))
+		if (gs_details_page_app_is_busy (self))
 			return;
 		gs_details_page_load_stage1 (self, TRUE);
+	}
+}
+
+/* Fetches again what an operation on the app changes and neither the store
+ * nor the app's own notifications bring: its version and history, its sizes
+ * and permissions, whether it can be reviewed, and the alternates with their
+ * installed state. The header and the addons follow the handle and the app
+ * already. This waits until the store settled the operation: the state of an
+ * uninstalled app is only known once the lookup after it landed. */
+static void
+gs_details_page_maybe_refresh_after_operation (GsDetailsPage *self)
+{
+	if (!self->refresh_after_operation)
+		return;
+	if (self->app == NULL ||
+	    gs_details_page_get_state (self) != GS_DETAILS_PAGE_STATE_READY ||
+	    gs_shell_get_mode (self->shell) != GS_SHELL_MODE_DETAILS ||
+	    gs_details_page_app_is_busy (self))
+		return;
+
+	gs_details_page_load_stage1 (self, TRUE);
+}
+
+static void
+gs_details_page_operation_finished_cb (GsPluginLoader *plugin_loader,
+				       GsPluginJob    *plugin_job,
+				       const GError   *error,
+				       gpointer        user_data)
+{
+	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
+	GsAppList *apps;
+	GRefString *key;
+
+	if (error != NULL || self->handle == NULL)
+		return;
+
+	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
+		apps = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
+	else if (GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job))
+		apps = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
+	else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job))
+		apps = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
+	else
+		return;
+
+	/* by key, so that an operation on an addon, which updates its own
+	 * row, or on another object of the app are told apart */
+	key = gs_app_handle_get_key (self->handle);
+	for (guint i = 0; i < gs_app_list_length (apps); i++) {
+		g_autoptr(GRefString) app_key = gs_app_key_for_app (gs_app_list_index (apps, i));
+
+		if (app_key == key) {
+			self->refresh_after_operation = TRUE;
+			gs_details_page_maybe_refresh_after_operation (self);
+			return;
+		}
 	}
 }
 
@@ -2718,31 +2789,6 @@ gs_details_page_write_review (GsDetailsPage *self)
 }
 
 static void
-gs_details_page_app_installed (GsPage *page, GsApp *app)
-{
-	GsDetailsPage *self = GS_DETAILS_PAGE (page);
-	g_autoptr(GsAppList) addons = NULL;
-	guint i;
-
-	/* if the app is just an addon, no need for a full refresh */
-	addons = gs_app_dup_addons (self->app);
-	for (i = 0; addons != NULL && i < gs_app_list_length (addons); i++) {
-		GsApp *addon;
-		addon = gs_app_list_index (addons, i);
-		if (addon == app)
-			return;
-	}
-
-	gs_details_page_reload (page);
-}
-
-static void
-gs_details_page_app_removed (GsPage *page, GsApp *app)
-{
-	gs_details_page_app_installed (page, app);
-}
-
-static void
 gs_details_page_network_available_notify_cb (GsPluginLoader *plugin_loader,
                                              GParamSpec *pspec,
                                              GsDetailsPage *self)
@@ -2803,6 +2849,9 @@ gs_details_page_setup (GsPage *page,
 	/* hide some UI when offline */
 	g_signal_connect_object (self->plugin_loader, "notify::network-available",
 				 G_CALLBACK (gs_details_page_network_available_notify_cb),
+				 self, 0);
+	g_signal_connect_object (self->plugin_loader, "operation-finished",
+				 G_CALLBACK (gs_details_page_operation_finished_cb),
 				 self, 0);
 	return TRUE;
 }
@@ -2916,8 +2965,6 @@ gs_details_page_class_init (GsDetailsPageClass *klass)
 	object_class->set_property = gs_details_page_set_property;
 	object_class->dispose = gs_details_page_dispose;
 
-	page_class->app_installed = gs_details_page_app_installed;
-	page_class->app_removed = gs_details_page_app_removed;
 	page_class->switch_to = gs_details_page_switch_to;
 	page_class->reload = gs_details_page_reload;
 	page_class->setup = gs_details_page_setup;
