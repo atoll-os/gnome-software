@@ -8,6 +8,7 @@ libgnomesoftware_tests = {
   'appstream-merge': {},
   'appstream-search': {},
   'css': {},
+  'key-diff': {},
   'remote-icon': {},
   'store': {},
   'store-jobs': {},

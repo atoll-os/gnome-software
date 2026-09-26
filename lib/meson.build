@@ -131,6 +131,7 @@ libgnomesoftware = library(
     'gs-ioprio.h',
     'gs-job-manager.c',
     'gs-key-colors.c',
+    'gs-key-diff.c',
     'gs-metered.c',
     'gs-odrs-provider.c',
     'gs-os-release.c',
