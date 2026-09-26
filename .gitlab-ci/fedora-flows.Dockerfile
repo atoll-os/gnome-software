@@ -2,8 +2,9 @@
 # in tests/flows (see .gitlab-ci/run-ui-flows.sh). Nothing else changes, so
 # the build stays identical to the one in the upstream image.
 #
-# Built once and pushed to the fork's registry, rather than installing mutter
-# in every job:
+# Meant to be built once and pushed to the fork's registry, so that
+# run-ui-flows.sh does not install mutter in every job (it does while the
+# job uses the upstream image):
 #   podman build -t registry.gitlab.gnome.org/user_c1a5830a/gnome-software-next/fedora-flows:v26 \
 #       -f .gitlab-ci/fedora-flows.Dockerfile .gitlab-ci
 #   podman push registry.gitlab.gnome.org/user_c1a5830a/gnome-software-next/fedora-flows:v26

@@ -15,6 +15,13 @@ if [ "${1:-}" = --core ]; then
 	set -- f1-open-details f3-uninstall f7-update-all f8-installed-during-update f9-updates-background-check
 fi
 
+# The upstream CI image has no compositor. The fork's image built from
+# fedora-flows.Dockerfile has one; otherwise install it for this job.
+if ! command -v mutter >/dev/null; then
+	sudo dnf -y -q --setopt=install_weak_deps=False --disablerepo=updates-testing install mutter \
+		>_build/dnf-mutter.log 2>&1 || { tail -20 _build/dnf-mutter.log; exit 1; }
+fi
+
 sudo meson install -C _build --no-rebuild >_build/meson-install-flows.log 2>&1 \
 	|| { tail -20 _build/meson-install-flows.log; exit 1; }
 # .gitlab-ci/run-tests.sh starts the system bus in the same job
