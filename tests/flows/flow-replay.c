@@ -88,6 +88,8 @@ msg_from_json (JsonObject *obj)
 			if (json_object_has_member (f, "meta_gen"))
 				meta = gs_app_meta_new (json_object_get_int_member (f, "meta_gen"));
 			g_ptr_array_add (facts, gs_app_facts_new (key, AS_COMPONENT_KIND_UNKNOWN, 0, meta, install));
+			/* the plugin loader posts the facts of one source per message */
+			((GsAppFacts *) g_ptr_array_index (facts, facts->len - 1))->source = source;
 		}
 		return gs_msg_new_facts (source, &gens, facts);
 	}
