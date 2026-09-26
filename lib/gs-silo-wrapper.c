@@ -97,6 +97,13 @@ gs_silo_wrapper_build (GsSiloWrapper *self,
 
 		self->silo = self->build_func (self, interactive, self->user_data, cancellable, error);
 
+		/* libxmlb keeps every node it ever returned for the life of the
+		 * silo unless told not to; nothing here needs a node to stay the
+		 * same object, and a category prefetch or a search would
+		 * otherwise hold most of the silo's nodes */
+		if (self->silo != NULL)
+			xb_silo_set_enable_node_cache (self->silo, FALSE);
+
 		if (self->silo != NULL) {
 			g_autoptr(GPtrArray) installed = NULL;
 			g_autoptr(XbNode) node = NULL;

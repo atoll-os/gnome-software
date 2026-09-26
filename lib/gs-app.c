@@ -7182,6 +7182,14 @@ ref_string_or_null (const gchar *str)
 	return (str != NULL) ? g_ref_string_new (str) : NULL;
 }
 
+/* For the values many apps share, such as a license or a source's name:
+ * each is kept once for all records */
+static GRefString *
+interned_or_null (const gchar *str)
+{
+	return (str != NULL) ? g_ref_string_new_intern (str) : NULL;
+}
+
 /**
  * gs_app_snapshot_facts:
  * @app: a #GsApp
@@ -7234,10 +7242,10 @@ gs_app_snapshot_facts (GsApp                      *app,
 	meta->summary_quality = priv->summary_quality;
 	meta->description = (priv->description != NULL) ? g_ref_string_acquire (priv->description) : NULL;
 	meta->description_quality = priv->description_quality;
-	meta->license = ref_string_or_null (priv->license);
+	meta->license = interned_or_null (priv->license);
 	meta->license_quality = priv->license_quality;
-	meta->developer = ref_string_or_null (priv->developer_name);
-	meta->origin_ui = ref_string_or_null (priv->origin_ui);
+	meta->developer = interned_or_null (priv->developer_name);
+	meta->origin_ui = interned_or_null (priv->origin_ui);
 	if (priv->icons != NULL && priv->icons->len > 0)
 		meta->icons = g_ptr_array_copy (priv->icons, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
 	if (meta->icons != NULL)
