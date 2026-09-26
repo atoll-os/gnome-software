@@ -3,6 +3,7 @@
 # Authors: Philip Withnall <pwithnall@gnome.org>
 
 libgnomesoftware_tests = {
+  'app-handle': {},
   'app-permissions': {},
   'app-record': {},
   'appstream-merge': {},

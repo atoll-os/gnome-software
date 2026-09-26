@@ -1,0 +1,49 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#pragma once
+
+#include <glib-object.h>
+
+#include "gs-app-record.h"
+#include "gs-derive.h"
+#include "gs-job-record.h"
+
+G_BEGIN_DECLS
+
+/*
+ * A handle is what widgets see of one key (ARCHITECTURE.md, 9.3): its
+ * current record, the values derived from the record and the key's active
+ * job, and read-only properties that notify only when their value changed.
+ *
+ * The store keeps at most one handle per key and updates it on every commit
+ * which changed the key's record or job, inside one freeze/thaw pair, so a
+ * state change and its progress arrive together. Handles live on the main
+ * thread only; widgets never write to one.
+ */
+
+#define GS_TYPE_APP_HANDLE (gs_app_handle_get_type ())
+
+G_DECLARE_FINAL_TYPE (GsAppHandle, gs_app_handle, GS, APP_HANDLE, GObject)
+
+GRefString		*gs_app_handle_get_key		(GsAppHandle		*self);
+const GsAppRecord	*gs_app_handle_get_record	(GsAppHandle		*self);
+GsAppState		 gs_app_handle_get_state	(GsAppHandle		*self);
+guint			 gs_app_handle_get_progress	(GsAppHandle		*self);
+GsAppActions		 gs_app_handle_get_actions	(GsAppHandle		*self);
+GPtrArray		*gs_app_handle_get_icons	(GsAppHandle		*self);
+
+/* For GsStore only. */
+GsAppHandle		*gs_app_handle_new		(GRefString		*key,
+							 const GsAppRecord	*record,
+							 const GsJobRecord	*job,
+							 const GsOpState	*op);
+void			 gs_app_handle_update		(GsAppHandle		*self,
+							 const GsAppRecord	*record,
+							 const GsJobRecord	*job,
+							 const GsOpState	*op);
+
+G_END_DECLS

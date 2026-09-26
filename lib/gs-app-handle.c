@@ -1,0 +1,499 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "config.h"
+
+#include <gio/gio.h>
+
+#include "gs-app-handle.h"
+#include "gs-enums.h"
+
+struct _GsAppHandle {
+	GObject		 parent_instance;
+
+	GRefString	*key;		/* (owned) */
+	GsAppRecord	*record;	/* (owned) (nullable) */
+
+	/* the derived values, as last notified */
+	GsAppState	 state;
+	guint		 progress;
+	GsAppActions	 actions;
+};
+
+G_DEFINE_TYPE (GsAppHandle, gs_app_handle, G_TYPE_OBJECT)
+
+typedef enum {
+	PROP_KEY = 1,
+	PROP_NAME,
+	PROP_SUMMARY,
+	PROP_DESCRIPTION,
+	PROP_LICENSE,
+	PROP_DEVELOPER,
+	PROP_ORIGIN_UI,
+	PROP_ICONS,
+	PROP_VERSION,
+	PROP_UPDATE_VERSION,
+	PROP_SIZE_INSTALLED,
+	PROP_SIZE_DOWNLOAD,
+	PROP_STATE,
+	PROP_PROGRESS,
+	PROP_ACTIONS,
+	PROP_KIND,
+} GsAppHandleProperty;
+
+static GParamSpec *obj_props[PROP_KIND + 1] = { NULL, };
+
+/* The string fields of the metadata part, compared by value on commit. */
+static const struct {
+	GsAppHandleProperty	 prop;
+	gsize			 offset;
+} meta_strings[] = {
+	{ PROP_NAME, G_STRUCT_OFFSET (GsAppMeta, name) },
+	{ PROP_SUMMARY, G_STRUCT_OFFSET (GsAppMeta, summary) },
+	{ PROP_DESCRIPTION, G_STRUCT_OFFSET (GsAppMeta, description) },
+	{ PROP_LICENSE, G_STRUCT_OFFSET (GsAppMeta, license) },
+	{ PROP_DEVELOPER, G_STRUCT_OFFSET (GsAppMeta, developer) },
+	{ PROP_ORIGIN_UI, G_STRUCT_OFFSET (GsAppMeta, origin_ui) },
+};
+
+static const GsAppMeta *
+meta_of (const GsAppRecord *record)
+{
+	return (record != NULL) ? record->meta : NULL;
+}
+
+static const GsAppInstall *
+install_of (const GsAppRecord *record)
+{
+	return (record != NULL) ? record->install : NULL;
+}
+
+static const gchar *
+meta_string (const GsAppMeta *meta,
+	     gsize            offset)
+{
+	if (meta == NULL)
+		return NULL;
+	return G_STRUCT_MEMBER (const gchar *, meta, offset);
+}
+
+static const gchar *
+handle_meta_string (GsAppHandle         *self,
+		    GsAppHandleProperty  prop)
+{
+	for (gsize i = 0; i < G_N_ELEMENTS (meta_strings); i++) {
+		if (meta_strings[i].prop == prop)
+			return meta_string (meta_of (self->record), meta_strings[i].offset);
+	}
+	g_return_val_if_reached (NULL);
+}
+
+static GRefString *
+install_version (const GsAppInstall *install,
+		 gboolean            update)
+{
+	if (install == NULL)
+		return NULL;
+	return update ? install->update_version : install->version;
+}
+
+static guint64
+install_size (const GsAppInstall *install,
+	      gboolean            download)
+{
+	if (install == NULL)
+		return 0;
+	return download ? install->size_download : install->size_installed;
+}
+
+static AsComponentKind
+record_kind (const GsAppRecord *record)
+{
+	return (record != NULL) ? record->kind : AS_COMPONENT_KIND_UNKNOWN;
+}
+
+static gboolean
+icons_equal (GPtrArray *a,
+	     GPtrArray *b)
+{
+	if (a == b)
+		return TRUE;
+	if (a == NULL || b == NULL || a->len != b->len)
+		return FALSE;
+	for (guint i = 0; i < a->len; i++) {
+		if (!g_icon_equal (g_ptr_array_index (a, i), g_ptr_array_index (b, i)))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+notify (GsAppHandle         *self,
+	GsAppHandleProperty  prop)
+{
+	g_object_notify_by_pspec (G_OBJECT (self), obj_props[prop]);
+}
+
+/* Notifies the metadata fields which differ between @old and @new. */
+static void
+notify_meta (GsAppHandle     *self,
+	     const GsAppMeta *old,
+	     const GsAppMeta *new)
+{
+	if (old == new)
+		return;
+
+	for (gsize i = 0; i < G_N_ELEMENTS (meta_strings); i++) {
+		if (g_strcmp0 (meta_string (old, meta_strings[i].offset),
+			       meta_string (new, meta_strings[i].offset)) != 0)
+			notify (self, meta_strings[i].prop);
+	}
+	if (!icons_equal (old != NULL ? old->icons : NULL, new != NULL ? new->icons : NULL))
+		notify (self, PROP_ICONS);
+}
+
+/* Notifies the install fields which differ between @old and @new. */
+static void
+notify_install (GsAppHandle        *self,
+		const GsAppInstall *old,
+		const GsAppInstall *new)
+{
+	if (old == new)
+		return;
+
+	if (g_strcmp0 (install_version (old, FALSE), install_version (new, FALSE)) != 0)
+		notify (self, PROP_VERSION);
+	if (g_strcmp0 (install_version (old, TRUE), install_version (new, TRUE)) != 0)
+		notify (self, PROP_UPDATE_VERSION);
+	if (install_size (old, FALSE) != install_size (new, FALSE))
+		notify (self, PROP_SIZE_INSTALLED);
+	if (install_size (old, TRUE) != install_size (new, TRUE))
+		notify (self, PROP_SIZE_DOWNLOAD);
+}
+
+static void
+gs_app_handle_get_property (GObject    *object,
+			    guint       prop_id,
+			    GValue     *value,
+			    GParamSpec *pspec)
+{
+	GsAppHandle *self = GS_APP_HANDLE (object);
+
+	switch ((GsAppHandleProperty) prop_id) {
+	case PROP_KEY:
+		g_value_set_string (value, self->key);
+		break;
+	case PROP_NAME:
+	case PROP_SUMMARY:
+	case PROP_DESCRIPTION:
+	case PROP_LICENSE:
+	case PROP_DEVELOPER:
+	case PROP_ORIGIN_UI:
+		g_value_set_string (value, handle_meta_string (self, prop_id));
+		break;
+	case PROP_ICONS:
+		g_value_set_boxed (value, gs_app_handle_get_icons (self));
+		break;
+	case PROP_VERSION:
+		g_value_set_string (value, install_version (install_of (self->record), FALSE));
+		break;
+	case PROP_UPDATE_VERSION:
+		g_value_set_string (value, install_version (install_of (self->record), TRUE));
+		break;
+	case PROP_SIZE_INSTALLED:
+		g_value_set_uint64 (value, install_size (install_of (self->record), FALSE));
+		break;
+	case PROP_SIZE_DOWNLOAD:
+		g_value_set_uint64 (value, install_size (install_of (self->record), TRUE));
+		break;
+	case PROP_STATE:
+		g_value_set_enum (value, self->state);
+		break;
+	case PROP_PROGRESS:
+		g_value_set_uint (value, self->progress);
+		break;
+	case PROP_ACTIONS:
+		g_value_set_uint (value, self->actions);
+		break;
+	case PROP_KIND:
+		g_value_set_uint (value, record_kind (self->record));
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+		break;
+	}
+}
+
+static void
+gs_app_handle_finalize (GObject *object)
+{
+	GsAppHandle *self = GS_APP_HANDLE (object);
+
+	g_clear_pointer (&self->key, g_ref_string_release);
+	g_clear_pointer (&self->record, gs_app_record_unref);
+
+	G_OBJECT_CLASS (gs_app_handle_parent_class)->finalize (object);
+}
+
+static GParamSpec *
+string_property (const gchar *name)
+{
+	return g_param_spec_string (name, NULL, NULL, NULL,
+				    G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+}
+
+static GParamSpec *
+uint64_property (const gchar *name)
+{
+	return g_param_spec_uint64 (name, NULL, NULL, 0, G_MAXUINT64, 0,
+				    G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+}
+
+static void
+gs_app_handle_class_init (GsAppHandleClass *klass)
+{
+	GObjectClass *object_class = G_OBJECT_CLASS (klass);
+
+	object_class->get_property = gs_app_handle_get_property;
+	object_class->finalize = gs_app_handle_finalize;
+
+	/**
+	 * GsAppHandle:key:
+	 *
+	 * The key; it never changes.
+	 */
+	obj_props[PROP_KEY] = g_param_spec_string ("key", NULL, NULL, NULL,
+						   G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+	/* the metadata part; %NULL until read */
+	obj_props[PROP_NAME] = string_property ("name");
+	obj_props[PROP_SUMMARY] = string_property ("summary");
+	obj_props[PROP_DESCRIPTION] = string_property ("description");
+	obj_props[PROP_LICENSE] = string_property ("license");
+	obj_props[PROP_DEVELOPER] = string_property ("developer");
+	obj_props[PROP_ORIGIN_UI] = string_property ("origin-ui");
+
+	/**
+	 * GsAppHandle:icons: (type GPtrArray(GIcon))
+	 *
+	 * The metadata part's icons: an array shared with the record, never
+	 * modified. Reading the property takes a reference to the array;
+	 * gs_app_handle_get_icons() borrows it.
+	 */
+	obj_props[PROP_ICONS] = g_param_spec_boxed ("icons", NULL, NULL,
+						    G_TYPE_PTR_ARRAY,
+						    G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/* the install part; %NULL or 0 until something reported presence */
+	obj_props[PROP_VERSION] = string_property ("version");
+	obj_props[PROP_UPDATE_VERSION] = string_property ("update-version");
+	obj_props[PROP_SIZE_INSTALLED] = uint64_property ("size-installed");
+	obj_props[PROP_SIZE_DOWNLOAD] = uint64_property ("size-download");
+
+	/**
+	 * GsAppHandle:state:
+	 *
+	 * The state the app shows, derived from the record and the active
+	 * job (gs_compute_state()).
+	 */
+	obj_props[PROP_STATE] = g_param_spec_enum ("state", NULL, NULL,
+						   GS_TYPE_APP_STATE, GS_APP_STATE_UNKNOWN,
+						   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:progress:
+	 *
+	 * The progress the app shows, 0–100 or %GS_OP_PROGRESS_UNKNOWN
+	 * (gs_compute_progress()).
+	 */
+	obj_props[PROP_PROGRESS] = g_param_spec_uint ("progress", NULL, NULL,
+						      0, G_MAXUINT, GS_OP_PROGRESS_UNKNOWN,
+						      G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:actions:
+	 *
+	 * What the app offers, a #GsAppActions bitfield (gs_compute_actions()).
+	 */
+	obj_props[PROP_ACTIONS] = g_param_spec_uint ("actions", NULL, NULL,
+						     0, G_MAXUINT, GS_APP_ACTIONS_NONE,
+						     G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:kind:
+	 *
+	 * The #AsComponentKind, as #GsApp:kind has it.
+	 */
+	obj_props[PROP_KIND] = g_param_spec_uint ("kind", NULL, NULL,
+						  AS_COMPONENT_KIND_UNKNOWN, AS_COMPONENT_KIND_LAST,
+						  AS_COMPONENT_KIND_UNKNOWN,
+						  G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
+}
+
+static void
+gs_app_handle_init (GsAppHandle *self)
+{
+	self->state = GS_APP_STATE_UNKNOWN;
+	self->progress = GS_OP_PROGRESS_UNKNOWN;
+	self->actions = GS_APP_ACTIONS_NONE;
+}
+
+/**
+ * gs_app_handle_new:
+ * @key: the key
+ * @record: (nullable): its current record
+ * @job: (nullable): its active job
+ * @op: (nullable): the job's operation on @key
+ *
+ * Creates a handle; only #GsStore does, see gs_store_get_handle(). Main
+ * thread only.
+ *
+ * Returns: (transfer full): a new #GsAppHandle
+ */
+GsAppHandle *
+gs_app_handle_new (GRefString        *key,
+		   const GsAppRecord *record,
+		   const GsJobRecord *job,
+		   const GsOpState   *op)
+{
+	GsAppHandle *self;
+
+	g_return_val_if_fail (key != NULL, NULL);
+
+	self = g_object_new (GS_TYPE_APP_HANDLE, NULL);
+	self->key = g_ref_string_acquire (key);
+	if (record != NULL)
+		self->record = gs_app_record_ref ((GsAppRecord *) record);
+	self->state = gs_compute_state (record, job, op);
+	self->progress = gs_compute_progress (job, op);
+	self->actions = gs_compute_actions (record, job, op);
+	return self;
+}
+
+/**
+ * gs_app_handle_update:
+ * @self: a #GsAppHandle
+ * @record: (nullable): the key's record after a commit
+ * @job: (nullable): its active job
+ * @op: (nullable): the job's operation on the key
+ *
+ * Swaps the record, derives the values again and notifies each property
+ * whose value changed, all in one freeze/thaw pair. Only #GsStore calls
+ * this, on the main thread, for the keys a commit changed.
+ */
+void
+gs_app_handle_update (GsAppHandle       *self,
+		      const GsAppRecord *record,
+		      const GsJobRecord *job,
+		      const GsOpState   *op)
+{
+	g_autoptr(GsAppRecord) old = NULL;
+	GsAppState state;
+	guint progress;
+	GsAppActions actions;
+
+	g_return_if_fail (GS_IS_APP_HANDLE (self));
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	old = g_steal_pointer (&self->record);
+	if (record != NULL)
+		self->record = gs_app_record_ref ((GsAppRecord *) record);
+
+	state = gs_compute_state (record, job, op);
+	progress = gs_compute_progress (job, op);
+	actions = gs_compute_actions (record, job, op);
+
+	g_object_freeze_notify (G_OBJECT (self));
+
+	if (old != record) {
+		notify_meta (self, meta_of (old), meta_of (record));
+		notify_install (self, install_of (old), install_of (record));
+		if (record_kind (old) != record_kind (record))
+			notify (self, PROP_KIND);
+	}
+	if (state != self->state) {
+		self->state = state;
+		notify (self, PROP_STATE);
+	}
+	if (progress != self->progress) {
+		self->progress = progress;
+		notify (self, PROP_PROGRESS);
+	}
+	if (actions != self->actions) {
+		self->actions = actions;
+		notify (self, PROP_ACTIONS);
+	}
+
+	g_object_thaw_notify (G_OBJECT (self));
+}
+
+GRefString *
+gs_app_handle_get_key (GsAppHandle *self)
+{
+	g_return_val_if_fail (GS_IS_APP_HANDLE (self), NULL);
+
+	return self->key;
+}
+
+/**
+ * gs_app_handle_get_record:
+ * @self: a #GsAppHandle
+ *
+ * Returns: (transfer none) (nullable): the key's current record, or %NULL
+ *   if the store has none yet; valid until the next commit
+ */
+const GsAppRecord *
+gs_app_handle_get_record (GsAppHandle *self)
+{
+	g_return_val_if_fail (GS_IS_APP_HANDLE (self), NULL);
+
+	return self->record;
+}
+
+GsAppState
+gs_app_handle_get_state (GsAppHandle *self)
+{
+	g_return_val_if_fail (GS_IS_APP_HANDLE (self), GS_APP_STATE_UNKNOWN);
+
+	return self->state;
+}
+
+guint
+gs_app_handle_get_progress (GsAppHandle *self)
+{
+	g_return_val_if_fail (GS_IS_APP_HANDLE (self), GS_OP_PROGRESS_UNKNOWN);
+
+	return self->progress;
+}
+
+GsAppActions
+gs_app_handle_get_actions (GsAppHandle *self)
+{
+	g_return_val_if_fail (GS_IS_APP_HANDLE (self), GS_APP_ACTIONS_NONE);
+
+	return self->actions;
+}
+
+/**
+ * gs_app_handle_get_icons:
+ * @self: a #GsAppHandle
+ *
+ * Returns: (transfer none) (nullable) (element-type GIcon): the icons of
+ *   the metadata part, shared and never modified; valid until the next
+ *   commit
+ */
+GPtrArray *
+gs_app_handle_get_icons (GsAppHandle *self)
+{
+	const GsAppMeta *meta;
+
+	g_return_val_if_fail (GS_IS_APP_HANDLE (self), NULL);
+
+	meta = meta_of (self->record);
+	return (meta != NULL) ? meta->icons : NULL;
+}

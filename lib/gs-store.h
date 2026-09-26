@@ -9,6 +9,7 @@
 #include <glib-object.h>
 
 #include "gs-app.h"
+#include "gs-app-handle.h"
 #include "gs-msg.h"
 #include "gs-state.h"
 
@@ -51,6 +52,8 @@ void		 gs_store_set_scheduler		(GsStore		*self,
 						 GDestroyNotify		 user_data_free);
 void		 gs_store_flush			(GsStore		*self);
 const GsState	*gs_store_get_state		(GsStore		*self);
+GsAppHandle	*gs_store_get_handle		(GsStore		*self,
+						 GRefString		*key);
 GArray		*gs_store_dup_gens		(GsStore		*self);
 void		 gs_store_note_object		(GsStore		*self,
 						 GRefString		*key,

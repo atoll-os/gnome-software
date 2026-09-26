@@ -6,6 +6,7 @@
 
 #include "config.h"
 
+#include "gs-app-handle.h"
 #include "gs-store.h"
 
 /* What the plugins returned for a key: the object a job for the key is run
@@ -31,6 +32,14 @@ weak_ref_free (GWeakRef *ref)
 	g_free (ref);
 }
 
+/* A live handle: the table of handles holds these, not the handles, and a
+ * handle's weak reference removes its entry when the last widget drops it. */
+typedef struct {
+	GsStore		*store;		/* (unowned) */
+	GRefString	*key;		/* (unowned), the table's key */
+	GsAppHandle	*handle;	/* (unowned) */
+} HandleEntry;
+
 /* The inbox's source: ready as soon as something was posted, it hands the
  * batch to the scheduler on the main thread. */
 typedef struct {
@@ -50,6 +59,8 @@ struct _GsStore {
 	GHashTable		*sources;	/* (owned) utf8 name → GsSourceId */
 	GArray			*gens;		/* (owned) (element-type GsGens), as of the last commit */
 	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
+
+	GHashTable		*handles;	/* (owned) GRefString key → (owned) HandleEntry, main thread only */
 
 	GSource			*inbox_source;	/* (owned) */
 	GsStoreScheduleFunc	 schedule_func;
@@ -101,9 +112,29 @@ gs_store_dispose (GObject *object)
 }
 
 static void
+handle_gone_cb (gpointer  user_data,
+		GObject  *where_the_object_was)
+{
+	HandleEntry *entry = user_data;
+
+	g_hash_table_remove (entry->store->handles, entry->key);
+}
+
+static void
 gs_store_finalize (GObject *object)
 {
 	GsStore *self = GS_STORE (object);
+	GHashTableIter iter;
+	gpointer value;
+
+	/* handles outliving the store keep their last values */
+	g_hash_table_iter_init (&iter, self->handles);
+	while (g_hash_table_iter_next (&iter, NULL, &value)) {
+		HandleEntry *entry = value;
+
+		g_object_weak_unref (G_OBJECT (entry->handle), handle_gone_cb, entry);
+	}
+	g_hash_table_unref (self->handles);
 
 	g_queue_clear_full (&self->inbox, (GDestroyNotify) gs_msg_unref);
 	g_hash_table_unref (self->sources);
@@ -129,7 +160,8 @@ gs_store_class_init (GsStoreClass *klass)
 	 * @commit: (type gpointer): the #GsCommit
 	 *
 	 * Emitted on the main thread after every commit, with the messages
-	 * reduced, what changed and the commands the reducer asked for.
+	 * reduced, what changed and the commands the reducer asked for. The
+	 * handles of the keys the commit changed have been updated before.
 	 */
 	signals[SIGNAL_COMMITTED] =
 		g_signal_new ("committed",
@@ -150,6 +182,8 @@ gs_store_init (GsStore *self)
 	self->objects = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release,
 					       (GDestroyNotify) object_entry_free);
+	self->handles = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					       (GDestroyNotify) g_ref_string_release, g_free);
 
 	self->inbox_source = g_source_new (&inbox_source_funcs, sizeof (InboxSource));
 	((InboxSource *) self->inbox_source)->store = self;
@@ -249,6 +283,31 @@ gs_store_set_scheduler (GsStore             *self,
 	self->schedule_data_free = user_data_free;
 }
 
+/* Brings the live handles of the keys @changes names up to date; each
+ * notifies what changed in one freeze/thaw pair. */
+static void
+update_handles (GsStore     *self,
+		GsChangeset *changes)
+{
+	if (g_hash_table_size (self->handles) == 0)
+		return;
+
+	for (guint i = 0; i < changes->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (changes->keys, i);
+		HandleEntry *entry = g_hash_table_lookup (self->handles, key);
+		const GsOpState *op = NULL;
+		const GsJobRecord *job;
+		g_autoptr(GsAppHandle) handle = NULL;
+
+		if (entry == NULL)
+			continue;
+		/* a notify handler may drop the last other reference */
+		handle = g_object_ref (entry->handle);
+		job = gs_state_lookup_job_for_key (self->state, key, &op);
+		gs_app_handle_update (handle, gs_state_lookup_record (self->state, key), job, op);
+	}
+}
+
 /**
  * gs_store_flush:
  * @self: a #GsStore
@@ -286,6 +345,8 @@ gs_store_flush (GsStore *self)
 		g_mutex_unlock (&self->mutex);
 	}
 
+	update_handles (self, changes);
+
 	commit.msgs = msgs;
 	commit.changes = changes;
 	commit.commands = gs_patch_get_commands (self->patch);
@@ -293,6 +354,45 @@ gs_store_flush (GsStore *self)
 
 	/* the commands have been handed out */
 	g_ptr_array_set_size (gs_patch_get_commands (self->patch), 0);
+}
+
+/**
+ * gs_store_get_handle:
+ * @self: a #GsStore
+ * @key: a key
+ *
+ * Gets the handle of @key (ARCHITECTURE.md, 9.3), creating it if there is
+ * none alive. Every caller gets the same handle while one is alive. A handle
+ * of a key the store has no record of yet has no record and the state
+ * %GS_APP_STATE_UNKNOWN; it updates when the record arrives. Main thread
+ * only.
+ *
+ * Returns: (transfer full): the handle of @key
+ */
+GsAppHandle *
+gs_store_get_handle (GsStore    *self,
+		     GRefString *key)
+{
+	HandleEntry *entry;
+	const GsOpState *op = NULL;
+	const GsJobRecord *job;
+
+	g_return_val_if_fail (GS_IS_STORE (self), NULL);
+	g_return_val_if_fail (key != NULL, NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	entry = g_hash_table_lookup (self->handles, key);
+	if (entry != NULL)
+		return g_object_ref (entry->handle);
+
+	job = gs_state_lookup_job_for_key (self->state, key, &op);
+	entry = g_new0 (HandleEntry, 1);
+	entry->store = self;
+	entry->key = g_ref_string_acquire (key);
+	entry->handle = gs_app_handle_new (key, gs_state_lookup_record (self->state, key), job, op);
+	g_hash_table_insert (self->handles, entry->key, entry);
+	g_object_weak_ref (G_OBJECT (entry->handle), handle_gone_cb, entry);
+	return entry->handle;
 }
 
 /**
