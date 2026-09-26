@@ -1610,3 +1610,169 @@ gs_app_query_get_is_langpack_for_locale (GsAppQuery *self)
 
 	return self->is_langpack_for_locale;
 }
+
+/* The characters a value in a key keeps as they are; the separators of
+ * the key (';', '=', ',' and '/') and '%' are escaped. */
+#define KEY_VALUE_ALLOWED "!$&'()*+:@"
+
+static void
+key_append_value (GString     *key,
+		  const gchar *value)
+{
+	g_autofree gchar *escaped = g_uri_escape_string (value, KEY_VALUE_ALLOWED, TRUE);
+
+	g_string_append (key, escaped);
+}
+
+static void
+key_append_name (GString     *key,
+		 const gchar *name)
+{
+	if (key->len > 0)
+		g_string_append_c (key, ';');
+	g_string_append (key, name);
+	g_string_append_c (key, '=');
+}
+
+static void
+key_append_strv (GString             *key,
+		 const gchar         *name,
+		 const gchar * const *values)
+{
+	if (values == NULL)
+		return;
+	key_append_name (key, name);
+	for (gsize i = 0; values[i] != NULL; i++) {
+		if (i > 0)
+			g_string_append_c (key, ',');
+		key_append_value (key, values[i]);
+	}
+}
+
+static void
+key_append_string (GString     *key,
+		   const gchar *name,
+		   const gchar *value)
+{
+	if (value == NULL)
+		return;
+	key_append_name (key, name);
+	key_append_value (key, value);
+}
+
+static void
+key_append_uint (GString     *key,
+		 const gchar *name,
+		 guint        value)
+{
+	key_append_name (key, name);
+	g_string_append_printf (key, "%u", value);
+}
+
+static void
+key_append_tristate (GString            *key,
+		     const gchar        *name,
+		     GsAppQueryTristate  value)
+{
+	if (value == GS_APP_QUERY_TRISTATE_UNSET)
+		return;
+	key_append_uint (key, name, value == GS_APP_QUERY_TRISTATE_TRUE);
+}
+
+/**
+ * gs_app_query_dup_key_at:
+ * @self: a #GsAppQuery
+ * @now: the time to count #GsAppQuery:released-since from
+ *
+ * Like gs_app_query_dup_key(), but counts the days of
+ * #GsAppQuery:released-since before @now. Pure.
+ *
+ * Returns: (transfer full): the key of the query
+ */
+gchar *
+gs_app_query_dup_key_at (GsAppQuery *self,
+			 GDateTime  *now)
+{
+	g_autoptr(GString) key = g_string_new (NULL);
+
+	g_return_val_if_fail (GS_IS_APP_QUERY (self), NULL);
+	g_return_val_if_fail (now != NULL, NULL);
+
+	key_append_strv (key, "keywords", (const gchar * const *) self->keywords);
+	if (self->category != NULL) {
+		GsCategory *parent = gs_category_get_parent (self->category);
+
+		/* the same string as the category page's cache key */
+		key_append_name (key, "category");
+		if (parent != NULL)
+			key_append_value (key, gs_category_get_id (parent));
+		g_string_append_c (key, '/');
+		key_append_value (key, gs_category_get_id (self->category));
+	}
+	key_append_tristate (key, "is-featured", self->is_featured);
+	key_append_tristate (key, "is-curated", self->is_curated);
+	key_append_tristate (key, "is-installed", self->is_installed);
+	key_append_tristate (key, "is-for-update", self->is_for_update);
+	key_append_tristate (key, "is-historical-update", self->is_historical_update);
+	if (self->released_since != NULL) {
+		GTimeSpan diff = g_date_time_difference (now, self->released_since);
+
+		/* whole days, so that the key does not change with every run */
+		key_append_uint (key, "released-since",
+				 (diff <= 0) ? 0 : (guint) ((diff + G_TIME_SPAN_DAY / 2) / G_TIME_SPAN_DAY));
+	}
+	key_append_strv (key, "deployment-featured", (const gchar * const *) self->deployment_featured);
+	key_append_strv (key, "developers", (const gchar * const *) self->developers);
+	if (self->alternate_of != NULL) {
+		const gchar *unique_id = gs_app_get_unique_id (self->alternate_of);
+
+		key_append_string (key, "alternate-of",
+				   (unique_id != NULL) ? unique_id : gs_app_get_id (self->alternate_of));
+	}
+	if (self->provides_tag != NULL) {
+		key_append_uint (key, "provides", self->provides_type);
+		g_string_append_c (key, ':');
+		key_append_value (key, self->provides_tag);
+	}
+	key_append_strv (key, "provides-files", (const gchar * const *) self->provides_files);
+	if (self->component_kinds != NULL) {
+		key_append_name (key, "component-kinds");
+		for (gsize i = 0; self->component_kinds[i] != 0; i++) {
+			if (i > 0)
+				g_string_append_c (key, ',');
+			g_string_append (key, as_component_kind_to_string (self->component_kinds[i]));
+		}
+	}
+	key_append_string (key, "is-langpack-for-locale", self->is_langpack_for_locale);
+	if (self->license_type != GS_APP_QUERY_LICENSE_ANY)
+		key_append_uint (key, "license-type", self->license_type);
+	if (self->developer_verified_type != GS_APP_QUERY_DEVELOPER_VERIFIED_ANY)
+		key_append_uint (key, "developer-verified-type", self->developer_verified_type);
+	if (self->max_results != 0)
+		key_append_uint (key, "max-results", self->max_results);
+
+	return g_string_free (g_steal_pointer (&key), FALSE);
+}
+
+/**
+ * gs_app_query_dup_key:
+ * @self: a #GsAppQuery
+ *
+ * Gets the key of the query's result set in the store (ARCHITECTURE.md,
+ * 9.1): a canonical string of the properties which select the apps, in a
+ * fixed order, without those which are unset. Queries with the same key
+ * list the same apps.
+ *
+ * #GsAppQuery:released-since is counted in whole days before now. The
+ * refine and dedupe flags and the sort and filter functions are not part
+ * of the key, so queries which differ only in them share a result set.
+ *
+ * Returns: (transfer full): the key of the query
+ */
+gchar *
+gs_app_query_dup_key (GsAppQuery *self)
+{
+	g_autoptr(GDateTime) now = g_date_time_new_now_local ();
+
+	return gs_app_query_dup_key_at (self, now);
+}

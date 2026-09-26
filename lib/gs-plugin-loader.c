@@ -2450,27 +2450,24 @@ gs_plugin_loader_monitor_network (GsPluginLoader *plugin_loader)
 
 /******************************************************************************/
 
-/* The query of a result set the store keeps; stage 2 keeps the installed
- * and the updatable lists, which ask for state lookups (ARCHITECTURE.md, 5.3). */
+/* The key of the result set of a list job (ARCHITECTURE.md, 9.1); every
+ * list of apps has one. The installed and the updatable lists ask for
+ * state lookups of the keys which enter or leave them (5.3). */
 static gchar *
 store_query_for_job (GsPluginJob *plugin_job,
 		     gboolean    *out_installed)
 {
 	g_autoptr(GsAppQuery) query = NULL;
-	gboolean installed, for_update;
 
 	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job))
 		return NULL;
 	g_object_get (plugin_job, "query", &query, NULL);
 	if (query == NULL)
 		return NULL;
-	installed = gs_app_query_get_is_installed (query) == GS_APP_QUERY_TRISTATE_TRUE;
-	for_update = gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE;
-	if (!installed && !for_update)
-		return NULL;
-	*out_installed = TRUE;
+	*out_installed = gs_app_query_get_is_installed (query) == GS_APP_QUERY_TRISTATE_TRUE ||
+			 gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE;
 	/* GS_QUERY_INSTALLED and GS_QUERY_FOR_UPDATE are two of these */
-	return g_strdup_printf ("is-installed=%d;is-for-update=%d", installed, for_update);
+	return gs_app_query_dup_key (query);
 }
 
 /* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
@@ -2574,11 +2571,17 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	}
 
 	if (keys != NULL) {
-		/* a list spans sources: its install generation is the sum of
-		 * theirs, which increases whenever any of them changes */
-		GsGens result_gens = { 0, gs_gens_array_sum_install (gens) };
-		gs_store_post (store, gs_msg_new_result (0, &result_gens, query,
-							 g_steal_pointer (&keys), installed));
+		/* a list spans sources: its generations are the sums of theirs,
+		 * which increase whenever any of them changes */
+		GsGens result_gens = { gs_gens_array_sum_meta (gens), gs_gens_array_sum_install (gens) };
+
+		if (gs_app_list_has_flag (list, GS_APP_LIST_FLAG_IS_TRUNCATED))
+			gs_store_post (store, gs_msg_new_result_truncated (0, &result_gens, query,
+									   g_steal_pointer (&keys), installed,
+									   gs_app_list_get_size_peak (list)));
+		else
+			gs_store_post (store, gs_msg_new_result (0, &result_gens, query,
+								 g_steal_pointer (&keys), installed));
 	}
 }
 

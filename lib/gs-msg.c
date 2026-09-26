@@ -64,6 +64,36 @@ gs_msg_new_result (GsSourceId    source,
 	msg->result.query = g_strdup (query);
 	msg->result.keys = keys;
 	msg->result.installed = installed;
+	msg->result.size_peak = keys->len;
+	return msg;
+}
+
+/**
+ * gs_msg_new_result_truncated:
+ * @source: the source the job read from
+ * @gens: the generations the job was dispatched with
+ * @query: the query's canonical description
+ * @keys: (transfer full) (element-type GRefString): the keys, in order
+ * @installed: whether the query lists installed apps
+ * @size_peak: how many apps matched before the list was cut to @keys
+ *
+ * A result of which the job kept only the first apps, such as a search
+ * with a maximum number of results.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_result_truncated (GsSourceId    source,
+			     const GsGens *gens,
+			     const gchar  *query,
+			     GPtrArray    *keys,
+			     gboolean      installed,
+			     guint         size_peak)
+{
+	GsMsg *msg = gs_msg_new_result (source, gens, query, keys, installed);
+
+	msg->result.truncated = TRUE;
+	msg->result.size_peak = MAX (size_peak, keys->len);
 	return msg;
 }
 

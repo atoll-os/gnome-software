@@ -72,6 +72,8 @@ typedef struct {
 			gchar *query;		/* (owned), the query's canonical description */
 			GPtrArray *keys;	/* (element-type GRefString) (owned), NULL unless GS_MSG_RESULT */
 			gboolean installed;	/* whether the query lists installed apps */
+			gboolean truncated;	/* GS_MSG_RESULT: more apps matched than @keys holds */
+			guint size_peak;	/* GS_MSG_RESULT: how many matched before the truncation */
 		} result;
 		struct {
 			GsSourceChanged what;
@@ -110,6 +112,12 @@ GsMsg	*gs_msg_new_result		(GsSourceId	 source,
 					 const gchar	*query,
 					 GPtrArray	*keys,
 					 gboolean	 installed);
+GsMsg	*gs_msg_new_result_truncated	(GsSourceId	 source,
+					 const GsGens	*gens,
+					 const gchar	*query,
+					 GPtrArray	*keys,
+					 gboolean	 installed,
+					 guint		 size_peak);
 GsMsg	*gs_msg_new_result_started	(const gchar	*query,
 					 gboolean	 installed);
 GsMsg	*gs_msg_new_result_failed	(const gchar	*query);

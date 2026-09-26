@@ -626,6 +626,10 @@ store_committed_cb (GsStore  *store,
 			json_builder_add_string_value (builder, msg->result.query);
 			json_builder_set_member_name (builder, "installed");
 			json_builder_add_boolean_value (builder, msg->result.installed);
+			if (msg->result.truncated) {
+				json_builder_set_member_name (builder, "size_peak");
+				json_builder_add_int_value (builder, msg->result.size_peak);
+			}
 			json_builder_set_member_name (builder, "keys");
 			json_builder_begin_array (builder);
 			for (guint j = 0; j < msg->result.keys->len; j++)
