@@ -3474,26 +3474,44 @@ gs_details_page_describe_label_ui (GtkWidget   *label,
 	json_builder_add_string_value (builder, gtk_label_get_label (GTK_LABEL (label)));
 }
 
+typedef struct {
+	GRefString	*key;
+	gboolean	 kinds[GS_JOB_KIND_UPDATE + 1];
+} DescribePendingData;
+
+static void
+describe_pending_job_cb (gpointer key,
+			 gpointer value,
+			 gpointer user_data)
+{
+	const GsJobRecord *job = value;
+	DescribePendingData *data = user_data;
+	const GsOpState *op = gs_job_record_get_op (job, data->key);
+
+	if (op != NULL && op->status != GS_OP_DONE && op->status != GS_OP_FAILED)
+		data->kinds[job->kind] = TRUE;
+}
+
+/* The store's operations on the app which are not done: queued, waiting,
+ * running, or done while its state is being looked up */
 static void
 gs_details_page_describe_pending_ui (GsDetailsPage *self,
                                      JsonBuilder   *builder)
 {
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+	GsStore *store = gs_plugin_loader_get_store (self->plugin_loader);
+	DescribePendingData data = { NULL, { FALSE, } };
 
-	if (self->app == NULL)
+	if (self->app == NULL || self->handle == NULL)
 		return;
-	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS))
+
+	data.key = gs_app_handle_get_key (self->handle);
+	gs_state_foreach_job (gs_store_get_state (store), describe_pending_job_cb, &data);
+	if (data.kinds[GS_JOB_KIND_INSTALL])
 		json_builder_add_string_value (builder, "install");
-	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS))
+	if (data.kinds[GS_JOB_KIND_UPDATE])
 		json_builder_add_string_value (builder, "update");
-	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS))
+	if (data.kinds[GS_JOB_KIND_UNINSTALL])
 		json_builder_add_string_value (builder, "uninstall");
-	if (gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE))
-		json_builder_add_string_value (builder, "download-upgrade");
-	/* an operation of the store's, which may wait before any loader job
-	 * runs: for the network, or for another operation */
-	if (gs_details_page_get_actions (self) & GS_APP_ACTIONS_CANCEL)
-		json_builder_add_string_value (builder, "store-operation");
 }
 
 /* Adds what the page shows to the object being built, for the UI trace of
