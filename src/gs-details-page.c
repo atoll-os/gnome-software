@@ -20,6 +20,10 @@
 #include "gs-utils.h"
 
 #include "gs-details-page.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
+#include "gs-derive.h"
+#include "gs-store.h"
 #include "gs-app-addon-row.h"
 #include "gs-app-context-bar.h"
 #include "gs-app-reviews-dialog.h"
@@ -88,7 +92,7 @@ static void gs_details_page_refresh_addons (GsDetailsPage *self);
 static void gs_details_page_refresh_all (GsDetailsPage *self);
 static void gs_details_page_refresh_progress (GsDetailsPage *self);
 static void gs_details_page_refresh_buttons (GsDetailsPage *self);
-static gboolean gs_details_page_can_launch_app (GsDetailsPage *self);
+static void gs_details_page_update_handle (GsDetailsPage *self);
 static void gs_details_page_app_refine_cb (GObject *source, GAsyncResult *res, gpointer user_data);
 static void gs_details_page_refine_slow (GsDetailsPage *self);
 
@@ -123,7 +127,10 @@ struct _GsDetailsPage
 	gboolean		 is_narrow;
 	gboolean		 title_visible;
 
-	guint			 job_manager_watch_id;
+	/* the store's view of self->app: its state, progress and actions
+	 * (ARCHITECTURE.md, 8.4 and 9.3) */
+	GsAppHandle		*handle;  /* (owned) (nullable) */
+	gulong			 handle_notify_id;
 
 	GtkWidget		*application_details_icon;
 	GtkWidget		*application_details_summary;
@@ -264,67 +271,70 @@ gs_details_page_set_state (GsDetailsPage *self,
 	g_object_notify (G_OBJECT (self), "title");
 }
 
+/* Whether the store knows the app: its handle has a record or a job */
+static gboolean
+gs_details_page_has_store_view (GsDetailsPage *self)
+{
+	return self->handle != NULL &&
+	       (gs_app_handle_get_record (self->handle) != NULL ||
+		gs_app_handle_get_actions (self->handle) & GS_APP_ACTIONS_CANCEL);
+}
+
+/* The state the header shows: derived by the store from the app's record
+ * and its operation (ARCHITECTURE.md, 8.4), so it is never a transient
+ * state left behind and never unknown between an operation and the lookup
+ * after it. An app the store does not know yet shows its object's state. */
+static GsAppState
+gs_details_page_get_app_state (GsDetailsPage *self)
+{
+	if (gs_details_page_has_store_view (self))
+		return gs_app_handle_get_state (self->handle);
+	return gs_app_get_state (self->app);
+}
+
+static GsAppActions
+gs_details_page_get_actions (GsDetailsPage *self)
+{
+	if (self->handle == NULL)
+		return GS_APP_ACTIONS_NONE;
+	return gs_app_handle_get_actions (self->handle);
+}
+
 /* The action the page shows as pending, with Cancel standing for it */
 typedef enum {
 	PENDING_ACTION_NONE,
 	PENDING_ACTION_INSTALL,
 	PENDING_ACTION_UNINSTALL,
 	PENDING_ACTION_UPDATE,
-	PENDING_ACTION_QUEUED,	/* queued for install, without a job */
+	PENDING_ACTION_QUEUED,	/* waits for the network */
 } PendingAction;
 
-/* Picks the pending action from the app's state and the kinds of job the
- * app has. Several jobs of one app can be pending at once, because a job
- * goes on after its operation is done (the end of the transaction, a
- * refine), and the next one waits for it. A job whose effect the state
- * shows already is only ending: it is not what the page waits for. So an
- * uninstall counts for an app which is still installed, and an install for
- * one which is not; an available app with a pending uninstall has been
- * uninstalled, and its install, clicked meanwhile, is the pending action.
- *
- * Only a job which changes the app is an action. Other jobs, such as the
- * refines of this page or of any other page showing the app, are not. */
-static PendingAction
-pending_action_for_state (GsAppState state,
-			  gboolean   installing,
-			  gboolean   uninstalling,
-			  gboolean   updating)
-{
-	switch (state) {
-	case GS_APP_STATE_INSTALLED:
-		return uninstalling ? PENDING_ACTION_UNINSTALL : PENDING_ACTION_NONE;
-	case GS_APP_STATE_UPDATABLE:
-	case GS_APP_STATE_UPDATABLE_LIVE:
-		if (uninstalling)
-			return PENDING_ACTION_UNINSTALL;
-		if (installing)
-			return PENDING_ACTION_INSTALL;
-		return updating ? PENDING_ACTION_UPDATE : PENDING_ACTION_NONE;
-	case GS_APP_STATE_AVAILABLE:
-		if (installing)
-			return PENDING_ACTION_INSTALL;
-		/* the download of an OS upgrade */
-		return updating ? PENDING_ACTION_UPDATE : PENDING_ACTION_NONE;
-	case GS_APP_STATE_QUEUED_FOR_INSTALL:
-		if (installing)
-			return PENDING_ACTION_INSTALL;
-		return updating ? PENDING_ACTION_UPDATE : PENDING_ACTION_QUEUED;
-	default:
-		/* the state shows the operation running, or no action */
-		return PENDING_ACTION_NONE;
-	}
-}
-
+/* An operation which waits, for another one or for the network, is what
+ * the page shows as pending: the store's derived actions say so, whatever
+ * other jobs of the app, such as refines, run. */
 static PendingAction
 gs_details_page_get_pending_action (GsDetailsPage *self)
 {
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+	const GsAppRecord *record;
 
-	return pending_action_for_state (gs_app_get_state (self->app),
-					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS),
-					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS),
-					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS) ||
-					 gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_DOWNLOAD_UPGRADE));
+	if (!(gs_details_page_get_actions (self) & GS_APP_ACTIONS_PENDING))
+		return PENDING_ACTION_NONE;
+
+	switch (gs_details_page_get_app_state (self)) {
+	case GS_APP_STATE_QUEUED_FOR_INSTALL:
+		return PENDING_ACTION_QUEUED;
+	case GS_APP_STATE_REMOVING:
+		return PENDING_ACTION_UNINSTALL;
+	default:
+		break;
+	}
+
+	record = gs_app_handle_get_record (self->handle);
+	if (record != NULL && record->install != NULL &&
+	    (record->install->presence == GS_APP_STATE_UPDATABLE ||
+	     record->install->presence == GS_APP_STATE_UPDATABLE_LIVE))
+		return PENDING_ACTION_UPDATE;
+	return PENDING_ACTION_INSTALL;
 }
 
 static gboolean
@@ -333,43 +343,57 @@ gs_details_page_app_has_pending_action (GsDetailsPage *self)
 	return gs_details_page_get_pending_action (self) != PENDING_ACTION_NONE;
 }
 
-/* Returns whether an app which was just installed will be launchable in a
- * moment: its desktop file is exported, but GLib's index of the desktop files
- * only learns about it from a file monitor, a little later. */
-static gboolean
-gs_details_page_app_launcher_is_pending (GsDetailsPage *self)
+typedef enum {
+	LAUNCH_NONE,
+	LAUNCH_PENDING,	/* installed, but GLib's index does not know its desktop file yet */
+	LAUNCH_READY,
+} LaunchState;
+
+/* Whether the app can be launched. An app which was just installed has its
+ * desktop file exported, but GLib's index of the desktop files only learns
+ * about it from a file monitor, a little later: until then Open shows but
+ * is insensitive, so the buttons do not change their layout (R13). */
+static LaunchState
+gs_details_page_get_launch_state (GsDetailsPage *self)
 {
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+	const gchar *desktop_id;
+	GDesktopAppInfo *desktop_appinfo;
+	g_autoptr(GAppInfo) appinfo = NULL;
 
-	if (gs_app_get_state (self->app) != GS_APP_STATE_INSTALLED)
-		return FALSE;
-	if (gs_app_get_launchable (self->app, AS_LAUNCHABLE_KIND_DESKTOP_ID) == NULL)
-		return FALSE;
-	if (!gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS))
-		return FALSE;
+	if (!self->app)
+		return LAUNCH_NONE;
 
-	return !gs_details_page_can_launch_app (self);
-}
+	switch (gs_details_page_get_app_state (self)) {
+	case GS_APP_STATE_INSTALLED:
+	case GS_APP_STATE_UPDATABLE:
+	case GS_APP_STATE_UPDATABLE_LIVE:
+		break;
+	default:
+		return LAUNCH_NONE;
+	}
 
-/* Returns whether the buttons would only show an intermediate state for a
- * moment, while an install, update or uninstall of the app finishes: the
- * plugin can reset the state to unknown when the operation is done and look
- * it up again before the job ends, and the Open button of an app which was
- * just installed comes a little after the state. */
-static gboolean
-gs_details_page_app_state_is_settling (GsDetailsPage *self)
-{
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
+	if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NOT_LAUNCHABLE) ||
+	    gs_app_has_quirk (self->app, GS_APP_QUIRK_PARENTAL_NOT_LAUNCHABLE))
+		return LAUNCH_NONE;
 
-	if (gs_details_page_app_launcher_is_pending (self))
-		return TRUE;
+	/* don't show the launch button if the app doesn't have a desktop ID */
+	if (gs_app_get_id (self->app) == NULL)
+		return LAUNCH_NONE;
 
-	if (gs_app_get_state (self->app) != GS_APP_STATE_UNKNOWN)
-		return FALSE;
+	desktop_id = gs_app_get_launchable (self->app, AS_LAUNCHABLE_KIND_DESKTOP_ID);
+	if (!desktop_id)
+		desktop_id = gs_app_get_id (self->app);
+	if (!desktop_id)
+		return LAUNCH_NONE;
 
-	return gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_INSTALL_APPS) ||
-	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UNINSTALL_APPS) ||
-	       gs_job_manager_app_has_pending_job_type (job_manager, self->app, GS_TYPE_PLUGIN_JOB_UPDATE_APPS);
+	desktop_appinfo = gs_utils_get_desktop_app_info (desktop_id);
+	if (!desktop_appinfo)
+		return gs_app_get_launchable (self->app, AS_LAUNCHABLE_KIND_DESKTOP_ID) != NULL ?
+		       LAUNCH_PENDING : LAUNCH_NONE;
+
+	appinfo = G_APP_INFO (desktop_appinfo);
+
+	return g_app_info_should_show (appinfo) ? LAUNCH_READY : LAUNCH_NONE;
 }
 
 static void
@@ -442,36 +466,36 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 {
 	guint percentage;
 	GsAppState state;
+	GsAppActions actions = gs_details_page_get_actions (self);
+	gboolean store_runs_it = (actions & GS_APP_ACTIONS_CANCEL) != 0;
 
-	/* keep showing the progress until the new state is known */
-	if (gs_details_page_app_state_is_settling (self))
-		return;
-
-	/* cancel button */
-	state = gs_app_get_state (self->app);
-	switch (state) {
-	case GS_APP_STATE_INSTALLING:
-	case GS_APP_STATE_REMOVING:
-	case GS_APP_STATE_DOWNLOADING:
-		gtk_widget_set_visible (GTK_WIDGET (self->button_cancel), TRUE);
-		/* If the app is installing, the user can only cancel it if
-		 * 1) They haven't already, and
-		 * 2) the plugin hasn't said that they can't, for example if a
-		 *    package manager has already gone 'too far'
-		 */
-		gtk_widget_set_sensitive (GTK_WIDGET (self->button_cancel),
-					  !g_cancellable_is_cancelled (self->app_cancellable) &&
-					   gs_app_get_allow_cancel (self->app));
-		break;
-	default:
-		gtk_widget_set_visible (GTK_WIDGET (self->button_cancel), FALSE);
-		break;
-	}
-	if (gs_details_page_app_has_pending_action (self)) {
+	/* cancel button: the store says whether an operation runs or waits,
+	 * and whether it can still be cancelled; the plugin, through the
+	 * operation's progress, whether it went too far to cancel */
+	state = gs_details_page_get_app_state (self);
+	if (store_runs_it) {
 		gtk_widget_set_visible (GTK_WIDGET (self->button_cancel), TRUE);
 		gtk_widget_set_sensitive (GTK_WIDGET (self->button_cancel),
-					  !g_cancellable_is_cancelled (self->app_cancellable) &&
-					  gs_app_get_allow_cancel (self->app));
+					  (actions & GS_APP_ACTIONS_CANCEL_SENSITIVE) != 0);
+	} else {
+		switch (state) {
+		case GS_APP_STATE_INSTALLING:
+		case GS_APP_STATE_REMOVING:
+		case GS_APP_STATE_DOWNLOADING:
+			gtk_widget_set_visible (GTK_WIDGET (self->button_cancel), TRUE);
+			/* If the app is installing, the user can only cancel it if
+			 * 1) They haven't already, and
+			 * 2) the plugin hasn't said that they can't, for example if a
+			 *    package manager has already gone 'too far'
+			 */
+			gtk_widget_set_sensitive (GTK_WIDGET (self->button_cancel),
+						  !g_cancellable_is_cancelled (self->app_cancellable) &&
+						   gs_app_get_allow_cancel (self->app));
+			break;
+		default:
+			gtk_widget_set_visible (GTK_WIDGET (self->button_cancel), FALSE);
+			break;
+		}
 	}
 
 	/* progress status label */
@@ -539,12 +563,26 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 		break;
 	}
 
-	/* percentage bar */
+	/* percentage bar; a pending operation has none yet, and keeps its
+	 * pending label */
+	if (gs_details_page_app_has_pending_action (self)) {
+		gtk_widget_set_visible (self->label_progress_percentage, FALSE);
+		gs_progress_button_set_progress (self->button_cancel, 0);
+		gs_progress_button_set_show_progress (self->button_cancel, TRUE);
+		return;
+	}
+
 	switch (state) {
 	case GS_APP_STATE_INSTALLING:
 	case GS_APP_STATE_REMOVING:
 	case GS_APP_STATE_DOWNLOADING:
-		percentage = gs_app_get_progress (self->app);
+		if (store_runs_it) {
+			guint progress = gs_app_handle_get_progress (self->handle);
+
+			percentage = (progress == GS_OP_PROGRESS_UNKNOWN) ? GS_APP_PROGRESS_UNKNOWN : progress;
+		} else {
+			percentage = gs_app_get_progress (self->app);
+		}
 		if (percentage == GS_APP_PROGRESS_UNKNOWN) {
 			if (state == GS_APP_STATE_DOWNLOADING) {
 				/* Translators: This string is shown when downloading an app before install. */
@@ -576,10 +614,6 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 		gs_progress_button_set_show_progress (self->button_cancel, FALSE);
 		gs_progress_button_set_progress (self->button_cancel, 0);
 		break;
-	}
-	if (gs_details_page_app_has_pending_action (self)) {
-		gs_progress_button_set_progress (self->button_cancel, 0);
-		gs_progress_button_set_show_progress (self->button_cancel, TRUE);
 	}
 }
 
@@ -638,6 +672,7 @@ gs_details_page_notify_state_changed_cb (GsApp *app,
                                          GParamSpec *pspec,
                                          GsDetailsPage *self)
 {
+	gs_details_page_update_handle (self);
 	g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
 }
 
@@ -696,15 +731,39 @@ gs_details_page_app_data_clear_button_cb (GtkWidget *widget, GsDetailsPage *self
 }
 
 static void
-job_manager_jobs_changed_cb (GsJobManager *job_manager,
-                             GsPluginJob  *job,
-                             gpointer      user_data)
+handle_notify_cb (GObject    *object,
+		  GParamSpec *pspec,
+		  gpointer    user_data)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
 
-	/* The set of pending jobs for self->app has changed, so update the UI. */
+	/* the store committed a change of the app's state, progress or
+	 * actions: the header shows it in the same frame */
 	gs_details_page_refresh_progress (self);
 	gs_details_page_refresh_buttons (self);
+}
+
+/* Takes the store's handle for the key of self->app; the key can change
+ * while the plugins learn more about the app, such as its origin. */
+static void
+gs_details_page_update_handle (GsDetailsPage *self)
+{
+	GsStore *store = gs_plugin_loader_get_store (self->plugin_loader);
+	g_autoptr(GRefString) key = (self->app != NULL) ? gs_app_key_for_app (self->app) : NULL;
+
+	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
+		return;
+
+	if (self->handle != NULL) {
+		g_clear_signal_handler (&self->handle_notify_id, self->handle);
+		g_clear_object (&self->handle);
+	}
+	if (key == NULL)
+		return;
+
+	self->handle = gs_store_get_handle (store, key);
+	self->handle_notify_id = g_signal_connect (self->handle, "notify",
+						   G_CALLBACK (handle_notify_cb), self);
 }
 
 static void
@@ -1105,48 +1164,6 @@ gs_details_page_get_alternates_cb (GObject *source_object,
 	}
 }
 
-static gboolean
-gs_details_page_can_launch_app (GsDetailsPage *self)
-{
-	const gchar *desktop_id;
-	GDesktopAppInfo *desktop_appinfo;
-	g_autoptr(GAppInfo) appinfo = NULL;
-
-	if (!self->app)
-		return FALSE;
-
-	switch (gs_app_get_state (self->app)) {
-	case GS_APP_STATE_INSTALLED:
-	case GS_APP_STATE_UPDATABLE:
-	case GS_APP_STATE_UPDATABLE_LIVE:
-		break;
-	default:
-		return FALSE;
-	}
-
-	if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NOT_LAUNCHABLE) ||
-	    gs_app_has_quirk (self->app, GS_APP_QUIRK_PARENTAL_NOT_LAUNCHABLE))
-		return FALSE;
-
-	/* don't show the launch button if the app doesn't have a desktop ID */
-	if (gs_app_get_id (self->app) == NULL)
-		return FALSE;
-
-	desktop_id = gs_app_get_launchable (self->app, AS_LAUNCHABLE_KIND_DESKTOP_ID);
-	if (!desktop_id)
-		desktop_id = gs_app_get_id (self->app);
-	if (!desktop_id)
-		return FALSE;
-
-	desktop_appinfo = gs_utils_get_desktop_app_info (desktop_id);
-	if (!desktop_appinfo)
-		return FALSE;
-
-	appinfo = G_APP_INFO (desktop_appinfo);
-
-	return g_app_info_should_show (appinfo);
-}
-
 static void
 gs_details_page_refresh_buttons (GsDetailsPage *self)
 {
@@ -1160,13 +1177,9 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 	GtkWidget *highlighted_button = NULL;
 	gboolean remove_is_destructive = TRUE;
 	gboolean is_mok_key_related = FALSE;
+	LaunchState launch_state;
 
-	/* keep the buttons until the new state is known, rather than hiding
-	 * them all for a moment */
-	if (gs_details_page_app_state_is_settling (self))
-		return;
-
-	state = gs_app_get_state (self->app);
+	state = gs_details_page_get_app_state (self);
 
 	/* install button */
 	switch (state) {
@@ -1247,8 +1260,10 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 		break;
 	}
 
-	/* launch button */
-	gtk_widget_set_visible (self->button_details_launch, gs_details_page_can_launch_app (self));
+	/* launch button, insensitive until the desktop file is known */
+	launch_state = gs_details_page_get_launch_state (self);
+	gtk_widget_set_visible (self->button_details_launch, launch_state != LAUNCH_NONE);
+	gtk_widget_set_sensitive (self->button_details_launch, launch_state == LAUNCH_READY);
 
 	/* remove button */
 	if (gs_app_has_quirk (self->app, GS_APP_QUIRK_COMPULSORY) ||
@@ -2040,12 +2055,8 @@ gs_details_page_refine_slow (GsDetailsPage *self)
 static void
 _set_app (GsDetailsPage *self, GsApp *app)
 {
-	GsJobManager *job_manager;
-
 	if (self->app == app)
 		return;
-
-	job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
 
 	/* do not show all the reviews by default */
 	self->show_all_reviews = FALSE;
@@ -2056,12 +2067,11 @@ _set_app (GsDetailsPage *self, GsApp *app)
 		g_signal_handlers_disconnect_by_func (self->app, gs_details_page_progress_changed_cb, self);
 		g_signal_handlers_disconnect_by_func (self->app, gs_details_page_allow_cancel_changed_cb,
 						      self);
-		gs_job_manager_remove_watch (job_manager, self->job_manager_watch_id);
-		self->job_manager_watch_id = 0;
 	}
 
 	/* save app */
 	g_set_object (&self->app, app);
+	gs_details_page_update_handle (self);
 
 	gs_app_context_bar_set_app (self->context_bar, app);
 	gs_license_tile_set_app (self->license_tile, app);
@@ -2075,14 +2085,6 @@ _set_app (GsDetailsPage *self, GsApp *app)
 	}
 
 	g_set_object (&self->app_cancellable, gs_app_get_cancellable (app));
-
-	self->job_manager_watch_id = gs_job_manager_add_watch (job_manager,
-							       app,
-							       G_TYPE_INVALID,
-							       job_manager_jobs_changed_cb,
-							       job_manager_jobs_changed_cb,
-							       self,
-							       NULL);
 
 	g_signal_connect_object (self->app, "notify::state",
 				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
@@ -2382,11 +2384,12 @@ gs_details_page_reload (GsPage *page)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (page);
 	if (self->app != NULL && gs_shell_get_mode (self->shell) == GS_SHELL_MODE_DETAILS) {
-		GsAppState state = gs_app_get_state (self->app);
+		GsAppState state = gs_details_page_get_app_state (self);
 		/* Do not reload the page when the app is "doing something",
 		 * or waits to: the reload can switch the page to another
 		 * instance of the app, which the job does not update */
-		if (state == GS_APP_STATE_INSTALLING ||
+		if ((gs_details_page_get_actions (self) & GS_APP_ACTIONS_CANCEL) ||
+		    state == GS_APP_STATE_INSTALLING ||
 		    state == GS_APP_STATE_REMOVING ||
 		    state == GS_APP_STATE_DOWNLOADING ||
 		    state == GS_APP_STATE_PURCHASING ||
@@ -2517,7 +2520,7 @@ gs_details_page_app_cancel_button_cb (GtkWidget *widget, GsDetailsPage *self)
 static void
 gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 {
-	switch (gs_app_get_state (self->app)) {
+	switch (gs_details_page_get_app_state (self)) {
 	case GS_APP_STATE_PENDING_INSTALL:
 		#ifdef ENABLE_DKMS
 		if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NEEDS_REBOOT) &&
@@ -2539,7 +2542,7 @@ gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 
 	g_set_object (&self->app_cancellable, gs_app_get_cancellable (self->app));
 
-	if (gs_app_get_state (self->app) == GS_APP_STATE_UPDATABLE_LIVE) {
+	if (gs_details_page_get_app_state (self) == GS_APP_STATE_UPDATABLE_LIVE) {
 		gs_page_update_app (GS_PAGE (self), self->app, self->app_cancellable);
 		return;
 	}
