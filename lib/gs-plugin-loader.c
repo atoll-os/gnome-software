@@ -109,6 +109,7 @@ enum {
 	SIGNAL_RELOAD,
 	SIGNAL_BASIC_AUTH_START,
 	SIGNAL_ASK_UNTRUSTED,
+	SIGNAL_OPERATION_FINISHED,
 	SIGNAL_LAST
 };
 
@@ -2410,6 +2411,20 @@ gs_plugin_loader_class_init (GsPluginLoaderClass *klass)
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 
+	/**
+	 * GsPluginLoader::operation-finished:
+	 * @plugin_job: (type GsPluginJob): the operation's loader job
+	 * @error: (type gpointer) (nullable): the #GError it failed with
+	 *
+	 * Emitted on the main thread when an operation the store ran, such as
+	 * an install asked for as an intent, finished; what the user sees of
+	 * it besides the apps' state, such as an error, is up to the handlers.
+	 */
+	signals [SIGNAL_OPERATION_FINISHED] =
+		g_signal_new ("operation-finished",
+			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
+			      0, NULL, NULL, NULL,
+			      G_TYPE_NONE, 2, GS_TYPE_PLUGIN_JOB, G_TYPE_POINTER);
 	signals [SIGNAL_PENDING_APPS_CHANGED] =
 		g_signal_new ("pending-apps-changed",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
@@ -3519,6 +3534,16 @@ gs_plugin_loader_get_job_manager (GsPluginLoader *plugin_loader)
 	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), NULL);
 
 	return plugin_loader->job_manager;
+}
+
+void
+gs_plugin_loader_emit_operation_finished (GsPluginLoader *plugin_loader,
+					  GsPluginJob    *plugin_job,
+					  const GError   *error)
+{
+	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
+
+	g_signal_emit (plugin_loader, signals[SIGNAL_OPERATION_FINISHED], 0, plugin_job, error);
 }
 
 /**

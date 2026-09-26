@@ -73,5 +73,9 @@ guint		 gs_store_count_objects		(GsStore		*self,
 /* The store of the plugin loader; declared here as the store is private. */
 typedef struct _GsPluginLoader GsPluginLoader;
 GsStore		*gs_plugin_loader_get_store	(GsPluginLoader		*plugin_loader);
+typedef struct _GsPluginJob GsPluginJob;
+void		 gs_plugin_loader_emit_operation_finished	(GsPluginLoader	*plugin_loader,
+								 GsPluginJob	*plugin_job,
+								 const GError	*error);
 
 G_END_DECLS

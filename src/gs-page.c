@@ -18,6 +18,8 @@
 #include "gs-common.h"
 #include "gs-screenshot-image.h"
 #include "gs-ui-trace.h"
+#include "gs-app-key.h"
+#include "gs-store.h"
 
 typedef struct
 {
@@ -111,21 +113,14 @@ gs_page_show_update_message (GsPageHelper *helper, AsScreenshot *ss)
 	adw_dialog_present (dialog, GTK_WIDGET (priv->shell));
 }
 
+/* What follows an install or update, however it ran */
 static void
-gs_page_app_installed_cb (GObject *source,
-                          GAsyncResult *res,
-                          gpointer user_data)
+gs_page_handle_installed (GsPageHelper   *helper,
+			  GsPluginLoader *plugin_loader,
+			  gboolean        ret,
+			  const GError   *error)
 {
-	g_autoptr(GsPageHelper) helper = (GsPageHelper *) user_data;
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
 	GsPage *page = helper->page;
-	gboolean ret;
-	g_autoptr(GError) error = NULL;
-
-	ret = gs_plugin_loader_job_process_finish (plugin_loader,
-						   res,
-						   NULL,
-						   &error);
 
 	gs_application_emit_install_resources_done (GS_APPLICATION (g_application_get_default ()), NULL, error);
 
@@ -171,13 +166,12 @@ gs_page_app_installed_cb (GObject *source,
 }
 
 static void
-gs_page_app_removed_cb (GObject *source,
-                        GAsyncResult *res,
-                        gpointer user_data)
+gs_page_app_installed_cb (GObject *source,
+                          GAsyncResult *res,
+                          gpointer user_data)
 {
 	g_autoptr(GsPageHelper) helper = (GsPageHelper *) user_data;
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
-	GsPage *page = helper->page;
 	gboolean ret;
 	g_autoptr(GError) error = NULL;
 
@@ -185,6 +179,18 @@ gs_page_app_removed_cb (GObject *source,
 						   res,
 						   NULL,
 						   &error);
+	gs_page_handle_installed (helper, plugin_loader, ret, error);
+}
+
+/* What follows an uninstall, however it ran */
+static void
+gs_page_handle_removed (GsPageHelper   *helper,
+			GsPluginLoader *plugin_loader,
+			gboolean        ret,
+			const GError   *error)
+{
+	GsPage *page = helper->page;
+
 	if (g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
 	    g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
 		g_debug ("%s", error->message);
@@ -212,6 +218,120 @@ gs_page_app_removed_cb (GObject *source,
 	    GS_PAGE_GET_CLASS (page)->app_removed != NULL) {
 		GS_PAGE_GET_CLASS (page)->app_removed (page, helper->app);
 	}
+}
+
+static void
+gs_page_app_removed_cb (GObject *source,
+                        GAsyncResult *res,
+                        gpointer user_data)
+{
+	g_autoptr(GsPageHelper) helper = (GsPageHelper *) user_data;
+	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
+	gboolean ret;
+	g_autoptr(GError) error = NULL;
+
+	ret = gs_plugin_loader_job_process_finish (plugin_loader,
+						   res,
+						   NULL,
+						   &error);
+	gs_page_handle_removed (helper, plugin_loader, ret, error);
+}
+
+/* The operations a page asks for go to the store as intents
+ * (ARCHITECTURE.md, 8.2); what follows them, such as an error or a
+ * notification, is kept per app until the store ran the operation. */
+static GHashTable *follow_ups = NULL;  /* (owned) GsApp → (owned) GsPageHelper, main thread */
+
+static void
+operation_finished_cb (GsPluginLoader *plugin_loader,
+		       GsPluginJob    *plugin_job,
+		       const GError   *error,
+		       gpointer        user_data)
+{
+	GsAppList *apps;
+	gboolean removed = GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job);
+
+	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
+		apps = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
+	else if (GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job))
+		apps = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
+	else if (removed)
+		apps = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
+	else
+		return;
+
+	/* the operation ran on the objects the pages asked for it with */
+	for (guint i = 0; follow_ups != NULL && i < gs_app_list_length (apps); i++) {
+		g_autoptr(GsPageHelper) helper = NULL;
+
+		if (!g_hash_table_steal_extended (follow_ups, gs_app_list_index (apps, i), NULL, (gpointer *) &helper))
+			continue;
+		g_set_object (&helper->job, plugin_job);
+		if (removed)
+			gs_page_handle_removed (helper, plugin_loader, error == NULL, error);
+		else
+			gs_page_handle_installed (helper, plugin_loader, error == NULL, error);
+	}
+}
+
+/* Posts the intent of @helper (transfer full) for its app */
+static void
+gs_page_post_intent (GsPageHelper *helper,
+		     GsIntentKind  kind)
+{
+	GsPagePrivate *priv = gs_page_get_instance_private (helper->page);
+	GsStore *store = gs_plugin_loader_get_store (priv->plugin_loader);
+	g_autoptr(GRefString) key = gs_app_key_for_app (helper->app);
+	GPtrArray *keys;
+
+	if (key == NULL) {
+		g_warning ("cannot operate on %s, it has no unique ID", gs_app_get_id (helper->app));
+		gs_page_helper_free (helper);
+		return;
+	}
+
+	if (follow_ups == NULL) {
+		follow_ups = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
+						    (GDestroyNotify) gs_page_helper_free);
+		g_signal_connect (priv->plugin_loader, "operation-finished",
+				  G_CALLBACK (operation_finished_cb), NULL);
+	}
+	g_hash_table_replace (follow_ups, helper->app, helper);
+
+	/* the operation runs on the page's object, as it did before */
+	gs_store_note_object (store, key, helper->app);
+
+	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_ptr_array_add (keys, g_ref_string_acquire (key));
+	gs_store_post (store, gs_msg_new_intent (kind, keys, 0));
+}
+
+/**
+ * gs_page_cancel_app:
+ * @page: a #GsPage
+ * @app: a #GsApp
+ *
+ * Cancels the operation the store runs or queued for @app, by its job, so
+ * it works whatever object of the app the page shows.
+ *
+ * Returns: %TRUE if the store had an operation for @app
+ */
+gboolean
+gs_page_cancel_app (GsPage *page,
+		    GsApp  *app)
+{
+	GsPagePrivate *priv = gs_page_get_instance_private (page);
+	GsStore *store = gs_plugin_loader_get_store (priv->plugin_loader);
+	g_autoptr(GRefString) key = gs_app_key_for_app (app);
+	const GsJobRecord *job;
+
+	if (key == NULL)
+		return FALSE;
+	job = gs_state_lookup_job_for_key (gs_store_get_state (store), key, NULL);
+	if (job == NULL)
+		return FALSE;
+	gs_store_post (store, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job->id));
+	return TRUE;
 }
 
 GtkWidget *
@@ -275,10 +395,8 @@ gs_page_notify_unavailable_response_cb (AdwAlertDialog *dialog,
 								  ((helper->interaction == GS_SHELL_INTERACTION_FULL) ?
 								   GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INTERACTIVE : 0));
 	} else {
-		list = gs_app_list_new ();
-		gs_app_list_add (list, helper->app);
-		plugin_job = gs_plugin_job_install_apps_new (list,
-							     (helper->interaction == GS_SHELL_INTERACTION_FULL) ? GS_PLUGIN_INSTALL_APPS_FLAGS_INTERACTIVE : GS_PLUGIN_INSTALL_APPS_FLAGS_NONE);
+		gs_page_post_intent (g_steal_pointer (&helper), GS_INTENT_INSTALL);
+		return;
 	}
 
 	g_assert (helper->job == NULL);
@@ -388,6 +506,13 @@ gs_page_update_app (GsPage *page, GsApp *app, GCancellable *cancellable)
 	helper->page = g_object_ref (page);
 	helper->cancellable = (cancellable != NULL) ? g_object_ref (cancellable) : NULL;
 
+	/* firmware may need the user to prepare the device, which the update
+	 * job asks for while it runs: it keeps its own path for now */
+	if (gs_app_get_kind (app) != AS_COMPONENT_KIND_FIRMWARE) {
+		gs_page_post_intent (helper, GS_INTENT_UPDATE);
+		return;
+	}
+
 	/* generic fallback */
 	list = gs_app_list_new ();
 	gs_app_list_add (list, app);
@@ -494,10 +619,8 @@ gs_page_remove_app_response_cb (AdwAlertDialog *dialog,
 								  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_REMOVE |
 								  GS_PLUGIN_MANAGE_REPOSITORY_FLAGS_INTERACTIVE);
 	} else {
-		g_autoptr(GsAppList) app_list = gs_app_list_new ();
-		gs_app_list_add (app_list, helper->app);
-		plugin_job = gs_plugin_job_uninstall_apps_new (app_list,
-							       GS_PLUGIN_UNINSTALL_APPS_FLAGS_INTERACTIVE);
+		gs_page_post_intent (g_steal_pointer (&helper), GS_INTENT_UNINSTALL);
+		return;
 	}
 
 	g_assert (helper->job == NULL);
@@ -547,22 +670,9 @@ gs_page_remove_app (GsPage *page, GsApp *app, GCancellable *cancellable)
 	helper->cancellable = (cancellable != NULL) ? g_object_ref (cancellable) : NULL;
 	helper->interaction = GS_SHELL_INTERACTION_FULL;
 	if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL) {
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-		g_autoptr(GsAppList) app_list = NULL;
-
-		app_list = gs_app_list_new ();
-		gs_app_list_add (app_list, app);
-		plugin_job = gs_plugin_job_uninstall_apps_new (app_list, GS_PLUGIN_UNINSTALL_APPS_FLAGS_INTERACTIVE);
-
-		g_assert (helper->job == NULL);
-		helper->job = g_object_ref (plugin_job);
-
+		/* takes it out of the queue (R2) */
 		g_debug ("uninstall %s", gs_app_get_id (app));
-		gs_plugin_loader_job_process_async (priv->plugin_loader, plugin_job,
-						    helper->cancellable,
-						    gs_page_app_removed_cb,
-						    helper);
-		g_steal_pointer (&helper);
+		gs_page_post_intent (helper, GS_INTENT_UNINSTALL);
 		return;
 	}
 

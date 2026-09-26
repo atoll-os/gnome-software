@@ -2499,8 +2499,14 @@ gs_details_page_app_remove_button_cb (GtkWidget *widget, GsDetailsPage *self)
 static void
 gs_details_page_app_cancel_button_cb (GtkWidget *widget, GsDetailsPage *self)
 {
-	g_cancellable_cancel (self->app_cancellable);
 	gtk_widget_set_sensitive (widget, FALSE);
+
+	/* an operation the store runs is cancelled by its job, a queued
+	 * install taken out of the queue */
+	if (gs_page_cancel_app (GS_PAGE (self), self->app))
+		return;
+
+	g_cancellable_cancel (self->app_cancellable);
 
 	/* FIXME: We should be able to revert the QUEUED_FOR_INSTALL without
 	 * having to pretend to remove the app */

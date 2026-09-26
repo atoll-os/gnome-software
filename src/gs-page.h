@@ -50,6 +50,8 @@ void		 gs_page_install_app			(GsPage			*page,
 void		 gs_page_remove_app			(GsPage		*page,
 							 GsApp		*app,
 							 GCancellable	*cancellable);
+gboolean	 gs_page_cancel_app			(GsPage		*page,
+							 GsApp		*app);
 void		 gs_page_update_app			(GsPage		*page,
 							 GsApp		*app,
 							 GCancellable	*cancellable);

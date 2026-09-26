@@ -24,6 +24,7 @@ typedef struct {
 	guint64		 job_id;
 	GCancellable	*cancellable;	/* (owned) */
 	GsAppList	*apps;		/* (owned) */
+	GsPluginJob	*plugin_job;	/* (owned) */
 } RunningJob;
 
 /* What the observer of one app of a job knows; used only on the thread
@@ -42,6 +43,7 @@ running_job_free (RunningJob *running)
 		gs_app_set_operation_observer (gs_app_list_index (running->apps, i), NULL, NULL, NULL);
 	g_object_unref (running->cancellable);
 	g_object_unref (running->apps);
+	g_object_unref (running->plugin_job);
 	g_free (running);
 }
 
@@ -138,6 +140,7 @@ run_job_cb (GObject      *source_object,
 			gs_store_post (runner->store, gs_msg_new_job_op_failed (running->job_id, key));
 	}
 	gs_store_post (runner->store, gs_msg_new_job_finished (running->job_id));
+	gs_plugin_loader_emit_operation_finished (plugin_loader, running->plugin_job, local_error);
 
 	g_hash_table_remove (runner->running, &running->job_id);
 }
@@ -196,6 +199,7 @@ run_job (GsStoreRunner *runner,
 	running->job_id = job_id;
 	running->cancellable = g_cancellable_new ();
 	running->apps = g_object_ref (apps);
+	running->plugin_job = g_object_ref (plugin_job);
 	g_hash_table_insert (runner->running, g_memdup2 (&job_id, sizeof (job_id)), running);
 
 	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job,
