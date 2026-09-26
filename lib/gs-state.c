@@ -102,6 +102,41 @@ gs_state_get_gens (const GsState *state,
 	*out_gens = g_array_index (state->sources, GsGens, source);
 }
 
+/**
+ * gs_state_dup_gens:
+ * @state: the state
+ *
+ * Returns: (transfer full) (element-type GsGens): a copy of every source's
+ *   generations, indexed by #GsSourceId; read it with gs_gens_array_get()
+ */
+GArray *
+gs_state_dup_gens (const GsState *state)
+{
+	return g_array_copy (state->sources);
+}
+
+/**
+ * gs_gens_array_get:
+ * @gens_array: (element-type GsGens): generations indexed by #GsSourceId
+ * @source: a source
+ * @out_gens: (out caller-allocates): the source's generations
+ *
+ * Gets a source's generations from @gens_array; a source it does not
+ * have is at generation 0.
+ */
+void
+gs_gens_array_get (GArray     *gens_array,
+		   GsSourceId  source,
+		   GsGens     *out_gens)
+{
+	if (gens_array == NULL || source >= gens_array->len) {
+		out_gens->meta = 0;
+		out_gens->install = 0;
+		return;
+	}
+	*out_gens = g_array_index (gens_array, GsGens, source);
+}
+
 guint64
 gs_state_get_version (const GsState *state)
 {

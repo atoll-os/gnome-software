@@ -8,6 +8,29 @@
 
 #include "gs-store.h"
 
+/* What the plugins returned for a key: the object a job for the key is run
+ * on (ARCHITECTURE.md, 7.1), and every object seen, to measure how many
+ * there are (audit 01, A0). Views never read these. */
+typedef struct {
+	GsApp		*last;		/* (owned) */
+	GPtrArray	*seen;		/* (owned) (element-type GWeakRef) */
+} ObjectEntry;
+
+static void
+object_entry_free (ObjectEntry *entry)
+{
+	g_clear_object (&entry->last);
+	g_ptr_array_unref (entry->seen);
+	g_free (entry);
+}
+
+static void
+weak_ref_free (GWeakRef *ref)
+{
+	g_weak_ref_clear (ref);
+	g_free (ref);
+}
+
 /* The inbox's source: ready as soon as something was posted, it hands the
  * batch to the scheduler on the main thread. */
 typedef struct {
@@ -25,6 +48,8 @@ struct _GsStore {
 	GQueue			 inbox;		/* (element-type GsMsg) (owned) */
 	gboolean		 scheduled;	/* flush requested since the last one */
 	GHashTable		*sources;	/* (owned) utf8 name → GsSourceId */
+	GArray			*gens;		/* (owned) (element-type GsGens), as of the last commit */
+	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
 
 	GSource			*inbox_source;	/* (owned) */
 	GsStoreScheduleFunc	 schedule_func;
@@ -82,6 +107,8 @@ gs_store_finalize (GObject *object)
 
 	g_queue_clear_full (&self->inbox, (GDestroyNotify) gs_msg_unref);
 	g_hash_table_unref (self->sources);
+	g_array_unref (self->gens);
+	g_hash_table_unref (self->objects);
 	gs_patch_free (self->patch);
 	gs_state_free (self->state);
 	g_mutex_clear (&self->mutex);
@@ -119,6 +146,10 @@ gs_store_init (GsStore *self)
 	g_mutex_init (&self->mutex);
 	g_queue_init (&self->inbox);
 	self->sources = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	self->gens = g_array_new (FALSE, TRUE, sizeof (GsGens));
+	self->objects = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					       (GDestroyNotify) g_ref_string_release,
+					       (GDestroyNotify) object_entry_free);
 
 	self->inbox_source = g_source_new (&inbox_source_funcs, sizeof (InboxSource));
 	((InboxSource *) self->inbox_source)->store = self;
@@ -248,6 +279,12 @@ gs_store_flush (GsStore *self)
 	for (guint i = 0; i < msgs->len; i++)
 		gs_reduce (self->state, g_ptr_array_index (msgs, i), self->patch);
 	changes = gs_state_apply (self->state, self->patch);
+	if (changes->sources->len > 0) {
+		g_mutex_lock (&self->mutex);
+		g_clear_pointer (&self->gens, g_array_unref);
+		self->gens = gs_state_dup_gens (self->state);
+		g_mutex_unlock (&self->mutex);
+	}
 
 	commit.msgs = msgs;
 	commit.changes = changes;
@@ -272,4 +309,140 @@ gs_store_get_state (GsStore *self)
 	g_return_val_if_fail (GS_IS_STORE (self), NULL);
 
 	return self->state;
+}
+
+/**
+ * gs_store_dup_gens:
+ * @self: a #GsStore
+ *
+ * Gets every source's generations as of the last commit, to stamp a job
+ * with at its dispatch. Safe from any thread.
+ *
+ * Returns: (transfer full) (element-type GsGens): the generations, read
+ *   with gs_gens_array_get()
+ */
+GArray *
+gs_store_dup_gens (GsStore *self)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+
+	g_return_val_if_fail (GS_IS_STORE (self), NULL);
+
+	locker = g_mutex_locker_new (&self->mutex);
+	return g_array_copy (self->gens);
+}
+
+/**
+ * gs_store_note_object:
+ * @self: a #GsStore
+ * @key: the key of @app
+ * @app: an object a plugin returned for @key
+ *
+ * Records @app as the object to run the next job for @key on, and counts it
+ * among the objects seen for @key. Safe from any thread.
+ */
+void
+gs_store_note_object (GsStore    *self,
+		      GRefString *key,
+		      GsApp      *app)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	ObjectEntry *entry;
+	GWeakRef *ref;
+
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (GS_IS_APP (app));
+
+	locker = g_mutex_locker_new (&self->mutex);
+	entry = g_hash_table_lookup (self->objects, key);
+	if (entry == NULL) {
+		entry = g_new0 (ObjectEntry, 1);
+		entry->seen = g_ptr_array_new_with_free_func ((GDestroyNotify) weak_ref_free);
+		g_hash_table_insert (self->objects, g_ref_string_acquire (key), entry);
+	}
+	if (entry->last != app)
+		g_set_object (&entry->last, app);
+
+	for (guint i = 0; i < entry->seen->len; i++) {
+		g_autoptr(GsApp) seen = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
+
+		if (seen == app)
+			return;
+		if (seen == NULL)
+			g_ptr_array_remove_index_fast (entry->seen, i--);
+	}
+	ref = g_new0 (GWeakRef, 1);
+	g_weak_ref_init (ref, app);
+	g_ptr_array_add (entry->seen, ref);
+}
+
+/**
+ * gs_store_dup_object:
+ * @self: a #GsStore
+ * @key: a key
+ *
+ * Safe from any thread.
+ *
+ * Returns: (transfer full) (nullable): the object a plugin last returned
+ *   for @key
+ */
+GsApp *
+gs_store_dup_object (GsStore    *self,
+		     GRefString *key)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	ObjectEntry *entry;
+
+	g_return_val_if_fail (GS_IS_STORE (self), NULL);
+
+	locker = g_mutex_locker_new (&self->mutex);
+	entry = g_hash_table_lookup (self->objects, key);
+	return (entry != NULL && entry->last != NULL) ? g_object_ref (entry->last) : NULL;
+}
+
+/**
+ * gs_store_count_objects:
+ * @self: a #GsStore
+ * @key: a key
+ * @record: (nullable): the key's record
+ * @out_differ: (out): whether an object's state differs from the record's
+ *   presence (transient and unknown states do not count)
+ *
+ * Audit 01's A0 metric: how many distinct objects the plugins returned
+ * for @key are alive, and whether they disagree with the store.
+ *
+ * Returns: the number of objects alive
+ */
+guint
+gs_store_count_objects (GsStore           *self,
+			GRefString        *key,
+			const GsAppRecord *record,
+			gboolean          *out_differ)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	ObjectEntry *entry;
+	guint n = 0;
+
+	g_return_val_if_fail (GS_IS_STORE (self), 0);
+	g_return_val_if_fail (out_differ != NULL, 0);
+
+	*out_differ = FALSE;
+	locker = g_mutex_locker_new (&self->mutex);
+	entry = g_hash_table_lookup (self->objects, key);
+	if (entry == NULL)
+		return 0;
+
+	for (guint i = 0; i < entry->seen->len; i++) {
+		g_autoptr(GsApp) app = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
+		GsAppState state;
+
+		if (app == NULL)
+			continue;
+		n++;
+		state = gs_app_get_state (app);
+		if (record != NULL && record->install != NULL &&
+		    gs_app_state_is_presence (state) && state != record->install->presence)
+			*out_differ = TRUE;
+	}
+	return n;
 }

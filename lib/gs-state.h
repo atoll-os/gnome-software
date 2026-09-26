@@ -64,6 +64,7 @@ const GsResultSet	*gs_state_lookup_result	(const GsState		*state,
 void			 gs_state_get_gens	(const GsState		*state,
 						 GsSourceId		 source,
 						 GsGens			*out_gens);
+GArray			*gs_state_dup_gens	(const GsState		*state);
 guint64			 gs_state_get_version	(const GsState		*state);
 guint			 gs_state_get_n_records	(const GsState		*state);
 void			 gs_state_foreach_record	(const GsState		*state,
@@ -85,6 +86,10 @@ void			 gs_patch_get_gens	(const GsPatch		*patch,
 GPtrArray		*gs_patch_get_commands	(const GsPatch		*patch);
 
 void			 gs_changeset_free	(GsChangeset		*changes);
+
+void			 gs_gens_array_get	(GArray			*gens_array,
+						 GsSourceId		 source,
+						 GsGens			*out_gens);
 
 void			 gs_reduce		(const GsState		*state,
 						 const GsMsg		*msg,

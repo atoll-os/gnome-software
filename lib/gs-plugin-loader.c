@@ -34,6 +34,7 @@
 #include "gs-plugin-job-private.h"
 #include "gs-plugin-private.h"
 #include "gs-profiler.h"
+#include "gs-store.h"
 #include "gs-utils.h"
 
 #define GS_PLUGIN_LOADER_UPDATES_CHANGED_DELAY	3	/* s */
@@ -81,6 +82,7 @@ struct _GsPluginLoader
 	GPowerProfileMonitor	*power_profile_monitor;  /* (owned) (nullable) */
 
 	GsJobManager		*job_manager;  /* (owned) (not nullable) */
+	GsStore			*store;  /* (owned) (not nullable) */
 	GsCategoryManager	*category_manager;
 	GsOdrsProvider		*odrs_provider;  /* (owned) (nullable) */
 	SoupSession		*icon_downloader_soup_session; /* (owned) (not nullable) */
@@ -550,6 +552,7 @@ typedef struct {
 	gint64 begin_time_nsec;
 	GsPluginJob *plugin_job;  /* (owned) */
 	unsigned long event_handler_id;
+	GArray *gens;  /* (owned) (element-type GsGens), the store's generations at dispatch */
 } JobProcessData;
 
 static void
@@ -557,6 +560,7 @@ job_process_data_free (JobProcessData *data)
 {
 	g_clear_signal_handler (&data->event_handler_id, data->plugin_job);
 	g_clear_object (&data->plugin_job);
+	g_clear_pointer (&data->gens, g_array_unref);
 	g_free (data);
 }
 
@@ -1181,6 +1185,10 @@ static void
 gs_plugin_loader_job_updates_changed_cb (GsPlugin *plugin,
 					 GsPluginLoader *plugin_loader)
 {
+	gs_store_post (plugin_loader->store,
+		       gs_msg_new_source_changed (gs_store_register_source (plugin_loader->store, gs_plugin_get_name (plugin)),
+						  GS_SOURCE_CHANGED_INSTALL));
+
 	plugin_loader->updates_changed_cnt++;
 
 	/* Schedule emit of updates changed when no job is active.
@@ -1208,6 +1216,11 @@ static void
 gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 			    GsPluginLoader *plugin_loader)
 {
+	/* the plugin posts this only after its caches reflect the change */
+	gs_store_post (plugin_loader->store,
+		       gs_msg_new_source_changed (gs_store_register_source (plugin_loader->store, gs_plugin_get_name (in_plugin)),
+						  GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
+
 	if (plugin_loader->reload_id != 0)
 		return;
 	/* Let also the plugins know that the reload had been initiated;
@@ -1288,6 +1301,7 @@ gs_plugin_loader_open_plugin (GsPluginLoader *plugin_loader,
 	g_object_bind_property (plugin_loader, "cpu-priority", plugin, "cpu-priority", G_BINDING_DEFAULT);
 
 	g_debug ("opened plugin %s: %s", filename, gs_plugin_get_name (plugin));
+	gs_store_register_source (plugin_loader->store, gs_plugin_get_name (plugin));
 
 	/* add to array */
 	g_ptr_array_add (plugin_loader->plugins, plugin);
@@ -2249,6 +2263,7 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_object (&plugin_loader->settings);
 	g_clear_object (&plugin_loader->pending_apps);
 	g_clear_object (&plugin_loader->job_manager);
+	g_clear_object (&plugin_loader->store);
 	g_clear_object (&plugin_loader->category_manager);
 	g_clear_object (&plugin_loader->odrs_provider);
 	g_clear_object (&plugin_loader->icon_downloader);
@@ -2479,6 +2494,7 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 
 	/* get the job manager */
 	plugin_loader->job_manager = gs_job_manager_new ();
+	plugin_loader->store = gs_store_new ();
 
 	/* get the category manager */
 	plugin_loader->category_manager = gs_category_manager_new ();
@@ -2926,6 +2942,127 @@ gs_plugin_loader_monitor_network (GsPluginLoader *plugin_loader)
 
 /******************************************************************************/
 
+/* The query of a result set the store keeps; stage 2 keeps the installed
+ * and the updatable lists, which ask for state lookups (ARCHITECTURE.md, 5.3). */
+static gchar *
+store_query_for_job (GsPluginJob *plugin_job,
+		     gboolean    *out_installed)
+{
+	g_autoptr(GsAppQuery) query = NULL;
+	gboolean installed, for_update;
+
+	g_object_get (plugin_job, "query", &query, NULL);
+	if (query == NULL)
+		return NULL;
+	installed = gs_app_query_get_is_installed (query) == GS_APP_QUERY_TRISTATE_TRUE;
+	for_update = gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE;
+	if (!installed && !for_update)
+		return NULL;
+	*out_installed = TRUE;
+	return g_strdup_printf ("is-installed=%d;is-for-update=%d", installed, for_update);
+}
+
+/* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
+ * one FACTS message per source, stamped with the generations the job was
+ * dispatched with, and the result set of a list the store keeps. */
+static void
+post_job_facts (GsPluginLoader *plugin_loader,
+		GsPluginJob    *plugin_job,
+		GArray         *gens)
+{
+	GsStore *store = plugin_loader->store;
+	GsAppList *list = NULL;
+	GsProvenance provenance = GS_PROVENANCE_CARRIED;
+	g_autofree gchar *query = NULL;
+	gboolean installed = FALSE;
+	g_autoptr(GHashTable) facts_by_source = NULL;
+	g_autoptr(GPtrArray) keys = NULL;
+	GHashTableIter iter;
+	gpointer source, facts;
+
+	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
+		list = gs_plugin_job_list_apps_get_result_list (GS_PLUGIN_JOB_LIST_APPS (plugin_job));
+		query = store_query_for_job (plugin_job, &installed);
+	} else if (GS_IS_PLUGIN_JOB_REFINE (plugin_job)) {
+		GsPluginRefineFlags job_flags = 0;
+
+		list = gs_plugin_job_refine_get_result_list (GS_PLUGIN_JOB_REFINE (plugin_job));
+		g_object_get (plugin_job, "job-flags", &job_flags, NULL);
+		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE)
+			provenance = GS_PROVENANCE_LOOKUP;
+	} else if (GS_IS_PLUGIN_JOB_FILE_TO_APP (plugin_job)) {
+		list = gs_plugin_job_file_to_app_get_result_list (GS_PLUGIN_JOB_FILE_TO_APP (plugin_job));
+	} else if (GS_IS_PLUGIN_JOB_URL_TO_APP (plugin_job)) {
+		list = gs_plugin_job_url_to_app_get_result_list (GS_PLUGIN_JOB_URL_TO_APP (plugin_job));
+	} else if (GS_IS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job)) {
+		list = gs_plugin_job_list_distro_upgrades_get_result_list (GS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job));
+	} else if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
+		   GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job) ||
+		   GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job)) {
+		/* the operation jobs refine their apps with a state lookup at
+		 * their end; the operation observer comes with stage 3 */
+		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
+			list = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
+		else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job))
+			list = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
+		else
+			list = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
+		provenance = GS_PROVENANCE_LOOKUP;
+	}
+	if (list == NULL)
+		return;
+
+	facts_by_source = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
+						 (GDestroyNotify) g_ptr_array_unref);
+	if (query != NULL)
+		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+
+	for (guint i = 0; i < gs_app_list_length (list); i++) {
+		GsApp *app = gs_app_list_index (list, i);
+		g_autoptr(GsPlugin) plugin = gs_app_dup_management_plugin (app);
+		GsSourceId app_source = (plugin != NULL) ? gs_store_register_source (store, gs_plugin_get_name (plugin)) : 0;
+		GPtrArray *source_facts;
+		GsAppFacts *app_facts;
+		GsGens app_gens;
+
+		gs_gens_array_get (gens, app_source, &app_gens);
+		app_facts = gs_app_snapshot_facts (app, 0, &app_gens, provenance);
+		if (app_facts == NULL)
+			continue;
+
+		gs_store_note_object (store, app_facts->key, app);
+		if (keys != NULL)
+			g_ptr_array_add (keys, g_ref_string_acquire (app_facts->key));
+
+		source_facts = g_hash_table_lookup (facts_by_source, GUINT_TO_POINTER (app_source));
+		if (source_facts == NULL) {
+			source_facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+			g_hash_table_insert (facts_by_source, GUINT_TO_POINTER (app_source), source_facts);
+		}
+		g_ptr_array_add (source_facts, app_facts);
+	}
+
+	g_hash_table_iter_init (&iter, facts_by_source);
+	while (g_hash_table_iter_next (&iter, &source, &facts)) {
+		GsGens source_gens;
+
+		gs_gens_array_get (gens, GPOINTER_TO_UINT (source), &source_gens);
+		g_hash_table_iter_steal (&iter);
+		gs_store_post (store, gs_msg_new_facts (GPOINTER_TO_UINT (source), &source_gens, facts));
+	}
+
+	if (keys != NULL) {
+		/* a list spans sources: its install generation is the sum of
+		 * theirs, which increases whenever any of them changes */
+		GsGens result_gens = { 0, 0 };
+
+		for (guint i = 0; gens != NULL && i < gens->len; i++)
+			result_gens.install += g_array_index (gens, GsGens, i).install;
+		gs_store_post (store, gs_msg_new_result (0, &result_gens, query,
+							 g_steal_pointer (&keys), installed));
+	}
+}
+
 static void
 run_job_cb (GObject      *source_object,
             GAsyncResult *result,
@@ -2952,6 +3089,9 @@ run_job_cb (GObject      *source_object,
 		g_task_return_error (task, g_steal_pointer (&local_error));
 		return;
 	}
+
+	post_job_facts (plugin_loader, plugin_job,
+			((JobProcessData *) g_task_get_task_data (task))->gens);
 
 	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
 	    GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
@@ -3068,6 +3208,7 @@ gs_plugin_loader_job_process_async (GsPluginLoader *plugin_loader,
 	data = g_new0 (JobProcessData, 1);
 	data->plugin_job = g_object_ref (plugin_job);
 	data->begin_time_nsec = 0;  /* set in job_process_cb() */
+	data->gens = gs_store_dup_gens (plugin_loader->store);
 	data->event_handler_id = g_signal_connect (plugin_job, "event", G_CALLBACK (job_process_event_cb), task);
 	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) job_process_data_free);
 
@@ -3372,6 +3513,22 @@ gs_plugin_loader_get_job_manager (GsPluginLoader *plugin_loader)
 	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), NULL);
 
 	return plugin_loader->job_manager;
+}
+
+/**
+ * gs_plugin_loader_get_store:
+ * @plugin_loader: a #GsPluginLoader
+ *
+ * Get the store (ARCHITECTURE.md, section 6).
+ *
+ * Returns: (transfer none): the store
+ */
+GsStore *
+gs_plugin_loader_get_store (GsPluginLoader *plugin_loader)
+{
+	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), NULL);
+
+	return plugin_loader->store;
 }
 
 /**

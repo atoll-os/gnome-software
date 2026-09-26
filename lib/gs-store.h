@@ -8,6 +8,7 @@
 
 #include <glib-object.h>
 
+#include "gs-app.h"
 #include "gs-msg.h"
 #include "gs-state.h"
 
@@ -50,5 +51,19 @@ void		 gs_store_set_scheduler		(GsStore		*self,
 						 GDestroyNotify		 user_data_free);
 void		 gs_store_flush			(GsStore		*self);
 const GsState	*gs_store_get_state		(GsStore		*self);
+GArray		*gs_store_dup_gens		(GsStore		*self);
+void		 gs_store_note_object		(GsStore		*self,
+						 GRefString		*key,
+						 GsApp			*app);
+GsApp		*gs_store_dup_object		(GsStore		*self,
+						 GRefString		*key);
+guint		 gs_store_count_objects		(GsStore		*self,
+						 GRefString		*key,
+						 const GsAppRecord	*record,
+						 gboolean		*out_differ);
+
+/* The store of the plugin loader; declared here as the store is private. */
+typedef struct _GsPluginLoader GsPluginLoader;
+GsStore		*gs_plugin_loader_get_store	(GsPluginLoader		*plugin_loader);
 
 G_END_DECLS
