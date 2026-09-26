@@ -215,6 +215,33 @@ refresh_headerbar_updates_counter (GsUpdatesPage *self)
 
 static void gs_updates_page_update_ui_state (GsUpdatesPage *self);
 
+static guint
+gs_updates_page_get_n_rows (GsUpdatesPage *self)
+{
+	guint n_rows = 0;
+
+	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+		if (self->sections[i] != NULL)
+			n_rows += gs_updates_section_get_n_rows (self->sections[i]);
+	}
+	return n_rows;
+}
+
+/* The page shows its list while it has rows, also rows of updates which
+ * left and are being unrevealed; it is up to date once the last is gone.
+ * Returns whether that changed. */
+static gboolean
+gs_updates_page_update_has_updates (GsUpdatesPage *self)
+{
+	GsUpdatesPageFlags old = self->result_flags;
+
+	if (gs_updates_page_get_n_rows (self) > 0)
+		gs_updates_page_set_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
+	else
+		gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
+	return old != self->result_flags;
+}
+
 static void
 section_notify_counter_cb (GObject    *obj,
                            GParamSpec *pspec,
@@ -222,6 +249,9 @@ section_notify_counter_cb (GObject    *obj,
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (user_data);
 
+	/* a row which left is gone */
+	if (gs_updates_page_update_has_updates (self))
+		gs_updates_page_update_ui_state (self);
 	refresh_headerbar_updates_counter (self);
 }
 
@@ -496,7 +526,6 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
 	GArray *sections[GS_UPDATES_SECTION_KIND_LAST];
 	GsUpdatesPageState next_state;
-	guint n_shown = 0;
 	g_autoptr(GHashTable) old_sections = g_steal_pointer (&self->sections_by_key);
 
 	self->sections_by_key = g_hash_table_new_full (g_direct_hash, g_direct_equal,
@@ -539,14 +568,10 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 		}
 		gs_updates_section_set_keys (self->sections[i], (GRefString **) keys->pdata,
 					     (GsApp **) apps->pdata, items->len);
-		n_shown += items->len;
 		g_array_unref (items);
 	}
 
-	if (n_shown > 0)
-		gs_updates_page_set_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
-	else
-		gs_updates_page_clear_flag (self, GS_UPDATES_PAGE_FLAG_HAS_UPDATES);
+	gs_updates_page_update_has_updates (self);
 
 	next_state = gs_updates_page_next_state (self, result);
 	if (next_state != self->state)
@@ -1574,12 +1599,7 @@ void
 gs_updates_page_describe_ui (GsUpdatesPage *self,
                              JsonBuilder   *builder)
 {
-	guint n_rows = 0;
-
-	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
-		if (self->sections[i] != NULL)
-			n_rows += gs_app_list_length (gs_updates_section_get_list (self->sections[i]));
-	}
+	guint n_rows = gs_updates_page_get_n_rows (self);
 
 	json_builder_set_member_name (builder, "stack");
 	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_updates)));

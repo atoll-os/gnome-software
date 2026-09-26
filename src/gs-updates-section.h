@@ -37,6 +37,7 @@ void			 gs_updates_section_set_keys		(GsUpdatesSection	*self,
 								 GRefString		**keys,
 								 GsApp			**apps,
 								 guint			 n_keys);
+guint			 gs_updates_section_get_n_rows		(GsUpdatesSection	*self);
 void			 gs_updates_section_set_size_groups	(GsUpdatesSection	*self,
 								 GtkSizeGroup		*name,
 								 GtkSizeGroup		*button_label,

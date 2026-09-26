@@ -45,6 +45,8 @@ struct _GsUpdatesSection
 	gulong			 list_notify_progress_id;
 	GsResultModel		*model;		/* (owned), the keys shown */
 	GHashTable		*apps;		/* (owned) GRefString key → (owned) GsApp */
+	GPtrArray		*keys;		/* (owned) (element-type GRefString), the section's keys */
+	GHashTable		*leaving;	/* (owned) (element-type GRefString), keys whose rows are unrevealed */
 	GsStore			*store;		/* (owned) */
 	gulong			 operation_finished_id;
 	GPtrArray		*update_keys;	/* (owned) (nullable), of the Update All the store runs */
@@ -113,19 +115,25 @@ static void gs_updates_section_app_state_changed_cb (GsAppList        *list,
 						     GsApp            *in_app,
 						     GsUpdatesSection *self);
 
+static void _row_unrevealed_cb (GsAppRow         *app_row,
+				GsUpdatesSection *self);
+
 /* Makes the row of an app entering the section */
 static GtkWidget *
 _create_row_cb (gpointer item,
 		gpointer user_data)
 {
 	GsUpdatesSection *self = GS_UPDATES_SECTION (user_data);
-	GsApp *app = g_hash_table_lookup (self->apps, gs_app_handle_get_key (GS_APP_HANDLE (item)));
+	GRefString *key = gs_app_handle_get_key (GS_APP_HANDLE (item));
+	GsApp *app = g_hash_table_lookup (self->apps, key);
 	GtkWidget *app_row;
 
 	g_assert (app != NULL);
 	GS_UI_TRACE_EVENT ("row-created", "updates");
 
 	app_row = gs_app_row_new (app);
+	g_object_set_data_full (G_OBJECT (app_row), "gs-updates-section-key",
+				g_ref_string_acquire (key), (GDestroyNotify) g_ref_string_release);
 	gs_app_row_set_store (GS_APP_ROW (app_row), self->store);
 	gs_app_row_set_show_description (GS_APP_ROW (app_row), FALSE);
 	gs_app_row_set_show_update (GS_APP_ROW (app_row), TRUE);
@@ -133,6 +141,8 @@ _create_row_cb (gpointer item,
 	g_signal_connect (app_row, "button-clicked",
 			  G_CALLBACK (_app_row_button_clicked_cb),
 			  self);
+	g_signal_connect_object (app_row, "unrevealed",
+				 G_CALLBACK (_row_unrevealed_cb), self, 0);
 	gs_app_row_set_size_groups (GS_APP_ROW (app_row),
 				    self->sizegroup_name,
 				    self->sizegroup_button_label,
@@ -152,6 +162,62 @@ _model_item_cb (GRefString *key,
 	return G_OBJECT (gs_store_get_handle (self->store, key));
 }
 
+/* The keys the model shows: the section's keys, and the keys which left
+ * while their rows are unrevealed, each after the key it followed */
+static void
+_apply_keys (GsUpdatesSection *self)
+{
+	/* borrowed keys: a copy would take the free function of @keys */
+	g_autoptr(GPtrArray) merged = g_ptr_array_sized_new (self->keys->len + g_hash_table_size (self->leaving));
+	guint n_old = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+	GRefString *previous = NULL;
+
+	for (guint i = 0; i < self->keys->len; i++)
+		g_ptr_array_add (merged, g_ptr_array_index (self->keys, i));
+	for (guint i = 0; i < n_old; i++) {
+		GRefString *key = gs_result_model_get_key (self->model, i);
+		guint at = 0;
+
+		if (!g_hash_table_contains (self->leaving, key)) {
+			if (g_ptr_array_find (merged, key, NULL))
+				previous = key;
+			continue;
+		}
+		if (previous != NULL && g_ptr_array_find (merged, previous, &at))
+			at++;
+		g_ptr_array_insert (merged, (gint) at, key);
+		previous = key;
+	}
+	gs_result_model_set_keys (self->model, (GRefString **) merged->pdata, merged->len);
+	gtk_widget_set_visible (GTK_WIDGET (self), merged->len > 0);
+}
+
+/* A row which left is gone: its key leaves the model. An app which came
+ * back meanwhile gets a new row, as its old one is hidden. */
+static void
+_row_unrevealed_cb (GsAppRow         *app_row,
+		    GsUpdatesSection *self)
+{
+	GRefString *key = g_object_get_data (G_OBJECT (app_row), "gs-updates-section-key");
+	guint index;
+
+	if (key == NULL || self->leaving == NULL || !g_hash_table_contains (self->leaving, key))
+		return;
+	if (g_ptr_array_find (self->keys, key, &index)) {
+		GRefString *back = g_ptr_array_steal_index (self->keys, index);
+
+		g_hash_table_remove (self->leaving, key);
+		_apply_keys (self);
+		g_ptr_array_insert (self->keys, (gint) index, back);
+	} else {
+		g_hash_table_remove (self->leaving, key);
+	}
+	_apply_keys (self);
+
+	/* the rows shown changed */
+	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_COUNTER]);
+}
+
 /**
  * gs_updates_section_set_keys:
  * @self: a #GsUpdatesSection
@@ -162,7 +228,8 @@ _model_item_cb (GRefString *key,
  *
  * Shows the updates of @keys. The section's model changes by a keyed diff
  * (ARCHITECTURE.md, 9.2), so the rows of the updates which stay are kept,
- * and a row is made only for an update which entered.
+ * and a row is made only for an update which entered. The row of an update
+ * which left is unrevealed before its key leaves the model.
  */
 void
 gs_updates_section_set_keys (GsUpdatesSection  *self,
@@ -170,35 +237,60 @@ gs_updates_section_set_keys (GsUpdatesSection  *self,
 			     GsApp            **apps,
 			     guint              n_keys)
 {
+	guint n_old;
+
 	g_return_if_fail (GS_IS_UPDATES_SECTION (self));
 
-	gtk_widget_set_visible (GTK_WIDGET (self), n_keys > 0);
-
-	/* nothing changed */
-	if (n_keys == gs_app_list_length (self->list)) {
-		guint i;
-
-		for (i = 0; i < n_keys && gs_app_list_index (self->list, i) == apps[i]; i++)
-			;
-		if (i == n_keys)
-			return;
-	}
-
 	/* the objects are needed by the rows made in the diff */
-	g_hash_table_remove_all (self->apps);
+	g_ptr_array_set_size (self->keys, 0);
 	gs_app_list_remove_all (self->list);
 	for (guint i = 0; i < n_keys; i++) {
 		g_hash_table_replace (self->apps, g_ref_string_acquire (keys[i]), g_object_ref (apps[i]));
+		g_ptr_array_add (self->keys, g_ref_string_acquire (keys[i]));
 		gs_app_list_add (self->list, apps[i]);
 	}
-	gs_result_model_set_keys (self->model, keys, n_keys);
+
+	/* the updates which left: their rows are unrevealed first */
+	n_old = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+	for (guint i = 0; i < n_old; i++) {
+		GRefString *key = gs_result_model_get_key (self->model, i);
+		GtkListBoxRow *row;
+
+		if (g_ptr_array_find (self->keys, key, NULL) || g_hash_table_contains (self->leaving, key))
+			continue;
+		row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (self->listbox), (gint) i);
+		if (!GS_IS_APP_ROW (row))
+			continue;
+		g_hash_table_add (self->leaving, g_ref_string_acquire (key));
+		gs_app_row_unreveal (GS_APP_ROW (row));
+	}
+
+	_apply_keys (self);
 
 	/* a row shows another object of its app, as the list which listed it */
-	for (guint i = 0; i < n_keys; i++) {
-		GtkListBoxRow *row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (self->listbox), (gint) i);
+	for (GtkWidget *row = gtk_widget_get_first_child (self->listbox);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row)) {
+		GRefString *key = g_object_get_data (G_OBJECT (row), "gs-updates-section-key");
+		GsApp *app;
 
-		if (GS_IS_APP_ROW (row) && gs_app_row_get_app (GS_APP_ROW (row)) != apps[i])
-			gs_app_row_set_app (GS_APP_ROW (row), apps[i]);
+		if (key == NULL || g_hash_table_contains (self->leaving, key))
+			continue;
+		app = g_hash_table_lookup (self->apps, key);
+		if (app != NULL && gs_app_row_get_app (GS_APP_ROW (row)) != app)
+			gs_app_row_set_app (GS_APP_ROW (row), app);
+	}
+
+	/* the objects of the keys no longer shown go */
+	{
+		GHashTableIter iter;
+		gpointer key;
+
+		g_hash_table_iter_init (&iter, self->apps);
+		while (g_hash_table_iter_next (&iter, &key, NULL)) {
+			if (!g_ptr_array_find (self->keys, key, NULL) && !g_hash_table_contains (self->leaving, key))
+				g_hash_table_iter_remove (&iter);
+		}
 	}
 
 	/* the buttons and the counter follow the apps, as when a state
@@ -206,6 +298,19 @@ gs_updates_section_set_keys (GsUpdatesSection  *self,
 	gs_updates_section_app_state_changed_cb (self->list, NULL, self);
 }
 
+/**
+ * gs_updates_section_get_n_rows:
+ * @self: a #GsUpdatesSection
+ *
+ * Returns: the rows shown, including those being unrevealed
+ */
+guint
+gs_updates_section_get_n_rows (GsUpdatesSection *self)
+{
+	g_return_val_if_fail (GS_IS_UPDATES_SECTION (self), 0);
+
+	return g_list_model_get_n_items (G_LIST_MODEL (self->model));
+}
 typedef struct {
 	GsUpdatesSection	*self;
 	GsPluginJob		*job;  /* (owned) */
@@ -682,6 +787,8 @@ gs_updates_section_dispose (GObject *object)
 	g_clear_object (&self->list);
 	g_clear_object (&self->model);
 	g_clear_pointer (&self->apps, g_hash_table_unref);
+	g_clear_pointer (&self->keys, g_ptr_array_unref);
+	g_clear_pointer (&self->leaving, g_hash_table_unref);
 	g_clear_object (&self->store);
 	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
 	if (self->plugin_loader != NULL)
@@ -847,7 +954,10 @@ gs_updates_section_init (GsUpdatesSection *self)
 
 	self->apps = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					    (GDestroyNotify) g_ref_string_release, g_object_unref);
-	self->model = gs_result_model_new (GS_TYPE_APP_HANDLE, _model_item_cb, self, NULL);
+	self->keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	self->leaving = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					       (GDestroyNotify) g_ref_string_release, NULL);
+	self->model =gs_result_model_new (GS_TYPE_APP_HANDLE, _model_item_cb, self, NULL);
 	gtk_list_box_bind_model (GTK_LIST_BOX (self->listbox), G_LIST_MODEL (self->model),
 				 _create_row_cb, self, NULL);
 }
