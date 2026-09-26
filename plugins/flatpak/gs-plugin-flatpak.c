@@ -1139,37 +1139,6 @@ _operation_done (FlatpakTransaction          *transaction,
 	gs_flatpak_drop_installed_refs (flatpak);
 }
 
-/* Runs after the #GsFlatpakTransaction handler, which set the state of the
- * app of the operation from what the operation did. */
-static void
-_operation_done_after (FlatpakTransaction          *transaction,
-		       FlatpakTransactionOperation *operation,
-		       const gchar                 *commit,
-		       FlatpakTransactionResult     details,
-		       GsFlatpak                   *flatpak)
-{
-	FlatpakTransactionOperationType type = flatpak_transaction_operation_get_operation_type (operation);
-	GsApp *app;
-
-	/* An update is refined at the end, as it may only be downloaded */
-	if (type != FLATPAK_TRANSACTION_OPERATION_INSTALL &&
-	    type != FLATPAK_TRANSACTION_OPERATION_UNINSTALL)
-		return;
-	if (flatpak_transaction_get_no_deploy (transaction))
-		return;
-
-	app = gs_flatpak_transaction_get_app_by_ref (transaction, flatpak_transaction_operation_get_ref (operation));
-	if (app == NULL)
-		return;
-
-	/* The ref is deployed or gone now, so its state is known. Look it up
-	 * already, rather than after the triggers, the pruning and the
-	 * refresh at the end of the job, which take seconds, so that the
-	 * pages show the result as soon as it is there. */
-	gs_flatpak_refine_app_state_after_operation (flatpak, app,
-						    !flatpak_transaction_get_no_interaction (transaction));
-}
-
 /* This can only fail if flatpak_dir_ensure_repo() fails, for example if the
  * repo is configured but doesn’t exist and can’t be created on disk. */
 static FlatpakTransaction *
@@ -1225,8 +1194,6 @@ _build_transaction (GsPluginFlatpak        *plugin,
 	 * signal is %G_SIGNAL_RUN_LAST */
 	g_signal_connect (transaction, "operation-done",
 			  G_CALLBACK (_operation_done), flatpak);
-	g_signal_connect_after (transaction, "operation-done",
-				G_CALLBACK (_operation_done_after), flatpak);
 
 	/* use system installations as dependency sources for user installations */
 	flatpak_transaction_add_default_dependency_sources (transaction);
@@ -1863,9 +1830,9 @@ uninstall_apps_thread_cb (GTask        *task,
 			GsApp *app = gs_app_list_index (list_tmp, i);
 			g_autofree gchar *ref = NULL;
 
-			/* The state is known since the operation was done, so
-			 * the app may be queued for install again already;
-			 * leave it to that job. */
+			/* The store looks the state up as soon as the
+			 * operation is done, so the app may be queued for
+			 * install again already; leave it to that job. */
 			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL ||
 			    gs_app_get_state (app) == GS_APP_STATE_INSTALLING ||
 			    gs_app_get_state (app) == GS_APP_STATE_DOWNLOADING)

@@ -229,10 +229,6 @@ void		gs_flatpak_set_busy		(GsFlatpak		*self,
 						 gboolean		 busy);
 gboolean	gs_flatpak_get_busy		(GsFlatpak		*self);
 void		gs_flatpak_drop_installed_refs	(GsFlatpak		*self);
-void		gs_flatpak_refine_app_state_after_operation
-						(GsFlatpak		*self,
-						 GsApp			*app,
-						 gboolean		 interactive);
 void		gs_flatpak_refine_cached_app_state
 						(GsFlatpak		*self,
 						 GsApp			*app,
