@@ -3090,9 +3090,6 @@ run_job_cb (GObject      *source_object,
 		return;
 	}
 
-	post_job_facts (plugin_loader, plugin_job,
-			((JobProcessData *) g_task_get_task_data (task))->gens);
-
 	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
 	    GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
 		/* add apps to the pending installation queue if necessary */
@@ -3127,6 +3124,10 @@ run_job_cb (GObject      *source_object,
 	}
 
 	g_task_return_boolean (task, TRUE);
+
+	/* after the caller has its result, which it should not wait for this */
+	post_job_facts (plugin_loader, plugin_job,
+			((JobProcessData *) g_task_get_task_data (task))->gens);
 }
 
 typedef struct {
