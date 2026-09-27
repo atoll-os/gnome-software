@@ -595,6 +595,8 @@ refine_next_batch (GTask *task)
 	refine_job = gs_plugin_job_refine_new (batch,
 					       get_refine_flags (self) | GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
 					       self->require_flags);
+	/* the apps reach the store with the list's result, filtered */
+	gs_plugin_job_set_skip_store (refine_job, TRUE);
 	gs_plugin_loader_job_process_async (plugin_loader, refine_job,
 					    cancellable,
 					    refine_batch_cb,

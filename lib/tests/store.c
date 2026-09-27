@@ -152,6 +152,60 @@ test_reduced_in_order (void)
 	g_assert_cmpint (record->install->presence, ==, GS_APP_STATE_AVAILABLE);
 }
 
+static void
+set_up_flathub_app (GsApp *app)
+{
+	gs_app_set_scope (app, AS_COMPONENT_SCOPE_SYSTEM);
+	gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_FLATPAK);
+	gs_app_set_origin (app, "flathub");
+	gs_app_set_branch (app, "stable");
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "App");
+}
+
+/* A list which returns the same object again sends its metadata once per
+ * generation and set of fields; another object, a newer generation or
+ * more fields send it again. */
+static void
+test_meta_sent_once (void)
+{
+	g_autoptr(GsStore) store = gs_store_new ();
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App0");
+	g_autoptr(GsApp) other = gs_app_new ("org.example.App0");
+	g_autoptr(GsAppFacts) facts = NULL;
+	g_autoptr(GRefString) key = NULL;
+	GsGens gens = { 1, 1 };
+	const GsPluginRefineRequireFlags icon = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON_METADATA;
+	const GsPluginRefineRequireFlags license = GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE;
+
+	set_up_flathub_app (app);
+	set_up_flathub_app (other);
+	key = gs_app_key_for_app (app);
+	g_assert_false (gs_store_has_meta_from (store, key, app, 1, icon));
+
+	facts = gs_app_snapshot_facts (app, icon, &gens, GS_PROVENANCE_CARRIED, TRUE);
+	g_assert_nonnull (facts->meta);
+	gs_store_note_facts (store, app, facts);
+	g_clear_pointer (&facts, gs_app_facts_free);
+
+	g_assert_true (gs_store_has_meta_from (store, key, app, 1, icon));
+	g_assert_true (gs_store_has_meta_from (store, key, app, 1, 0));
+	g_assert_false (gs_store_has_meta_from (store, key, app, 1, icon | license));
+	g_assert_false (gs_store_has_meta_from (store, key, app, 2, icon));
+	g_assert_false (gs_store_has_meta_from (store, key, other, 1, icon));
+
+	/* facts without the metadata part change nothing of that */
+	facts = gs_app_snapshot_facts (app, icon, &gens, GS_PROVENANCE_CARRIED, FALSE);
+	g_assert_null (facts->meta);
+	gs_store_note_facts (store, app, facts);
+	g_clear_pointer (&facts, gs_app_facts_free);
+	g_assert_true (gs_store_has_meta_from (store, key, app, 1, icon));
+
+	/* another object for the key is the one sent next */
+	gs_store_note_object (store, key, other);
+	g_assert_false (gs_store_has_meta_from (store, key, app, 1, icon));
+	g_assert_false (gs_store_has_meta_from (store, key, other, 1, icon));
+}
+
 int
 main (int argc, char **argv)
 {
@@ -164,6 +218,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/store/register-source", test_register_source);
 	g_test_add_func ("/store/scheduler-once-per-burst", test_scheduler_once_per_burst);
 	g_test_add_func ("/store/reduced-in-order", test_reduced_in_order);
+	g_test_add_func ("/store/meta-sent-once", test_meta_sent_once);
 
 	return g_test_run ();
 }

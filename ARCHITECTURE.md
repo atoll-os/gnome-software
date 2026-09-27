@@ -625,7 +625,10 @@ the end of a job, and that no page ever reads one again.
   `FACTS` message (and, for a list, one `RESULT` with the keys) stamped
   with the generations the job was dispatched with. Pages that have not
   moved yet still get their `GsAppList` callback as today, so the adapter
-  is permanent code from the first stage, not a bridge.
+  is permanent code from the first stage, not a bridge. The plugin object
+  table remembers which metadata generation and fields it was sent from
+  the object it holds, so a list that returns the same object again, at
+  that generation and with no new fields, sends only its install part.
 - **Provenance.** A snapshot's presence is `CARRIED`, unless the job was a
   refine with `GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE`, which makes it
   `LOOKUP`.
@@ -1039,6 +1042,17 @@ These are estimates; the merge gate measures the real ones.
 - **Freeing.** Records are kept for keys in a result set, with a handle or
   in an active job; others are pruned by an LRU bound, with their plugin
   objects. Today the plugin cache grows until the next invalidation.
+  Not built yet; what is built instead keeps records from being made at
+  all: a job marked with `gs_plugin_job_set_skip_store()` posts neither
+  facts nor a result. The refine a list runs before its end is marked
+  (the list posts the same apps, filtered, with its result), and so are
+  the category page's prefetch, which fills the page's own cache, and the
+  overview's lists of each category, which only count the apps: before,
+  they gave the store a record of nearly every app of the catalogue at
+  startup (about 3,000: 1.8 MB of heap, and the fragmentation of their
+  allocations).
+  Tiles of a prefetched category show the object's state until a job
+  gives the store a record of the app.
 - **Diff and notify.** The diff over 763 keys takes microseconds. An update
   of 20 apps makes at most 20 splices for a list of any length, where today
   it rebuilds the page. Notify is one burst per changed handle that exists,
@@ -1161,7 +1175,8 @@ Can land before stage 0; it needs only the perf gate.
   `changed_while_busy` (01-S5). The trace records each commit's messages
   (the message log) and, per commit, the number of distinct legacy objects
   per key and whether their states differ from the record (audit 01's A0
-  metric). Nothing in the UI reads the store yet.
+  metric; only a build with `-Dui_trace` keeps the weak references this
+  needs). Nothing in the UI reads the store yet.
 - **Proof:** table tests of the merge, provenance and generation rules; a
   test that applies shuffled message orders and checks the invariants;
   replays of the message logs of flows F1 to F11 through `gs_reduce()`

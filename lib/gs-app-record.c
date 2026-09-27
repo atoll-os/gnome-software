@@ -178,77 +178,41 @@ quality_replaces (const gchar  *candidate,
 	return strictly ? candidate_quality > old_quality : candidate_quality >= old_quality;
 }
 
-/* Merges the metadata candidate @c into @old; @old may be %NULL. Returns a
- * new reference to @old if nothing changes. */
-static GsAppMeta *
-meta_merge (GsAppMeta       *old,
-	    const GsAppMeta *c)
+/* Merges the metadata candidate @c into @old and says whether anything
+ * changes; with @m, writes the merged part into it, else only looks. */
+static gboolean
+meta_merge_into (const GsAppMeta *old,
+		 const GsAppMeta *c,
+		 GsAppMeta       *m)
 {
-	g_autoptr(GsAppMeta) m = NULL;
-	gboolean changed = FALSE;
-
-	if (old == NULL)
-		old = m = gs_app_meta_new (c->gen);
-	else
-		m = gs_app_meta_new (MAX (old->gen, c->gen));
-
-	changed = changed || (m->gen != old->gen) || (m == old);
+	gboolean changed = c->gen > old->gen;
 
 #define MERGE_QUALITY(field, strictly) \
 	if (quality_replaces (c->field, c->field##_quality, old->field##_quality, strictly) && \
 	    (g_strcmp0 (c->field, old->field) != 0 || c->field##_quality != old->field##_quality)) { \
 		changed = TRUE; \
-		m->field = g_ref_string_acquire (c->field); \
-		m->field##_quality = c->field##_quality; \
-	} else if (m != old) { \
+		if (m != NULL) { \
+			m->field = g_ref_string_acquire (c->field); \
+			m->field##_quality = c->field##_quality; \
+		} \
+	} else if (m != NULL) { \
 		m->field = old->field != NULL ? g_ref_string_acquire (old->field) : NULL; \
 		m->field##_quality = old->field##_quality; \
 	}
-
-	if (m == old) {
-		/* a new part for a key without one: take everything */
-		m->name = c->name != NULL ? g_ref_string_acquire (c->name) : NULL;
-		m->name_quality = c->name_quality;
-		m->summary = c->summary != NULL ? g_ref_string_acquire (c->summary) : NULL;
-		m->summary_quality = c->summary_quality;
-		m->description = (c->description != NULL) ? g_ref_string_acquire (c->description) : NULL;
-		m->description_quality = c->description_quality;
-		m->license = c->license != NULL ? g_ref_string_acquire (c->license) : NULL;
-		m->license_quality = c->license_quality;
-		m->developer = c->developer != NULL ? g_ref_string_acquire (c->developer) : NULL;
-		m->origin_ui = c->origin_ui != NULL ? g_ref_string_acquire (c->origin_ui) : NULL;
-		m->icons = c->icons != NULL ? g_ptr_array_ref (c->icons) : NULL;
-		m->screenshots = c->screenshots != NULL ? g_ptr_array_ref (c->screenshots) : NULL;
-		m->permissions = c->permissions != NULL ? g_object_ref (c->permissions) : NULL;
-		m->addons = c->addons != NULL ? g_ptr_array_ref (c->addons) : NULL;
-		m->related = c->related != NULL ? g_ptr_array_ref (c->related) : NULL;
-		m->runtime = c->runtime != NULL ? g_ref_string_acquire (c->runtime) : NULL;
-		return g_steal_pointer (&m);
-	}
-
 	MERGE_QUALITY (name, FALSE)
 	MERGE_QUALITY (summary, FALSE)
+	MERGE_QUALITY (description, FALSE)
 	MERGE_QUALITY (license, TRUE)
 #undef MERGE_QUALITY
-
-	/* the description is shared, not interned: compared by value */
-	if (quality_replaces (c->description, c->description_quality, old->description_quality, FALSE) &&
-	    (g_strcmp0 (c->description, old->description) != 0 || c->description_quality != old->description_quality)) {
-		changed = TRUE;
-		m->description = (c->description != NULL) ? g_ref_string_acquire (c->description) : NULL;
-		m->description_quality = c->description_quality;
-	} else {
-		m->description = (old->description != NULL) ? g_ref_string_acquire (old->description) : NULL;
-		m->description_quality = old->description_quality;
-	}
 
 	/* plain values: a reported value replaces the one there, as the
 	 * setters do */
 #define MERGE_LATEST_STR(field) \
 	if (c->field != NULL && g_strcmp0 (c->field, old->field) != 0) { \
 		changed = TRUE; \
-		m->field = g_ref_string_acquire (c->field); \
-	} else { \
+		if (m != NULL) \
+			m->field = g_ref_string_acquire (c->field); \
+	} else if (m != NULL) { \
 		m->field = old->field != NULL ? g_ref_string_acquire (old->field) : NULL; \
 	}
 	MERGE_LATEST_STR (developer)
@@ -258,8 +222,9 @@ meta_merge (GsAppMeta       *old,
 
 	if (c->permissions != NULL && c->permissions != old->permissions) {
 		changed = TRUE;
-		m->permissions = g_object_ref (c->permissions);
-	} else {
+		if (m != NULL)
+			m->permissions = g_object_ref (c->permissions);
+	} else if (m != NULL) {
 		m->permissions = old->permissions != NULL ? g_object_ref (old->permissions) : NULL;
 	}
 
@@ -267,8 +232,9 @@ meta_merge (GsAppMeta       *old,
 #define MERGE_FIRST_LIST(field) \
 	if (list_is_empty (old->field) && !list_is_empty (c->field)) { \
 		changed = TRUE; \
-		m->field = g_ptr_array_ref (c->field); \
-	} else { \
+		if (m != NULL) \
+			m->field = g_ptr_array_ref (c->field); \
+	} else if (m != NULL) { \
 		m->field = old->field != NULL ? g_ptr_array_ref (old->field) : NULL; \
 	}
 	MERGE_FIRST_LIST (icons)
@@ -277,9 +243,26 @@ meta_merge (GsAppMeta       *old,
 	MERGE_FIRST_LIST (related)
 #undef MERGE_FIRST_LIST
 
-	if (!changed)
+	return changed;
+}
+
+/* Merges the metadata candidate @c into @old; @old may be %NULL. Returns a
+ * new reference to @old if nothing changes, and to @c for a key without a
+ * part: both are immutable, so a new part is only made when the two mix. */
+static GsAppMeta *
+meta_merge (GsAppMeta *old,
+	    GsAppMeta *c)
+{
+	GsAppMeta *m;
+
+	if (old == NULL)
+		return gs_app_meta_ref (c);
+	if (!meta_merge_into (old, c, NULL))
 		return gs_app_meta_ref (old);
-	return g_steal_pointer (&m);
+
+	m = gs_app_meta_new (MAX (old->gen, c->gen));
+	meta_merge_into (old, c, m);
+	return m;
 }
 
 /* ------------------------------------------------------------------------ */

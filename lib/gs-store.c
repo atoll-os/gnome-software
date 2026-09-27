@@ -10,27 +10,59 @@
 #include "gs-store.h"
 
 /* What the plugins returned for a key: the object a job for the key is run
- * on (ARCHITECTURE.md, 7.1), and every object seen, to measure how many
- * there are (audit 01, A0). Views never read these. */
+ * on (ARCHITECTURE.md, 7.1), and, in a build with the UI trace, every
+ * object seen, to measure how many there are (audit 01, A0). Views never
+ * read these. The weak references cost more than the rest of the table,
+ * so only the trace pays for them. */
 typedef struct {
 	GsApp		*last;		/* (owned) */
+	/* the metadata the store was sent from @last, to send it only once */
+	gboolean	 has_meta;
+	guint32		 meta_gen;
+	GsPluginRefineRequireFlags meta_have;
+#ifdef ENABLE_UI_TRACE
 	GPtrArray	*seen;		/* (owned) (element-type GWeakRef) */
+#endif
 } ObjectEntry;
 
 static void
 object_entry_free (ObjectEntry *entry)
 {
 	g_clear_object (&entry->last);
+#ifdef ENABLE_UI_TRACE
 	g_ptr_array_unref (entry->seen);
+#endif
 	g_free (entry);
 }
 
+#ifdef ENABLE_UI_TRACE
 static void
 weak_ref_free (GWeakRef *ref)
 {
 	g_weak_ref_clear (ref);
 	g_free (ref);
 }
+
+/* Counts @app among the objects seen for @entry's key. */
+static void
+object_entry_add_seen (ObjectEntry *entry,
+		       GsApp       *app)
+{
+	GWeakRef *ref;
+
+	for (guint i = 0; i < entry->seen->len; i++) {
+		g_autoptr(GsApp) seen = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
+
+		if (seen == app)
+			return;
+		if (seen == NULL)
+			g_ptr_array_remove_index_fast (entry->seen, i--);
+	}
+	ref = g_new0 (GWeakRef, 1);
+	g_weak_ref_init (ref, app);
+	g_ptr_array_add (entry->seen, ref);
+}
+#endif
 
 /* How to load the result of a watched query (ARCHITECTURE.md, 9.5): it
  * holds functions and objects, so it is not in the state. */
@@ -633,42 +665,115 @@ gs_store_dup_gens (GsStore *self)
  * @key: the key of @app
  * @app: an object a plugin returned for @key
  *
- * Records @app as the object to run the next job for @key on, and counts it
- * among the objects seen for @key. Safe from any thread.
+ * Records @app as the object to run the next job for @key on, and, in a
+ * build with the UI trace, counts it among the objects seen for @key. Safe
+ * from any thread.
  */
+static ObjectEntry *
+note_object_locked (GsStore    *self,
+		    GRefString *key,
+		    GsApp      *app)
+{
+	ObjectEntry *entry = g_hash_table_lookup (self->objects, key);
+
+	if (entry == NULL) {
+		entry = g_new0 (ObjectEntry, 1);
+#ifdef ENABLE_UI_TRACE
+		entry->seen = g_ptr_array_new_with_free_func ((GDestroyNotify) weak_ref_free);
+#endif
+		g_hash_table_insert (self->objects, g_ref_string_acquire (key), entry);
+	}
+	if (entry->last != app) {
+		g_set_object (&entry->last, app);
+		entry->has_meta = FALSE;
+	}
+#ifdef ENABLE_UI_TRACE
+	object_entry_add_seen (entry, app);
+#endif
+	return entry;
+}
+
 void
 gs_store_note_object (GsStore    *self,
 		      GRefString *key,
 		      GsApp      *app)
 {
 	g_autoptr(GMutexLocker) locker = NULL;
-	ObjectEntry *entry;
-	GWeakRef *ref;
 
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
 
 	locker = g_mutex_locker_new (&self->mutex);
+	note_object_locked (self, key, app);
+}
+
+/**
+ * gs_store_note_facts:
+ * @self: a #GsStore
+ * @app: the object a plugin returned
+ * @facts: the facts about to be posted, snapshotted from @app
+ *
+ * As gs_store_note_object(), and remembers which metadata @facts send from
+ * @app, for gs_store_has_meta_from(). Safe from any thread.
+ */
+void
+gs_store_note_facts (GsStore          *self,
+		     GsApp            *app,
+		     const GsAppFacts *facts)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	ObjectEntry *entry;
+
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (GS_IS_APP (app));
+	g_return_if_fail (facts != NULL);
+
+	locker = g_mutex_locker_new (&self->mutex);
+	entry = note_object_locked (self, facts->key, app);
+	if (facts->meta == NULL)
+		return;
+	if (!entry->has_meta || entry->meta_gen != facts->meta->gen) {
+		entry->has_meta = TRUE;
+		entry->meta_gen = facts->meta->gen;
+		entry->meta_have = 0;
+	}
+	entry->meta_have |= facts->have;
+}
+
+/**
+ * gs_store_has_meta_from:
+ * @self: a #GsStore
+ * @key: the key of @app
+ * @app: an object a plugin returned for @key
+ * @meta_gen: the metadata generation a job read @app at
+ * @have: the fields the job asked for
+ *
+ * Whether facts with the metadata of @app, read at @meta_gen with at least
+ * @have, were posted already, and @app is still the object of @key: a job
+ * which returns the same object again then only needs to send its install
+ * part. Safe from any thread.
+ *
+ * Returns: %TRUE if the metadata part of @app need not be sent again
+ */
+gboolean
+gs_store_has_meta_from (GsStore                    *self,
+			GRefString                 *key,
+			GsApp                      *app,
+			guint32                     meta_gen,
+			GsPluginRefineRequireFlags  have)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	ObjectEntry *entry;
+
+	g_return_val_if_fail (GS_IS_STORE (self), FALSE);
+
+	locker = g_mutex_locker_new (&self->mutex);
 	entry = g_hash_table_lookup (self->objects, key);
-	if (entry == NULL) {
-		entry = g_new0 (ObjectEntry, 1);
-		entry->seen = g_ptr_array_new_with_free_func ((GDestroyNotify) weak_ref_free);
-		g_hash_table_insert (self->objects, g_ref_string_acquire (key), entry);
-	}
-	if (entry->last != app)
-		g_set_object (&entry->last, app);
-
-	for (guint i = 0; i < entry->seen->len; i++) {
-		g_autoptr(GsApp) seen = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
-
-		if (seen == app)
-			return;
-		if (seen == NULL)
-			g_ptr_array_remove_index_fast (entry->seen, i--);
-	}
-	ref = g_new0 (GWeakRef, 1);
-	g_weak_ref_init (ref, app);
-	g_ptr_array_add (entry->seen, ref);
+	return entry != NULL &&
+	       entry->last == app &&
+	       entry->has_meta &&
+	       entry->meta_gen == meta_gen &&
+	       (have & ~entry->meta_have) == 0;
 }
 
 /**
@@ -695,6 +800,25 @@ gs_store_dup_object (GsStore    *self,
 	return (entry != NULL && entry->last != NULL) ? g_object_ref (entry->last) : NULL;
 }
 
+/* Counts @app, if alive, and whether its state differs from @record's
+ * presence (transient and unknown states do not count). */
+static void
+count_object (GsApp             *app,
+	      const GsAppRecord *record,
+	      guint             *n,
+	      gboolean          *differ)
+{
+	GsAppState state;
+
+	if (app == NULL)
+		return;
+	(*n)++;
+	state = gs_app_get_state (app);
+	if (record != NULL && record->install != NULL &&
+	    gs_app_state_is_presence (state) && state != record->install->presence)
+		*differ = TRUE;
+}
+
 /**
  * gs_store_count_objects:
  * @self: a #GsStore
@@ -704,7 +828,9 @@ gs_store_dup_object (GsStore    *self,
  *   presence (transient and unknown states do not count)
  *
  * Audit 01's A0 metric: how many distinct objects the plugins returned
- * for @key are alive, and whether they disagree with the store.
+ * for @key are alive, and whether they disagree with the store. Only a
+ * build with the UI trace keeps every object seen; any other counts the
+ * last one only.
  *
  * Returns: the number of objects alive
  */
@@ -727,17 +853,14 @@ gs_store_count_objects (GsStore           *self,
 	if (entry == NULL)
 		return 0;
 
+#ifdef ENABLE_UI_TRACE
 	for (guint i = 0; i < entry->seen->len; i++) {
 		g_autoptr(GsApp) app = g_weak_ref_get (g_ptr_array_index (entry->seen, i));
-		GsAppState state;
 
-		if (app == NULL)
-			continue;
-		n++;
-		state = gs_app_get_state (app);
-		if (record != NULL && record->install != NULL &&
-		    gs_app_state_is_presence (state) && state != record->install->presence)
-			*out_differ = TRUE;
+		count_object (app, record, &n, out_differ);
 	}
+#else
+	count_object (entry->last, record, &n, out_differ);
+#endif
 	return n;
 }

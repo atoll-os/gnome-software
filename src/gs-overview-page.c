@@ -16,6 +16,7 @@
 #include "gs-shell.h"
 #include "gs-overview-page.h"
 #include "gs-app-list-private.h"
+#include "gs-plugin-job-private.h"
 #include "gs-featured-carousel.h"
 #include "gs-category-tile.h"
 #include "gs-common.h"
@@ -711,6 +712,9 @@ gs_overview_page_get_categories_list_cb (GObject *source_object,
 							  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
 							  NULL);
 				plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+				/* only counted: the store keeps no record of each app
+				 * of every category (ARCHITECTURE.md, 11.1) */
+				gs_plugin_job_set_skip_store (plugin_job, TRUE);
 				gs_plugin_loader_job_process_async (plugin_loader,
 								    plugin_job,
 								    self->cancellable,

@@ -20,6 +20,7 @@
 #endif
 
 #include "gs-app-collation.h"
+#include "gs-app-key.h"
 #include "gs-app-private.h"
 #include "gs-app-list-private.h"
 #include "gs-category-manager.h"
@@ -2459,7 +2460,7 @@ store_query_for_job (GsPluginJob *plugin_job,
 {
 	g_autoptr(GsAppQuery) query = NULL;
 
-	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job))
+	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job) || gs_plugin_job_get_skip_store (plugin_job))
 		return NULL;
 	g_object_get (plugin_job, "query", &query, NULL);
 	if (query == NULL)
@@ -2468,6 +2469,27 @@ store_query_for_job (GsPluginJob *plugin_job,
 			 gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE;
 	/* GS_QUERY_INSTALLED and GS_QUERY_FOR_UPDATE are two of these */
 	return gs_app_query_dup_key (query);
+}
+
+/* Whether the store was sent the metadata of @app, read at @gens with at
+ * least @have, already: lists return the same objects again and again,
+ * and a copy of their metadata each time would cost allocations, not
+ * news. A looked-up app is sent in full, as an operation may have changed
+ * what it says. */
+static gboolean
+meta_was_sent (GsStore                    *store,
+	       GsApp                      *app,
+	       const GsGens               *gens,
+	       GsPluginRefineRequireFlags  have,
+	       GsProvenance                provenance)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (provenance != GS_PROVENANCE_CARRIED)
+		return FALSE;
+	key = gs_app_key_for_app (app);
+	return key != NULL &&
+	       gs_store_has_meta_from (store, key, app, gens->meta, have & GS_APP_RECORD_FIELDS);
 }
 
 /* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
@@ -2488,6 +2510,10 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	g_autoptr(GPtrArray) keys = NULL;
 	GHashTableIter iter;
 	gpointer source, facts;
+
+	/* its apps reach the store another way, or not at all (11.1) */
+	if (gs_plugin_job_get_skip_store (plugin_job))
+		return;
 
 	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
 		g_autoptr(GsAppQuery) app_query = NULL;
@@ -2544,12 +2570,13 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		GsGens app_gens;
 
 		gs_gens_array_get (gens, app_source, &app_gens);
-		app_facts = gs_app_snapshot_facts (app, have, &app_gens, provenance);
+		app_facts = gs_app_snapshot_facts (app, have, &app_gens, provenance,
+						   !meta_was_sent (store, app, &app_gens, have, provenance));
 		if (app_facts == NULL)
 			continue;
 		app_facts->source = app_source;
 
-		gs_store_note_object (store, app_facts->key, app);
+		gs_store_note_facts (store, app, app_facts);
 		if (keys != NULL)
 			g_ptr_array_add (keys, g_ref_string_acquire (app_facts->key));
 

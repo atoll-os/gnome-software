@@ -143,7 +143,7 @@ observer_cb (GsApp      *app,
 		data->started = FALSE;
 		gs_store_post (data->store,
 			       gs_msg_new_job_op_done (data->job_id, data->key,
-						       gs_app_snapshot_facts (app, 0, &gens, GS_PROVENANCE_OPERATION)));
+						       gs_app_snapshot_facts (app, 0, &gens, GS_PROVENANCE_OPERATION, TRUE)));
 	}
 }
 

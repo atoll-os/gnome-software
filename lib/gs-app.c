@@ -7211,12 +7211,56 @@ interned_or_null (const gchar *str)
 	return (str != NULL) ? g_ref_string_new_intern (str) : NULL;
 }
 
+/* The metadata part of a snapshot; called with the app's lock held. The
+ * relations are returned as objects, to become keys once it is released,
+ * so that no two apps' locks are held at once. */
+static GsAppMeta *
+snapshot_meta_unlocked (GsAppPrivate  *priv,
+			guint32        gen,
+			GPtrArray    **out_addons,
+			GPtrArray    **out_related,
+			GsApp        **out_runtime)
+{
+	GsAppMeta *meta = gs_app_meta_new (gen);
+
+	meta->name = ref_string_or_null (priv->name);
+	meta->name_quality = priv->name_quality;
+	meta->summary = ref_string_or_null (priv->summary);
+	meta->summary_quality = priv->summary_quality;
+	meta->description = (priv->description != NULL) ? g_ref_string_acquire (priv->description) : NULL;
+	meta->description_quality = priv->description_quality;
+	meta->license = interned_or_null (priv->license);
+	meta->license_quality = priv->license_quality;
+	meta->developer = interned_or_null (priv->developer_name);
+	meta->origin_ui = interned_or_null (priv->origin_ui);
+	if (priv->icons != NULL && priv->icons->len > 0)
+		meta->icons = g_ptr_array_copy (priv->icons, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+	if (meta->icons != NULL)
+		g_ptr_array_set_free_func (meta->icons, g_object_unref);
+	if (priv->screenshots != NULL && priv->screenshots->len > 0) {
+		meta->screenshots = g_ptr_array_copy (priv->screenshots, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+		g_ptr_array_set_free_func (meta->screenshots, g_object_unref);
+	}
+	/* only a sealed set of permissions is immutable, and so shareable */
+	if (priv->permissions != NULL && gs_app_permissions_is_sealed (priv->permissions))
+		meta->permissions = g_object_ref (priv->permissions);
+
+	*out_addons = ref_list_apps (priv->addons);
+	*out_related = ref_list_apps (priv->related);
+	if (priv->runtime != NULL)
+		*out_runtime = g_object_ref (priv->runtime);
+	return meta;
+}
+
 /**
  * gs_app_snapshot_facts:
  * @app: a #GsApp
  * @have: which fields the job that returned @app asked for
  * @gens: the generations the job was dispatched with
  * @provenance: where the install state comes from
+ * @with_meta: whether to copy the metadata part too; without it the facts
+ *   have only the install part, for an app whose metadata the store has
+ *   from this same object already
  *
  * Copies what @app says into facts for the store (ARCHITECTURE.md, 7.1).
  * Takes the app's lock once, so the fields are consistent; the facts share
@@ -7230,7 +7274,8 @@ GsAppFacts *
 gs_app_snapshot_facts (GsApp                      *app,
 		       GsPluginRefineRequireFlags  have,
 		       const GsGens               *gens,
-		       GsProvenance                provenance)
+		       GsProvenance                provenance,
+		       gboolean                    with_meta)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 	g_autoptr(GRefString) key = NULL;
@@ -7256,28 +7301,8 @@ gs_app_snapshot_facts (GsApp                      *app,
 	key = g_ref_string_new_intern (priv->unique_id);
 	kind = priv->kind;
 
-	meta = gs_app_meta_new (gens->meta);
-	meta->name = ref_string_or_null (priv->name);
-	meta->name_quality = priv->name_quality;
-	meta->summary = ref_string_or_null (priv->summary);
-	meta->summary_quality = priv->summary_quality;
-	meta->description = (priv->description != NULL) ? g_ref_string_acquire (priv->description) : NULL;
-	meta->description_quality = priv->description_quality;
-	meta->license = interned_or_null (priv->license);
-	meta->license_quality = priv->license_quality;
-	meta->developer = interned_or_null (priv->developer_name);
-	meta->origin_ui = interned_or_null (priv->origin_ui);
-	if (priv->icons != NULL && priv->icons->len > 0)
-		meta->icons = g_ptr_array_copy (priv->icons, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
-	if (meta->icons != NULL)
-		g_ptr_array_set_free_func (meta->icons, g_object_unref);
-	if (priv->screenshots != NULL && priv->screenshots->len > 0) {
-		meta->screenshots = g_ptr_array_copy (priv->screenshots, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
-		g_ptr_array_set_free_func (meta->screenshots, g_object_unref);
-	}
-	/* only a sealed set of permissions is immutable, and so shareable */
-	if (priv->permissions != NULL && gs_app_permissions_is_sealed (priv->permissions))
-		meta->permissions = g_object_ref (priv->permissions);
+	if (with_meta)
+		meta = snapshot_meta_unlocked (priv, gens->meta, &addons, &related, &runtime);
 
 	if (gs_app_state_is_presence (priv->state)) {
 		install = gs_app_install_new (gens->install, provenance, priv->state);
@@ -7290,19 +7315,14 @@ gs_app_snapshot_facts (GsApp                      *app,
 			install->size_download = priv->size_download;
 	}
 
-	/* the relations become keys once the lock is released, so that no
-	 * two apps' locks are held at once */
-	addons = ref_list_apps (priv->addons);
-	related = ref_list_apps (priv->related);
-	if (priv->runtime != NULL)
-		runtime = g_object_ref (priv->runtime);
-
 	g_mutex_unlock (&priv->mutex);
 
-	meta->addons = keys_for_apps (addons);
-	meta->related = keys_for_apps (related);
-	if (runtime != NULL)
-		meta->runtime = gs_app_key_for_app (runtime);
+	if (meta != NULL) {
+		meta->addons = keys_for_apps (addons);
+		meta->related = keys_for_apps (related);
+		if (runtime != NULL)
+			meta->runtime = gs_app_key_for_app (runtime);
+	}
 
 	return gs_app_facts_new (key, kind, have & GS_APP_RECORD_FIELDS,
 				 g_steal_pointer (&meta), g_steal_pointer (&install));

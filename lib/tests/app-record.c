@@ -218,6 +218,8 @@ test_parts_shared (void)
 	g_autoptr(GsAppRecord) r2 = gs_app_record_merge (r1, installed, &gens);
 	g_autoptr(GsAppRecord) r3 = gs_app_record_merge (r2, removed, &gens2);
 
+	/* a key's first metadata part is the one the facts had */
+	g_assert_true (r1->meta == meta->meta);
 	/* an install change shares the metadata part */
 	g_assert_true (r2 != r1);
 	g_assert_true (r2->meta == r1->meta);
