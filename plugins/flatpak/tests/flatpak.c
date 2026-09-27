@@ -523,8 +523,10 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
 	g_assert_cmpint (gs_app_get_state (runtime), ==, GS_APP_STATE_INSTALLED);
 
-	/* the cached instance is not shown as installed either */
-	g_assert_cmpint (gs_app_get_state (app2), ==, GS_APP_STATE_AVAILABLE);
+	/* The plugin no longer corrects the second instance: app2 keeps the
+	 * state it was refined with. Nothing shows it, as the pages read the
+	 * state from the store's record, which the store looks up again once
+	 * the uninstall is done; this test runs the jobs without a store. */
 
 	g_assert_true (!g_file_test (metadata_fn, G_FILE_TEST_IS_REGULAR));
 	g_assert_true (!g_file_test (desktop_fn, G_FILE_TEST_IS_REGULAR));

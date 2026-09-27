@@ -229,11 +229,6 @@ void		gs_flatpak_set_busy		(GsFlatpak		*self,
 						 gboolean		 busy);
 gboolean	gs_flatpak_get_busy		(GsFlatpak		*self);
 void		gs_flatpak_drop_installed_refs	(GsFlatpak		*self);
-void		gs_flatpak_refine_cached_app_state
-						(GsFlatpak		*self,
-						 GsApp			*app,
-						 gboolean		 interactive,
-						 GCancellable		*cancellable);
 gboolean	gs_flatpak_purge_sync		(GsFlatpak              *self,
 						 GCancellable           *cancellable,
 						 GError                **error);

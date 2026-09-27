@@ -5224,50 +5224,6 @@ gs_flatpak_drop_installed_refs (GsFlatpak *self)
 	gs_flatpak_drop_installed_refs_locked (self);
 }
 
-/* Looks up the state of the instance of @app which the plugin cache holds,
- * if that is not @app itself. An install, update or uninstall only updates
- * the instances it was given, while a query run since the cache was last
- * invalidated can have created and cached another one, which a page may show
- * and later queries return. Refining only looks up the state of an app when
- * it is unknown, so that instance would keep its old state. Call this once
- * the installed refs are current again, after the operation on @app. */
-void
-gs_flatpak_refine_cached_app_state (GsFlatpak    *self,
-				    GsApp        *app,
-				    gboolean      interactive,
-				    GCancellable *cancellable)
-{
-	g_autoptr(GsApp) app_cached = NULL;
-	g_autoptr(GError) local_error = NULL;
-	const gchar *unique_id;
-
-	g_return_if_fail (GS_IS_FLATPAK (self));
-	g_return_if_fail (GS_IS_APP (app));
-
-	unique_id = gs_app_get_unique_id (app);
-	if (unique_id == NULL)
-		return;
-
-	app_cached = gs_plugin_cache_lookup (self->plugin, unique_id);
-	if (app_cached == NULL || app_cached == app)
-		return;
-
-	/* another job is working on it, and will update it */
-	switch (gs_app_get_state (app_cached)) {
-	case GS_APP_STATE_INSTALLING:
-	case GS_APP_STATE_REMOVING:
-	case GS_APP_STATE_DOWNLOADING:
-	case GS_APP_STATE_QUEUED_FOR_INSTALL:
-		return;
-	default:
-		break;
-	}
-
-	if (!gs_flatpak_refine_app_state_internal (self, app_cached, interactive, TRUE, cancellable, &local_error))
-		g_debug ("Failed to refine the state of the cached instance of %s: %s",
-			 unique_id, local_error->message);
-}
-
 gboolean
 gs_flatpak_purge_sync (GsFlatpak    *self,
 		       GCancellable *cancellable,
