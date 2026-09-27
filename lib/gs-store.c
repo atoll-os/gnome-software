@@ -14,9 +14,16 @@
  * on (ARCHITECTURE.md, 7.1), and, in a build with the UI trace, every
  * object seen, to measure how many there are (audit 01, A0). Views never
  * read these. The weak references cost more than the rest of the table,
- * so only the trace pays for them. */
+ * so only the trace pays for them.
+ *
+ * An entry lives while something may still ask for its object: a result
+ * set in the state names the key, a handle of the key is alive, or a job
+ * in the state operates on it (prune_objects()). A record alone does not
+ * keep it: records are never dropped, so it would keep every app ever
+ * returned, and whatever runs a job on a key notes its object first. */
 typedef struct {
 	GsApp		*last;		/* (owned) */
+	guint64		 noted_drain;	/* GsStore.n_drains when @last was noted */
 	/* the metadata the store was sent from @last, to send it only once */
 	gboolean	 has_meta;
 	guint32		 meta_gen;
@@ -109,6 +116,16 @@ struct _GsStore {
 	GHashTable		*sources;	/* (owned) utf8 name → GsSourceId */
 	GArray			*gens;		/* (owned) (element-type GsGens), as of the last commit */
 	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
+	guint64			 n_drains;	/* inboxes drained by gs_store_flush() */
+
+	GHashTable		*result_keys;	/* (owned) utf8 query → (owned) GPtrArray, the keys
+						 * of each result set as of the last commit, main
+						 * thread only */
+	GHashTable		*result_refs;	/* (owned) GRefString key → count of the result sets
+						 * naming it, main thread only */
+	GHashTable		*unreferenced;	/* (owned) (element-type GRefString) keys which lost
+						 * their last result set or handle, or left a job,
+						 * to prune, main thread only */
 
 	GHashTable		*handles;	/* (owned) GRefString key → (owned) HandleEntry, main thread only */
 	GHashTable		*specs;		/* (owned) utf8 query key → (owned) QuerySpec, main thread only */
@@ -167,8 +184,12 @@ handle_gone_cb (gpointer  user_data,
 		GObject  *where_the_object_was)
 {
 	HandleEntry *entry = user_data;
+	GsStore *self = entry->store;
 
-	g_hash_table_remove (entry->store->handles, entry->key);
+	/* the next flush drops its object if nothing else names it */
+	if (!g_hash_table_contains (self->result_refs, entry->key))
+		g_hash_table_add (self->unreferenced, g_ref_string_acquire (entry->key));
+	g_hash_table_remove (self->handles, entry->key);
 }
 
 static void
@@ -187,6 +208,9 @@ gs_store_finalize (GObject *object)
 	}
 	g_hash_table_unref (self->handles);
 	g_hash_table_unref (self->specs);
+	g_hash_table_unref (self->result_keys);
+	g_hash_table_unref (self->result_refs);
+	g_hash_table_unref (self->unreferenced);
 
 	g_queue_clear_full (&self->inbox, (GDestroyNotify) gs_msg_unref);
 	g_hash_table_unref (self->sources);
@@ -234,6 +258,12 @@ gs_store_init (GsStore *self)
 	self->objects = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release,
 					       (GDestroyNotify) object_entry_free);
+	self->result_keys = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+						   (GDestroyNotify) g_ptr_array_unref);
+	self->result_refs = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+						   (GDestroyNotify) g_ref_string_release, NULL);
+	self->unreferenced = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+						    (GDestroyNotify) g_ref_string_release, NULL);
 	self->handles = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release, g_free);
 	self->specs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
@@ -383,6 +413,140 @@ drop_unwatched_specs (GsStore *self)
 	}
 }
 
+/* Counts the result sets naming each key of @keys. */
+static void
+ref_result_keys (GsStore   *self,
+		 GPtrArray *keys)
+{
+	for (guint i = 0; i < keys->len; i++) {
+		GRefString *key = g_ptr_array_index (keys, i);
+		guint n = GPOINTER_TO_UINT (g_hash_table_lookup (self->result_refs, key));
+
+		g_hash_table_insert (self->result_refs, g_ref_string_acquire (key), GUINT_TO_POINTER (n + 1));
+	}
+}
+
+/* Uncounts @keys; a key no result set names any more may be pruned. */
+static void
+unref_result_keys (GsStore   *self,
+		   GPtrArray *keys)
+{
+	for (guint i = 0; i < keys->len; i++) {
+		GRefString *key = g_ptr_array_index (keys, i);
+		guint n = GPOINTER_TO_UINT (g_hash_table_lookup (self->result_refs, key));
+
+		g_assert (n > 0);
+		if (n > 1) {
+			g_hash_table_insert (self->result_refs, g_ref_string_acquire (key), GUINT_TO_POINTER (n - 1));
+			continue;
+		}
+		g_hash_table_add (self->unreferenced, g_ref_string_acquire (key));
+		g_hash_table_remove (self->result_refs, key);
+	}
+}
+
+/* Follows the keys of the result sets @changes replaced or removed. The
+ * keys of a result set are never modified, so the same array means the
+ * same keys, as after a watch or an unwatch. */
+static void
+update_result_refs (GsStore     *self,
+		    GsChangeset *changes)
+{
+	for (guint i = 0; i < changes->queries->len; i++) {
+		const gchar *query = g_ptr_array_index (changes->queries, i);
+		const GsResultSet *result = gs_state_lookup_result (self->state, query);
+		GPtrArray *keys = (result != NULL) ? result->keys : NULL;
+		g_autofree gchar *old_query = NULL;
+		g_autoptr(GPtrArray) old = NULL;
+
+		if (g_hash_table_lookup (self->result_keys, query) == keys)
+			continue;
+		g_hash_table_steal_extended (self->result_keys, query,
+					     (gpointer *) &old_query, (gpointer *) &old);
+		if (keys != NULL) {
+			ref_result_keys (self, keys);
+			g_hash_table_insert (self->result_keys, g_strdup (query), g_ptr_array_ref (keys));
+		}
+		if (old != NULL)
+			unref_result_keys (self, old);
+	}
+
+	/* a job which ended no longer needs the objects of its keys */
+	if (changes->job_kinds == 0)
+		return;
+	for (guint i = 0; i < changes->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (changes->keys, i);
+
+		if (!g_hash_table_contains (self->result_refs, key))
+			g_hash_table_add (self->unreferenced, g_ref_string_acquire (key));
+	}
+}
+
+static void
+add_job_keys_cb (gpointer key,
+		 gpointer value,
+		 gpointer user_data)
+{
+	const GsJobRecord *job = value;
+	GHashTable *keys = user_data;
+
+	for (guint i = 0; i < job->keys->len; i++)
+		g_hash_table_add (keys, g_ptr_array_index (job->keys, i));
+}
+
+/* Drops the objects of the keys nothing names any more: no result set in
+ * the state, no live handle and no job, queued, waiting or running. Runs
+ * after #GsStore::committed, whose handlers dispatched the commit's jobs
+ * and lookups on the objects already. Main thread only.
+ *
+ * Whoever notes an object posts what names its key, a result or an
+ * intent, before the main loop flushes again; the object of a key noted
+ * since the drain before this one waits for a later flush, for a job
+ * which ends on another thread. */
+static void
+prune_objects (GsStore *self)
+{
+	g_autoptr(GHashTable) job_keys = NULL;
+	g_autoptr(GPtrArray) dropped = NULL;
+	GHashTableIter iter;
+	gpointer key;
+
+	if (g_hash_table_size (self->unreferenced) == 0)
+		return;
+
+	/* freed after the lock: the last reference to an app goes with them */
+	dropped = g_ptr_array_new_with_free_func ((GDestroyNotify) object_entry_free);
+
+	job_keys = g_hash_table_new (g_direct_hash, g_direct_equal);
+	gs_state_foreach_job (self->state, add_job_keys_cb, job_keys);
+
+	g_mutex_lock (&self->mutex);
+	g_hash_table_iter_init (&iter, self->unreferenced);
+	while (g_hash_table_iter_next (&iter, &key, NULL)) {
+		ObjectEntry *entry;
+
+		/* named again: it is a candidate once it loses that, too */
+		if (g_hash_table_contains (self->result_refs, key) ||
+		    g_hash_table_contains (self->handles, key) ||
+		    g_hash_table_contains (job_keys, key)) {
+			g_hash_table_iter_remove (&iter);
+			continue;
+		}
+		entry = g_hash_table_lookup (self->objects, key);
+		if (entry != NULL && entry->noted_drain + 1 >= self->n_drains)
+			continue;
+		if (entry != NULL) {
+			gpointer table_key;
+
+			g_hash_table_steal_extended (self->objects, key, &table_key, NULL);
+			g_ref_string_release (table_key);
+			g_ptr_array_add (dropped, entry);
+		}
+		g_hash_table_iter_remove (&iter);
+	}
+	g_mutex_unlock (&self->mutex);
+}
+
 /**
  * gs_store_flush:
  * @self: a #GsStore
@@ -405,6 +569,8 @@ gs_store_flush (GsStore *self)
 	while (!g_queue_is_empty (&self->inbox))
 		g_ptr_array_add (msgs, g_queue_pop_head (&self->inbox));
 	self->scheduled = FALSE;
+	if (msgs->len > 0)
+		self->n_drains++;
 	g_mutex_unlock (&self->mutex);
 
 	if (msgs->len == 0)
@@ -421,6 +587,7 @@ gs_store_flush (GsStore *self)
 	}
 
 	update_handles (self, changes);
+	update_result_refs (self, changes);
 
 	commit.msgs = msgs;
 	commit.changes = changes;
@@ -431,6 +598,7 @@ gs_store_flush (GsStore *self)
 	g_ptr_array_set_size (gs_patch_get_commands (self->patch), 0);
 
 	drop_unwatched_specs (self);
+	prune_objects (self);
 }
 
 /**
@@ -728,8 +896,9 @@ gs_store_bind_handle (GsStore      *self,
  * @app: an object a plugin returned for @key
  *
  * Records @app as the object to run the next job for @key on, and, in a
- * build with the UI trace, counts it among the objects seen for @key. Safe
- * from any thread.
+ * build with the UI trace, counts it among the objects seen for @key. The
+ * store keeps it while a result set, a handle or a job names @key, so post
+ * what names @key right after (prune_objects()). Safe from any thread.
  */
 static ObjectEntry *
 note_object_locked (GsStore    *self,
@@ -749,6 +918,7 @@ note_object_locked (GsStore    *self,
 		g_set_object (&entry->last, app);
 		entry->has_meta = FALSE;
 	}
+	entry->noted_drain = self->n_drains;
 #ifdef ENABLE_UI_TRACE
 	object_entry_add_seen (entry, app);
 #endif
@@ -846,7 +1016,7 @@ gs_store_has_meta_from (GsStore                    *self,
  * Safe from any thread.
  *
  * Returns: (transfer full) (nullable): the object a plugin last returned
- *   for @key
+ *   for @key, if a result set, a live handle or a job still names @key
  */
 GsApp *
 gs_store_dup_object (GsStore    *self,

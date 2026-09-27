@@ -188,7 +188,7 @@ gs_plugins_dummy_store_skip_func (GsPluginLoader *plugin_loader)
 	gs_app_list_add (app_list, app);
 
 	plugin_job = gs_plugin_job_refine_new (app_list, GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
-	gs_plugin_job_set_skip_store (plugin_job, TRUE);
+	gs_plugin_job_set_store_posting (plugin_job, GS_PLUGIN_JOB_STORE_POST_NOTHING);
 	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
 	g_assert_no_error (error);
 	gs_test_flush_main_context ();
@@ -229,7 +229,7 @@ gs_plugins_dummy_store_keys_only_func (GsPluginLoader *plugin_loader)
 	n_records = gs_state_get_n_records (gs_store_get_state (store));
 
 	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
-	gs_plugin_job_set_store_keys_only (plugin_job, TRUE);
+	gs_plugin_job_set_store_posting (plugin_job, GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY);
 	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
 	g_assert_no_error (error);
 	gs_test_flush_main_context ();
