@@ -155,7 +155,6 @@ typedef struct
 	GFile			*local_file;
 	AsContentRating		*content_rating;
 	AsScreenshot		*action_screenshot;  /* (nullable) (owned) */
-	GCancellable		*cancellable;
 	GsAppPermissions        *permissions;
 	GPtrArray		*version_history; /* (element-type AsRelease) (nullable) (owned) */
 	GPtrArray		*relations;  /* (nullable) (element-type AsRelation) (owned) */
@@ -5466,39 +5465,6 @@ gs_app_get_priority (GsApp *app)
 	return priv->priority;
 }
 
-/**
- * gs_app_get_cancellable:
- * @app: a #GsApp
- *
- * Get a cancellable to be used with operations related to the #GsApp. This is a
- * way for views to be able to cancel an on-going operation. If the #GCancellable
- * is canceled, it will be unreferenced and renewed before returning it, i.e. the
- * cancellable object will always be ready to use for new operations. So be sure
- * to keep a reference to it if you do more than just passing the cancellable to
- * a process.
- *
- * Returns: a #GCancellable
- *
- * Since: 3.28
- **/
-GCancellable *
-gs_app_get_cancellable (GsApp *app)
-{
-	g_autoptr(GCancellable) cancellable = NULL;
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-
-	g_return_val_if_fail (GS_IS_APP (app), NULL);
-
-	locker = g_mutex_locker_new (&priv->mutex);
-
-	if (priv->cancellable == NULL || g_cancellable_is_cancelled (priv->cancellable)) {
-		cancellable = g_cancellable_new ();
-		g_set_object (&priv->cancellable, cancellable);
-	}
-	return priv->cancellable;
-}
-
 static void
 gs_app_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
 {
@@ -5838,7 +5804,6 @@ gs_app_finalize (GObject *object)
 	g_hash_table_unref (priv->metadata);
 	g_ptr_array_unref (priv->categories);
 	g_clear_pointer (&priv->key_colors, g_array_unref);
-	g_clear_object (&priv->cancellable);
 	g_clear_object (&priv->local_file);
 	g_clear_object (&priv->content_rating);
 	g_clear_object (&priv->action_screenshot);
