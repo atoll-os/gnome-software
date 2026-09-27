@@ -119,6 +119,7 @@ libgnomesoftware = library(
     'gs-app-query.c',
     'gs-appstream.c',
     'gs-category.c',
+    'gs-category-buckets.c',
     'gs-category-manager.c',
     'gs-css.c',
     'gs-debug.c',

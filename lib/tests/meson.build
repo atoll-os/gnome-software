@@ -7,6 +7,7 @@ libgnomesoftware_tests = {
   'app-permissions': {},
   'app-query-key': {},
   'app-record': {},
+  'category-buckets': {},
   'appstream-merge': {},
   'appstream-search': {},
   'css': {},
