@@ -59,6 +59,7 @@ typedef struct {
 	guint64		 job_id;
 	GCancellable	*cancellable;	/* (owned) */
 	GsAppList	*apps;		/* (owned) */
+	GArray		*observer_ids;	/* (owned) (element-type guint), of each of @apps */
 	GsPluginJob	*plugin_job;	/* (owned) */
 } RunningJob;
 
@@ -74,10 +75,13 @@ typedef struct {
 static void
 running_job_free (RunningJob *running)
 {
+	/* only this job's observers: another job of an app has its own */
 	for (guint i = 0; i < gs_app_list_length (running->apps); i++)
-		gs_app_set_operation_observer (gs_app_list_index (running->apps, i), NULL, NULL, NULL);
+		gs_app_remove_operation_observer (gs_app_list_index (running->apps, i),
+						  g_array_index (running->observer_ids, guint, i));
 	g_object_unref (running->cancellable);
 	g_object_unref (running->apps);
+	g_array_unref (running->observer_ids);
 	g_object_unref (running->plugin_job);
 	g_free (running);
 }
@@ -214,6 +218,7 @@ run_job (GsStoreRunner *runner,
 {
 	const GsJobRecord *job = gs_state_lookup_job (gs_store_get_state (runner->store), job_id);
 	g_autoptr(GsAppList) apps = gs_app_list_new ();
+	g_autoptr(GArray) observer_ids = g_array_new (FALSE, FALSE, sizeof (guint));
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	RunningJob *running;
 
@@ -224,6 +229,8 @@ run_job (GsStoreRunner *runner,
 		GRefString *key = g_ptr_array_index (job->keys, i);
 		g_autoptr(GsApp) app = gs_store_dup_object (runner->store, key);
 		ObserverData *data;
+		guint n_apps;
+		guint id;
 
 		/* nothing returned the app: there is nothing to run on */
 		if (app == NULL) {
@@ -231,12 +238,18 @@ run_job (GsStoreRunner *runner,
 			continue;
 		}
 
+		/* the list keeps an app once */
+		n_apps = gs_app_list_length (apps);
+		gs_app_list_add (apps, app);
+		if (gs_app_list_length (apps) == n_apps)
+			continue;
+
 		data = g_new0 (ObserverData, 1);
 		data->store = g_object_ref (runner->store);
 		data->job_id = job_id;
 		data->key = g_ref_string_acquire (key);
-		gs_app_set_operation_observer (app, observer_cb, data, (GDestroyNotify) observer_data_free);
-		gs_app_list_add (apps, app);
+		id = gs_app_add_operation_observer (app, observer_cb, data, (GDestroyNotify) observer_data_free);
+		g_array_append_val (observer_ids, id);
 	}
 
 	if (gs_app_list_length (apps) == 0) {
@@ -262,6 +275,7 @@ run_job (GsStoreRunner *runner,
 	running->job_id = job_id;
 	running->cancellable = g_cancellable_new ();
 	running->apps = g_object_ref (apps);
+	running->observer_ids = g_array_ref (observer_ids);
 	running->plugin_job = g_object_ref (plugin_job);
 	g_hash_table_insert (runner->running, g_memdup2 (&job_id, sizeof (job_id)), running);
 

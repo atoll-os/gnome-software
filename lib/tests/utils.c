@@ -730,6 +730,7 @@ gs_app_state_recover_func (void)
 {
 	g_autoptr(GsApp) app = gs_app_new ("app");
 	RecoverReports reports = { 0, };
+	guint observer_id;
 
 	/* nothing saved yet: nothing to recover to */
 	gs_app_set_state (app, GS_APP_STATE_INSTALLING);
@@ -755,7 +756,7 @@ gs_app_state_recover_func (void)
 	/* the operation observer learns of the progress reset while the
 	 * operation still runs, and never of the recovered state: that would
 	 * report the failed operation as done */
-	gs_app_set_operation_observer (app, recover_observer_cb, &reports, NULL);
+	observer_id = gs_app_add_operation_observer (app, recover_observer_cb, &reports, NULL);
 	gs_app_set_state (app, GS_APP_STATE_REMOVING);
 	gs_app_set_progress (app, 10);
 	g_assert_cmpuint (reports.n_reports, ==, 2);
@@ -770,7 +771,89 @@ gs_app_state_recover_func (void)
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
 	g_assert_cmpuint (reports.n_reports, ==, 3);
 
-	gs_app_set_operation_observer (app, NULL, NULL, NULL);
+	gs_app_remove_operation_observer (app, observer_id);
+}
+
+static void
+count_free_cb (gpointer user_data)
+{
+	guint *n_freed = user_data;
+
+	(*n_freed)++;
+}
+
+static gpointer
+set_progress_thread_cb (gpointer user_data)
+{
+	gs_app_set_progress (GS_APP (user_data), 20);
+	return NULL;
+}
+
+/* Two operation jobs of one app each have their observer, bound to the
+ * thread of its own operation; removing one keeps the other */
+static void
+gs_app_operation_observers_func (void)
+{
+	g_autoptr(GsApp) app = gs_app_new ("app");
+	RecoverReports first = { 0, };
+	RecoverReports second = { 0, };
+	guint n_freed = 0;
+	guint first_id;
+	GThread *thread;
+
+	first_id = gs_app_add_operation_observer (app, recover_observer_cb, &first, NULL);
+	gs_app_add_operation_observer (app, recover_observer_cb, &second, NULL);
+	g_assert_cmpuint (first_id, !=, 0);
+
+	/* the first operation state binds the first observer */
+	gs_app_set_state (app, GS_APP_STATE_INSTALLING);
+	g_assert_cmpuint (first.n_reports, ==, 1);
+	g_assert_cmpuint (second.n_reports, ==, 0);
+
+	/* another thread's operation binds the other one */
+	thread = g_thread_new ("operation", set_progress_thread_cb, app);
+	g_thread_join (thread);
+	g_assert_cmpuint (first.n_reports, ==, 1);
+	g_assert_cmpuint (second.n_reports, ==, 1);
+	g_assert_cmpuint (second.progress, ==, 20);
+
+	/* removing the first leaves the second, bound to its thread */
+	gs_app_remove_operation_observer (app, first_id);
+	gs_app_remove_operation_observer (app, first_id);
+	gs_app_set_progress (app, 30);
+	g_assert_cmpuint (first.n_reports, ==, 1);
+	g_assert_cmpuint (second.n_reports, ==, 1);
+
+	/* on one thread, the next job's operation takes over from an ended
+	 * one, and one alone resumes its own, as an install after a
+	 * download */
+	{
+		g_autoptr(GsApp) serial = gs_app_new ("serial");
+		RecoverReports a = { 0, };
+		RecoverReports b = { 0, };
+
+		gs_app_add_operation_observer (serial, recover_observer_cb, &a, NULL);
+		gs_app_set_state (serial, GS_APP_STATE_DOWNLOADING);
+		gs_app_set_state (serial, GS_APP_STATE_AVAILABLE);
+		gs_app_set_state (serial, GS_APP_STATE_INSTALLING);
+		g_assert_cmpuint (a.n_reports, ==, 3);
+		g_assert_cmpint (a.state, ==, GS_APP_STATE_INSTALLING);
+		gs_app_set_state (serial, GS_APP_STATE_INSTALLED);
+		g_assert_cmpuint (a.n_reports, ==, 4);
+
+		gs_app_add_operation_observer (serial, recover_observer_cb, &b, NULL);
+		gs_app_set_state (serial, GS_APP_STATE_REMOVING);
+		g_assert_cmpuint (a.n_reports, ==, 4);
+		g_assert_cmpuint (b.n_reports, ==, 1);
+		g_assert_cmpint (b.state, ==, GS_APP_STATE_REMOVING);
+	}
+
+	/* an observer's data is freed when it is removed, once */
+	first_id = gs_app_add_operation_observer (app, recover_observer_cb, &n_freed, count_free_cb);
+	gs_app_remove_operation_observer (app, first_id);
+	g_assert_cmpuint (n_freed, ==, 1);
+	gs_app_remove_operation_observer (app, first_id);
+	g_assert_cmpuint (n_freed, ==, 1);
 }
 
 static void
@@ -1114,6 +1197,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app", gs_app_func);
 	g_test_add_func ("/gnome-software/lib/app/progress-clamping", gs_app_progress_clamping_func);
 	g_test_add_func ("/gnome-software/lib/app/state-recover", gs_app_state_recover_func);
+	g_test_add_func ("/gnome-software/lib/app/operation-observers", gs_app_operation_observers_func);
 	g_test_add_func ("/gnome-software/lib/app/queue-notify", gs_app_queue_notify_func);
 	g_test_add_func ("/gnome-software/lib/app{addons}", gs_app_addons_func);
 	g_test_add_func ("/gnome-software/lib/app{unique-id}", gs_app_unique_id_func);
