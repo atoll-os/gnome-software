@@ -1379,6 +1379,11 @@ reduce_job_op (const GsState *state,
 		op.allow_cancel = msg->job.allow_cancel;
 		break;
 	case GS_MSG_JOB_OP_FAILED:
+		/* only an operation which never started fails so: one which
+		 * started ends with its own report, or is looked up at the
+		 * end of its job (reduce_job_finished()) */
+		if (op.status != GS_OP_PENDING)
+			return;
 		op.status = GS_OP_FAILED;
 		break;
 	default:
@@ -1510,8 +1515,11 @@ reduce_job_finished (const GsState *state,
 	patch_sum_gens (patch, state, &before);
 
 	/* an operation which started and reported no result is looked up; one
-	 * which never started, such as in a cancelled job, is dropped. It may
-	 * have changed the installation, so the lookup is at a new install
+	 * which never started, as in a cancelled or failed job, is dropped:
+	 * it no longer shows, and nothing is looked up. The runner posts the
+	 * end of the job after everything the operations reported, so this
+	 * sees their last status. An operation which started may have
+	 * changed the installation, so the lookup is at a new install
 	 * generation: at the old one it could not replace what an earlier
 	 * operation reported. */
 	for (guint i = 0; i < job->keys->len; i++) {
@@ -1519,6 +1527,11 @@ reduce_job_finished (const GsState *state,
 		GsOpState op = *gs_job_record_get_op (job, key);
 		GsGens *gens;
 
+		if (op.status == GS_OP_PENDING) {
+			op.status = GS_OP_FAILED;
+			gs_job_record_set_op (job, key, &op);
+			continue;
+		}
 		if (op.status != GS_OP_RUNNING)
 			continue;
 		op.status = GS_OP_DONE_AWAITING_FACTS;

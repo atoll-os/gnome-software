@@ -247,6 +247,46 @@ test_cancel (Fixture *fx, gconstpointer data)
 	}
 }
 
+/* A failure reported for an operation which started does not overwrite
+ * what it reported, and the end of a job drops the operations which never
+ * started, as of an app nothing returned */
+static void
+test_failed_job (Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GRefString) k1 = key_n (1);
+	g_autoptr(GRefString) k2 = key_n (2);
+	g_autoptr(GRefString) k3 = key_n (3);
+	const GsJobRecord *record;
+	guint64 job;
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (3, 1, 2, 3), 0));
+	job = job_of (fx, 1);
+	g_assert_cmpuint (job_of (fx, 2), ==, job);
+	g_assert_cmpuint (job_of (fx, 3), ==, job);
+
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	post (fx, gs_msg_new_job_op_failed (job, k1));
+	record = gs_state_lookup_job (fx->state, job);
+	g_assert_cmpint (gs_job_record_get_op (record, k1)->status, ==, GS_OP_DONE);
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLED);
+
+	post (fx, gs_msg_new_job_op_started (job, k2, GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_failed (job, k2));
+	record = gs_state_lookup_job (fx->state, job);
+	g_assert_cmpint (gs_job_record_get_op (record, k2)->status, ==, GS_OP_RUNNING);
+
+	/* the job fails: the started operation is looked up, the other
+	 * one no longer shows */
+	post (fx, gs_msg_new_job_finished (job));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
+	record = gs_state_lookup_job (fx->state, job);
+	g_assert_nonnull (record);
+	g_assert_cmpint (gs_job_record_get_op (record, k2)->status, ==, GS_OP_DONE_AWAITING_FACTS);
+	g_assert_cmpint (gs_job_record_get_op (record, k3)->status, ==, GS_OP_FAILED);
+	g_assert_cmpuint (job_of (fx, 3), ==, 0);
+}
+
 static void
 test_progress_never_goes_down (Fixture *fx, gconstpointer data)
 {
@@ -691,6 +731,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/jobs-run-at-once", test_jobs_run_at_once);
 	ADD ("/store-jobs/uninstall-unstarted", test_uninstall_unstarted);
 	ADD ("/store-jobs/cancel", test_cancel);
+	ADD ("/store-jobs/failed-job", test_failed_job);
 	ADD ("/store-jobs/progress-never-goes-down", test_progress_never_goes_down);
 	ADD ("/store-jobs/install-done", test_install_done);
 	ADD ("/store-jobs/uninstall-awaits-lookup", test_uninstall_awaits_lookup);

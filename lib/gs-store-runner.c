@@ -190,23 +190,17 @@ run_job_cb (GObject      *source_object,
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
 	RunningJob *running = user_data;
 	GsStoreRunner *runner = running->runner;
-	const GsJobRecord *job;
 	g_autoptr(GError) local_error = NULL;
 
 	gs_plugin_loader_job_process_finish (plugin_loader, result, NULL, &local_error);
 	if (local_error != NULL && !g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		g_debug ("operation job %" G_GUINT64_FORMAT " failed: %s", running->job_id, local_error->message);
 
-	/* the operations which did not report their end failed, unless the
-	 * job was cancelled; the job's end has them looked up either way */
-	job = gs_state_lookup_job (gs_store_get_state (runner->store), running->job_id);
-	for (guint i = 0; job != NULL && local_error != NULL && i < job->keys->len; i++) {
-		GRefString *key = g_ptr_array_index (job->keys, i);
-		const GsOpState *op = gs_job_record_get_op (job, key);
-
-		if (op->status == GS_OP_PENDING)
-			gs_store_post (runner->store, gs_msg_new_job_op_failed (running->job_id, key));
-	}
+	/* the job's end, after everything its operations reported: the
+	 * reducer drops the operations which never started and looks up
+	 * those which started and reported no end. The committed state is
+	 * not read here, as what the operations reported may not be reduced
+	 * yet. */
 	gs_store_post (runner->store, gs_msg_new_job_finished (running->job_id));
 	start_tail (runner, running->job_id);
 	gs_plugin_loader_emit_operation_finished (plugin_loader, running->plugin_job, local_error);
