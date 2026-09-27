@@ -97,6 +97,7 @@ typedef struct {
 			gboolean installed;	/* whether the query lists installed apps */
 			gboolean truncated;	/* GS_MSG_RESULT: more apps matched than @keys holds */
 			guint size_peak;	/* GS_MSG_RESULT: how many matched before the truncation */
+			gboolean keys_only;	/* GS_MSG_RESULT: no facts were posted for @keys */
 		} result;
 		struct {
 			GsSourceChanged what;

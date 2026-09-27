@@ -300,6 +300,38 @@ test_prefetch (Fixture *fx, gconstpointer data)
 	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_READY);
 }
 
+/* A prefetch which posted keys and no records is loaded again with them
+ * once a view shows it, and only once */
+static void
+test_keys_only_prefetch_reloaded (Fixture *fx, gconstpointer data)
+{
+	GsMsg *msg;
+
+	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
+	commit (fx, started (), NULL);
+	msg = result (fx, 5);
+	msg->result.keys_only = TRUE;
+	commit (fx, msg, NULL);
+	g_assert_true (lookup (fx)->keys_only);
+
+	/* another prefetch does not load it again */
+	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 0);
+
+	/* a view does, showing the keys meanwhile */
+	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 1);
+	g_assert_cmpint (fx->priority, ==, GS_QUERY_PRIORITY_FOCUS);
+	g_assert_cmpuint (lookup (fx)->keys->len, ==, 5);
+	commit (fx, started (), NULL);
+	commit (fx, result (fx, 5), NULL);
+	g_assert_false (lookup (fx)->keys_only);
+
+	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), NULL);
+	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 0);
+}
+
 /* A view which watches a prefetch that waits to start asks for it again
  * at its own priority; once it started, it waits for it */
 static void
@@ -426,6 +458,7 @@ main (int argc, char **argv)
 #define ADD(path, func) \
 	g_test_add ("/store-watch/" path, Fixture, NULL, fixture_set_up, func, fixture_tear_down)
 	ADD ("watch-loads", test_watch_loads);
+	ADD ("keys-only-prefetch-reloaded", test_keys_only_prefetch_reloaded);
 	ADD ("unwatch-keeps-keys", test_unwatch_keeps_keys);
 	ADD ("change-reloads", test_change_reloads);
 	ADD ("meta-change-reloads", test_meta_change_reloads);

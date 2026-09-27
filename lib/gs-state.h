@@ -55,6 +55,7 @@ typedef struct {
 	gboolean	 truncated;	/* more apps matched than @keys holds */
 	guint		 size_peak;	/* how many apps matched, at least @keys->len */
 	gboolean	 loaded;	/* whether a load ever returned keys */
+	gboolean	 keys_only;	/* the last load posted no records of its keys (a prefetch) */
 	gboolean	 failed;	/* whether the last load which ended failed */
 	guint		 n_loading;	/* list jobs dispatched and not ended */
 	guint64		 last_used;	/* when a load or a view last used it, to prune */

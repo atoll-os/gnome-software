@@ -364,9 +364,12 @@ dispatch_query (GsStoreRunner       *runner,
 						  run->flags |
 						  (interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE : 0));
 	/* a prefetch keeps the keys and the objects, not a record of every
-	 * app of the catalogue (11.1): a view which shows them makes the
-	 * records with its own loads */
-	if (!interactive)
+	 * app of the catalogue (11.1): watched by a view, it is loaded again
+	 * with them. The live results are shown from their records whatever
+	 * the priority they load at. */
+	if (!interactive &&
+	    g_strcmp0 (run->key, GS_QUERY_INSTALLED) != 0 &&
+	    g_strcmp0 (run->key, GS_QUERY_FOR_UPDATE) != 0)
 		gs_plugin_job_set_store_posting (plugin_job, GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY);
 	if (run->presort_func != NULL)
 		gs_plugin_job_list_apps_set_presort_func (GS_PLUGIN_JOB_LIST_APPS (plugin_job),

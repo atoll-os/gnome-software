@@ -113,6 +113,7 @@ result_set_copy (const GsResultSet *old)
 	result->truncated = old->truncated;
 	result->size_peak = old->size_peak;
 	result->loaded = old->loaded;
+	result->keys_only = old->keys_only;
 	result->failed = old->failed;
 	result->n_loading = old->n_loading;
 	result->last_used = old->last_used;
@@ -1978,6 +1979,7 @@ reduce_result (const GsState *state,
 		g_ptr_array_unref (result->keys);
 		result->keys = g_ptr_array_ref (msg->result.keys);
 		result->truncated = msg->result.truncated;
+		result->keys_only = msg->result.keys_only;
 		result->size_peak = MAX (msg->result.size_peak, msg->result.keys->len);
 		result->loaded = TRUE;
 		result->failed = FALSE;
@@ -2044,6 +2046,11 @@ reduce_watch (const GsState *state,
 	 * which the runner takes out of its queue */
 	else if (result->requested && result->n_loading == 0 &&
 		 msg->watch.priority > result->requested_priority)
+		patch_add_run_query (patch, result);
+	/* a prefetch posted no records, which a view shows: shown, it is
+	 * loaded again with them */
+	else if (result->keys_only && !result_is_busy (result) &&
+		 msg->watch.priority > GS_QUERY_PRIORITY_BACKGROUND)
 		patch_add_run_query (patch, result);
 	patch_set_result (patch, state, result);
 }

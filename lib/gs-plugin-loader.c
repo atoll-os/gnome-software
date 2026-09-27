@@ -2609,14 +2609,17 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		/* a list spans sources: its generations are the sums of theirs,
 		 * which increase whenever any of them changes */
 		GsGens result_gens = { gs_gens_array_sum_meta (gens), gs_gens_array_sum_install (gens) };
+		GsMsg *msg;
 
 		if (gs_app_list_has_flag (list, GS_APP_LIST_FLAG_IS_TRUNCATED))
-			gs_store_post (store, gs_msg_new_result_truncated (0, &result_gens, query,
-									   g_steal_pointer (&keys), installed,
-									   gs_app_list_get_size_peak (list)));
+			msg = gs_msg_new_result_truncated (0, &result_gens, query,
+							   g_steal_pointer (&keys), installed,
+							   gs_app_list_get_size_peak (list));
 		else
-			gs_store_post (store, gs_msg_new_result (0, &result_gens, query,
-								 g_steal_pointer (&keys), installed));
+			msg = gs_msg_new_result (0, &result_gens, query,
+						 g_steal_pointer (&keys), installed);
+		msg->result.keys_only = keys_only;
+		gs_store_post (store, msg);
 	}
 }
 
