@@ -369,6 +369,46 @@ test_uninstall_awaits_lookup (Fixture *fx, gconstpointer data)
 	g_assert_cmpint (actions_of (fx, 3), ==, GS_APP_ACTIONS_INSTALL);
 }
 
+static void
+test_uninstall_shows_until_job_end (Fixture *fx, gconstpointer data)
+{
+	guint64 uninstall, install;
+	GsGens gens;
+
+	post (fx, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys (1, 3), 0));
+	uninstall = job_of (fx, 3);
+	post (fx, gs_msg_new_job_op_started (uninstall, key_n (3), GS_OP_TYPE_REMOVE));
+
+	/* the operation is done and the lookup lands while the job still
+	 * runs, as Flatpak removes related refs and prunes the repository:
+	 * the app is not gone yet, and keeps showing the uninstall, with no
+	 * progress and nothing offered but Cancel */
+	post (fx, gs_msg_new_job_op_done (uninstall, key_n (3), NULL));
+	gs_state_get_gens (fx->state, SOURCE, &gens);
+	post (fx, facts_msg (3, GS_PROVENANCE_LOOKUP, gens.install, GS_APP_STATE_AVAILABLE));
+	g_assert_cmpuint (job_of (fx, 3), ==, uninstall);
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
+	g_assert_cmpint (actions_of (fx, 3) & ~GS_APP_ACTIONS_CANCEL_SENSITIVE, ==, GS_APP_ACTIONS_CANCEL);
+
+	/* an install asked for meanwhile is what the app shows: it is still
+	 * to come, the uninstall is done */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 3), 0));
+	install = job_of (fx, 3);
+	g_assert_cmpuint (install, !=, uninstall);
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_INSTALLING);
+	g_assert_true (actions_of (fx, 3) & GS_APP_ACTIONS_PENDING);
+	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, install));
+	post (fx, gs_msg_new_job_finished (install));
+	g_assert_cmpuint (job_of (fx, 3), ==, uninstall);
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
+
+	/* the job ends: the app is gone, and can be installed again */
+	post (fx, gs_msg_new_job_finished (uninstall));
+	g_assert_null (gs_state_lookup_job (fx->state, uninstall));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpint (actions_of (fx, 3), ==, GS_APP_ACTIONS_INSTALL);
+}
+
 static gboolean
 result_has (Fixture *fx, const gchar *query, guint key)
 {
@@ -865,6 +905,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/progress-never-goes-down", test_progress_never_goes_down);
 	ADD ("/store-jobs/install-done", test_install_done);
 	ADD ("/store-jobs/uninstall-awaits-lookup", test_uninstall_awaits_lookup);
+	ADD ("/store-jobs/uninstall-shows-until-job-end", test_uninstall_shows_until_job_end);
 	ADD ("/store-jobs/offline-queue", test_offline_queue);
 	ADD ("/store-jobs/live-results", test_live_results);
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);

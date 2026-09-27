@@ -742,14 +742,26 @@ gs_state_foreach_job (const GsState *state,
 	g_hash_table_foreach (state->jobs, func, user_data);
 }
 
-static gboolean
-op_is_active (const GsOpState *op)
+/* How much the app shows @op of @job, for picking one of several jobs: 0
+ * not at all, 1 an operation which is done, as an uninstall whose job still
+ * runs (gs_job_record_op_shows()), 2 one which waits, 3 one which runs. An
+ * operation still to come beats one which is done: an install queued while
+ * the uninstall before it ends shows as pending, not as the uninstall. */
+static guint
+op_rank (const GsJobRecord *job,
+	 const GsOpState   *op)
 {
-	return op->status != GS_OP_DONE && op->status != GS_OP_FAILED;
+	if (!gs_job_record_op_shows (job, op))
+		return 0;
+	if (gs_job_record_op_is_done (op))
+		return 1;
+	if (job->status == GS_JOB_RUNNING || job->status == GS_JOB_CANCELLING)
+		return 3;
+	return 2;
 }
 
-/* The job whose operation on @key an app shows: one whose operation is
- * not done, a running one before a waiting one. */
+/* The job whose operation on @key an app shows: the one of the highest
+ * op_rank(), the first found of equals. */
 static const GsJobRecord *
 pick_job_for_key (GHashTable       *jobs,
 		  const GsPatch    *patch,
@@ -760,11 +772,13 @@ pick_job_for_key (GHashTable       *jobs,
 	gpointer id, value;
 	const GsJobRecord *best = NULL;
 	const GsOpState *best_op = NULL;
+	guint best_rank = 0;
 
 	g_hash_table_iter_init (&iter, jobs);
 	while (g_hash_table_iter_next (&iter, &id, &value)) {
 		const GsJobRecord *job = value;
 		const GsOpState *op;
+		guint rank;
 
 		/* a job the patch changed is read from the patch */
 		if (patch != NULL && g_hash_table_contains (patch->jobs, id))
@@ -772,13 +786,11 @@ pick_job_for_key (GHashTable       *jobs,
 		if (job == &job_removed)
 			continue;
 		op = gs_job_record_get_op (job, key);
-		if (op == NULL || !op_is_active (op))
-			continue;
-		if (best == NULL ||
-		    (best->status != GS_JOB_RUNNING && best->status != GS_JOB_CANCELLING &&
-		     (job->status == GS_JOB_RUNNING || job->status == GS_JOB_CANCELLING))) {
+		rank = op_rank (job, op);
+		if (rank > best_rank) {
 			best = job;
 			best_op = op;
+			best_rank = rank;
 		}
 	}
 	if (out_op != NULL)
@@ -1231,10 +1243,13 @@ patch_lookup_job_for_key (const GsPatch    *patch,
 	const GsOpState *patch_op = NULL, *state_op = NULL;
 	const GsJobRecord *in_patch = pick_job_for_key (patch->jobs, NULL, key, &patch_op);
 	const GsJobRecord *in_state = pick_job_for_key (state->jobs, patch, key, &state_op);
-	gboolean patch_running = in_patch != NULL &&
-		(in_patch->status == GS_JOB_RUNNING || in_patch->status == GS_JOB_CANCELLING);
+	guint patch_rank = (in_patch != NULL) ? op_rank (in_patch, patch_op) : 0;
+	guint state_rank = (in_state != NULL) ? op_rank (in_state, state_op) : 0;
 
-	if (in_patch != NULL && (in_state == NULL || patch_running)) {
+	/* as pick_job_for_key(), a running job of the patch before one of
+	 * the state */
+	if (in_patch != NULL &&
+	    (patch_rank > state_rank || (patch_rank == state_rank && patch_rank == 3))) {
 		if (out_op != NULL)
 			*out_op = patch_op;
 		return in_patch;

@@ -22,15 +22,15 @@ state_for_op_type (GsOpType type)
 	}
 }
 
-/* Whether @op of @job is still to come or in progress: a job which waits
- * for the lookup of an uninstalled app's presence counts, so the app keeps
- * showing the uninstall until the lookup lands (R7). */
+/* Whether the app shows @op of @job (gs_job_record_op_shows()): an
+ * operation still to come or in progress; one which waits for the lookup of
+ * an uninstalled app's presence, so the app keeps showing the uninstall
+ * until the lookup lands (R7); and an uninstall until its job ended. */
 static gboolean
 op_shows (const GsJobRecord *job,
 	  const GsOpState   *op)
 {
-	return job != NULL && op != NULL &&
-	       op->status != GS_OP_DONE && op->status != GS_OP_FAILED;
+	return job != NULL && gs_job_record_op_shows (job, op);
 }
 
 /**
