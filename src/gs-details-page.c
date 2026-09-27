@@ -1157,11 +1157,16 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 	}
 
 	/* Do not allow change of the app by the packaging format when it's installed */
-	origin_by_packaging_format = origin_by_packaging_format &&
-		self->app != NULL &&
-		gs_app_get_state (self->app) != GS_APP_STATE_INSTALLED &&
-		gs_app_get_state (self->app) != GS_APP_STATE_UPDATABLE &&
-		gs_app_get_state (self->app) != GS_APP_STATE_UPDATABLE_LIVE;
+	if (self->app != NULL) {
+		GsAppState state = gs_details_page_get_app_state (self);
+
+		origin_by_packaging_format = origin_by_packaging_format &&
+			state != GS_APP_STATE_INSTALLED &&
+			state != GS_APP_STATE_UPDATABLE &&
+			state != GS_APP_STATE_UPDATABLE_LIVE;
+	} else {
+		origin_by_packaging_format = FALSE;
+	}
 
 	/* Sort the alternates by the user's packaging preferences and by origin name */
 	gs_app_list_sort (list, sort_by_packaging_format_preference, self);
@@ -1933,15 +1938,18 @@ static void
 gs_details_page_refresh_addons (GsDetailsPage *self)
 {
 	g_autoptr(GsAppList) addons = NULL;
+	GsAppState state = gs_details_page_get_app_state (self);
 	gboolean sensitive;
 	guint i, rows = 0;
 
 	gs_widget_remove_all (self->list_box_addons, (GsRemoveFunc) gtk_list_box_remove);
 
-	/* Make addons installable only if the app itself is installed */
-	sensitive = gs_app_get_state (self->app) == GS_APP_STATE_INSTALLED ||
-		    gs_app_get_state (self->app) == GS_APP_STATE_UPDATABLE ||
-		    gs_app_get_state (self->app) == GS_APP_STATE_UPDATABLE_LIVE;
+	/* Make addons installable only if the app itself is installed, as
+	 * the store says: self->app may be an instance whose state no plugin
+	 * updated */
+	sensitive = state == GS_APP_STATE_INSTALLED ||
+		    state == GS_APP_STATE_UPDATABLE ||
+		    state == GS_APP_STATE_UPDATABLE_LIVE;
 
 	addons = gs_app_dup_addons (self->app);
 	for (i = 0; addons != NULL && i < gs_app_list_length (addons); i++) {
