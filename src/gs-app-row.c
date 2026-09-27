@@ -895,6 +895,40 @@ gs_app_row_notify_props_changed_cb (GsApp *app,
 	gs_app_row_schedule_refresh (app_row);
 }
 
+/* A row with a handle hears of its app's state, progress, actions and
+ * record from the handle (ARCHITECTURE.md, 9.3), and listens to the object
+ * only for its rating, which no record holds; a row without one, as in
+ * the dialogs which show apps no store knows, listens to what it shows. */
+static void
+gs_app_row_follow_app (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	if (priv->app == NULL)
+		return;
+
+	g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
+
+	g_signal_connect_object (priv->app, "notify::rating",
+				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
+				 app_row, 0);
+	if (priv->handle != NULL)
+		return;
+
+	g_signal_connect_object (priv->app, "notify::state",
+				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
+				 app_row, 0);
+	g_signal_connect_object (priv->app, "notify::show-reviews",
+				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
+				 app_row, 0);
+	g_signal_connect_object (priv->app, "notify::progress",
+				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
+				 app_row, 0);
+	g_signal_connect_object (priv->app, "notify::allow-cancel",
+				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
+				 app_row, 0);
+}
+
 /**
  * gs_app_row_set_app:
  * @app_row: a #GsAppRow
@@ -929,23 +963,8 @@ gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
 		return;
 	}
 
-	g_signal_connect_object (priv->app, "notify::state",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::rating",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::show-reviews",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::progress",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::allow-cancel",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-
 	gs_app_row_update_handle (app_row);
+	gs_app_row_follow_app (app_row);
 	gs_app_row_schedule_refresh (app_row);
 }
 
@@ -968,6 +987,7 @@ gs_app_row_set_store (GsAppRow *app_row, GsStore *store)
 	if (!g_set_object (&priv->store, store))
 		return;
 	gs_app_row_update_handle (app_row);
+	gs_app_row_follow_app (app_row);
 	gs_app_row_schedule_refresh (app_row);
 }
 
