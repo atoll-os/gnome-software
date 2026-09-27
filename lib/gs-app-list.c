@@ -726,6 +726,18 @@ gs_app_list_remove (GsAppList *list, GsApp *app)
 	return removed;
 }
 
+/* Returns the apps of @list, referenced */
+static GPtrArray *
+gs_app_list_dup_array (GsAppList *list)
+{
+	g_autoptr(GsAppListLocker) locker = gs_app_list_lock (list);
+	GPtrArray *apps = g_ptr_array_new_full (list->array->len, g_object_unref);
+
+	for (guint i = 0; i < list->array->len; i++)
+		g_ptr_array_add (apps, g_object_ref (g_ptr_array_index (list->array, i)));
+	return apps;
+}
+
 /**
  * gs_app_list_add_list:
  * @list: A #GsAppList
@@ -739,16 +751,19 @@ void
 gs_app_list_add_list (GsAppList *list, GsAppList *donor)
 {
 	g_autoptr(GsAppListLocker) locker = NULL;
-	g_autoptr(GsAppListLocker) donor_locker = NULL;
+	g_autoptr(GPtrArray) apps = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (GS_IS_APP_LIST (donor));
 	g_return_if_fail (list != donor);
 
-	donor_locker = gs_app_list_lock (donor);
+	/* a snapshot of @donor, so the two lists are never locked at once:
+	 * two threads adding each list to the other would deadlock */
+	apps = gs_app_list_dup_array (donor);
+
 	locker = gs_app_list_lock_unmerged (list);
-	for (guint i = 0; i < donor->array->len; i++)
-		pending_app_add (list->pending, g_ptr_array_index (donor->array, i));
+	for (guint i = 0; i < apps->len; i++)
+		pending_app_add (list->pending, g_ptr_array_index (apps, i));
 	gs_app_list_merge_pending (list);
 }
 
