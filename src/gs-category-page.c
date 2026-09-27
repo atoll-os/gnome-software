@@ -60,6 +60,7 @@ struct _GsCategoryPage
 	GPtrArray	*shown_main_keys;  /* (owned) (nullable), the result's keys shown */
 	GPtrArray	*shown_featured_keys;  /* (owned) (nullable) */
 	GPtrArray	*carousel_keys;  /* (owned) (element-type GRefString) */
+	GsSortKeys	*sort_keys;  /* (owned), of the keys of the main result shown */
 
 	guint		 apply_id;
 	gulong		 transition_id;
@@ -339,20 +340,51 @@ bind_models (GsCategoryPage *self)
 	self->content_valid = TRUE;
 }
 
+/* Whether one of @icons is at least @size wide at @scale, as
+ * gs_app_get_icon_for_size() looks for one: a cached file must exist, and
+ * a themed icon of no width must be in the theme */
 static gboolean
-app_has_hi_res_icon (GsCategoryPage *self,
-		     GsApp *app)
+icons_have_size (GPtrArray    *icons,
+		 GtkIconTheme *theme,
+		 guint         size,
+		 guint         scale)
 {
-	g_autoptr(GIcon) icon = NULL;
+	for (guint i = 0; icons != NULL && i < icons->len; i++) {
+		GIcon *icon = g_ptr_array_index (icons, i);
+		guint width = gs_icon_get_width (icon);
 
-	/* This is the minimum icon size needed by `GsFeatureTile`. */
-	icon = gs_app_get_icon_for_size (app,
-					 128,
-					 gtk_widget_get_scale_factor (GTK_WIDGET (self)),
-					 NULL);
+		if (width == 0 || width * gs_icon_get_scale (icon) < size * scale)
+			continue;
+		if (G_IS_FILE_ICON (icon) && !g_file_query_exists (g_file_icon_get_file (G_FILE_ICON (icon)), NULL))
+			continue;
+		return TRUE;
+	}
 
-	/* Returning TRUE means to keep the app in the list */
-	return (icon != NULL);
+	for (guint i = 0; icons != NULL && i < icons->len; i++) {
+		GIcon *icon = g_ptr_array_index (icons, i);
+
+		if (gs_icon_get_width (icon) == 0 && G_IS_THEMED_ICON (icon) &&
+		    gtk_icon_theme_has_gicon (theme, icon))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
+/* Whether the record has an icon for the carousel; read from the record's
+ * icons, as the featured sections are chosen from records */
+static gboolean
+record_has_hi_res_icon (GsCategoryPage    *self,
+			const GsAppRecord *record)
+{
+	GtkIconTheme *theme = gtk_icon_theme_get_for_display (gtk_widget_get_display (GTK_WIDGET (self)));
+	guint scale = gtk_widget_get_scale_factor (GTK_WIDGET (self));
+
+	/* This is the minimum icon size needed by `GsFeatureTile`; a smaller
+	 * scale is tried as gs_app_get_icon_for_size() does. */
+	if (icons_have_size (record->meta->icons, theme, 128, scale))
+		return TRUE;
+	return scale > 1 && icons_have_size (record->meta->icons, theme, 128, 1);
 }
 
 /* Whether @result has keys to show, or will have none: the view waits
@@ -386,12 +418,10 @@ set_section_keys (GsCategoryPage *self,
 }
 
 /* The carousel takes a list of objects: it is set again only when its keys
- * changed. @apps are the objects of @all_entries, index for index. */
+ * changed, and takes the keys' objects then. */
 static void
-set_carousel (GsCategoryPage        *self,
-	      GPtrArray             *entries,
-	      const GsCategoryEntry *all_entries,
-	      GPtrArray             *apps)
+set_carousel (GsCategoryPage *self,
+	      GPtrArray      *entries)
 {
 	g_autoptr(GsAppList) list = gs_app_list_new ();
 	g_autoptr(GPtrArray) keys = entry_keys (entries);
@@ -404,9 +434,11 @@ set_carousel (GsCategoryPage        *self,
 	g_ptr_array_set_size (self->carousel_keys, 0);
 	for (guint i = 0; i < entries->len; i++) {
 		const GsCategoryEntry *entry = g_ptr_array_index (entries, i);
+		g_autoptr(GsApp) app = gs_store_dup_object (self->store, entry->key);
 
 		g_ptr_array_add (self->carousel_keys, g_ref_string_acquire (entry->key));
-		gs_app_list_add (list, g_ptr_array_index (apps, entry - all_entries));
+		if (app != NULL)
+			gs_app_list_add (list, app);
 	}
 	gtk_widget_set_visible (self->top_carousel, entries->len > 0);
 	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->top_carousel), list);
@@ -446,8 +478,7 @@ gs_category_page_refresh (GsCategoryPage *self)
 	GPtrArray *featured_keys = NULL;
 	g_autoptr(GHashTable) featured_ids = NULL;
 	g_autoptr(GArray) entries = NULL;
-	g_autoptr(GPtrArray) apps = NULL;
-	g_autoptr(GPtrArray) sort_keys = NULL;
+	g_autoptr(GHashTable) main_keys = NULL;
 	GPtrArray *buckets[GS_CATEGORY_BUCKET_LAST];
 	const GsCategoryEntry *all_entries;
 
@@ -476,38 +507,38 @@ gs_category_page_refresh (GsCategoryPage *self)
 	 * lists them from a separate AppStream file
 	 * (org.gnome.Software.Featured.xml), whose apps need not have the
 	 * keys of the category's */
-	featured_ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	featured_ids = g_hash_table_new (g_direct_hash, g_direct_equal);
 	for (guint i = 0; featured_keys != NULL && i < featured_keys->len; i++) {
-		g_autoptr(GsApp) app = gs_store_dup_object (self->store, g_ptr_array_index (featured_keys, i));
+		const GsAppRecord *record = gs_state_lookup_record (state, g_ptr_array_index (featured_keys, i));
 
-		if (app != NULL && gs_app_get_id (app) != NULL)
-			g_hash_table_add (featured_ids, g_strdup (gs_app_get_id (app)));
+		/* the IDs are interned */
+		if (record != NULL && record->meta->id != NULL)
+			g_hash_table_add (featured_ids, record->meta->id);
 	}
 
+	/* the sections are chosen from the records (ARCHITECTURE.md, 7.1);
+	 * the names are collated once per name (6.5) */
+	main_keys = g_hash_table_new (g_direct_hash, g_direct_equal);
 	entries = g_array_sized_new (FALSE, TRUE, sizeof (GsCategoryEntry), main_result->keys->len);
-	apps = g_ptr_array_new_full (main_result->keys->len, g_object_unref);
-	sort_keys = g_ptr_array_new_full (main_result->keys->len, g_free);
 	for (guint i = 0; i < main_result->keys->len; i++) {
 		GRefString *key = g_ptr_array_index (main_result->keys, i);
-		g_autoptr(GsApp) app = gs_store_dup_object (self->store, key);
+		const GsAppRecord *record = gs_state_lookup_record (state, key);
 		GsCategoryEntry entry = { 0 };
-		const gchar *name;
 
-		if (app == NULL)
+		if (record == NULL)
 			continue;
-		name = gs_app_get_name (app);
+		g_hash_table_add (main_keys, key);
 		entry.key = key;
-		entry.sort_key = (name != NULL) ? gs_utils_sort_key (name) : NULL;
-		entry.release_date = gs_app_get_release_date (app);
-		entry.web_app = gs_app_get_kind (app) == AS_COMPONENT_KIND_WEB_APP;
-		entry.featured = gs_app_get_id (app) != NULL &&
-				 g_hash_table_contains (featured_ids, gs_app_get_id (app));
+		entry.sort_key = gs_sort_keys_lookup (self->sort_keys, record);
+		entry.release_date = record->meta->release_date;
+		entry.web_app = record->kind == AS_COMPONENT_KIND_WEB_APP;
+		entry.featured = record->meta->id != NULL &&
+				 g_hash_table_contains (featured_ids, record->meta->id);
 		/* looking for the icon checks files, so only do it when needed */
-		entry.hi_res = entry.featured && app_has_hi_res_icon (self, app);
-		g_ptr_array_add (sort_keys, (gpointer) entry.sort_key);
+		entry.hi_res = entry.featured && record_has_hi_res_icon (self, record);
 		g_array_append_val (entries, entry);
-		g_ptr_array_add (apps, g_steal_pointer (&app));
 	}
+	gs_sort_keys_prune (self->sort_keys, main_keys);
 
 	for (guint i = 0; i < GS_CATEGORY_BUCKET_LAST; i++)
 		buckets[i] = g_ptr_array_new ();
@@ -525,7 +556,7 @@ gs_category_page_refresh (GsCategoryPage *self)
 	set_section_keys (self, SECTION_RECENT, buckets[GS_CATEGORY_BUCKET_RECENT]);
 	set_section_keys (self, SECTION_WEB, buckets[GS_CATEGORY_BUCKET_WEB]);
 	set_section_keys (self, SECTION_OTHER, buckets[GS_CATEGORY_BUCKET_OTHER]);
-	set_carousel (self, buckets[GS_CATEGORY_BUCKET_CAROUSEL], all_entries, apps);
+	set_carousel (self, buckets[GS_CATEGORY_BUCKET_CAROUSEL]);
 	if (!self->content_valid)
 		bind_models (self);
 
@@ -846,6 +877,7 @@ gs_category_page_init (GsCategoryPage *self)
 	for (guint i = 0; i < SECTION_LAST; i++)
 		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE, model_item_cb, self, NULL);
 	self->carousel_keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	self->sort_keys = gs_sort_keys_new ();
 
 	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->top_carousel), NULL);
 }
@@ -933,6 +965,7 @@ gs_category_page_finalize (GObject *object)
 	for (guint i = 0; i < SECTION_LAST; i++)
 		g_object_unref (self->models[i]);
 	g_ptr_array_unref (self->carousel_keys);
+	gs_sort_keys_free (self->sort_keys);
 	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 

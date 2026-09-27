@@ -827,16 +827,33 @@ gs_app_row_schedule_refresh (GsAppRow *app_row)
 
 /* The row reads "state" and "progress" off the handle (gs_app_row_get_state(),
  * the progress bar below); "actions" is never read, so it is filtered to
- * spare a refresh for a property change nothing here shows. */
+ * spare a refresh for a property change nothing here shows.
+ *
+ * A new record is also when a plugin may have returned another object for
+ * the key: the row takes it itself, so the pages no longer swap objects
+ * into their rows on every commit (ARCHITECTURE.md, 9.4). A progress tick
+ * comes with no new object. */
 static void
 gs_app_row_handle_notify_cb (GObject    *object,
 			     GParamSpec *pspec,
 			     gpointer    user_data)
 {
+	GsAppRow *app_row = GS_APP_ROW (user_data);
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+	g_autoptr(GsApp) app = NULL;
+
 	if (g_strcmp0 (pspec->name, "actions") == 0)
 		return;
 
-	gs_app_row_schedule_refresh (GS_APP_ROW (user_data));
+	if (priv->store != NULL && g_strcmp0 (pspec->name, "progress") != 0)
+		app = gs_store_dup_object (priv->store, gs_app_handle_get_key (GS_APP_HANDLE (object)));
+	if (app != NULL && app != priv->app) {
+		/* refreshes the row too */
+		gs_app_row_set_app (app_row, app);
+		return;
+	}
+
+	gs_app_row_schedule_refresh (app_row);
 }
 
 /* Takes the store's handle for the key of the app; the key can change while

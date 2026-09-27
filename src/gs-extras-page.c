@@ -58,14 +58,20 @@ typedef struct {
  * placeholders are not app state stays: they are never a store key). */
 typedef struct {
 	GRefString	*ref_key;	/* (owned) (nullable): the store's key, of a real row */
-	GsApp		*app;		/* (owned): the object the row currently shows */
+	GsApp		*app;		/* (owned) (nullable): the object a row of no store
+					 * key shows; a real row follows its key's object
+					 * itself (GsAppRow) */
+	GsAppHandle	*handle;	/* (owned) (nullable): of the row's app, whose
+					 * state the Install All button follows */
+	gulong		 handle_notify_id;
 	GtkWidget	*row;		/* (owned) */
 } Entry;
 
 /* One search_data's contribution to the combined list, for the refresh's
  * diff against the entries already shown. */
 typedef struct {
-	GsApp		*app;		/* (owned) */
+	GsApp		*app;		/* (owned) (nullable): unset for a store key,
+					 * whose object is taken when its row is made */
 	gboolean	 is_store_key;	/* the hashtable key is the store's GRefString,
 					 * not a SearchData pointer */
 	const gchar	*missing_title;	/* (nullable) (unowned): set for a placeholder */
@@ -109,7 +115,7 @@ typedef enum {
 } GsExtrasPageProperty;
 
 static void gs_extras_page_refresh (GsExtrasPage *self);
-static void gs_extras_page_app_notify_state_cb (GsApp *app, GParamSpec *param, GsExtrasPage *self);
+static void gs_extras_page_handle_notify_cb (GObject *object, GParamSpec *param, gpointer user_data);
 
 static void
 search_data_free (SearchData *search_data)
@@ -134,6 +140,9 @@ entry_free (Entry *entry)
 	if (entry->ref_key != NULL)
 		g_ref_string_release (entry->ref_key);
 	g_clear_object (&entry->app);
+	if (entry->handle != NULL)
+		g_clear_signal_handler (&entry->handle_notify_id, entry->handle);
+	g_clear_object (&entry->handle);
 	g_clear_object (&entry->row);
 	g_free (entry);
 }
@@ -141,11 +150,11 @@ entry_free (Entry *entry)
 static void
 wanted_item_free (WantedItem *item)
 {
-	g_object_unref (item->app);
+	g_clear_object (&item->app);
 	g_free (item);
 }
 
-/* @app: (transfer full) */
+/* @app: (transfer full) (nullable) */
 static void
 wanted_add (GHashTable  *wanted,
 	   gpointer     key,
@@ -425,12 +434,16 @@ gs_extras_page_button_install_all_cb (GtkWidget *button,
  * operation's transient state is on the job table, and a row's button must
  * disable the moment ANY row starts one, not only its own. */
 static void
-gs_extras_page_app_notify_state_cb (GsApp *app,
-				    GParamSpec *param,
-				    GsExtrasPage *self)
+gs_extras_page_handle_notify_cb (GObject    *object,
+				 GParamSpec *param,
+				 gpointer    user_data)
 {
+	GsExtrasPage *self = GS_EXTRAS_PAGE (user_data);
 	guint n_can_install = 0;
 	gboolean any_busy = FALSE;
+
+	if (g_strcmp0 (param->name, "state") != 0)
+		return;
 
 	/* No need to insensitive the button, when it's not visible */
 	if (!gtk_widget_get_visible (self->button_install_all))
@@ -796,14 +809,8 @@ gs_extras_page_add_query_result (GsExtrasPage  *self,
 		return;
 	}
 
-	for (guint i = 0; i < result->keys->len; i++) {
-		GRefString *key = g_ptr_array_index (result->keys, i);
-		GsApp *app = gs_store_dup_object (self->store, key);
-
-		if (app == NULL)
-			continue;
-		wanted_add (wanted, key, app, TRUE, NULL);
-	}
+	for (guint i = 0; i < result->keys->len; i++)
+		wanted_add (wanted, g_ptr_array_index (result->keys, i), NULL, TRUE, NULL);
 }
 
 /* Shows the store's combined result of every search_data (ARCHITECTURE.md,
@@ -856,35 +863,46 @@ gs_extras_page_refresh (GsExtrasPage *self)
 
 		if (g_hash_table_contains (wanted, key))
 			continue;
-		g_signal_handlers_disconnect_by_func (entry->app, G_CALLBACK (gs_extras_page_app_notify_state_cb), self);
 		gtk_list_box_remove (GTK_LIST_BOX (self->list_box_results), entry->row);
 		g_hash_table_iter_remove (&iter);
 	}
 
-	/* new keys get a row; a key whose object instance changed (rare: a
-	 * plugin returning a new one after an operation) keeps its row */
+	/* new keys get a row, made with the key's object; the row follows a
+	 * new object of its key itself, so only a row of no store key is
+	 * given one here. The Install All button follows the rows' states
+	 * through their handles (ARCHITECTURE.md, 9.3), not the objects. */
 	g_hash_table_iter_init (&iter, wanted);
 	while (g_hash_table_iter_next (&iter, &key, &value)) {
 		WantedItem *item = value;
 		Entry *entry = g_hash_table_lookup (self->entries, key);
+		g_autoptr(GsApp) app = NULL;
 
-		if (entry == NULL) {
-			entry = g_new0 (Entry, 1);
-			if (item->is_store_key)
-				entry->ref_key = g_ref_string_acquire (key);
-			entry->app = g_object_ref (item->app);
-			entry->row = g_object_ref_sink (gs_extras_page_create_row (self, entry->app, item->missing_title));
-			gtk_list_box_append (GTK_LIST_BOX (self->list_box_results), entry->row);
-			g_signal_connect_object (entry->app, "notify::state",
-						 G_CALLBACK (gs_extras_page_app_notify_state_cb), self, 0);
-			g_hash_table_insert (self->entries, key, entry);
-		} else if (entry->app != item->app) {
-			g_signal_handlers_disconnect_by_func (entry->app, G_CALLBACK (gs_extras_page_app_notify_state_cb), self);
+		if (entry != NULL) {
+			if (item->is_store_key || entry->app == item->app)
+				continue;
 			g_set_object (&entry->app, item->app);
 			gs_app_row_set_app (GS_APP_ROW (entry->row), entry->app);
-			g_signal_connect_object (entry->app, "notify::state",
-						 G_CALLBACK (gs_extras_page_app_notify_state_cb), self, 0);
+			gs_store_bind_handle (self->store, entry->app, &entry->handle, &entry->handle_notify_id,
+					      G_CALLBACK (gs_extras_page_handle_notify_cb), self);
+			continue;
 		}
+
+		app = item->is_store_key ? gs_store_dup_object (self->store, key) : g_object_ref (item->app);
+		/* not reached: the store keeps the object of every key it
+		 * was sent */
+		if (app == NULL)
+			continue;
+
+		entry = g_new0 (Entry, 1);
+		if (item->is_store_key)
+			entry->ref_key = g_ref_string_acquire (key);
+		else
+			entry->app = g_object_ref (app);
+		entry->row = g_object_ref_sink (gs_extras_page_create_row (self, app, item->missing_title));
+		gtk_list_box_append (GTK_LIST_BOX (self->list_box_results), entry->row);
+		gs_store_bind_handle (self->store, app, &entry->handle, &entry->handle_notify_id,
+				      G_CALLBACK (gs_extras_page_handle_notify_cb), self);
+		g_hash_table_insert (self->entries, key, entry);
 	}
 
 	if (any_failed)

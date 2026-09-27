@@ -33,13 +33,13 @@ typedef enum {
 } GsInstalledPageSection;
 
 /* What the page keeps of an app it shows (ARCHITECTURE.md, 9.1): the
- * facts its section and its place are computed from, memoised per record
- * and object, and its one row, which moves between the sections. */
+ * facts its section and its place are computed from, memoised per record,
+ * and its one row, which moves between the sections. The row follows the
+ * key's object itself. */
 typedef struct {
 	GRefString		*key;		/* (owned) */
 	GsAppRecord		*record;	/* (owned) (nullable) */
-	GsApp			*app;		/* (owned) (nullable), the object the row shows */
-	gchar			*sort_key;	/* (owned), of @record and @app */
+	gchar			*sort_key;	/* (owned) (nullable), of @record */
 	gboolean		 shown;		/* whether the page shows the app at all */
 	GsInstalledPageSection	 section;	/* where it is */
 	guint			 rank;		/* its operation, within the section */
@@ -71,6 +71,7 @@ struct _GsInstalledPage
 	gboolean		 is_narrow;
 
 	GHashTable		*entries;	/* (owned) GRefString key → (owned) Entry */
+	GsSortKeys		*sort_keys;	/* (owned), of the keys of @entries */
 	GsResultModel		*models[GS_UPDATE_LIST_SECTION_LAST];
 
 	GtkWidget		*group_install_in_progress;
@@ -106,7 +107,6 @@ entry_free (Entry *entry)
 {
 	g_ref_string_release (entry->key);
 	g_clear_pointer (&entry->record, gs_app_record_unref);
-	g_clear_object (&entry->app);
 	g_free (entry->sort_key);
 	g_clear_object (&entry->row);
 	g_free (entry);
@@ -159,12 +159,12 @@ gs_installed_page_get_list_box (GsInstalledPage        *self,
 /* The section of an app by its stable facts; an app with an operation is
  * in the "in progress" section instead (ARCHITECTURE.md, 9.1). */
 static GsInstalledPageSection
-gs_installed_page_get_app_section (GsApp *app)
+gs_installed_page_get_app_section (const GsAppRecord *record)
 {
-	AsComponentKind kind = gs_app_get_kind (app);
+	AsComponentKind kind = record->kind;
 
 	if (kind == AS_COMPONENT_KIND_DESKTOP_APP) {
-		if (gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY))
+		if (gs_app_record_has_quirk (record, GS_APP_QUIRK_COMPULSORY))
 			return GS_UPDATE_LIST_SECTION_SYSTEM_APPS;
 		return GS_UPDATE_LIST_SECTION_REMOVABLE_APPS;
 	}
@@ -225,9 +225,9 @@ should_show_installed_size (GsInstalledPage *self)
 }
 
 static gboolean
-gs_installed_page_is_actual_app (GsApp *app)
+gs_installed_page_is_actual_app (const GsAppRecord *record)
 {
-	switch (gs_app_get_kind (app)) {
+	switch (record->kind) {
 	case AS_COMPONENT_KIND_OPERATING_SYSTEM:
 	case AS_COMPONENT_KIND_CODEC:
 	case AS_COMPONENT_KIND_FONT:
@@ -237,18 +237,18 @@ gs_installed_page_is_actual_app (GsApp *app)
 		break;
 	}
 
-	if (gs_app_get_description (app) != NULL)
+	if (record->meta->description != NULL)
 		return TRUE;
 
 	/* special snowflake */
-	if (g_strcmp0 (gs_app_get_id (app), "google-chrome.desktop") == 0)
+	if (g_strcmp0 (record->meta->id, "google-chrome.desktop") == 0)
 		return TRUE;
 
 	/* web apps sometimes don't have descriptions */
-	if (gs_app_get_kind (app) == AS_COMPONENT_KIND_WEB_APP)
+	if (record->kind == AS_COMPONENT_KIND_WEB_APP)
 		return TRUE;
 
-	g_debug ("%s is not an actual app", gs_app_get_unique_id (app));
+	g_debug ("%s is not an actual app", record->key);
 	return FALSE;
 }
 
@@ -262,59 +262,20 @@ gs_installed_page_is_actual_app (GsApp *app)
  *
  * Within each of these groups, they are sorted by name. The operation of
  * an app is compared before the key, see gs_installed_page_get_state_rank().
+ * The page makes it once per record (ARCHITECTURE.md, 6.5), and collates
+ * the name again only when it changed.
  **/
 static gchar *
-gs_installed_page_get_app_sort_key (GsApp *app)
+gs_installed_page_get_app_sort_key (GsInstalledPage   *self,
+				    const GsAppRecord *record)
 {
-	GString *key;
-	g_autofree gchar *sort_name = NULL;
+	const gchar *sort_name = gs_sort_keys_lookup (self->sort_keys, record);
 
-	key = g_string_sized_new (64);
-
-	/* sort apps by kind */
-	switch (gs_app_get_kind (app)) {
-	case AS_COMPONENT_KIND_DESKTOP_APP:
-		g_string_append (key, "2:");
-		break;
-	case AS_COMPONENT_KIND_WEB_APP:
-		g_string_append (key, "3:");
-		break;
-	case AS_COMPONENT_KIND_RUNTIME:
-		g_string_append (key, "4:");
-		break;
-	case AS_COMPONENT_KIND_ADDON:
-		g_string_append (key, "5:");
-		break;
-	case AS_COMPONENT_KIND_CODEC:
-		g_string_append (key, "6:");
-		break;
-	case AS_COMPONENT_KIND_FONT:
-		g_string_append (key, "6:");
-		break;
-	case AS_COMPONENT_KIND_INPUT_METHOD:
-		g_string_append (key, "7:");
-		break;
-	default:
-		if (gs_app_get_special_kind (app) == GS_APP_SPECIAL_KIND_OS_UPDATE)
-			g_string_append (key, "1:");
-		else
-			g_string_append (key, "8:");
-		break;
-	}
-
-	/* sort normal, compulsory */
-	if (!gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY))
-		g_string_append (key, "1:");
-	else
-		g_string_append (key, "2:");
-
-	/* finally, sort by short name */
-	if (gs_app_get_name (app) != NULL) {
-		sort_name = gs_utils_sort_key (gs_app_get_name (app));
-		g_string_append (key, sort_name);
-	}
-
-	return g_string_free (key, FALSE);
+	/* sort apps by kind, then normal before compulsory, then by name */
+	return g_strdup_printf ("%d:%d:%s",
+				gs_app_record_kind_rank (record),
+				gs_app_record_has_quirk (record, GS_APP_QUIRK_COMPULSORY) ? 2 : 1,
+				(sort_name != NULL) ? sort_name : "");
 }
 
 static gint
@@ -357,18 +318,22 @@ gs_installed_page_create_row_cb (gpointer item,
 {
 	GsInstalledPage *self = GS_INSTALLED_PAGE (user_data);
 	Entry *entry = g_hash_table_lookup (self->entries, gs_app_handle_get_key (GS_APP_HANDLE (item)));
+	g_autoptr(GsApp) app = NULL;
 	GtkWidget *app_row;
 
-	g_assert (entry != NULL);
+	g_assert (entry != NULL && entry->record != NULL);
 	if (entry->row != NULL)
 		return g_object_ref (entry->row);
 
 	GS_UI_TRACE_EVENT ("row-created", "installed");
 
+	/* the row takes the key's object now, and follows it (9.4) */
+	app = gs_store_dup_object (self->store, entry->key);
 	app_row = g_object_new (GS_TYPE_APP_ROW,
-				"app", entry->app,
+				"app", app,
 				"show-buttons", TRUE,
-				"show-installed-size", !gs_app_has_quirk (entry->app, GS_APP_QUIRK_COMPULSORY) && should_show_installed_size (self),
+				"show-installed-size", !gs_app_record_has_quirk (entry->record, GS_APP_QUIRK_COMPULSORY) &&
+						       should_show_installed_size (self),
 				NULL);
 	gs_app_row_set_store (GS_APP_ROW (app_row), self->store);
 
@@ -390,39 +355,35 @@ gs_installed_page_create_row_cb (gpointer item,
 	return g_object_ref (app_row);
 }
 
-/* Brings the facts of @entry up to date; they are computed again only
- * when its record or its object changed */
+/* Brings the facts of @entry up to date; they are read from its record,
+ * and computed again only when the record changed (ARCHITECTURE.md, 6.5) */
 static void
 entry_update (GsInstalledPage *self,
 	      Entry           *entry,
 	      const GsState   *state)
 {
 	const GsAppRecord *record = gs_state_lookup_record (state, entry->key);
-	g_autoptr(GsApp) app = gs_store_dup_object (self->store, entry->key);
 	const GsJobRecord *job;
 	const GsOpState *op = NULL;
 
-	if (app == NULL && entry->app != NULL)
-		app = g_object_ref (entry->app);
-	if (app == NULL) {
+	/* a key keeps the record it had until the store has a new one */
+	if (record == NULL)
+		record = entry->record;
+	if (record == NULL) {
 		entry->shown = FALSE;
 		return;
 	}
 
-	if (record != entry->record || app != entry->app || entry->sort_key == NULL) {
+	if (record != entry->record) {
 		g_clear_pointer (&entry->record, gs_app_record_unref);
-		if (record != NULL)
-			entry->record = gs_app_record_ref ((GsAppRecord *) record);
-		g_set_object (&entry->app, app);
+		entry->record = gs_app_record_ref ((GsAppRecord *) record);
 		g_free (entry->sort_key);
-		entry->sort_key = gs_installed_page_get_app_sort_key (app);
-		entry->shown = gs_installed_page_is_actual_app (app);
-		if (entry->row != NULL) {
-			gs_app_row_set_app (GS_APP_ROW (entry->row), app);
+		entry->sort_key = gs_installed_page_get_app_sort_key (self, record);
+		entry->shown = gs_installed_page_is_actual_app (record);
+		if (entry->row != NULL)
 			gs_app_row_set_show_installed_size (GS_APP_ROW (entry->row),
-							    !gs_app_has_quirk (app, GS_APP_QUIRK_COMPULSORY) &&
+							    !gs_app_record_has_quirk (record, GS_APP_QUIRK_COMPULSORY) &&
 							    should_show_installed_size (self));
-		}
 	}
 
 	/* a leaving row keeps its place until it is gone */
@@ -432,7 +393,7 @@ entry_update (GsInstalledPage *self,
 	job = gs_state_lookup_job_for_key (state, entry->key, &op);
 	entry->rank = gs_installed_page_get_state_rank (gs_compute_state (record, job, op));
 	entry->section = (entry->rank > 0) ? GS_UPDATE_LIST_SECTION_INSTALLING_AND_REMOVING
-					   : gs_installed_page_get_app_section (app);
+					   : gs_installed_page_get_app_section (record);
 }
 
 /* Shows the installed apps of the store (ARCHITECTURE.md, 9.5): the
@@ -543,6 +504,7 @@ gs_installed_page_refresh (GsInstalledPage *self)
 		}
 		g_hash_table_iter_remove (&iter);
 	}
+	gs_sort_keys_prune (self->sort_keys, self->entries);
 
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
 		g_autoptr(GPtrArray) keys = g_ptr_array_sized_new (sections[i]->len);
@@ -763,6 +725,7 @@ gs_installed_page_dispose (GObject *object)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	g_clear_object (&self->store);
 	g_clear_pointer (&self->entries, g_hash_table_unref);
+	g_clear_pointer (&self->sort_keys, gs_sort_keys_free);
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++)
 		g_clear_object (&self->models[i]);
 
@@ -835,6 +798,7 @@ gs_installed_page_init (GsInstalledPage *self)
 	self->sizegroup_name = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
 	self->sizegroup_button_label = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
 	self->sizegroup_button_image = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
+	self->sort_keys = gs_sort_keys_new ();
 
 	self->settings = g_settings_new ("org.gnome.software");
 	self->entries = g_hash_table_new_full (g_direct_hash, g_direct_equal,

@@ -98,6 +98,7 @@ struct _GsUpdatesPage
 	GtkSizeGroup		*sizegroup_header;
 	GsUpdatesSection	*sections[GS_UPDATES_SECTION_KIND_LAST];
 	GHashTable		*sections_by_key;	/* (owned) (nullable) GRefString → GsUpdatesSectionKind */
+	GsSortKeys		*sort_keys;		/* (owned), of the keys of @sections_by_key */
 
 	guint			 refresh_last_checked_id;
 };
@@ -463,18 +464,25 @@ static void
 gs_updates_page_load_system_and_upgrades (GsUpdatesPage *self);
 
 typedef struct {
-	GRefString	*key;
-	GsApp		*app;	/* (owned) */
+	GRefString		*key;
+	GsApp			*app;		/* (owned), for the section's plugin calls */
+	const GsAppRecord	*record;	/* (nullable), what the section is sorted by */
 } SectionItem;
 
+/* By kind, then by name, as gs_utils_app_sort_kind() sorts apps; the names'
+ * collation keys are made once per name (ARCHITECTURE.md, 6.5) */
 static gint
 section_item_compare (gconstpointer a,
-		      gconstpointer b)
+		      gconstpointer b,
+		      gpointer      user_data)
 {
 	const SectionItem *i1 = a;
 	const SectionItem *i2 = b;
+	GsUpdatesPage *self = user_data;
 
-	return gs_utils_app_sort_kind (i1->app, i2->app);
+	if (i1->record == NULL || i2->record == NULL)
+		return (i1->record != NULL) ? -1 : (i2->record != NULL) ? 1 : 0;
+	return gs_sort_keys_compare_kind (self->sort_keys, i1->record, i2->record);
 }
 
 /* What the page shows while a load of the updates runs, runs again, failed
@@ -567,8 +575,8 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	g_hash_table_iter_init (&iter, wanted);
 	while (g_hash_table_iter_next (&iter, &key, NULL)) {
 		GRefString *rkey = key;
-		SectionItem item = { rkey, gs_store_dup_object (self->store, rkey) };
 		const GsAppRecord *record = gs_state_lookup_record (state, rkey);
+		SectionItem item = { rkey, gs_store_dup_object (self->store, rkey), record };
 		gpointer old_section = NULL;
 		GsUpdatesSectionKind section;
 
@@ -585,13 +593,14 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 		g_hash_table_insert (self->sections_by_key, g_ref_string_acquire (rkey), GUINT_TO_POINTER (section));
 		g_array_append_val (sections[section], item);
 	}
+	gs_sort_keys_prune (self->sort_keys, self->sections_by_key);
 
 	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
 		GArray *items = sections[i];
 		g_autoptr(GPtrArray) keys = g_ptr_array_sized_new (items->len);
 		g_autoptr(GPtrArray) apps = g_ptr_array_new_full (items->len, g_object_unref);
 
-		g_array_sort (items, section_item_compare);
+		g_array_sort_with_data (items, section_item_compare, self);
 		for (guint j = 0; j < items->len; j++) {
 			SectionItem *item = &g_array_index (items, SectionItem, j);
 
@@ -1514,6 +1523,7 @@ gs_updates_page_dispose (GObject *object)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	g_clear_object (&self->store);
 	g_clear_pointer (&self->sections_by_key, g_hash_table_unref);
+	g_clear_pointer (&self->sort_keys, gs_sort_keys_free);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
 	g_clear_signal_handler (&self->settings_changed_id, self->settings);
@@ -1610,6 +1620,7 @@ gs_updates_page_init (GsUpdatesPage *self)
 	gtk_widget_init_template (GTK_WIDGET (self));
 
 	self->state = GS_UPDATES_PAGE_STATE_STARTUP;
+	self->sort_keys = gs_sort_keys_new ();
 
 	self->settings = g_settings_new ("org.gnome.software");
 	self->settings_changed_id = g_signal_connect (self->settings, "changed::check-timestamp",

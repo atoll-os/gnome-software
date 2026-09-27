@@ -230,6 +230,152 @@ test_parts_shared (void)
 	g_assert_null (r1->install);
 }
 
+static GsAppFacts *
+view_facts (guint32           gen,
+	    AsComponentKind   kind,
+	    const gchar      *id,
+	    const gchar      *name,
+	    guint64           release_date,
+	    GsAppSpecialKind  special_kind,
+	    guint64           quirk)
+{
+	g_autoptr(GRefString) key = test_key ();
+	GsAppMeta *meta = gs_app_meta_new (gen);
+
+	if (id != NULL)
+		meta->id = g_ref_string_new_intern (id);
+	if (name != NULL)
+		meta->name = g_ref_string_new (name);
+	meta->name_quality = GS_APP_QUALITY_NORMAL;
+	meta->release_date = release_date;
+	meta->special_kind = special_kind;
+	meta->quirk = quirk;
+	return gs_app_facts_new (key, kind, 0, meta, NULL);
+}
+
+/* The fields the pages sort and section by: an ID or a release date
+ * reported replaces the one there, an unset one keeps it */
+static void
+test_meta_view_fields (void)
+{
+	GsGens gens = { 1, 0 };
+	g_autoptr(GsAppFacts) first = view_facts (1, AS_COMPONENT_KIND_DESKTOP_APP, "org.example.App", "App",
+						  100, GS_APP_SPECIAL_KIND_NONE, GS_APP_QUIRK_COMPULSORY);
+	g_autoptr(GsAppFacts) unset = view_facts (1, AS_COMPONENT_KIND_DESKTOP_APP, NULL, "App",
+						  0, GS_APP_SPECIAL_KIND_NONE, GS_APP_QUIRK_COMPULSORY);
+	g_autoptr(GsAppFacts) newer = view_facts (1, AS_COMPONENT_KIND_DESKTOP_APP, "org.example.App", "App",
+						  200, GS_APP_SPECIAL_KIND_OS_UPDATE, GS_APP_QUIRK_COMPULSORY);
+	g_autoptr(GsAppRecord) r1 = gs_app_record_merge (NULL, first, &gens);
+	g_autoptr(GsAppRecord) r2 = gs_app_record_merge (r1, unset, &gens);
+	g_autoptr(GsAppRecord) r3 = gs_app_record_merge (r2, newer, &gens);
+	g_autoptr(GRefString) id = g_ref_string_new_intern ("org.example.App");
+
+	/* the ID is interned, so it compares by pointer */
+	g_assert_true (r1->meta->id == id);
+	g_assert_cmpuint (r1->meta->release_date, ==, 100);
+	g_assert_true (gs_app_record_has_quirk (r1, GS_APP_QUIRK_COMPULSORY));
+	g_assert_false (gs_app_record_has_quirk (r1, GS_APP_QUIRK_NEEDS_REBOOT));
+
+	/* nothing reported: the same record */
+	g_assert_true (r2 == r1);
+
+	g_assert_true (r3 != r2);
+	g_assert_true (r3->meta->id == id);
+	g_assert_cmpuint (r3->meta->release_date, ==, 200);
+	g_assert_cmpint (r3->meta->special_kind, ==, GS_APP_SPECIAL_KIND_OS_UPDATE);
+}
+
+static void
+test_kind_rank (void)
+{
+	GsGens gens = { 1, 0 };
+	g_autoptr(GsAppFacts) app = view_facts (1, AS_COMPONENT_KIND_DESKTOP_APP, NULL, NULL, 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppFacts) font = view_facts (1, AS_COMPONENT_KIND_FONT, NULL, NULL, 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppFacts) codec = view_facts (1, AS_COMPONENT_KIND_CODEC, NULL, NULL, 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppFacts) os_update = view_facts (1, AS_COMPONENT_KIND_GENERIC, NULL, NULL, 0, GS_APP_SPECIAL_KIND_OS_UPDATE, 0);
+	g_autoptr(GsAppFacts) generic = view_facts (1, AS_COMPONENT_KIND_GENERIC, NULL, NULL, 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppRecord) r_app = gs_app_record_merge (NULL, app, &gens);
+	g_autoptr(GsAppRecord) r_font = gs_app_record_merge (NULL, font, &gens);
+	g_autoptr(GsAppRecord) r_codec = gs_app_record_merge (NULL, codec, &gens);
+	g_autoptr(GsAppRecord) r_os_update = gs_app_record_merge (NULL, os_update, &gens);
+	g_autoptr(GsAppRecord) r_generic = gs_app_record_merge (NULL, generic, &gens);
+
+	g_assert_cmpint (gs_app_record_kind_rank (r_os_update), <, gs_app_record_kind_rank (r_app));
+	g_assert_cmpint (gs_app_record_kind_rank (r_app), <, gs_app_record_kind_rank (r_font));
+	g_assert_cmpint (gs_app_record_kind_rank (r_font), ==, gs_app_record_kind_rank (r_codec));
+	g_assert_cmpint (gs_app_record_kind_rank (r_font), <, gs_app_record_kind_rank (r_generic));
+}
+
+/* A collation key is made once per name: a new record with the same name,
+ * even in another string, finds it; a new name makes a new one */
+static void
+test_sort_keys_memoised (void)
+{
+	GsGens gens = { 1, 0 };
+	GsGens gens2 = { 2, 0 };
+	g_autoptr(GsSortKeys) sort_keys = gs_sort_keys_new ();
+	g_autoptr(GsAppFacts) first = view_facts (1, AS_COMPONENT_KIND_DESKTOP_APP, NULL, "Écrire", 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppFacts) same = view_facts (2, AS_COMPONENT_KIND_DESKTOP_APP, "org.example.App", "Écrire", 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppFacts) renamed = view_facts (2, AS_COMPONENT_KIND_DESKTOP_APP, NULL, "Zebra", 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppFacts) unnamed = view_facts (1, AS_COMPONENT_KIND_DESKTOP_APP, NULL, NULL, 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppRecord) r1 = gs_app_record_merge (NULL, first, &gens);
+	/* the same key, read again into a record of its own */
+	g_autoptr(GsAppRecord) r2 = gs_app_record_merge (NULL, same, &gens2);
+	g_autoptr(GsAppRecord) r3 = gs_app_record_merge (r2, renamed, &gens2);
+	g_autoptr(GsAppRecord) r_unnamed = gs_app_record_merge (NULL, unnamed, &gens);
+	g_autoptr(GHashTable) keep = g_hash_table_new (g_direct_hash, g_direct_equal);
+	g_autofree gchar *expected = gs_utils_sort_key ("Écrire");
+	g_autofree gchar *zebra = gs_utils_sort_key ("Zebra");
+	const gchar *k1;
+
+	k1 = gs_sort_keys_lookup (sort_keys, r1);
+	g_assert_cmpstr (k1, ==, expected);
+	g_assert_true (gs_sort_keys_lookup (sort_keys, r1) == k1);
+
+	/* another record and another string of the same name */
+	g_assert_true (r2->meta->name != r1->meta->name);
+	g_assert_true (gs_sort_keys_lookup (sort_keys, r2) == k1);
+
+	/* a new name */
+	g_assert_cmpstr (r3->meta->name, ==, "Zebra");
+	g_assert_cmpstr (gs_sort_keys_lookup (sort_keys, r3), ==, zebra);
+
+	g_assert_null (gs_sort_keys_lookup (sort_keys, r_unnamed));
+
+	/* a pruned key is collated again */
+	gs_sort_keys_prune (sort_keys, keep);
+	g_assert_cmpstr (gs_sort_keys_lookup (sort_keys, r3), ==, zebra);
+}
+
+static void
+test_sort_keys_compare_kind (void)
+{
+	GsGens gens = { 1, 0 };
+	g_autoptr(GsSortKeys) sort_keys = gs_sort_keys_new ();
+	g_autoptr(GRefString) key_b = gs_app_key_new (AS_COMPONENT_SCOPE_SYSTEM, AS_BUNDLE_KIND_FLATPAK,
+						      "flathub", "org.example.Other", "stable");
+	g_autoptr(GRefString) key_c = gs_app_key_new (AS_COMPONENT_SCOPE_SYSTEM, AS_BUNDLE_KIND_FLATPAK,
+						      "flathub", "org.example.Runtime", "stable");
+	g_autoptr(GsAppFacts) a = view_facts (1, AS_COMPONENT_KIND_DESKTOP_APP, NULL, "beta", 0, GS_APP_SPECIAL_KIND_NONE, 0);
+	g_autoptr(GsAppFacts) b = gs_app_facts_new (key_b, AS_COMPONENT_KIND_DESKTOP_APP, 0, gs_app_meta_new (1), NULL);
+	g_autoptr(GsAppFacts) c = gs_app_facts_new (key_c, AS_COMPONENT_KIND_RUNTIME, 0, gs_app_meta_new (1), NULL);
+	g_autoptr(GsAppRecord) r_a = NULL;
+	g_autoptr(GsAppRecord) r_b = NULL;
+	g_autoptr(GsAppRecord) r_c = NULL;
+
+	b->meta->name = g_ref_string_new ("Alpha");
+	c->meta->name = g_ref_string_new ("Aardvark");
+	r_a = gs_app_record_merge (NULL, a, &gens);
+	r_b = gs_app_record_merge (NULL, b, &gens);
+	r_c = gs_app_record_merge (NULL, c, &gens);
+
+	/* by name within a kind, ignoring case */
+	g_assert_cmpint (gs_sort_keys_compare_kind (sort_keys, r_b, r_a), <, 0);
+	g_assert_cmpint (gs_sort_keys_compare_kind (sort_keys, r_a, r_b), >, 0);
+	/* the kind first */
+	g_assert_cmpint (gs_sort_keys_compare_kind (sort_keys, r_a, r_c), <, 0);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -244,6 +390,10 @@ main (int argc, char **argv)
 	g_test_add_func ("/app-record/meta/first-list-wins", test_meta_first_list_wins);
 	g_test_add_func ("/app-record/meta/stale-dropped", test_meta_stale_dropped);
 	g_test_add_func ("/app-record/parts-shared", test_parts_shared);
+	g_test_add_func ("/app-record/meta/view-fields", test_meta_view_fields);
+	g_test_add_func ("/app-record/kind-rank", test_kind_rank);
+	g_test_add_func ("/app-record/sort-keys/memoised", test_sort_keys_memoised);
+	g_test_add_func ("/app-record/sort-keys/compare-kind", test_sort_keys_compare_kind);
 
 	return g_test_run ();
 }
