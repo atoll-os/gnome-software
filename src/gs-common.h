@@ -74,6 +74,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppFuzzyIndex, gs_app_fuzzy_index_free)
 
 void		 gs_utils_reboot_notify		(GsAppList	*list,
 						 gboolean	 is_install);
+GsAppQuery	*gs_common_updates_query_new	(void);
 GsPluginJob	*gs_common_list_updates_job_new	(gboolean	 interactive);
 gchar		*gs_utils_time_to_datestring	(gint64		 unix_time_seconds);
 gchar		*gs_utils_time_to_timestring	(gint64		 unix_time_seconds);
