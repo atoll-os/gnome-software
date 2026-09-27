@@ -37,7 +37,6 @@
 #include "gs-app.h"
 #include "gs-app-context-bar.h"
 #include "gs-app-handle.h"
-#include "gs-app-key.h"
 #include "gs-common.h"
 #include "gs-hardware-support-context-dialog.h"
 #include "gs-lozenge.h"
@@ -131,20 +130,6 @@ current_record (GsAppContextBar *self)
 	return (self->handle != NULL) ? gs_app_handle_get_record (self->handle) : NULL;
 }
 
-/* Prefer the record's quirk bitmask over self->app's own, once the store
- * knows the key (added cheaply to GsAppMeta for exactly this pair of
- * checks; see lib/gs-app-record.h). */
-static gboolean
-current_has_quirk (GsAppContextBar *self,
-		   GsAppQuirk       quirk)
-{
-	const GsAppRecord *record = current_record (self);
-
-	if (record != NULL)
-		return (record->meta->quirk & quirk) != 0;
-	return gs_app_has_quirk (self->app, quirk);
-}
-
 static void
 update_storage_tile (GsAppContextBar *self)
 {
@@ -168,15 +153,13 @@ update_storage_tile (GsAppContextBar *self)
 		/* Prefer the store's record, which is what a commit last derived
 		 * for this key; fall back to the app object directly while the
 		 * store does not know it yet (ARCHITECTURE.md, 9.4). */
+		size_installed_type = gs_app_handle_get_size_or_app (self->handle, self->app, TRUE, &size_installed);
 		if (install != NULL) {
-			size_installed = install->size_installed;
-			size_installed_type = (size_installed > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
 			size_user_data = install->size_user_data;
 			size_user_data_type = (size_user_data > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
 			size_cache_data = install->size_cache_data;
 			size_cache_data_type = (size_cache_data > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
 		} else {
-			size_installed_type = gs_app_get_size_installed (self->app, &size_installed);
 			size_user_data_type = gs_app_get_size_user_data (self->app, &size_user_data);
 			size_cache_data_type = gs_app_get_size_cache_data (self->app, &size_cache_data);
 		}
@@ -221,15 +204,8 @@ update_storage_tile (GsAppContextBar *self)
 	} else {
 		guint64 app_download_size_bytes, dependencies_download_size_bytes;
 		GsSizeType app_download_size_type, dependencies_download_size_type;
-		const GsAppRecord *record = current_record (self);
-		const GsAppInstall *install = (record != NULL) ? record->install : NULL;
 
-		if (install != NULL) {
-			app_download_size_bytes = install->size_download;
-			app_download_size_type = (app_download_size_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
-		} else {
-			app_download_size_type = gs_app_get_size_download (self->app, &app_download_size_bytes);
-		}
+		app_download_size_type = gs_app_handle_get_size_or_app (self->handle, self->app, FALSE, &app_download_size_bytes);
 		/* The dependencies size is a recursive computation over the
 		 * runtime and related apps; it is not in the record yet
 		 * (ARCHITECTURE.md, 4.1), so always read it from the app. */
@@ -327,10 +303,8 @@ update_safety_tile (GsAppContextBar *self)
 	g_autofree gchar *reviewed_by = NULL;
 	g_autofree gchar *description = NULL;
 	g_autoptr(GPtrArray) descriptions = g_ptr_array_new_with_free_func (NULL);
-	g_autoptr(GsAppPermissions) permissions_owned = NULL;
-	GsAppPermissions *permissions;
+	g_autoptr(GsAppPermissions) permissions = NULL;
 	GsAppPermissionsFlags perm_flags = GS_APP_PERMISSIONS_FLAGS_NONE;
-	const GsAppRecord *record = current_record (self);
 
 	/* Treat everything as safe to begin with, and downgrade its safety
 	 * based on app properties. */
@@ -338,20 +312,14 @@ update_safety_tile (GsAppContextBar *self)
 
 	g_assert (self->app != NULL);
 
-	/* Prefer the record's permissions (already part of GsAppMeta, just
-	 * newly notified on its own, see gs-app-handle.c); fall back to the
-	 * app while the store does not know the key yet. */
-	if (record != NULL) {
-		permissions = record->meta->permissions;
-	} else {
-		permissions_owned = gs_app_dup_permissions (self->app);
-		permissions = permissions_owned;
-	}
+	/* Prefer the record's permissions, once the store knows the key;
+	 * fall back to the app while it does not yet (ARCHITECTURE.md, 9.4). */
+	permissions = gs_app_handle_dup_permissions_or_app (self->handle, self->app);
 	if (permissions != NULL)
 		perm_flags = gs_app_permissions_get_flags (permissions);
 
 	if ((permissions == NULL || gs_app_permissions_is_empty (permissions)) &&
-	    (permissions != NULL || !current_has_quirk (self, GS_APP_QUIRK_PROVENANCE))) {
+	    (permissions != NULL || !gs_app_handle_has_quirk_or_app (self->handle, self->app, GS_APP_QUIRK_PROVENANCE))) {
 		add_to_safety_rating (&chosen_rating, descriptions,
 				      SAFETY_SAFE,
 				      /* Translators: This indicates an app requires no permissions to run.
@@ -502,7 +470,7 @@ update_safety_tile (GsAppContextBar *self)
 		}
 	}
 
-	if (current_has_quirk (self, GS_APP_QUIRK_DEVELOPER_VERIFIED))
+	if (gs_app_handle_has_quirk_or_app (self->handle, self->app, GS_APP_QUIRK_DEVELOPER_VERIFIED))
 		add_to_safety_rating (&chosen_rating, descriptions,
 				      SAFETY_SAFE,
 				      /* Translators: This indicates an app was written and released by a developer who has been verified.
@@ -518,7 +486,7 @@ update_safety_tile (GsAppContextBar *self)
 	 * bugs in the software, but it does mean they’re not accidentally
 	 * installing something which is actively malicious. */
 	if (permissions == NULL &&
-	    current_has_quirk (self, GS_APP_QUIRK_PROVENANCE)) {
+	    gs_app_handle_has_quirk_or_app (self->handle, self->app, GS_APP_QUIRK_PROVENANCE)) {
 		/* It's a new key suggested at https://github.com/systemd/systemd/issues/27777 */
 		g_autofree gchar *name = g_get_os_info ("VENDOR_NAME");
 		if (name == NULL) {
@@ -943,12 +911,22 @@ app_notify_cb (GObject    *obj,
 	update_tiles (self);
 }
 
+/* update_tiles() reads the record's size, quirk and permissions fields
+ * (through the helpers above) and self->app's own kind, relations and
+ * content rating directly; "state" is kept because update_storage_tile()
+ * branches on gs_app_is_installed(), but progress and actions are read
+ * nowhere here, so they are filtered to spare rebuilding every tile on
+ * every install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
                   gpointer    user_data)
 {
 	GsAppContextBar *self = GS_APP_CONTEXT_BAR (user_data);
+
+	if (g_strcmp0 (pspec->name, "progress") == 0 ||
+	    g_strcmp0 (pspec->name, "actions") == 0)
+		return;
 
 	update_tiles (self);
 }
@@ -959,23 +937,8 @@ handle_notify_cb (GObject    *obj,
 static void
 gs_app_context_bar_update_handle (GsAppContextBar *self)
 {
-	g_autoptr(GRefString) key = NULL;
-
-	if (self->store != NULL && self->app != NULL)
-		key = gs_app_key_for_app (self->app);
-	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
-		return;
-
-	if (self->handle != NULL) {
-		g_clear_signal_handler (&self->handle_notify_id, self->handle);
-		g_clear_object (&self->handle);
-	}
-	if (key == NULL)
-		return;
-
-	self->handle = gs_store_get_handle (self->store, key);
-	self->handle_notify_id = g_signal_connect (self->handle, "notify",
-						   G_CALLBACK (handle_notify_cb), self);
+	gs_store_bind_handle (self->store, self->app, &self->handle, &self->handle_notify_id,
+			      G_CALLBACK (handle_notify_cb), self);
 }
 
 static void
@@ -1208,9 +1171,10 @@ gs_app_context_bar_set_app (GsAppContextBar *self,
  * @self: a #GsAppContextBar
  * @store: (nullable): the #GsStore to take the app's record from
  *
- * Makes the bar read the size, license, quirk and permissions fields the
- * store derives for its app (ARCHITECTURE.md, 9.3) rather than the app
- * object's own, and listen to the store's handle for when they change.
+ * Makes the bar read the size, quirk and permissions fields the store
+ * derives for its app (ARCHITECTURE.md, 9.3) rather than the app object's
+ * own, and listen to the store's handle for when they change; license
+ * stays read from the app object directly.
  */
 void
 gs_app_context_bar_set_store (GsAppContextBar *self,

@@ -36,7 +36,6 @@
 
 #include "gs-app.h"
 #include "gs-app-handle.h"
-#include "gs-app-key.h"
 #include "gs-app-translation-dialog.h"
 #include "gs-common.h"
 #include "gs-lozenge.h"
@@ -85,6 +84,10 @@ update_labels (GsAppTranslationDialog *self)
 	gtk_label_set_text (self->description, description);
 }
 
+/* The handle is only ever a change signal here: nothing reads a property
+ * off it, and its record's name/license fields are not what update_labels()
+ * reads either (self->app's own are). Progress, state and actions never
+ * matter, so they are filtered to spare a relabel on every install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
@@ -92,27 +95,12 @@ handle_notify_cb (GObject    *obj,
 {
 	GsAppTranslationDialog *self = GS_APP_TRANSLATION_DIALOG (user_data);
 
+	if (g_strcmp0 (pspec->name, "progress") == 0 ||
+	    g_strcmp0 (pspec->name, "state") == 0 ||
+	    g_strcmp0 (pspec->name, "actions") == 0)
+		return;
+
 	update_labels (self);
-}
-
-/* Takes the store's handle for the key of self->app (ARCHITECTURE.md, 9.3);
- * self->app never changes after construction, so unlike gs-app-row.c this
- * only ever needs to run once, when the store arrives. */
-static void
-gs_app_translation_dialog_update_handle (GsAppTranslationDialog *self)
-{
-	g_autoptr(GRefString) key = NULL;
-
-	if (self->store == NULL || self->handle != NULL)
-		return;
-
-	key = gs_app_key_for_app (self->app);
-	if (key == NULL)
-		return;
-
-	self->handle = gs_store_get_handle (self->store, key);
-	self->handle_notify_id = g_signal_connect (self->handle, "notify",
-						   G_CALLBACK (handle_notify_cb), self);
 }
 
 static const gchar *
@@ -284,11 +272,12 @@ gs_app_translation_dialog_get_app (GsAppTranslationDialog *self)
 /**
  * gs_app_translation_dialog_set_store:
  * @self: a #GsAppTranslationDialog
- * @store: (nullable): the #GsStore to take the app's name from
+ * @store: (nullable): the #GsStore to take the app's handle from
  *
- * Makes the dialog read the name the store derives for its app
- * (ARCHITECTURE.md, 9.3) rather than the app object's own, and listen to
- * the store's handle for when it changes.
+ * Makes the dialog listen to the store's handle for self->app
+ * (ARCHITECTURE.md, 9.3), as the change signal for a re-label; self->app
+ * never changes after construction, so unlike gs-app-row.c this only ever
+ * needs to bind once, when the store arrives.
  */
 void
 gs_app_translation_dialog_set_store (GsAppTranslationDialog *self,
@@ -298,7 +287,8 @@ gs_app_translation_dialog_set_store (GsAppTranslationDialog *self,
 
 	if (!g_set_object (&self->store, store))
 		return;
-	gs_app_translation_dialog_update_handle (self);
+	gs_store_bind_handle (self->store, self->app, &self->handle, &self->handle_notify_id,
+			      G_CALLBACK (handle_notify_cb), self);
 	update_labels (self);
 }
 

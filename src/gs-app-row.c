@@ -14,7 +14,6 @@
 
 #include "gs-app-row.h"
 #include "gs-app-handle.h"
-#include "gs-app-key.h"
 #include "gs-store.h"
 #include "gs-star-widget.h"
 #include "gs-progress-button.h"
@@ -826,11 +825,17 @@ gs_app_row_schedule_refresh (GsAppRow *app_row)
 	priv->pending_refresh_id = g_idle_add (gs_app_row_refresh_idle_cb, app_row);
 }
 
+/* The row reads "state" and "progress" off the handle (gs_app_row_get_state(),
+ * the progress bar below); "actions" is never read, so it is filtered to
+ * spare a refresh for a property change nothing here shows. */
 static void
 gs_app_row_handle_notify_cb (GObject    *object,
 			     GParamSpec *pspec,
 			     gpointer    user_data)
 {
+	if (g_strcmp0 (pspec->name, "actions") == 0)
+		return;
+
 	gs_app_row_schedule_refresh (GS_APP_ROW (user_data));
 }
 
@@ -840,23 +845,9 @@ static void
 gs_app_row_update_handle (GsAppRow *app_row)
 {
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
-	g_autoptr(GRefString) key = NULL;
 
-	if (priv->store != NULL && priv->app != NULL)
-		key = gs_app_key_for_app (priv->app);
-	if (priv->handle != NULL && key != NULL && gs_app_handle_get_key (priv->handle) == key)
-		return;
-
-	if (priv->handle != NULL) {
-		g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
-		g_clear_object (&priv->handle);
-	}
-	if (key == NULL)
-		return;
-
-	priv->handle = gs_store_get_handle (priv->store, key);
-	priv->handle_notify_id = g_signal_connect (priv->handle, "notify",
-						   G_CALLBACK (gs_app_row_handle_notify_cb), app_row);
+	gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
+			      G_CALLBACK (gs_app_row_handle_notify_cb), app_row);
 }
 
 static void
@@ -927,8 +918,8 @@ gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
  * @app_row: a #GsAppRow
  * @store: (nullable): the #GsStore to take the app's state from
  *
- * Makes the row show the state, progress and actions the store derives for
- * its app (ARCHITECTURE.md, 9.3) rather than the app object's own.
+ * Makes the row show the state and progress the store derives for its app
+ * (ARCHITECTURE.md, 9.3) rather than the app object's own.
  */
 void
 gs_app_row_set_store (GsAppRow *app_row, GsStore *store)
