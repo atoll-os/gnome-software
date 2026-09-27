@@ -1079,7 +1079,7 @@ initial_refresh_done (GsLoadingPage *loading_page, gpointer data)
 		shell->overview_page_refreshed_id =
 			g_signal_connect (shell->pages[GS_SHELL_MODE_OVERVIEW], "refreshed",
 				          G_CALLBACK (overview_page_refresh_done), shell);
-		gs_page_reload (GS_PAGE (shell->pages[GS_SHELL_MODE_OVERVIEW]));
+		gs_overview_page_load (GS_OVERVIEW_PAGE (shell->pages[GS_SHELL_MODE_OVERVIEW]));
 		return;
 	}
 

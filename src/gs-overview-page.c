@@ -1231,20 +1231,22 @@ gs_overview_page_load_categories (GsOverviewPage *self)
 					    g_steal_pointer (&data));
 }
 
-/* Nothing to load: the store loads the sections again when their sources
- * change. A reload may still come with other filters. */
-static void
-gs_overview_page_reload (GsPage *page)
+/**
+ * gs_overview_page_load:
+ * @self: a #GsOverviewPage
+ *
+ * Watch the queries of the page's sections, so that the store loads them,
+ * before the page is shown. It emits #GsOverviewPage::refreshed once no
+ * section and no category waits for its first load. The store loads the
+ * sections again when their sources change, and the page watches other
+ * queries when the filters change; nothing needs to load it again.
+ */
+void
+gs_overview_page_load (GsOverviewPage *self)
 {
-	GsOverviewPage *self = GS_OVERVIEW_PAGE (page);
+	g_return_if_fail (GS_IS_OVERVIEW_PAGE (self));
 
-	if (self->featured_overwritten) {
-		self->featured_overwritten = FALSE;
-		g_clear_pointer (&self->shown_keys[SECTION_FEATURED], g_ptr_array_unref);
-		gs_result_model_set_keys (self->models[SECTION_FEATURED], NULL, 0);
-	}
 	gs_overview_page_watch (self);
-	reload_third_party_repo (self);
 }
 
 static void
@@ -1275,13 +1277,12 @@ gs_overview_page_refresh_cb (GsPluginLoader *plugin_loader,
 	g_autoptr(GError) error = NULL;
 
 	success = gs_plugin_loader_job_process_finish (plugin_loader, result, NULL, &error);
+	/* the plugins whose metadata the refresh changed say so themselves,
+	 * and the store loads what the page watches again */
 	if (!success &&
 	    !g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
 	    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		g_warning ("failed to refresh: %s", error->message);
-
-	if (success)
-		g_signal_emit_by_name (self->plugin_loader, "reload", 0, NULL);
 }
 
 static void
@@ -1448,7 +1449,6 @@ gs_overview_page_class_init (GsOverviewPageClass *klass)
 	object_class->dispose = gs_overview_page_dispose;
 
 	page_class->switch_to = gs_overview_page_switch_to;
-	page_class->reload = gs_overview_page_reload;
 	page_class->setup = gs_overview_page_setup;
 
 	g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");
