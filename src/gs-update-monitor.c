@@ -346,11 +346,9 @@ notify_about_pending_updates (GsUpdateMonitor *monitor,
 		return;
 	}
 
-	if (can_download) {
-		/* To force reload of the Updates page, thus it reflects what
-		   the update-monitor notifies about */
-		gs_plugin_loader_emit_updates_changed (monitor->plugin_loader);
-	}
+	/* the Updates page shows what this notifies about without being told:
+	 * the list of updates it shows is the store's result of the same
+	 * query as the one this read (ARCHITECTURE.md, 9.5) */
 
 	monitor->last_notification_time_usec = g_get_real_time ();
 

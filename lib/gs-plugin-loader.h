@@ -119,7 +119,6 @@ gboolean	 gs_plugin_loader_app_is_compatible	(GsPluginLoader *plugin_loader,
 
 void		 gs_plugin_loader_run_adopt		(GsPluginLoader *plugin_loader,
 							 GsAppList *list);
-void		 gs_plugin_loader_emit_updates_changed	(GsPluginLoader *self);
 
 int		 gs_plugin_loader_get_cpu_priority	(GsPluginLoader *self);
 void		 gs_plugin_loader_set_cpu_priority	(GsPluginLoader *self,

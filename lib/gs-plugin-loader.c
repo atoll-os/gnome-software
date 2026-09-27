@@ -39,7 +39,6 @@
 #include "gs-store-runner.h"
 #include "gs-utils.h"
 
-#define GS_PLUGIN_LOADER_UPDATES_CHANGED_DELAY	3	/* s */
 #define GS_PLUGIN_LOADER_RELOAD_DELAY		5	/* s */
 
 struct _GsPluginLoader
@@ -55,8 +54,6 @@ struct _GsPluginLoader
 	gboolean		 plugin_dir_dirty;
 	GPtrArray		*file_monitors;
 
-	gint			 active_jobs;
-
 	GSettings		*settings;
 
 	GMutex			 events_by_id_mutex;
@@ -66,8 +63,6 @@ struct _GsPluginLoader
 	guint			 scale;
 	int			 cpu_priority;  /* a `G_PRIORITY_*` value */
 
-	guint			 updates_changed_id;
-	guint			 updates_changed_cnt;
 	guint			 reload_id;
 	GHashTable		*disallow_updates;	/* GsPlugin : const char *name */
 	GHashTable		*set_up_plugins;	/* (owned) (element-type GsPlugin); plugins whose setup was started */
@@ -101,7 +96,6 @@ G_DEFINE_TYPE (GsPluginLoader, gs_plugin_loader, G_TYPE_OBJECT)
 
 enum {
 	SIGNAL_PENDING_APPS_CHANGED,
-	SIGNAL_UPDATES_CHANGED,
 	SIGNAL_RELOAD,
 	SIGNAL_BASIC_AUTH_START,
 	SIGNAL_ASK_UNTRUSTED,
@@ -893,33 +887,6 @@ gs_plugin_loader_ask_untrusted_cb (GsPlugin *plugin,
 	return accepts;
 }
 
-static gboolean
-gs_plugin_loader_job_updates_changed_delay_cb (gpointer user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (user_data);
-
-	/* notify shells */
-	g_debug ("updates-changed");
-	g_signal_emit (plugin_loader, signals[SIGNAL_UPDATES_CHANGED], 0);
-	plugin_loader->updates_changed_id = 0;
-	plugin_loader->updates_changed_cnt = 0;
-
-	return FALSE;
-}
-
-static void
-gs_plugin_loader_updates_changed (GsPluginLoader *plugin_loader)
-{
-	if (plugin_loader->updates_changed_id != 0)
-		return;
-	plugin_loader->updates_changed_id =
-		g_timeout_add_seconds_full (G_PRIORITY_DEFAULT,
-					    GS_PLUGIN_LOADER_UPDATES_CHANGED_DELAY,
-					    gs_plugin_loader_job_updates_changed_delay_cb,
-					    plugin_loader,
-					    NULL);
-}
-
 /* Tells the store the data of @plugin changed, which is how every view
  * learns about it (ARCHITECTURE.md, 9.5) */
 static void
@@ -936,16 +903,9 @@ static void
 gs_plugin_loader_job_updates_changed_cb (GsPlugin *plugin,
 					 GsPluginLoader *plugin_loader)
 {
+	/* the store loads the list of updates again when a view watches it,
+	 * and the Updates page tells the list changed from its keys */
 	gs_plugin_loader_post_source_changed (plugin_loader, plugin, GS_SOURCE_CHANGED_INSTALL);
-
-	plugin_loader->updates_changed_cnt++;
-
-	/* Schedule emit of updates changed when no job is active.
-	   This helps to avoid a race condition when a plugin calls
-	   updates-changed at the end of the job, but the job is
-	   finished before the callback gets called in the main thread. */
-	if (!g_atomic_int_get (&plugin_loader->active_jobs))
-		gs_plugin_loader_updates_changed (plugin_loader);
 }
 
 static gboolean
@@ -1896,11 +1856,6 @@ gs_plugin_loader_dispose (GObject *object)
 		g_clear_pointer (&plugin_loader->plugins, g_ptr_array_unref);
 	}
 
-	if (plugin_loader->updates_changed_id != 0) {
-		g_source_remove (plugin_loader->updates_changed_id);
-		plugin_loader->updates_changed_id = 0;
-	}
-
 	if (plugin_loader->reload_id != 0) {
 		g_source_remove (plugin_loader->reload_id);
 		plugin_loader->reload_id = 0;
@@ -2096,11 +2051,6 @@ gs_plugin_loader_class_init (GsPluginLoaderClass *klass)
 			      G_TYPE_NONE, 2, GS_TYPE_PLUGIN_JOB, G_TYPE_POINTER);
 	signals [SIGNAL_PENDING_APPS_CHANGED] =
 		g_signal_new ("pending-apps-changed",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
-			      G_TYPE_NONE, 0);
-	signals [SIGNAL_UPDATES_CHANGED] =
-		g_signal_new ("updates-changed",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
 			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
 			      G_TYPE_NONE, 0);
@@ -2727,19 +2677,6 @@ cancellable_data_free (CancellableData *data)
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (CancellableData, cancellable_data_free)
 
-static void
-plugin_loader_task_freed_cb (gpointer user_data,
-			     GObject *freed_object)
-{
-	g_autoptr(GsPluginLoader) plugin_loader = user_data;
-	if (g_atomic_int_dec_and_test (&plugin_loader->active_jobs)) {
-		/* if the plugin used updates-changed during its job, actually schedule
-		 * the signal emission now */
-		if (plugin_loader->updates_changed_cnt > 0)
-			gs_plugin_loader_updates_changed (plugin_loader);
-	}
-}
-
 static void job_process_event_cb (GsPluginJob   *plugin_job,
                                   GsPlugin      *plugin,
                                   GsPluginEvent *event,
@@ -2794,10 +2731,6 @@ gs_plugin_loader_job_process_async (GsPluginLoader *plugin_loader,
 		gs_store_post (plugin_loader->store, gs_msg_new_result_started (data->query, installed));
 	data->event_handler_id = g_signal_connect (plugin_job, "event", G_CALLBACK (job_process_event_cb), task);
 	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) job_process_data_free);
-
-	g_atomic_int_inc (&plugin_loader->active_jobs);
-	g_object_weak_ref (G_OBJECT (task),
-		plugin_loader_task_freed_cb, g_object_ref (plugin_loader));
 
 	/* Wait until the plugin has finished setting up.
 	 *
@@ -3125,29 +3058,6 @@ gs_plugin_loader_get_category_manager (GsPluginLoader *plugin_loader)
 	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), NULL);
 
 	return plugin_loader->category_manager;
-}
-
-/**
- * gs_plugin_loader_emit_updates_changed:
- * @self: a #GsPluginLoader
- *
- * Emits the #GsPluginLoader:updates-changed signal in the nearest
- * idle in the main thread.
- *
- * Since: 43
- **/
-void
-gs_plugin_loader_emit_updates_changed (GsPluginLoader *self)
-{
-	g_return_if_fail (GS_IS_PLUGIN_LOADER (self));
-
-	if (self->updates_changed_id != 0)
-		g_source_remove (self->updates_changed_id);
-
-	self->updates_changed_id =
-		g_idle_add_full (G_PRIORITY_HIGH_IDLE,
-				 gs_plugin_loader_job_updates_changed_delay_cb,
-				 g_object_ref (self), g_object_unref);
 }
 
 /**
