@@ -169,13 +169,13 @@ update_permissions_list (GsSafetyContextDialog *self)
 
 		if (gs_app_handle_has_quirk_or_app (self->handle, self->app, GS_APP_QUIRK_PROVENANCE)) {
 			/* It's a new key suggested at https://github.com/systemd/systemd/issues/27777 */
-			g_autofree gchar *name = g_get_os_info ("VENDOR_NAME");
+			g_autofree gchar *vendor_name = g_get_os_info ("VENDOR_NAME");
 			g_autofree gchar *reviewed_by = NULL;
-			if (name == NULL) {
+			if (vendor_name == NULL) {
 				reviewed_by = g_strdup (_("Reviewed by OS distributor"));
 			} else {
 				/* Translators: The '%s' is replaced by the distribution name. */
-				reviewed_by = g_strdup_printf (_("Reviewed by %s"), name);
+				reviewed_by = g_strdup_printf (_("Reviewed by %s"), vendor_name);
 			}
 			add_permission_row (self->permissions_list, &chosen_rating,
 					    TRUE,
