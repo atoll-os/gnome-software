@@ -864,6 +864,31 @@ model of 763 keys creates handles only for the items GTK asks for.
   `is-for-update`. A `SOURCE_CHANGED (install)` re-runs those queries for
   models that are shown (and marks the others stale) to catch changes made
   outside the app.
+- A result depends on the generations that can change its keys
+  (`gs_query_get_deps()`, from the query's key alone), and only those make
+  it stale. Every result depends on the metadata; the install state only
+  where a part of the key selects by it: the live results,
+  `is-installed`, `is-for-update`, `is-historical-update`, the sources
+  (`component-kinds` with `repository`), `license-type` (the free filter
+  keeps installed non-free apps), `alternate-of`, `provides`,
+  `provides-files`, a `filter` function (it may read anything) and any
+  part the rule does not know. A category, a search, the featured,
+  curated, recent and deployment sections and developer apps are not
+  loaded again after an install.
+- Which of a group of duplicates `PREFER_INSTALLED` keeps is derived, not
+  loaded: the list job notes each kept app's duplicates
+  (`gs_plugin_job_list_apps_get_dedupe_groups()`), the result keeps them
+  as `alternates` (each key → the group's keys in priority order) with
+  their records posted, and the reducer lists the first installed one,
+  else the first, whenever a record's install state changes. The order
+  and the truncation stay those of the load until the next one.
+- Accepted lag, until the next metadata change: an app which enters or
+  leaves a catalogue-selected result only with its install state, as one
+  installed from a bundle or a `.flatpakref` without a catalogue entry
+  (Flatpak merges installed desktop files into its silo), or one hidden
+  unless installed (`HIDE_FROM_SEARCH`, `PARENTAL_FILTER`). Its tile shows
+  the right state from its record; only its membership lags. With
+  `REFINE_AS_NEEDED`, a duplicate beyond the refined batches is not noted.
 - Sections (the Installed page's groups, the Updates page's sections) are
   `GtkFilterListModel`s over the one model, filtered by stable facts: kind,
   special kind, live or offline update. State is not a section criterion,
