@@ -127,6 +127,12 @@ Its event is `load-start`.
 The extras page has `stack` (`spinner`, `results`, `no-results`,
 `failed`), `rows` and `ids`.
 
+The Installed page has `stack`, `scroll` and `sections` (`progress`,
+`apps`, `system`, `addons`, `web`), each with `visible` and `rows`. A row
+of an app list (Installed, Updates, search, extras) has `app` (the object's
+own `state` among its members), `state` (the state the row shows, which
+the store derives while an operation runs), `visible` and `button`.
+
 Rules of `[expect]`:
 
 | Rule | Meaning |
@@ -228,6 +234,7 @@ The flows
 | F30 origin button across installs | the origin button (the Source dropdown) greyed out, or hidden, and shown again each time the details page loads its app again after an operation; the page switching to another instance of the app on such a load |
 | F30b the same with the real Flatpak plugin | the same, while the installation's file monitor fires after the install |
 | F31 details during a rebuild of the silo | the details page opened after an install waiting for the silo to be built again for the installed app (real Flatpak) |
+| F32 uninstall shown while it runs | an app shown available, with Install, on the details and Installed pages as soon as the operation on it is done, while its uninstall job still runs |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -255,6 +262,7 @@ all six fail before the first:
 | F19 | gs-plugin-loader: Uninstall an app whose install job has not ended yet, and gs-details-page: Show an uninstall which waits for another job | before both: FAIL, the uninstall job leaves the job manager at once without running, the app stays installed, `open,trash` for good; with the first only: FAIL, `cancel` 3 s after the click | PASS |
 | F21 | flatpak: Keep the listed refs of the remotes when no remote changed | its parent: FAIL, the refs of the remote listed twice after the uninstall, the details page opened meanwhile shown after 1.5 s and the jobs done after 1.5 s (0.1 s with the fix) | PASS |
 | F30 | gs-details-page: Keep the origin button across a reload of the page | its parent: FAIL, the button greyed out after the install until the alternates were loaded again, `shown shown:off shown` | PASS |
+| F32 | gs-state: Show an uninstall until its job ends | its parent: FAIL, the details page shows the app available 2.0 s after the click and the Installed page's row available with the job still running, 1.5 s before the job ends | PASS |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was

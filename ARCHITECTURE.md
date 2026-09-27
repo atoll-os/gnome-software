@@ -823,6 +823,17 @@ whether Cancel is sensitive and the progress value are computed the same
 way. Nothing writes `INSTALLING` or `REMOVING`, nothing can be left in a
 helper state, and there is nothing to recover.
 
+An uninstall which is done keeps showing until its job ends, whether or
+not the lookup landed (`gs_job_record_op_shows()`). Flatpak reports the
+app's own ref removed long before it is done with the app: it removes the
+related refs after it, prunes the repository, and the plugin refreshes and
+refines the app. Showing Install at the operation's end made the uninstall
+impossible to watch and said the app was gone before it was. So the app
+shows `REMOVING`, with no progress, and the Installed page keeps it among
+the apps being removed, until `JOB_FINISHED`. When several jobs have the
+app, an operation still to come is the one it shows, before one which is
+done: an install asked for while an uninstall job ends shows as pending.
+
 Open is offered when the environment's app info index knows the desktop
 file: a `GAppInfoMonitor` `changed` posts `ENVIRONMENT`, and "can launch"
 is derived. The header shows Open insensitive until then: one sensitivity

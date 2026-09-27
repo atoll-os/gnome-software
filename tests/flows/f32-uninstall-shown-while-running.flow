@@ -1,10 +1,12 @@
-# F32: uninstall an app and watch it being uninstalled. The operation takes
-# 2 s, with no progress, as libflatpak reports none for an uninstall, and
-# the job goes on for 1.5 s after it (pruning, refresh). The details page
-# says "Uninstalling…" and the app stays in the Installed page's list of
-# apps being installed or removed for all of it, and the app becomes
-# available, with Install, only once the uninstall is done: never at the
-# click, as if it were already gone.
+# F32: uninstall an app and watch it being uninstalled. The operation on
+# the app takes 2 s, with no progress, as libflatpak reports none for an
+# uninstall, and the job goes on for 1.5 s after it, as Flatpak removes the
+# app's related refs, prunes the repository and refreshes. The details page
+# says "Uninstalling…" and the Installed page keeps the app among the apps
+# being installed or removed, as removing, for all of it: the app shows as
+# available, with Install, only once the job is done. Before, it did as
+# soon as the operation on the app was, which for a real app is long
+# before Flatpak is done with it.
 
 auto-confirm on
 mode installed
@@ -41,9 +43,10 @@ quit
 sequence details.app.state @remove installed removing available
 sequence details.buttons @remove open,trash( cancel)+ install
 eventually details.progress.status~Uninstalling @remove
-time details.app.state=available @remove >= 1800
+time details.app.state=available @remove >= 3000
 eventually installed.sections.progress.rows.0.state=removing @remove-listed
-never installed.sections.progress.rows.0.state=available @remove-listed
+never installed.sections.progress.rows.0.state=available&ops=1 @remove-listed
+time installed.sections.progress.rows.0.state=available @remove-listed >= 3000
 count toast == 0
 
 [catalog]
