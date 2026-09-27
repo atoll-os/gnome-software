@@ -909,6 +909,9 @@ gs_app_list_truncate (GsAppList *list, guint length)
 	g_autoptr(GsAppListLocker) locker = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
+
+	/* the apps added since the list was last read count */
+	locker = gs_app_list_lock (list);
 	g_return_if_fail (length <= list->array->len);
 
 	/* mark this list as unworthy */
@@ -916,13 +919,15 @@ gs_app_list_truncate (GsAppList *list, guint length)
 
 	/* everything */
 	if (length == 0) {
-		gs_app_list_remove_all (list);
+		gs_app_list_remove_all_safe (list);
 		return;
 	}
 
 	/* remove the apps in the positions larger than the length */
-	locker = gs_app_list_lock (list);
+	for (guint i = length; i < list->array->len; i++)
+		gs_app_list_maybe_unwatch_app (list, g_ptr_array_index (list->array, i));
 	g_ptr_array_set_size (list->array, length);
+	gs_app_list_invalidate_progress (list);
 }
 
 /**
