@@ -78,8 +78,8 @@ Steps:
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
-| `fake updates-changed\|reload` | emit the plugin loader signal |
-| `fake source-changed` | the dummy plugin says its data changed (`gs_plugin_reload()`), as a real plugin does: the store gets `SOURCE_CHANGED` at once, the pages the loader's `reload` 5 s later. In Stage 5 (5.9), when the loader signal goes, `fake reload` becomes this |
+| `fake updates-changed\|reload` | the dummy plugin says its list of updates, or its data, changed (`gs_plugin_updates_changed()`, `gs_plugin_reload()`), as a real plugin does; the trace records the plugin's signal as the event `updates-changed` or `reload` |
+| `fake source-changed` | the dummy plugin says its data changed (`gs_plugin_reload()`), as a real plugin does: the store gets `SOURCE_CHANGED`, which is all the pages see. The same as `fake reload` since the plugin loader's own `reload` signal is gone (Stage 5, 5.9) |
 | `fake repository <name> off\|on` | disable or enable a repository of the dummy catalogue: its available apps become unavailable, or available again, when their state is looked up; the plugin reports the repository changed and asks for a reload |
 | `fake network off\|on` | take the network away or give it back |
 | `fake refresh` | run a background check for updates |
@@ -268,6 +268,16 @@ fails the run). On the base, each fails as follows:
 | F26b | @op: 6 list jobs, 10 refines, 19 jobs in all (real Flatpak) | 5.9, which must not merge before it passes |
 | F27 | the app stays available on its page after its repository is disabled | 6.1 to 6.3 |
 | F28 | the extras page's rows made again by the reload after the install | 5.10 |
+
+After 5.9 no page reloads, and only what is shown is loaded again, but
+F23, F24, F26 and F26b are expected to still exceed their list-job
+bounds: the Installed and Updates pages watch their lists in the
+background for the tab badge (5.8), so both load again after every
+change, as does the details page's list of alternates while it is shown.
+F23 counts 3 (search, installed, updates) against 1, F24 4 against 3,
+F26 and F26b 3 against 2. Either the bounds count these lists, or the
+reducer stops loading the installed and updates lists again after a
+change which an operation of the application already applied to them.
 
 The frame budget
 ----------------

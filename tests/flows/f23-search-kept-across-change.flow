@@ -20,7 +20,7 @@ mark scroll
 scroll search 1500
 sleep 300
 
-# the store learns at once, the pages 5 s later (the plugin loader's delay)
+# the store learns at once; the sleep spans the plugin loader's old 5 s delay
 mark change
 fake source-changed
 sleep 6000
@@ -29,7 +29,7 @@ sleep 1000
 quit
 
 [expect]
-xfail the page makes its rows again on a reload (Stage 5, 5.3; the job bound 5.9)
+xfail the Installed and Updates lists, watched in the background, load again too: 3 list jobs, not 1
 count load-start:search @open == 1
 eventually search.more=true @open
 sequence search.scroll @scroll 0 1500

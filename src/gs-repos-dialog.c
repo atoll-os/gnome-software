@@ -17,6 +17,7 @@
 #include "gs-os-release.h"
 #include "gs-repo-row.h"
 #include "gs-repos-section.h"
+#include "gs-store.h"
 #include "gs-toast.h"
 #include "gs-utils.h"
 #include <glib/gi18n.h>
@@ -32,6 +33,7 @@ struct _GsReposDialog
 
 	GCancellable	*cancellable;
 	GsPluginLoader	*plugin_loader;
+	guint32		 meta_gen;	/* the metadata generation the list was loaded at */
 	GtkWidget	*status_empty;
 	GtkWidget	*content_page;
 	GtkWidget	*stack;
@@ -864,9 +866,29 @@ get_os_name (void)
 	return name;
 }
 
-static void
-reload_cb (GsPluginLoader *plugin_loader, GsReposDialog *dialog)
+static guint32
+get_meta_gen (GsReposDialog *dialog)
 {
+	g_autoptr(GArray) gens = gs_store_dup_gens (gs_plugin_loader_get_store (dialog->plugin_loader));
+
+	return gs_gens_array_sum_meta (gens);
+}
+
+/* A plugin's data changed, which is what a repository added, removed,
+ * enabled or disabled makes it say: list the repositories again */
+static void
+store_committed_cb (GsStore       *store,
+		    GsCommit      *commit,
+		    GsReposDialog *dialog)
+{
+	guint32 meta_gen;
+
+	if (commit->changes->sources->len == 0)
+		return;
+	meta_gen = get_meta_gen (dialog);
+	if (meta_gen <= dialog->meta_gen)
+		return;
+	dialog->meta_gen = meta_gen;
 	reload_third_party_repos (dialog);
 }
 
@@ -874,8 +896,9 @@ static void
 set_plugin_loader (GsReposDialog *dialog, GsPluginLoader *plugin_loader)
 {
 	dialog->plugin_loader = g_object_ref (plugin_loader);
-	g_signal_connect (dialog->plugin_loader, "reload",
-	                  G_CALLBACK (reload_cb), dialog);
+	dialog->meta_gen = get_meta_gen (dialog);
+	g_signal_connect_object (gs_plugin_loader_get_store (plugin_loader), "committed",
+				 G_CALLBACK (store_committed_cb), dialog, 0);
 }
 
 static void
@@ -883,10 +906,7 @@ gs_repos_dialog_dispose (GObject *object)
 {
 	GsReposDialog *dialog = GS_REPOS_DIALOG (object);
 
-	if (dialog->plugin_loader != NULL) {
-		g_signal_handlers_disconnect_by_func (dialog->plugin_loader, reload_cb, dialog);
-		g_clear_object (&dialog->plugin_loader);
-	}
+	g_clear_object (&dialog->plugin_loader);
 
 	g_cancellable_cancel (dialog->cancellable);
 	g_clear_pointer (&dialog->third_party_repos, g_hash_table_unref);

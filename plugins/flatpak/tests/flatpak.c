@@ -1432,7 +1432,7 @@ gs_plugins_flatpak_bundle_func (GsPluginLoader *plugin_loader)
 }
 
 static void
-gs_plugins_flatpak_count_signal_cb (GsPluginLoader *plugin_loader, guint *cnt)
+gs_plugins_flatpak_count_signal_cb (GObject *object, guint *cnt)
 {
 	if (cnt != NULL)
 		(*cnt)++;
@@ -1615,7 +1615,7 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
 				  &pending_app_changed_cnt);
 	updates_changed_id =
-		g_signal_connect (plugin_loader, "updates-changed",
+		g_signal_connect (plugin, "updates-changed",
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
 				  &updates_changed_cnt);
 	notify_state_id =
@@ -1658,7 +1658,7 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 
 	/* no longer care */
 	g_signal_handler_disconnect (plugin_loader, pending_apps_changed_id);
-	g_signal_handler_disconnect (plugin_loader, updates_changed_id);
+	g_signal_handler_disconnect (plugin, updates_changed_id);
 	g_signal_handler_disconnect (app, notify_state_id);
 	g_signal_handler_disconnect (app, notify_progress_id);
 
@@ -1870,7 +1870,7 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
 				  &pending_app_changed_cnt);
 	updates_changed_id =
-		g_signal_connect (plugin_loader, "updates-changed",
+		g_signal_connect (plugin, "updates-changed",
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
 				  &updates_changed_cnt);
 	notify_state_id =
@@ -1912,7 +1912,7 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 
 	/* no longer care */
 	g_signal_handler_disconnect (plugin_loader, pending_apps_changed_id);
-	g_signal_handler_disconnect (plugin_loader, updates_changed_id);
+	g_signal_handler_disconnect (plugin, updates_changed_id);
 	g_signal_handler_disconnect (app, notify_state_id);
 	g_signal_handler_disconnect (app, notify_progress_id);
 

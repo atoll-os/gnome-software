@@ -57,6 +57,10 @@ struct _GsUpdatesPage
 	gchar			*query_key;	/* (owned) */
 	gboolean		 watching_focus;
 	gboolean		 result_loading;	/* for the load-start trace edge */
+	GPtrArray		*update_keys;	/* (nullable) (element-type GRefString), of the last list */
+	gboolean		 system_loaded;	/* the system app and the upgrades were asked for */
+	guint32			 system_install_gen;	/* the generations they were asked for at */
+	guint32			 system_meta_gen;
 	GCancellable		*cancellable;
 	GCancellable		*cancellable_refresh;
 	GCancellable		*cancellable_upgrade;
@@ -636,6 +640,65 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	refresh_headerbar_updates_counter (self);
 }
 
+static void gs_updates_page_invalidate_downloaded_upgrade (GsUpdatesPage *self);
+
+/* Whether @a and @b hold the same keys, in any order */
+static gboolean
+same_key_set (GPtrArray *a,
+	      GPtrArray *b)
+{
+	g_autoptr(GHashTable) set = NULL;
+
+	if (a == b)
+		return TRUE;
+	if (a == NULL || b == NULL || a->len != b->len)
+		return FALSE;
+	set = g_hash_table_new (g_direct_hash, g_direct_equal);
+	for (guint i = 0; i < a->len; i++)
+		g_hash_table_add (set, g_ptr_array_index (a, i));
+	for (guint i = 0; i < b->len; i++) {
+		if (!g_hash_table_contains (set, g_ptr_array_index (b, i)))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* A new list of updates: when it names other updates than the last one,
+ * the updates changed, which the plugin loader's updates-changed signal
+ * used to say */
+static void
+gs_updates_page_check_updates_changed (GsUpdatesPage *self)
+{
+	const GsResultSet *result = gs_state_lookup_result (gs_store_get_state (self->store), GS_QUERY_FOR_UPDATE);
+	gboolean first;
+
+	if (result == NULL || gs_result_set_get_status (result) != GS_RESULT_STATUS_READY)
+		return;
+	if (same_key_set (self->update_keys, result->keys))
+		return;
+	first = self->update_keys == NULL;
+	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
+	self->update_keys = g_ptr_array_ref (result->keys);
+	if (first)
+		return;
+
+	/* if we do a live update and the upgrade is waiting to be deployed
+	 * then make sure all new packages are downloaded */
+	gs_updates_page_invalidate_downloaded_upgrade (self);
+}
+
+/* Whether a source changed since the system app and the distro upgrades
+ * were asked for */
+static gboolean
+gs_updates_page_system_is_stale (GsUpdatesPage *self)
+{
+	g_autoptr(GArray) gens = gs_store_dup_gens (self->store);
+
+	return !self->system_loaded ||
+	       gs_gens_array_sum_install (gens) > self->system_install_gen ||
+	       gs_gens_array_sum_meta (gens) > self->system_meta_gen;
+}
+
 static void
 gs_updates_page_store_committed_cb (GsStore       *store,
 				    GsCommit      *commit,
@@ -643,10 +706,19 @@ gs_updates_page_store_committed_cb (GsStore       *store,
 {
 	for (guint i = 0; i < commit->changes->queries->len; i++) {
 		if (g_str_equal (g_ptr_array_index (commit->changes->queries, i), GS_QUERY_FOR_UPDATE)) {
+			gs_updates_page_check_updates_changed (self);
 			gs_updates_page_refresh (self);
-			return;
+			break;
 		}
 	}
+
+	/* the system app and the distro upgrades are not list queries the
+	 * store can watch: while the page is shown, it loads them again when
+	 * a source changed; otherwise when it is shown next */
+	if (commit->changes->sources->len > 0 &&
+	    gs_shell_get_mode (self->shell) == GS_SHELL_MODE_UPDATES &&
+	    gs_updates_page_system_is_stale (self))
+		gs_updates_page_load_system_and_upgrades (self);
 }
 
 static void
@@ -807,8 +879,8 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
 
 /* The system state (for the end-of-life banner) and the distro upgrades are
  * not list-apps queries the store can watch: the page still loads them
- * itself, when the updates list itself is out of date and not being loaded
- * again (ARCHITECTURE.md, 9.5). The updates list itself reaches the page,
+ * itself, when a source changed since it last did and the page is shown
+ * (ARCHITECTURE.md, 9.5). The updates list itself reaches the page,
  * and the update monitor's list of the same query, as the store's result
  * set, however many loads run. */
 static void
@@ -817,6 +889,11 @@ gs_updates_page_load_system_and_upgrades (GsUpdatesPage *self)
 	guint64 require_flags;
 	gboolean interactive;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GArray) gens = gs_store_dup_gens (self->store);
+
+	self->system_loaded = TRUE;
+	self->system_install_gen = gs_gens_array_sum_install (gens);
+	self->system_meta_gen = gs_gens_array_sum_meta (gens);
 
 	/* the page is also loaded in the background, for example at startup
 	 * to show the updates counter; don't let that get ahead of what the
@@ -849,8 +926,6 @@ static void
 gs_updates_page_switch_to (GsPage *page)
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
-	const GsState *state;
-	const GsResultSet *result;
 	g_autofree gchar *key = NULL;
 
 	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_UPDATES) {
@@ -867,12 +942,10 @@ gs_updates_page_switch_to (GsPage *page)
 	self->watching_focus = TRUE;
 
 	/* the system app and the distro upgrades are not list queries the
-	 * store can watch: load them here, on the same gate the updates
-	 * list's own load used to share with them */
-	state = gs_store_get_state (self->store);
-	result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
-	if (result == NULL ||
-	    (result->n_loading == 0 && !gs_result_set_is_current (result, state)))
+	 * store can watch: load them here when a source changed since they
+	 * were loaded, which the store's committed handler does while the
+	 * page is shown */
+	if (gs_updates_page_system_is_stale (self))
 		gs_updates_page_load_system_and_upgrades (self);
 
 	gs_updates_page_update_ui_state (self);
@@ -1284,21 +1357,6 @@ gs_updates_page_invalidate_downloaded_upgrade (GsUpdatesPage *self)
 }
 
 static void
-gs_updates_page_changed_cb (GsPluginLoader *plugin_loader,
-                            GsUpdatesPage *self)
-{
-	/* if we do a live update and the upgrade is waiting to be deployed
-	 * then make sure all new packages are downloaded */
-	gs_updates_page_invalidate_downloaded_upgrade (self);
-
-	/* the updates list itself already reloaded through the store: the
-	 * plugin's own signal posted the change before this (throttled) one
-	 * reached the shell (ARCHITECTURE.md, 9.5). The system app and the
-	 * distro upgrades are not list queries it watches. */
-	gs_updates_page_load_system_and_upgrades (self);
-}
-
-static void
 gs_updates_page_allow_updates_notify_cb (GsPluginLoader *plugin_loader,
                                          GParamSpec *pspec,
                                          GsUpdatesPage *self)
@@ -1350,9 +1408,6 @@ gs_updates_page_setup (GsPage *page,
 
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
-	g_signal_connect (self->plugin_loader, "updates-changed",
-			  G_CALLBACK (gs_updates_page_changed_cb),
-			  self);
 	g_signal_connect_object (self->plugin_loader, "notify::allow-updates",
 				 G_CALLBACK (gs_updates_page_allow_updates_notify_cb),
 				 self, 0);
@@ -1484,6 +1539,7 @@ gs_updates_page_dispose (GObject *object)
 	}
 	g_clear_pointer (&self->query_key, g_free);
 	g_clear_object (&self->query);
+	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
 
 	if (self->store != NULL)
 		g_clear_signal_handler (&self->committed_id, self->store);

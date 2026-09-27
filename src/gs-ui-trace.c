@@ -15,9 +15,10 @@
  *  - "frame": the visible state of the UI, from a tick callback of the main
  *    window, whenever it differs from the previous frame; so every state in
  *    the trace was on screen for at least one frame;
- *  - "event": jobs added to and removed from the job manager, the reload,
- *    updates-changed and pending-apps-changed signals of the plugin loader,
- *    and what the pages report through GS_UI_TRACE_EVENT();
+ *  - "event": jobs added to and removed from the job manager, the reload
+ *    and updates-changed signals of the plugins, the pending-apps-changed
+ *    signal of the plugin loader, and what the pages report through
+ *    GS_UI_TRACE_EVENT();
  *  - "step", "checkpoint" and "end": the progress of the flow script;
  *  - "gap": a frame which came more than GAP_MS after the previous one,
  *    which means the main loop was blocked, or took long to lay out and
@@ -770,6 +771,13 @@ plugin_loader_signal_cb (GsPluginLoader *plugin_loader,
 	gs_ui_trace_event (user_data, "plugin-loader");
 }
 
+static void
+plugin_signal_cb (GsPlugin *plugin,
+                  gpointer  user_data)
+{
+	gs_ui_trace_event (user_data, gs_plugin_get_name (plugin));
+}
+
 /* Frames */
 
 static void
@@ -971,26 +979,6 @@ refresh_metadata_cb (GObject      *source_object,
 	gs_ui_trace_event ("refresh-done", NULL);
 }
 
-/* A real plugin's own "reload" or "updates-changed" vfunc invocation posts
- * a source change to the store (gs_plugin_loader_reload_cb(),
- * gs_plugin_loader_job_updates_changed_cb()). "fake reload" and "fake
- * updates-changed" used to reach every page only through the loader's own
- * throttled signals and GsPage::reload, which is enough for a page that
- * still implements that vfunc, but not for one which watches its query
- * instead (ARCHITECTURE.md, 9.5) and needs the same post to notice. */
-static void
-fake_source_changed (GsSourceChanged what)
-{
-	GsPlugin *dummy_plugin = gs_plugin_loader_find_plugin (trace->plugin_loader, "dummy-catalog");
-	GsStore *store;
-
-	if (dummy_plugin == NULL)
-		return;
-	store = gs_plugin_loader_get_store (trace->plugin_loader);
-	gs_store_post (store,
-		       gs_msg_new_source_changed (gs_store_register_source (store, gs_plugin_get_name (dummy_plugin)), what));
-}
-
 static StepResult
 step_fake (const gchar *what)
 {
@@ -998,14 +986,17 @@ step_fake (const gchar *what)
 	GActionGroup *actions;
 	GsPlugin *plugin;
 
-	if (g_strcmp0 (what, "updates-changed") == 0) {
-		fake_source_changed (GS_SOURCE_CHANGED_INSTALL);
-		gs_plugin_loader_emit_updates_changed (trace->plugin_loader);
-		return STEP_DONE;
-	}
-	if (g_strcmp0 (what, "reload") == 0) {
-		fake_source_changed (GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
-		g_signal_emit_by_name (trace->plugin_loader, "reload");
+	/* as a real plugin says its data or its list of updates changed: the
+	 * plugin loader posts the source change, which is all a page sees */
+	if (g_strcmp0 (what, "updates-changed") == 0 ||
+	    g_strcmp0 (what, "reload") == 0) {
+		plugin = gs_plugin_loader_find_plugin (trace->plugin_loader, "dummy-catalog");
+		if (plugin == NULL)
+			return STEP_FAILED;
+		if (g_str_equal (what, "reload"))
+			gs_plugin_reload (plugin);
+		else
+			gs_plugin_updates_changed (plugin);
 		return STEP_DONE;
 	}
 	if (g_strcmp0 (what, "network off") == 0 || g_strcmp0 (what, "network on") == 0) {
@@ -1402,6 +1393,7 @@ gs_ui_trace_start (GsShell        *shell,
 	const gchar *script = g_getenv ("GS_UI_SCRIPT");
 	const gchar *time_scale = g_getenv ("FLOW_TIME_SCALE");
 	g_autoptr(GError) local_error = NULL;
+	GPtrArray *plugins;
 	FILE *out;
 
 	if (filename == NULL || trace != NULL)
@@ -1431,10 +1423,15 @@ gs_ui_trace_start (GsShell        *shell,
 			  G_CALLBACK (job_added_cb), NULL);
 	g_signal_connect (plugin_loader, "job-removed",
 			  G_CALLBACK (job_removed_cb), NULL);
-	g_signal_connect (plugin_loader, "reload",
-			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "reload");
-	g_signal_connect (plugin_loader, "updates-changed",
-			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "updates-changed");
+	plugins = gs_plugin_loader_get_plugins (plugin_loader);
+	for (guint i = 0; i < plugins->len; i++) {
+		GsPlugin *plugin = g_ptr_array_index (plugins, i);
+
+		g_signal_connect (plugin, "reload",
+				  G_CALLBACK (plugin_signal_cb), (gpointer) "reload");
+		g_signal_connect (plugin, "updates-changed",
+				  G_CALLBACK (plugin_signal_cb), (gpointer) "updates-changed");
+	}
 	g_signal_connect (plugin_loader, "pending-apps-changed",
 			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "pending-apps-changed");
 	g_signal_connect (gs_plugin_loader_get_store (plugin_loader), "committed",
