@@ -1,0 +1,29 @@
+# F30b: F30 with the real Flatpak plugin. Once the install is done, the
+# origin button in the header of the details page stays shown, and can be
+# pressed, while the installation's file monitor fires and the page and its
+# alternates are loaded again for it.
+
+search chiron
+wait search.stack=results 20
+details org.test.Chiron
+wait details.stack=ready 20
+wait jobs=0 30
+
+mark op
+click details.install
+wait details.app.state=installed 15
+wait details.buttons=open,trash 15
+
+mark after
+wait jobs=0 15
+sleep 7000
+quit
+
+[expect]
+never details.origin=hidden&details.stack=ready @after
+sequence details.origin @after shown
+count origin-hidden @after == 0
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime

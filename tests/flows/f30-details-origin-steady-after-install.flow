@@ -1,0 +1,63 @@
+# F30: the origin button in the header of the details page (the "Source"
+# dropdown, shown for one source too) stays on screen while the page shows
+# an app, and can be pressed once the page is loaded: across an install of
+# the app, on the page of a second app opened while the first one installs,
+# and across an install of that second app. It must not be hidden and
+# shown, or greyed out, again as the page and its alternates are loaded
+# again after an operation. It is hidden only while the Cancel button of
+# an operation on the app takes its place, as it always was.
+
+mark open-first
+details org.flows.First
+wait details.stack=ready
+wait jobs=0
+sleep 500
+
+mark install-first
+click details.install
+wait details.buttons=cancel
+
+mark open-second
+back
+details org.flows.Second
+wait details.stack=ready
+wait details.buttons=install
+
+mark first-done
+wait ops=0
+wait jobs=0
+sleep 1500
+
+mark install-second
+click details.install
+wait details.buttons=open,trash 10
+
+mark second-done
+wait ops=0
+wait jobs=0
+sleep 2000
+quit
+
+[expect]
+sequence details.origin @open-first (shown:off )?shown
+never details.origin=hidden&details.stack=ready&details.buttons!=cancel @install-first
+sequence details.origin @open-second (shown:off )?shown
+sequence details.origin @first-done shown
+never details.origin=hidden&details.stack=ready&details.buttons!=cancel @install-second
+sequence details.origin @second-done shown
+count origin-hidden @first-done == 0
+count origin-hidden @second-done == 0
+
+[catalog]
+profile=flatpak
+install_ms=1000
+job_tail_ms=1000
+branch_when_installed=stable
+
+[app org.flows.First]
+name=First
+state=available
+
+[app org.flows.Second]
+name=Second
+state=available

@@ -165,7 +165,9 @@ category), `job_tail_ms` (the job goes on after the operation),
 `new_object_after_op`, `installed_changed_after_op`, `serial_ops`,
 `refresh_cached_after_op`, `refine_state_at_start` (a refine sets the
 state it read when it started, over one set meanwhile), `export_desktop_ms`,
-`refresh_makes_updatable=<id>`, and `generate=<n>` with
+`refresh_makes_updatable=<id>`, `branch_when_installed=<branch>` (an
+installed app has that branch, an available one none, so an install gives
+the app another unique ID), and `generate=<n>` with
 `generate_categories=<list>` for n available apps `org.flows.Tile001` on.
 App groups take `name`, `summary`, `state=available|installed|updatable`,
 `kind=desktop|addon|runtime`, `desktop=false` (no desktop file, so no Open
@@ -222,6 +224,8 @@ The flows
 | F27 a repository disabled | an app of a disabled repository shown as available until its page is loaded again |
 | F28 extras kept across an install | the extras page searching again and making its rows again after an install from one of them |
 | F29 category after its prefetch | the category listed again when it opens, to get the records of the apps the prefetch kept only the keys of; the sections chosen before the records are there |
+| F30 origin button across installs | the origin button (the Source dropdown) greyed out, or hidden, and shown again each time the details page loads its app again after an operation; the page switching to another instance of the app on such a load |
+| F30b the same with the real Flatpak plugin | the same, while the installation's file monitor fires after the install |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -248,12 +252,15 @@ all six fail before the first:
 | F18 | gs-details-page: Allow installing before the permissions are known | its parent: FAIL, `install(off)` for the 3 s of the metadata fetch, the click refused | PASS |
 | F19 | gs-plugin-loader: Uninstall an app whose install job has not ended yet, and gs-details-page: Show an uninstall which waits for another job | before both: FAIL, the uninstall job leaves the job manager at once without running, the app stays installed, `open,trash` for good; with the first only: FAIL, `cancel` 3 s after the click | PASS |
 | F21 | flatpak: Keep the listed refs of the remotes when no remote changed | its parent: FAIL, the refs of the remote listed twice after the uninstall, the details page opened meanwhile shown after 1.5 s and the jobs done after 1.5 s (0.1 s with the fix) | PASS |
+| F30 | gs-details-page: Keep the origin button across a reload of the page | its parent: FAIL, the button greyed out after the install until the alternates were loaded again, `shown shown:off shown` | PASS |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was
 written for b78d85802, 0e22264e6 and c1059d105, which are in the Flatpak
 plugin, where the dummy catalogue cannot see them; b78d85802 is covered by
-the `app-with-runtime` case of the Flatpak tests.
+the `app-with-runtime` case of the Flatpak tests. F30b passes on the parent
+of the F30 fix as well: the local test repository loads the page and its
+alternates again within one frame, so no frame shows the button greyed out.
 
 F23 to F28 describe the target of Stages 5 and 6 and were written before
 it (2026-09-27, on `wip/stage4`); each is marked `xfail` until the commit

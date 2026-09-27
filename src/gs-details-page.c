@@ -457,6 +457,17 @@ gs_details_page_get_launch_state (GsDetailsPage *self)
 	return g_app_info_should_show (appinfo) ? LAUNCH_READY : LAUNCH_NONE;
 }
 
+/* Hides the origin button; @why names the reason in the UI trace */
+static void
+gs_details_page_hide_origin_button (GsDetailsPage *self,
+				    const gchar   *why)
+{
+	if (!gtk_widget_get_visible (self->origin_box))
+		return;
+	GS_UI_TRACE_EVENT ("origin-hidden", why);
+	gtk_widget_set_visible (self->origin_box, FALSE);
+}
+
 static void
 gs_details_page_update_origin_button (GsDetailsPage *self,
 				      gboolean sensitive)
@@ -468,7 +479,7 @@ gs_details_page_update_origin_button (GsDetailsPage *self,
 
 	if (self->app == NULL ||
 	    gs_shell_get_mode (self->shell) != GS_SHELL_MODE_DETAILS) {
-		gtk_widget_set_visible (self->origin_box, FALSE);
+		gs_details_page_hide_origin_button (self, "not-shown");
 		return;
 	}
 
@@ -515,7 +526,7 @@ gs_details_page_switch_to (GsPage *page)
 	/* not set, perhaps file-to-app */
 	if (self->app == NULL) {
 		/* hide the alternates */
-		gtk_widget_set_visible (self->origin_box, FALSE);
+		gs_details_page_hide_origin_button (self, "no-app");
 		return;
 	}
 
@@ -1276,7 +1287,7 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 	if (n_rows > 0)
 		gs_details_page_update_origin_button (self, TRUE);
 	else
-		gtk_widget_set_visible (self->origin_box, FALSE);
+		gs_details_page_hide_origin_button (self, "no-alternates");
 
 	if (instance_changed) {
 		g_autoptr(GsPluginJob) plugin_job = NULL;
@@ -1322,7 +1333,7 @@ gs_details_page_refresh_alternates (GsDetailsPage *self)
 			failed = gs_query_view_get_result (self->alternates_view);
 		if (failed != NULL && !failed->loaded &&
 		    gs_result_set_get_status (failed) == GS_RESULT_STATUS_FAILED)
-			gtk_widget_set_visible (self->origin_box, FALSE);
+			gs_details_page_hide_origin_button (self, "failed");
 		return;
 	}
 
@@ -2609,7 +2620,7 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
 		gs_details_page_set_state (self, GS_DETAILS_PAGE_STATE_LOADING);
 
 		/* hide the alternates for now until the query is complete */
-		gtk_widget_set_visible (self->origin_box, FALSE);
+		gs_details_page_hide_origin_button (self, "load");
 	}
 
 	gs_details_page_cancel_loading (self);
@@ -3914,6 +3925,16 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 	} else {
 		gs_ui_trace_add_app (builder, "app", self->app);
 	}
+
+	/* the origin button in the header: hidden, or shown, "(off)" while
+	 * it cannot be pressed */
+	json_builder_set_member_name (builder, "origin");
+	if (!gtk_widget_get_visible (self->origin_box))
+		json_builder_add_string_value (builder, "hidden");
+	else if (!gtk_widget_get_sensitive (self->origin_box))
+		json_builder_add_string_value (builder, "shown(off)");
+	else
+		json_builder_add_string_value (builder, "shown");
 
 	json_builder_set_member_name (builder, "buttons");
 	json_builder_begin_array (builder);
