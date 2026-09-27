@@ -24,6 +24,7 @@
 #include "gs-app-key.h"
 #include "gs-derive.h"
 #include "gs-store.h"
+#include "gs-query-view.h"
 #include "gs-result-model.h"
 #include "gs-app-addon-row.h"
 #include "gs-app-context-bar.h"
@@ -99,14 +100,6 @@ static void gs_details_page_app_refine_cb (GObject *source, GAsyncResult *res, g
 static void gs_details_page_refine_slow (GsDetailsPage *self);
 static gboolean gs_details_page_app_is_busy (GsDetailsPage *self);
 
-/* A query the page watches: @query is what it shows, @key the key it is
- * watched under while the page is shown, or %NULL. */
-typedef struct {
-	GsAppQuery	*query;  /* (owned) (nullable) */
-	gchar		*key;  /* (owned) (nullable) */
-	GsQueryPriority	 priority;
-} WatchedQuery;
-
 typedef enum {
 	GS_DETAILS_PAGE_STATE_LOADING,
 	GS_DETAILS_PAGE_STATE_READY,
@@ -155,8 +148,8 @@ struct _GsDetailsPage
 	 * store keeps loaded while the page shows them (ARCHITECTURE.md, 9.1) */
 	GsStore			*store;  /* (owned) */
 	gulong			 store_committed_id;
-	WatchedQuery		 alternates;
-	WatchedQuery		 developer_apps;
+	GsQueryView		*alternates_view;  /* (owned) (nullable) until setup */
+	GsQueryView		*developer_apps_view;  /* (owned) (nullable) until setup */
 	/* the alternates were shown for this load; until then, the page
 	 * may take the instance of the app the alternates have */
 	gboolean		 alternates_shown;
@@ -254,60 +247,21 @@ typedef enum {
 static GParamSpec *obj_props[PROP_IS_NARROW + 1] = { NULL, };
 static guint signals[SIGNAL_LAST] = { 0 };
 
-/* Watches the query of @watched under its key, if it is not watched; a
- * result which is not current is loaded then (ARCHITECTURE.md, 3.2) */
-static void
-watched_query_resume (GsDetailsPage *self,
-		      WatchedQuery  *watched)
-{
-	if (watched->query == NULL || watched->key != NULL)
-		return;
-	watched->key = gs_store_watch_query (self->store, watched->query, 0, NULL, NULL,
-					     watched->priority);
-}
-
-/* Stops watching the query of @watched, and keeps it to watch again */
-static void
-watched_query_pause (GsDetailsPage *self,
-		     WatchedQuery  *watched)
-{
-	if (watched->key == NULL)
-		return;
-	gs_store_unwatch_query (self->store, watched->key, watched->priority);
-	g_clear_pointer (&watched->key, g_free);
-}
-
-/* Watches @query (nullable) instead of the query of @watched. A query of
- * the same key is watched before the old one is unwatched, so its result
- * is never without a watcher, and is loaded again if it is not current. */
-static void
-watched_query_set (GsDetailsPage *self,
-		   WatchedQuery  *watched,
-		   GsAppQuery    *query)
-{
-	g_autofree gchar *old_key = g_steal_pointer (&watched->key);
-
-	g_set_object (&watched->query, query);
-	if (gs_page_is_active (GS_PAGE (self)))
-		watched_query_resume (self, watched);
-	if (old_key != NULL)
-		gs_store_unwatch_query (self->store, old_key, watched->priority);
-}
-
-/* The result of @watched to show: one the store has loaded, when no load
- * of it runs or is due, as it is current or the last load failed; else
- * %NULL */
+/* The result of @view to show while the page is shown: one the store has
+ * loaded, when no load of it runs or is due, as it is current or the last
+ * load failed; else %NULL. The views watch their queries while the page is
+ * shown, and a new query before the old one (ARCHITECTURE.md, 3.2). */
 static const GsResultSet *
-watched_query_get_ready_result (GsDetailsPage *self,
-				WatchedQuery  *watched)
+get_ready_result (GsDetailsPage *self,
+		  GsQueryView   *view)
 {
 	const GsState *state = gs_store_get_state (self->store);
 	const GsResultSet *result;
 	GsResultStatus status;
 
-	if (watched->key == NULL)
+	if (!gs_query_view_get_active (view))
 		return NULL;
-	result = gs_state_lookup_result (state, watched->key);
+	result = gs_query_view_get_result (view);
 	if (result == NULL || !result->loaded)
 		return NULL;
 	status = gs_result_set_get_status (result);
@@ -531,8 +485,8 @@ gs_details_page_switch_to (GsPage *page)
 
 	/* the alternates and other developer apps are loaded again if they are
 	 * not current */
-	watched_query_resume (self, &self->alternates);
-	watched_query_resume (self, &self->developer_apps);
+	gs_query_view_set_active (self->alternates_view, TRUE);
+	gs_query_view_set_active (self->developer_apps_view, TRUE);
 
 	/* not set, perhaps file-to-app */
 	if (self->app == NULL) {
@@ -553,8 +507,8 @@ gs_details_page_switch_from (GsPage *page)
 	GsDetailsPage *self = GS_DETAILS_PAGE (page);
 
 	/* a hidden page does not keep its queries loaded */
-	watched_query_pause (self, &self->alternates);
-	watched_query_pause (self, &self->developer_apps);
+	gs_query_view_set_active (self->alternates_view, FALSE);
+	gs_query_view_set_active (self->developer_apps_view, FALSE);
 }
 
 /* Hides the developer's apps; they are shown again from the next result */
@@ -571,8 +525,8 @@ gs_details_page_clear_developer_apps (GsDetailsPage *self)
 static void
 gs_details_page_drop_queries (GsDetailsPage *self)
 {
-	watched_query_set (self, &self->alternates, NULL);
-	watched_query_set (self, &self->developer_apps, NULL);
+	gs_query_view_set_query (self->alternates_view, NULL, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	gs_query_view_set_query (self->developer_apps_view, NULL, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
 	g_clear_pointer (&self->alternates_keys, g_ptr_array_unref);
 	g_clear_pointer (&self->last_developer_name, g_free);
 	gs_details_page_clear_developer_apps (self);
@@ -1269,15 +1223,15 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 static void
 gs_details_page_refresh_alternates (GsDetailsPage *self)
 {
-	const GsResultSet *result = watched_query_get_ready_result (self, &self->alternates);
+	const GsResultSet *result = get_ready_result (self, self->alternates_view);
 	g_autoptr(GsAppList) list = NULL;
 
 	if (result == NULL) {
 		const GsResultSet *failed = NULL;
 
 		/* a first load failed: there is nothing to show */
-		if (self->alternates.key != NULL)
-			failed = gs_state_lookup_result (gs_store_get_state (self->store), self->alternates.key);
+		if (gs_query_view_get_active (self->alternates_view))
+			failed = gs_query_view_get_result (self->alternates_view);
 		if (failed != NULL && !failed->loaded &&
 		    gs_result_set_get_status (failed) == GS_RESULT_STATUS_FAILED)
 			gtk_widget_set_visible (self->origin_box, FALSE);
@@ -1537,7 +1491,7 @@ gs_details_page_app_id_equal (GsApp *app1,
 static void
 gs_details_page_refresh_developer_apps (GsDetailsPage *self)
 {
-	const GsResultSet *result = watched_query_get_ready_result (self, &self->developer_apps);
+	const GsResultSet *result = get_ready_result (self, self->developer_apps_view);
 	g_autoptr(GPtrArray) keys = NULL;
 	GRefString *own_key;
 
@@ -1698,7 +1652,6 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 			g_autoptr(GsAppQuery) query = NULL;
 			g_autofree gchar *heading = NULL;
 			g_autofree gchar *key = NULL;
-			g_autofree gchar *old_key = NULL;
 			const gchar *names[2] = { NULL, NULL };
 
 			g_clear_pointer (&self->last_developer_name, g_free);
@@ -1720,18 +1673,18 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 			/* another developer's apps: the section is shown again
 			 * only if any other app had been found */
 			key = gs_app_query_dup_key (query);
-			if (self->developer_apps.query != NULL)
-				old_key = gs_app_query_dup_key (self->developer_apps.query);
-			if (g_strcmp0 (key, old_key) != 0)
+			if (g_strcmp0 (key, gs_query_view_get_key (self->developer_apps_view)) != 0)
 				gs_details_page_clear_developer_apps (self);
 
 			g_debug ("searching other apps for: '%s'", names[0]);
-			watched_query_set (self, &self->developer_apps, query);
+			gs_query_view_set_query (self->developer_apps_view, query,
+						 GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
 			gs_details_page_refresh_developer_apps (self);
 		}
 	} else if (tmp == NULL) {
 		g_clear_pointer (&self->last_developer_name, g_free);
-		watched_query_set (self, &self->developer_apps, NULL);
+		gs_query_view_set_query (self->developer_apps_view, NULL,
+					 GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
 		gs_details_page_clear_developer_apps (self);
 	}
 
@@ -2332,7 +2285,7 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 	/* the alternates of this load are shown once the store has them
 	 * current, at once if it has already */
 	self->alternates_shown = FALSE;
-	watched_query_set (self, &self->alternates, query);
+	gs_query_view_set_query (self->alternates_view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
 	gs_details_page_refresh_alternates (self);
 }
 
@@ -2632,9 +2585,28 @@ gs_details_page_operation_finished_cb (GsPluginLoader *plugin_loader,
 	}
 }
 
-/* The store committed: the page shows the alternates and the developer's
- * apps it loaded, and fetches the app again when a source's metadata
- * changed, which the plugin loader's reload used to tell it 5 s later. */
+/* The page shows the alternates and the developer's apps the store loaded */
+static void
+gs_details_page_alternates_changed_cb (GsQueryView   *view,
+				       GsDetailsPage *self)
+{
+	if (!gs_page_is_active (GS_PAGE (self)) || self->app == NULL)
+		return;
+	gs_details_page_refresh_alternates (self);
+}
+
+static void
+gs_details_page_developer_apps_changed_cb (GsQueryView   *view,
+					   GsDetailsPage *self)
+{
+	if (!gs_page_is_active (GS_PAGE (self)) || self->app == NULL)
+		return;
+	gs_details_page_refresh_developer_apps (self);
+}
+
+/* The store committed: the page fetches the app again when a source's
+ * metadata changed, which the plugin loader's reload used to tell it 5 s
+ * later. It runs after the views' handlers, which connected first. */
 static void
 gs_details_page_store_committed_cb (GsStore       *store,
 				    GsCommit      *commit,
@@ -2644,11 +2616,6 @@ gs_details_page_store_committed_cb (GsStore       *store,
 
 	if (!gs_page_is_active (GS_PAGE (self)) || self->app == NULL)
 		return;
-
-	if (gs_changeset_has_query (commit->changes, self->alternates.key))
-		gs_details_page_refresh_alternates (self);
-	if (gs_changeset_has_query (commit->changes, self->developer_apps.key))
-		gs_details_page_refresh_developer_apps (self);
 
 	if (commit->changes->sources->len == 0)
 		return;
@@ -3062,6 +3029,14 @@ gs_details_page_setup (GsPage *page,
 				 G_LIST_MODEL (self->developer_apps_model),
 				 gs_details_page_developer_apps_create_tile_cb,
 				 self, NULL);
+	/* the developer's apps are filtered, so the page sets the model's
+	 * keys itself */
+	self->alternates_view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_FOCUS);
+	self->developer_apps_view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_VISIBLE);
+	g_signal_connect (self->alternates_view, "changed",
+			  G_CALLBACK (gs_details_page_alternates_changed_cb), self);
+	g_signal_connect (self->developer_apps_view, "changed",
+			  G_CALLBACK (gs_details_page_developer_apps_changed_cb), self);
 	self->store_committed_id = g_signal_connect (self->store, "committed",
 						     G_CALLBACK (gs_details_page_store_committed_cb),
 						     self);
@@ -3158,11 +3133,16 @@ gs_details_page_dispose (GObject *object)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (object);
 
-	if (self->store != NULL) {
-		watched_query_set (self, &self->alternates, NULL);
-		watched_query_set (self, &self->developer_apps, NULL);
-		g_clear_signal_handler (&self->store_committed_id, self->store);
+	if (self->alternates_view != NULL) {
+		g_signal_handlers_disconnect_by_func (self->alternates_view,
+						      gs_details_page_alternates_changed_cb, self);
+		g_signal_handlers_disconnect_by_func (self->developer_apps_view,
+						      gs_details_page_developer_apps_changed_cb, self);
 	}
+	g_clear_object (&self->alternates_view);
+	g_clear_object (&self->developer_apps_view);
+	if (self->store != NULL)
+		g_clear_signal_handler (&self->store_committed_id, self->store);
 	if (self->developer_apps_model != NULL)
 		gtk_flow_box_bind_model (GTK_FLOW_BOX (self->box_developer_apps), NULL, NULL, NULL, NULL);
 	g_clear_object (&self->developer_apps_model);
@@ -3410,9 +3390,6 @@ gs_details_page_init (GsDetailsPage *self)
 	g_type_ensure (GS_TYPE_STAR_WIDGET);
 
 	gtk_widget_init_template (GTK_WIDGET (self));
-
-	self->alternates.priority = GS_QUERY_PRIORITY_FOCUS;
-	self->developer_apps.priority = GS_QUERY_PRIORITY_VISIBLE;
 
 	self->settings = g_settings_new ("org.gnome.software");
 	g_signal_connect_swapped (self->settings, "changed",
