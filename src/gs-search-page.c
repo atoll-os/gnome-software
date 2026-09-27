@@ -17,6 +17,7 @@
 #include "gs-common.h"
 #include "gs-app-key.h"
 #include "gs-app-row.h"
+#include "gs-query-view.h"
 #include "gs-result-model.h"
 #include "gs-store.h"
 #include "gs-ui-trace.h"
@@ -39,12 +40,11 @@ struct _GsSearchPage
 	guint			 waiting_id;
 	guint			 max_results;
 	gboolean		 changed;
-	gchar			*shown;		/* (nullable), the key of the result set shown */
-	gboolean		 watching;	/* whether @shown is watched */
-	gulong			 committed_id;
+	GsQueryView		*view;		/* (owned) (nullable) until setup: the search's
+						 * result set, watched while the page is shown */
 	GSettings		*settings;	/* (owned) (nullable) until setup */
 
-	GsResultModel		*model;		/* the keys of @shown */
+	GsResultModel		*model;		/* the keys of @view, changed by it */
 	GPtrArray		*walked_keys;	/* (owned) (nullable), the keys whose rows were
 						 * last given the store's objects */
 	GListStore		*more;		/* (element-type GtkStringObject), the "more matches" row, if any */
@@ -168,27 +168,25 @@ gs_search_page_update_row_apps (GsSearchPage *self)
 static void
 gs_search_page_refresh (GsSearchPage *self)
 {
-	const GsState *state = gs_store_get_state (self->store);
 	const GsResultSet *result;
 	GsResultStatus status;
 
-	if (self->shown == NULL)
+	if (gs_query_view_get_key (self->view) == NULL)
 		return;
 
 	/* the rows of the term before stay until those of this one are
-	 * there, and the spinner comes after a delay */
-	status = gs_state_get_result_status (state, self->shown);
+	 * there, and the spinner comes after a delay; the view keeps them */
+	status = gs_query_view_get_status (self->view);
 	if (status == GS_RESULT_STATUS_LOADING)
 		return;
-	result = gs_state_lookup_result (state, self->shown);
+	result = gs_query_view_get_result (self->view);
 	gs_search_page_waiting_cancel (self);
 
 	if (result->keys->len == 0) {
 		if (status == GS_RESULT_STATUS_FAILED)
-			g_debug ("failed to get search apps for %s", self->shown);
+			g_debug ("failed to get search apps for %s", gs_query_view_get_key (self->view));
 		else
 			g_debug ("no search results to show");
-		gs_result_model_set_keys (self->model, NULL, 0);
 		gs_search_page_set_more (self, 0);
 		if (self->value && self->value[0])
 			gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "no-results");
@@ -197,7 +195,6 @@ gs_search_page_refresh (GsSearchPage *self)
 		return;
 	}
 
-	gs_result_model_set_keys (self->model, (GRefString **) result->keys->pdata, result->keys->len);
 	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "results");
 
 	/* the rows show the object a plugin returned last for their key; a
@@ -234,13 +231,13 @@ gs_search_page_refresh (GsSearchPage *self)
 	}
 }
 
+/* The store replaced the search's result set; the view has changed the
+ * model's keys already */
 static void
-gs_search_page_store_committed_cb (GsStore      *store,
-                                   GsCommit     *commit,
-                                   GsSearchPage *self)
+gs_search_page_view_changed_cb (GsQueryView  *view,
+                                GsSearchPage *self)
 {
-	if (gs_changeset_has_query (commit->changes, self->shown))
-		gs_search_page_refresh (self);
+	gs_search_page_refresh (self);
 }
 
 static gboolean
@@ -304,17 +301,6 @@ gs_search_page_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
 	return 0;
 }
 
-/* Stops watching the result set shown; it stays shown, and is what the page
- * shows at once when it watches it again */
-static void
-gs_search_page_unwatch (GsSearchPage *self)
-{
-	if (!self->watching)
-		return;
-	gs_store_unwatch_query (self->store, self->shown, GS_QUERY_PRIORITY_FOCUS);
-	self->watching = FALSE;
-}
-
 /* Watches the result set of the search for the current term: the store
  * loads it if it has none, or one read before a change, and again whenever
  * a source changes while the page watches it. */
@@ -322,7 +308,6 @@ static void
 gs_search_page_load (GsSearchPage *self)
 {
 	g_autoptr(GsAppQuery) query = NULL;
-	g_autofree gchar *key = NULL;
 	const gchar *keywords[2] = { NULL, };
 	const GsResultSet *result;
 
@@ -345,17 +330,14 @@ gs_search_page_load (GsSearchPage *self)
 				  NULL);
 
 	/* only refine the apps which are shown, as there can be hundreds of
-	 * them for short search terms; the new key is watched before the old
-	 * one is unwatched, so a result watched again keeps a watcher */
-	key = gs_store_watch_query (self->store, query, GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED,
-				    gs_search_page_presort_cb, self, GS_QUERY_PRIORITY_FOCUS);
-	gs_search_page_unwatch (self);
-	self->watching = TRUE;
-	if (g_strcmp0 (key, self->shown) != 0) {
+	 * them for short search terms; the view watches the new key before
+	 * it unwatches the old one, so a result watched again keeps a
+	 * watcher, and a result loaded before is in the model at once. A
+	 * hidden page's view watches it once it is active again. */
+	if (gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED,
+				     gs_search_page_presort_cb, self))
 		GS_UI_TRACE_EVENT ("load-start", "search");
-		g_free (self->shown);
-		self->shown = g_steal_pointer (&key);
-	}
+	gs_query_view_set_active (self->view, TRUE);
 
 	/* A result loaded before is shown at once, and keeps its keys while
 	 * it is loaded again. Otherwise show the spinner if this is a new
@@ -363,7 +345,7 @@ gs_search_page_load (GsSearchPage *self)
 	 * showing some search results, as that could result in very briefly
 	 * flashing the spinner before switching to the new results, which is
 	 * jarring. */
-	result = gs_state_lookup_result (gs_store_get_state (self->store), self->shown);
+	result = gs_query_view_get_result (self->view);
 	if (result != NULL && result->loaded) {
 		gs_search_page_refresh (self);
 		return;
@@ -450,15 +432,15 @@ gs_search_page_clear (GsSearchPage *self)
 {
 	g_return_if_fail (GS_IS_SEARCH_PAGE (self));
 
-	gs_search_page_unwatch (self);
+	/* without a query, the view's model is empty, so the UI shows no
+	 * glimpse of old search results when next switching to the page */
+	gs_query_view_set_active (self->view, FALSE);
+	gs_query_view_set_query (self->view, NULL, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
 	gs_search_page_waiting_cancel (self);
-	g_clear_pointer (&self->shown, g_free);
 	g_clear_pointer (&self->value, g_free);
 	g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
 
-	/* Reset the UI so we don’t show a glimpse of old search results when
-	 * next switching to the search page. */
-	gs_result_model_set_keys (self->model, NULL, 0);
+	/* Reset the rest of the UI */
 	gs_search_page_set_more (self, 0);
 	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "no-search");
 }
@@ -476,7 +458,7 @@ gs_search_page_switch_to (GsPage *page)
 
 	/* watching the results shown again loads them only if a source
 	 * changed while the page was hidden */
-	if (self->value && (self->changed || !self->watching))
+	if (self->value && (self->changed || !gs_query_view_get_active (self->view)))
 		gs_search_page_load (self);
 }
 
@@ -485,7 +467,7 @@ gs_search_page_switch_from (GsPage *page)
 {
 	GsSearchPage *self = GS_SEARCH_PAGE (page);
 
-	gs_search_page_unwatch (self);
+	gs_query_view_set_active (self->view, FALSE);
 }
 
 static GtkWidget *
@@ -540,7 +522,7 @@ gs_search_page_filters_changed_cb (GSettings    *settings,
 				   const gchar  *key,
 				   GsSearchPage *self)
 {
-	if (self->value != NULL && self->watching)
+	if (self->value != NULL && gs_query_view_get_active (self->view))
 		gs_search_page_load (self);
 }
 
@@ -575,9 +557,9 @@ gs_search_page_setup (GsPage *page,
 	gtk_list_box_bind_model (GTK_LIST_BOX (self->list_box_search), G_LIST_MODEL (rows),
 				 gs_search_page_create_row_cb, self, NULL);
 
-	self->committed_id = g_signal_connect (self->store, "committed",
-					       G_CALLBACK (gs_search_page_store_committed_cb),
-					       self);
+	self->view = gs_query_view_new (self->store, self->model, GS_QUERY_PRIORITY_FOCUS);
+	g_signal_connect (self->view, "changed",
+			  G_CALLBACK (gs_search_page_view_changed_cb), self);
 	self->settings = g_settings_new ("org.gnome.software");
 	g_signal_connect_object (self->settings, "changed::show-only-free-apps",
 				 G_CALLBACK (gs_search_page_filters_changed_cb), self, 0);
@@ -635,10 +617,9 @@ gs_search_page_dispose (GObject *object)
 	g_clear_object (&self->sizegroup_button_image);
 
 	gs_search_page_waiting_cancel (self);
-	if (self->store != NULL) {
-		gs_search_page_unwatch (self);
-		g_clear_signal_handler (&self->committed_id, self->store);
-	}
+	if (self->view != NULL)
+		g_signal_handlers_disconnect_by_func (self->view, gs_search_page_view_changed_cb, self);
+	g_clear_object (&self->view);
 	g_clear_object (&self->model);
 	g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
 	g_clear_object (&self->more);
@@ -657,7 +638,6 @@ gs_search_page_finalize (GObject *object)
 
 	g_free (self->appid_to_show);
 	g_free (self->value);
-	g_free (self->shown);
 
 	G_OBJECT_CLASS (gs_search_page_parent_class)->finalize (object);
 }
