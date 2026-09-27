@@ -114,6 +114,37 @@ gs_app_tile_schedule_refresh (GsAppTile *self)
 	priv->app_notify_idle_id = g_idle_add (gs_app_tile_app_notify_idle_cb, self);
 }
 
+static void gs_app_tile_app_notify_cb (GsApp      *app,
+				       GParamSpec *pspec,
+				       GsAppTile  *self);
+
+/* A tile hears of its app's state and record from the handle once the
+ * store knows the app (ARCHITECTURE.md, 9.3), and of the app moving to
+ * another key. From the object it hears of its icons being downloaded,
+ * which no record says, and, while the store does not know the app, of
+ * what the tile shows of it then. */
+static void
+gs_app_tile_connect_app (GsAppTile *self)
+{
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+
+	if (priv->app == NULL)
+		return;
+
+	g_signal_handlers_disconnect_by_func (priv->app, gs_app_tile_app_notify_cb, self);
+	g_signal_connect (priv->app, "notify::icons-state",
+			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
+	if (!priv->following_app)
+		return;
+
+	g_signal_connect (priv->app, "notify::state",
+			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
+	g_signal_connect (priv->app, "notify::name",
+			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
+	g_signal_connect (priv->app, "notify::summary",
+			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
+}
+
 /* Whether the tile reads its app's state off the object rather than the
  * handle, as the gs_app_handle_*_or_app() readers do while the store does
  * not know the app; returns whether that changed. */
@@ -126,31 +157,44 @@ gs_app_tile_follow_app (GsAppTile *self)
 	if (follow == priv->following_app)
 		return FALSE;
 	priv->following_app = follow;
+	gs_app_tile_connect_app (self);
 	return TRUE;
 }
 
 static void gs_app_tile_show_app (GsAppTile *self,
 				  GsApp     *app,
 				  gboolean   update_handle);
+static gboolean gs_app_tile_update_handle (GsAppTile *self);
 
 /* gs_app_tile_get_state() is the only thing a tile reads off the handle;
  * progress and actions are filtered to spare a refresh for a property
  * change nothing here shows, unless they made the store know the app.
  *
- * A tile bound to a key the store had no object for takes the object once
- * the store has one. */
+ * When the app moved to another key, the tile takes the handle of that
+ * key. A tile bound to a key the store had no object for takes the object
+ * once the store has one, wherever it moved. */
 static void
 gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_data)
 {
 	GsAppTile *self = GS_APP_TILE (user_data);
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+	gboolean moved = g_strcmp0 (pspec->name, "moved-to") == 0;
 
 	if (priv->app == NULL) {
-		g_autoptr(GsApp) app = gs_store_dup_object (priv->store,
-							     gs_app_handle_get_key (GS_APP_HANDLE (object)));
+		g_autoptr(GsApp) app = NULL;
 
+		if (moved)
+			gs_store_follow_handle (priv->store, &priv->handle, &priv->handle_notify_id,
+						G_CALLBACK (gs_app_tile_handle_notify_cb), self);
+		app = gs_store_dup_object (priv->store, gs_app_handle_get_key (priv->handle));
 		if (app != NULL)
 			gs_app_tile_show_app (self, app, FALSE);
+		return;
+	}
+
+	if (moved) {
+		if (gs_app_tile_update_handle (self))
+			gs_app_tile_schedule_refresh (self);
 		return;
 	}
 
@@ -181,20 +225,12 @@ gs_app_tile_update_handle (GsAppTile *self)
 	return TRUE;
 }
 
-/* A tile hears of its app's state and record from the handle once the
- * store knows the app (ARCHITECTURE.md, 9.3), and of every change of the
- * object before; either way, a change of the object may have moved it to
- * another key, and its icons being downloaded are in no record. */
 static void
 gs_app_tile_app_notify_cb (GsApp *app, GParamSpec *pspec, GsAppTile *self)
 {
-	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-
-	if (!gs_app_tile_update_handle (self) &&
-	    !priv->following_app &&
-	    g_strcmp0 (pspec->name, "icons-state") != 0)
-		return;
-
+	/* a store which does not know the app yet may know its new key */
+	if (g_strcmp0 (pspec->name, "state") == 0)
+		gs_app_tile_update_handle (self);
 	gs_app_tile_schedule_refresh (self);
 }
 
@@ -303,8 +339,7 @@ gs_app_tile_show_app (GsAppTile *self,
 	gs_app_tile_follow_app (self);
 
 	if (priv->app != NULL) {
-		g_signal_connect (priv->app, "notify",
-				  G_CALLBACK (gs_app_tile_app_notify_cb), self);
+		gs_app_tile_connect_app (self);
 
 		/* optional refresh */
 		if (klass->refresh != NULL)

@@ -873,6 +873,14 @@ handle_notify_cb (GObject    *object,
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
 
+	/* the store saw the app move to another key, as a list refined it:
+	 * the page shows the new key's record and operations */
+	if (g_strcmp0 (pspec->name, "moved-to") == 0) {
+		gs_details_page_update_handle (self);
+		g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
+		return;
+	}
+
 	/* the store committed a change of the app's state, progress or
 	 * actions: the header shows it in the same frame */
 	gs_details_page_refresh_progress (self);
@@ -2411,7 +2419,9 @@ gs_details_page_load_stage1_cb (GObject *source,
 	self->loading = FALSE;
 	gs_details_page_end_load (self);
 
-	/* the refine may have given the app its full key, such as its origin */
+	/* the refine may have given the app its full key, such as its origin;
+	 * the store sees that as a move only of an object it held before, not
+	 * of one loaded from a file or a link */
 	gs_details_page_update_handle (self);
 
 	if (gs_app_get_kind (self->app) == AS_COMPONENT_KIND_UNKNOWN ||
