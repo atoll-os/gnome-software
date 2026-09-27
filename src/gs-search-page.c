@@ -45,8 +45,6 @@ struct _GsSearchPage
 	GSettings		*settings;	/* (owned) (nullable) until setup */
 
 	GsResultModel		*model;		/* the keys of @shown */
-	GPtrArray		*walked_keys;	/* (owned) (nullable), the keys whose rows were
-						 * last given the store's objects */
 	GListStore		*more;		/* (element-type GtkStringObject), the "more matches" row, if any */
 
 	GtkWidget		*list_box_search;
@@ -143,25 +141,6 @@ gs_search_page_set_more (GsSearchPage *self,
 	}
 }
 
-/* Gives each row the object a plugin returned last for its key */
-static void
-gs_search_page_update_row_apps (GsSearchPage *self)
-{
-	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_search);
-	     row != NULL;
-	     row = gtk_widget_get_next_sibling (row)) {
-		g_autoptr(GRefString) key = NULL;
-		g_autoptr(GsApp) app = NULL;
-
-		if (!GS_IS_APP_ROW (row))
-			continue;
-		key = gs_app_key_for_app (gs_app_row_get_app (GS_APP_ROW (row)));
-		app = (key != NULL) ? gs_store_dup_object (self->store, key) : NULL;
-		if (app != NULL && app != gs_app_row_get_app (GS_APP_ROW (row)))
-			gs_app_row_set_app (GS_APP_ROW (row), app);
-	}
-}
-
 /* Shows the result set of the search (ARCHITECTURE.md, 9.5): its keys
  * change the model by a keyed diff, so the rows of the apps which stay are
  * kept, and a result being loaded again keeps the keys it had. */
@@ -199,15 +178,6 @@ gs_search_page_refresh (GsSearchPage *self)
 
 	gs_result_model_set_keys (self->model, (GRefString **) result->keys->pdata, result->keys->len);
 	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "results");
-
-	/* the rows show the object a plugin returned last for their key; a
-	 * result replaced without new keys, as a watch changed it, keeps the
-	 * rows of the last walk */
-	if (result->keys != self->walked_keys) {
-		g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
-		self->walked_keys = g_ptr_array_ref (result->keys);
-		gs_search_page_update_row_apps (self);
-	}
 
 	/* too many results */
 	if (result->truncated) {
@@ -454,7 +424,6 @@ gs_search_page_clear (GsSearchPage *self)
 	gs_search_page_waiting_cancel (self);
 	g_clear_pointer (&self->shown, g_free);
 	g_clear_pointer (&self->value, g_free);
-	g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
 
 	/* Reset the UI so we don’t show a glimpse of old search results when
 	 * next switching to the search page. */
@@ -640,7 +609,6 @@ gs_search_page_dispose (GObject *object)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	}
 	g_clear_object (&self->model);
-	g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
 	g_clear_object (&self->more);
 	g_clear_object (&self->settings);
 	g_clear_object (&self->store);

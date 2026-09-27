@@ -228,7 +228,8 @@ _row_unrevealed_cb (GsAppRow         *app_row,
  * @self: a #GsUpdatesSection
  * @keys: (array length=n_keys): the keys of the updates the section shows,
  *   in order
- * @apps: (array length=n_keys): the object shown for each key
+ * @apps: (array length=n_keys): the object of each key, which a new row
+ *   shows first and the section's operations run on
  * @n_keys: the number of @keys
  *
  * Shows the updates of @keys. The section's model changes by a keyed diff
@@ -270,21 +271,8 @@ gs_updates_section_set_keys (GsUpdatesSection  *self,
 		gs_app_row_unreveal (GS_APP_ROW (row));
 	}
 
+	/* a row which stays follows its key's object itself (GsAppRow) */
 	_apply_keys (self);
-
-	/* a row shows another object of its app, as the list which listed it */
-	for (GtkWidget *row = gtk_widget_get_first_child (self->listbox);
-	     row != NULL;
-	     row = gtk_widget_get_next_sibling (row)) {
-		GRefString *key = g_object_get_data (G_OBJECT (row), "gs-updates-section-key");
-		GsApp *app;
-
-		if (key == NULL || g_hash_table_contains (self->leaving, key))
-			continue;
-		app = g_hash_table_lookup (self->apps, key);
-		if (app != NULL && gs_app_row_get_app (GS_APP_ROW (row)) != app)
-			gs_app_row_set_app (GS_APP_ROW (row), app);
-	}
 
 	/* the objects of the keys no longer shown go */
 	{

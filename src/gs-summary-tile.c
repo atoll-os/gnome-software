@@ -332,6 +332,7 @@ gs_summary_tile_new_for_handle (GsStore     *store,
 				gboolean     release_date_tooltip)
 {
 	g_autoptr(GsApp) app = gs_store_dup_object (store, gs_app_handle_get_key (handle));
+	const GsAppRecord *record = gs_app_handle_get_record (handle);
 	g_autofree gchar *tooltip = NULL;
 	GtkWidget *tile = gs_summary_tile_new (app);
 
@@ -339,8 +340,10 @@ gs_summary_tile_new_for_handle (GsStore     *store,
 	if (!release_date_tooltip || app == NULL)
 		return tile;
 
-	/* the latest release date in relative format (e.g. "10 days ago") */
-	tooltip = gs_utils_time_to_datestring (gs_app_get_release_date (app));
+	/* the latest release date in relative format (e.g. "10 days ago"),
+	 * which the sections were sorted by */
+	tooltip = gs_utils_time_to_datestring ((record != NULL) ? record->meta->release_date
+								: gs_app_get_release_date (app));
 	gtk_widget_set_tooltip_text (tile, tooltip);
 	return tile;
 }
