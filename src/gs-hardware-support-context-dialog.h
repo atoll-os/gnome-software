@@ -16,6 +16,7 @@
 
 #include "gs-app.h"
 #include "gs-info-window.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -28,6 +29,8 @@ GsHardwareSupportContextDialog	*gs_hardware_support_context_dialog_new		(GsApp		
 GsApp				*gs_hardware_support_context_dialog_get_app	(GsHardwareSupportContextDialog	*self);
 void				 gs_hardware_support_context_dialog_set_app	(GsHardwareSupportContextDialog	*self,
 										 GsApp				*app);
+void				 gs_hardware_support_context_dialog_set_store	(GsHardwareSupportContextDialog	*self,
+										 GsStore			*store);
 
 void gs_hardware_support_context_dialog_get_control_support (GdkDisplay     *display,
                                                              GPtrArray      *relations,

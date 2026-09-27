@@ -17,6 +17,7 @@
 #include "gs-app.h"
 #include "gs-info-window.h"
 #include "gs-lozenge.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -29,6 +30,8 @@ GsAgeRatingContextDialog	*gs_age_rating_context_dialog_new		(GsApp				*app);
 GsApp				*gs_age_rating_context_dialog_get_app		(GsAgeRatingContextDialog	*self);
 void				 gs_age_rating_context_dialog_set_app		(GsAgeRatingContextDialog	*self,
 										 GsApp				*app);
+void				 gs_age_rating_context_dialog_set_store	(GsAgeRatingContextDialog	*self,
+										 GsStore			*store);
 
 gchar *gs_age_rating_context_dialog_format_age_short (AsContentRatingSystem system,
                                                       guint                 age);

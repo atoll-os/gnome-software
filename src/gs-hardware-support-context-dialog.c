@@ -41,10 +41,13 @@
 #include <locale.h>
 
 #include "gs-app.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
 #include "gs-common.h"
 #include "gs-context-dialog-row.h"
 #include "gs-hardware-support-context-dialog.h"
 #include "gs-lozenge.h"
+#include "gs-store.h"
 
 struct _GsHardwareSupportContextDialog
 {
@@ -52,7 +55,10 @@ struct _GsHardwareSupportContextDialog
 
 	GsApp			*app;  /* (nullable) (owned) */
 	gulong			 app_notify_handler_relations;
-	gulong			 app_notify_handler_name;
+
+	GsStore			*store;  /* (owned) (nullable) */
+	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
+	gulong			 handle_notify_id;
 
 	GtkWidget		*lozenge;
 	GtkLabel		*title;
@@ -779,6 +785,41 @@ app_notify_cb (GObject    *obj,
 }
 
 static void
+handle_notify_cb (GObject    *obj,
+                  GParamSpec *pspec,
+                  gpointer    user_data)
+{
+	GsHardwareSupportContextDialog *self = GS_HARDWARE_SUPPORT_CONTEXT_DIALOG (user_data);
+
+	update_relations_list (self);
+}
+
+/* Takes the store's handle for the key of self->app; the key can change
+ * while the plugins learn more about the app (ARCHITECTURE.md, 9.3), as
+ * gs-app-row.c does. */
+static void
+gs_hardware_support_context_dialog_update_handle (GsHardwareSupportContextDialog *self)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (self->store != NULL && self->app != NULL)
+		key = gs_app_key_for_app (self->app);
+	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
+		return;
+
+	if (self->handle != NULL) {
+		g_clear_signal_handler (&self->handle_notify_id, self->handle);
+		g_clear_object (&self->handle);
+	}
+	if (key == NULL)
+		return;
+
+	self->handle = gs_store_get_handle (self->store, key);
+	self->handle_notify_id = g_signal_connect (self->handle, "notify",
+						   G_CALLBACK (handle_notify_cb), self);
+}
+
+static void
 contribute_info_row_activated_cb (AdwButtonRow *row,
 				  GsHardwareSupportContextDialog *self)
 {
@@ -837,6 +878,7 @@ gs_hardware_support_context_dialog_dispose (GObject *object)
 	GsHardwareSupportContextDialog *self = GS_HARDWARE_SUPPORT_CONTEXT_DIALOG (object);
 
 	gs_hardware_support_context_dialog_set_app (self, NULL);
+	g_clear_object (&self->store);
 
 	G_OBJECT_CLASS (gs_hardware_support_context_dialog_parent_class)->dispose (object);
 }
@@ -935,17 +977,41 @@ gs_hardware_support_context_dialog_set_app (GsHardwareSupportContextDialog *self
 		return;
 
 	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
-	g_clear_signal_handler (&self->app_notify_handler_name, self->app);
 
 	g_set_object (&self->app, app);
 
 	if (self->app != NULL) {
+		/* relations are not (yet) in the store's record
+		 * (ARCHITECTURE.md, 4.1), so they stay on the app object;
+		 * name is, and is covered by the handle's "notify" below. */
 		self->app_notify_handler_relations = g_signal_connect (self->app, "notify::relations", G_CALLBACK (app_notify_cb), self);
-		self->app_notify_handler_name = g_signal_connect (self->app, "notify::name", G_CALLBACK (app_notify_cb), self);
 	}
+
+	gs_hardware_support_context_dialog_update_handle (self);
 
 	/* Update the UI. */
 	update_relations_list (self);
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_APP]);
+}
+
+/**
+ * gs_hardware_support_context_dialog_set_store:
+ * @self: a #GsHardwareSupportContextDialog
+ * @store: (nullable): the #GsStore to take the app's record from
+ *
+ * Makes the dialog read the name the store derives for its app
+ * (ARCHITECTURE.md, 9.3) rather than the app object's own, and listen to
+ * the store's handle for when it changes.
+ */
+void
+gs_hardware_support_context_dialog_set_store (GsHardwareSupportContextDialog *self,
+                                              GsStore                        *store)
+{
+	g_return_if_fail (GS_IS_HARDWARE_SUPPORT_CONTEXT_DIALOG (self));
+
+	if (!g_set_object (&self->store, store))
+		return;
+	gs_hardware_support_context_dialog_update_handle (self);
+	update_relations_list (self);
 }

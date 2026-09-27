@@ -7210,6 +7210,8 @@ snapshot_meta_unlocked (GsAppPrivate  *priv,
 	if (priv->permissions != NULL && gs_app_permissions_is_sealed (priv->permissions))
 		meta->permissions = g_object_ref (priv->permissions);
 
+	meta->quirk = priv->quirk;
+
 	*out_addons = ref_list_apps (priv->addons);
 	*out_related = ref_list_apps (priv->related);
 	if (priv->runtime != NULL)
@@ -7278,6 +7280,10 @@ gs_app_snapshot_facts (GsApp                      *app,
 			install->size_installed = priv->size_installed;
 		if (priv->size_download_type == GS_SIZE_TYPE_VALID)
 			install->size_download = priv->size_download;
+		if (priv->size_user_data_type == GS_SIZE_TYPE_VALID)
+			install->size_user_data = priv->size_user_data;
+		if (priv->size_cache_data_type == GS_SIZE_TYPE_VALID)
+			install->size_cache_data = priv->size_cache_data;
 	}
 
 	g_mutex_unlock (&priv->mutex);

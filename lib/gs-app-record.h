@@ -49,6 +49,8 @@ typedef struct {
 	AsUrgencyKind		 urgency;
 	guint64			 size_installed;
 	guint64			 size_download;
+	guint64			 size_user_data;	/* 0: unknown, as the sizes above */
+	guint64			 size_cache_data;	/* 0: unknown, as the sizes above */
 } GsAppInstall;
 
 typedef struct {
@@ -70,6 +72,7 @@ typedef struct {
 	GPtrArray		*addons;	/* (nullable) (element-type GRefString), keys */
 	GPtrArray		*related;	/* (nullable) (element-type GRefString), keys */
 	GRefString		*runtime;	/* (nullable), a key */
+	guint64			 quirk;		/* the GsAppQuirk bitmask; a plain scalar, "reported value replaces" like developer/origin_ui */
 } GsAppMeta;
 
 typedef struct {

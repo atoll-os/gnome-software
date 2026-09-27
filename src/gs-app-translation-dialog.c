@@ -35,16 +35,22 @@
 #include <locale.h>
 
 #include "gs-app.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
 #include "gs-app-translation-dialog.h"
 #include "gs-common.h"
 #include "gs-lozenge.h"
+#include "gs-store.h"
 
 struct _GsAppTranslationDialog
 {
 	GsInfoWindow		 parent_instance;
 
 	GsApp			*app;  /* (not nullable) (owned) */
-	gulong			 app_notify_name_handler;
+
+	GsStore			*store;  /* (owned) (nullable) */
+	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
+	gulong			 handle_notify_id;
 
 	GtkLabel		*title;
 	GtkLabel		*description;
@@ -80,13 +86,33 @@ update_labels (GsAppTranslationDialog *self)
 }
 
 static void
-app_notify_cb (GObject    *obj,
-               GParamSpec *pspec,
-               gpointer    user_data)
+handle_notify_cb (GObject    *obj,
+                  GParamSpec *pspec,
+                  gpointer    user_data)
 {
 	GsAppTranslationDialog *self = GS_APP_TRANSLATION_DIALOG (user_data);
 
 	update_labels (self);
+}
+
+/* Takes the store's handle for the key of self->app (ARCHITECTURE.md, 9.3);
+ * self->app never changes after construction, so unlike gs-app-row.c this
+ * only ever needs to run once, when the store arrives. */
+static void
+gs_app_translation_dialog_update_handle (GsAppTranslationDialog *self)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (self->store == NULL || self->handle != NULL)
+		return;
+
+	key = gs_app_key_for_app (self->app);
+	if (key == NULL)
+		return;
+
+	self->handle = gs_store_get_handle (self->store, key);
+	self->handle_notify_id = g_signal_connect (self->handle, "notify",
+						   G_CALLBACK (handle_notify_cb), self);
 }
 
 static const gchar *
@@ -155,10 +181,8 @@ gs_app_translation_dialog_set_property (GObject      *object,
 	case PROP_APP:
 		/* Construct only */
 		g_assert (self->app == NULL);
-		g_assert (self->app_notify_name_handler == 0);
 
 		self->app = g_value_dup_object (value);
-		self->app_notify_name_handler = g_signal_connect (self->app, "notify::name", G_CALLBACK (app_notify_cb), self);
 
 		/* Update the UI. */
 		update_labels (self);
@@ -176,8 +200,12 @@ gs_app_translation_dialog_dispose (GObject *object)
 {
 	GsAppTranslationDialog *self = GS_APP_TRANSLATION_DIALOG (object);
 
-	g_clear_signal_handler (&self->app_notify_name_handler, self->app);
 	g_clear_object (&self->app);
+
+	if (self->handle != NULL)
+		g_clear_signal_handler (&self->handle_notify_id, self->handle);
+	g_clear_object (&self->handle);
+	g_clear_object (&self->store);
 
 	G_OBJECT_CLASS (gs_app_translation_dialog_parent_class)->dispose (object);
 }
@@ -251,6 +279,27 @@ gs_app_translation_dialog_get_app (GsAppTranslationDialog *self)
 	g_return_val_if_fail (GS_IS_APP_TRANSLATION_DIALOG (self), NULL);
 
 	return self->app;
+}
+
+/**
+ * gs_app_translation_dialog_set_store:
+ * @self: a #GsAppTranslationDialog
+ * @store: (nullable): the #GsStore to take the app's name from
+ *
+ * Makes the dialog read the name the store derives for its app
+ * (ARCHITECTURE.md, 9.3) rather than the app object's own, and listen to
+ * the store's handle for when it changes.
+ */
+void
+gs_app_translation_dialog_set_store (GsAppTranslationDialog *self,
+                                     GsStore                *store)
+{
+	g_return_if_fail (GS_IS_APP_TRANSLATION_DIALOG (self));
+
+	if (!g_set_object (&self->store, store))
+		return;
+	gs_app_translation_dialog_update_handle (self);
+	update_labels (self);
 }
 
 /**
