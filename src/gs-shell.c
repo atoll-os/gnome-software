@@ -74,7 +74,6 @@ struct _GsShell
 	GCancellable		*cancellable;
 
 	GsPluginLoader		*plugin_loader;
-	gulong			 plugin_loader_reload_id;
 	gulong			 plugin_loader_notify_events_id;
 	gulong			 plugin_loader_notify_network_metered_id;
 	gulong			 plugin_loader_basic_auth_start_id;
@@ -1000,16 +999,6 @@ gs_shell_back_button_cb (GtkWidget *widget, GsShell *shell)
 }
 
 static void
-gs_shell_reload_cb (GsPluginLoader *plugin_loader, GsShell *shell)
-{
-	for (gsize i = 0; i < G_N_ELEMENTS (shell->pages); i++) {
-		GsPage *page = shell->pages[i];
-		if (page != NULL)
-			gs_page_reload (page);
-	}
-}
-
-static void
 gs_shell_details_page_metainfo_loaded_cb (GtkWidget *details_page,
 					  GsApp *app,
 					  GsShell *self)
@@ -1028,8 +1017,9 @@ change_mode_idle (gpointer user_data)
 {
 	GsShell *shell = user_data;
 
-	gs_page_reload (GS_PAGE (shell->pages[GS_SHELL_MODE_UPDATES]));
-	gs_page_reload (GS_PAGE (shell->pages[GS_SHELL_MODE_INSTALLED]));
+	/* The Updates and Installed pages watch their lists since they were
+	 * set up, so the store loaded them already, and loads them again when
+	 * their sources change (ARCHITECTURE.md, 9.5). */
 
 	/* The overview is shown, so load the categories for when they are opened */
 	gs_category_page_prefetch (GS_CATEGORY_PAGE (shell->pages[GS_SHELL_MODE_CATEGORY]));
@@ -1049,11 +1039,6 @@ overview_page_refresh_done (GsOverviewPage *overview_page, gpointer data)
 	GsShell *shell = data;
 
 	g_clear_signal_handler (&shell->overview_page_refreshed_id, overview_page);
-
-	/* now that we're finished with the loading page, connect the reload signal handler */
-	shell->plugin_loader_reload_id =
-		g_signal_connect (shell->plugin_loader, "reload",
-			          G_CALLBACK (gs_shell_reload_cb), shell);
 
 	/* schedule to change the mode in an idle callback, since it can take a
 	 * while and this callback handler is typically called at the end of a
@@ -1080,13 +1065,7 @@ initial_refresh_done (GsLoadingPage *loading_page, gpointer data)
 			g_signal_connect (shell->pages[GS_SHELL_MODE_OVERVIEW], "refreshed",
 				          G_CALLBACK (overview_page_refresh_done), shell);
 		gs_overview_page_load (GS_OVERVIEW_PAGE (shell->pages[GS_SHELL_MODE_OVERVIEW]));
-		return;
 	}
-
-	/* now that we're finished with the loading page, connect the reload signal handler */
-	shell->plugin_loader_reload_id =
-		g_signal_connect (shell->plugin_loader, "reload",
-			          G_CALLBACK (gs_shell_reload_cb), shell);
 }
 
 static gboolean
@@ -2834,7 +2813,6 @@ gs_shell_dispose (GObject *object)
 	}
 	g_clear_object (&shell->cancellable);
 
-	g_clear_signal_handler (&shell->plugin_loader_reload_id, shell->plugin_loader);
 	g_clear_signal_handler (&shell->plugin_loader_notify_events_id, shell->plugin_loader);
 	g_clear_signal_handler (&shell->plugin_loader_notify_network_metered_id, shell->plugin_loader);
 	g_clear_signal_handler (&shell->plugin_loader_basic_auth_start_id, shell->plugin_loader);

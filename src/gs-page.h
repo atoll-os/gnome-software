@@ -21,13 +21,8 @@ struct _GsPageClass
 {
 	GtkWidgetClass	 parent_class;
 
-	void		(*app_installed)	(GsPage		 *page,
-						 GsApp		 *app);
-	void		(*app_removed)		(GsPage		 *page,
-						 GsApp		 *app);
 	void		(*switch_to)		(GsPage		 *page);
 	void		(*switch_from)		(GsPage		 *page);
-	void		(*reload)		(GsPage		 *page);
 	gboolean	(*setup)		(GsPage		 *page,
 						 GsShell	*shell,
 						 GsPluginLoader	*plugin_loader,
@@ -61,7 +56,6 @@ void		 gs_page_launch_app			(GsPage		*page,
 void		 gs_page_switch_to			(GsPage		*page);
 void		 gs_page_switch_from			(GsPage		*page);
 void		 gs_page_scroll_up			(GsPage		*page);
-void		 gs_page_reload				(GsPage		*page);
 gboolean	 gs_page_setup				(GsPage		*page,
 							 GsShell	*shell,
 							 GsPluginLoader	*plugin_loader,

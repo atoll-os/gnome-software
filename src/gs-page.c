@@ -120,8 +120,6 @@ gs_page_handle_installed (GsPageHelper   *helper,
 			  gboolean        ret,
 			  const GError   *error)
 {
-	GsPage *page = helper->page;
-
 	gs_application_emit_install_resources_done (GS_APPLICATION (g_application_get_default ()), NULL, error);
 
 	if (g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
@@ -158,11 +156,6 @@ gs_page_handle_installed (GsPageHelper   *helper,
 	    !gtk_window_is_active (GTK_WINDOW (gtk_widget_get_ancestor (GTK_WIDGET (helper->page), GTK_TYPE_WINDOW))) &&
 	    ((helper->interaction) & GS_SHELL_INTERACTION_NOTIFY) != 0)
 		gs_app_notify_installed (helper->app);
-
-	if (gs_app_is_installed (helper->app) &&
-	    GS_PAGE_GET_CLASS (page)->app_installed != NULL) {
-		GS_PAGE_GET_CLASS (page)->app_installed (page, helper->app);
-	}
 }
 
 static void
@@ -189,8 +182,6 @@ gs_page_handle_removed (GsPageHelper   *helper,
 			gboolean        ret,
 			const GError   *error)
 {
-	GsPage *page = helper->page;
-
 	if (g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
 	    g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
 		g_debug ("%s", error->message);
@@ -212,11 +203,6 @@ gs_page_handle_removed (GsPageHelper   *helper,
 		g_autoptr(GsAppList) list = gs_app_list_new ();
 		gs_app_list_add (list, helper->app);
 		gs_utils_reboot_notify (list, FALSE);
-	}
-
-	if (!gs_app_is_installed (helper->app) &&
-	    GS_PAGE_GET_CLASS (page)->app_removed != NULL) {
-		GS_PAGE_GET_CLASS (page)->app_removed (page, helper->app);
 	}
 }
 
@@ -989,16 +975,6 @@ gs_page_scroll_up (GsPage *page)
 	adj = gs_page_get_vadjustment (page);
 	if (adj)
 		gtk_adjustment_set_value (adj, gtk_adjustment_get_lower (adj));
-}
-
-void
-gs_page_reload (GsPage *page)
-{
-	GsPageClass *klass;
-	g_return_if_fail (GS_IS_PAGE (page));
-	klass = GS_PAGE_GET_CLASS (page);
-	if (klass->reload != NULL)
-		klass->reload (page);
 }
 
 gboolean
