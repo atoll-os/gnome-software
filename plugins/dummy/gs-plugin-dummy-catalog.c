@@ -1436,8 +1436,8 @@ fake_activate_cb (GSimpleAction *action,
 		make_updatable (self, what + strlen ("updatable "));
 		return;
 	}
-	/* what the plugin posts when its data changed: the store learns at
-	 * once, the pages after the plugin loader's delay */
+	/* what the plugin posts when its data changed: the plugin loader
+	 * tells the store, which is how the pages learn about it */
 	if (g_str_equal (what, "source-changed")) {
 		gs_plugin_reload (GS_PLUGIN (self));
 		return;

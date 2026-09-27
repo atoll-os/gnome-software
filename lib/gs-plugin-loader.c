@@ -39,8 +39,6 @@
 #include "gs-store-runner.h"
 #include "gs-utils.h"
 
-#define GS_PLUGIN_LOADER_RELOAD_DELAY		5	/* s */
-
 struct _GsPluginLoader
 {
 	GObject			 parent;
@@ -63,7 +61,6 @@ struct _GsPluginLoader
 	guint			 scale;
 	int			 cpu_priority;  /* a `G_PRIORITY_*` value */
 
-	guint			 reload_id;
 	GHashTable		*disallow_updates;	/* GsPlugin : const char *name */
 	GHashTable		*set_up_plugins;	/* (owned) (element-type GsPlugin); plugins whose setup was started */
 
@@ -96,7 +93,6 @@ G_DEFINE_TYPE (GsPluginLoader, gs_plugin_loader, G_TYPE_OBJECT)
 
 enum {
 	SIGNAL_PENDING_APPS_CHANGED,
-	SIGNAL_RELOAD,
 	SIGNAL_BASIC_AUTH_START,
 	SIGNAL_ASK_UNTRUSTED,
 	SIGNAL_OPERATION_FINISHED,
@@ -908,19 +904,10 @@ gs_plugin_loader_job_updates_changed_cb (GsPlugin *plugin,
 	gs_plugin_loader_post_source_changed (plugin_loader, plugin, GS_SOURCE_CHANGED_INSTALL);
 }
 
-static gboolean
-gs_plugin_loader_reload_delay_cb (gpointer user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (user_data);
-
-	/* notify shells */
-	g_debug ("emitting ::reload");
-	g_signal_emit (plugin_loader, signals[SIGNAL_RELOAD], 0);
-	plugin_loader->reload_id = 0;
-
-	return FALSE;
-}
-
+/* A plugin's data changed. This is the only way a change reaches the
+ * views: the store loads again what they watch (ARCHITECTURE.md, 9.5), so
+ * a burst of reloads during a load costs one more load of each query
+ * shown, not one per reload. */
 static void
 gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 			    GsPluginLoader *plugin_loader)
@@ -929,8 +916,6 @@ gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 	gs_plugin_loader_post_source_changed (plugin_loader, in_plugin,
 					      GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
 
-	if (plugin_loader->reload_id != 0)
-		return;
 	/* Let also the plugins know that the reload had been initiated;
 	   The GsPluginClass::reload is a signal function, but its default
 	   implementation can be used to notify the plugin. Such a plugin
@@ -946,10 +931,6 @@ gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 							      GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
 		}
 	}
-	plugin_loader->reload_id =
-		g_timeout_add_seconds (GS_PLUGIN_LOADER_RELOAD_DELAY,
-				       gs_plugin_loader_reload_delay_cb,
-				       plugin_loader);
 }
 
 static void
@@ -1856,11 +1837,6 @@ gs_plugin_loader_dispose (GObject *object)
 		g_clear_pointer (&plugin_loader->plugins, g_ptr_array_unref);
 	}
 
-	if (plugin_loader->reload_id != 0) {
-		g_source_remove (plugin_loader->reload_id);
-		plugin_loader->reload_id = 0;
-	}
-
 	/* Cancel any pending idle callbacks */
 	g_mutex_lock (&plugin_loader->idle_queue_mutex);
 	for (unsigned int i = plugin_loader->idle_queue->len; i > 0; i--) {
@@ -2051,11 +2027,6 @@ gs_plugin_loader_class_init (GsPluginLoaderClass *klass)
 			      G_TYPE_NONE, 2, GS_TYPE_PLUGIN_JOB, G_TYPE_POINTER);
 	signals [SIGNAL_PENDING_APPS_CHANGED] =
 		g_signal_new ("pending-apps-changed",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
-			      G_TYPE_NONE, 0);
-	signals [SIGNAL_RELOAD] =
-		g_signal_new ("reload",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
 			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
 			      G_TYPE_NONE, 0);

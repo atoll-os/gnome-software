@@ -1152,11 +1152,11 @@ gs_plugin_reload_cb (gpointer user_data)
  * gs_plugin_reload:
  * @plugin: a #GsPlugin
  *
- * Plugins that call this function should expect that all panels will
- * reload after a small delay, causing mush flashing, wailing and
- * gnashing of teeth.
+ * Tell the plugin loader that the data of the plugin changed: what the
+ * application shows from it is loaded again, and the other plugins'
+ * #GsPluginClass.reload is called.
  *
- * Plugins should not call this unless absolutely required.
+ * Plugins should call this only once their caches reflect the change.
  *
  * Since: 3.22
  **/
