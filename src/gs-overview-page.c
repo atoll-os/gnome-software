@@ -59,9 +59,6 @@ struct _GsOverviewPage
 	gboolean		 bound[SECTION_LAST];	/* whether the section's flow box shows its model */
 	GPtrArray		*shown_keys[SECTION_LAST];	/* (nullable), the keys of the result shown last */
 	gboolean		 settled;	/* no section and no category waits for a first load */
-	gboolean		 loading_categories;
-	gboolean		 load_categories_again;
-	guint32			 categories_meta;	/* the metadata generation the categories were loaded at */
 	gboolean		 shows_categories;
 	gboolean		 shows_all_apps;
 	gboolean		 featured_overwritten;
@@ -106,7 +103,11 @@ static void
 third_party_response_cb (AdwAlertDialog *dialog,
 			 const gchar *response,
 			 GsOverviewPage *self);
-static void gs_overview_page_load_categories (GsOverviewPage *self);
+
+/* The categories are not a result set: they are the page's watched load,
+ * which the store asks for again when the metadata changed since it was
+ * loaded (ARCHITECTURE.md, 9.5) */
+#define CATEGORIES_LOAD "overview-categories"
 
 static void
 app_activated_cb (GsOverviewPage *self, GsAppTile *tile)
@@ -429,12 +430,14 @@ refresh_section (GsOverviewPage *self,
 	}
 }
 
-/* Whether a section or the categories wait for their first load */
+/* Whether a section waits for its first load, or the categories for a load */
 static gboolean
 gs_overview_page_is_loading (GsOverviewPage *self,
 			     const GsState  *state)
 {
-	if (self->loading_categories)
+	const GsLoad *categories = gs_state_lookup_load (state, CATEGORIES_LOAD);
+
+	if (categories == NULL || !categories->loaded || categories->running)
 		return TRUE;
 	for (guint i = 0; i < SECTION_LAST; i++) {
 		const GsResultSet *result;
@@ -472,6 +475,7 @@ gs_overview_page_unwatch (GsOverviewPage *self)
 		if (self->keys[i] != NULL)
 			gs_store_unwatch_query (self->store, self->keys[i], GS_QUERY_PRIORITY_VISIBLE);
 	}
+	gs_store_unwatch_load (self->store, CATEGORIES_LOAD);
 	self->watching = FALSE;
 }
 
@@ -507,43 +511,16 @@ gs_overview_page_refresh (GsOverviewPage *self)
 		gs_overview_page_unwatch (self);
 }
 
-static guint32
-gs_overview_page_get_meta_gen (GsOverviewPage *self)
-{
-	GsGens sum;
-
-	gs_state_sum_gens (gs_store_get_state (self->store), &sum);
-	return sum.meta;
-}
-
-/* Loads the categories, or loads them again once the running load is done */
-static void
-request_categories_load (GsOverviewPage *self)
-{
-	if (self->loading_categories)
-		self->load_categories_again = TRUE;
-	else
-		gs_overview_page_load_categories (self);
-}
-
-/* The categories are not a result set: they are loaded again when the
- * metadata changed since they were loaded (ARCHITECTURE.md, 9.5) */
-static void
-gs_overview_page_update_categories (GsOverviewPage *self)
-{
-	if (gs_overview_page_get_meta_gen (self) <= self->categories_meta)
-		return;
-	request_categories_load (self);
-}
-
 static void
 gs_overview_page_store_committed_cb (GsStore        *store,
 				     GsCommit       *commit,
 				     GsOverviewPage *self)
 {
-	/* while hidden, the page loads them when it is shown again */
-	if (commit->changes->sources->len > 0 && self->watching)
-		gs_overview_page_update_categories (self);
+	/* a load of the categories started or ended */
+	if (gs_changeset_has_load (commit->changes, CATEGORIES_LOAD)) {
+		gs_overview_page_refresh (self);
+		return;
+	}
 
 	for (guint i = 0; i < SECTION_LAST; i++) {
 		if (gs_changeset_has_query (commit->changes, self->keys[i])) {
@@ -602,9 +579,13 @@ gs_overview_page_watch (GsOverviewPage *self)
 		if (placeholders)
 			GS_UI_TRACE_EVENT ("load-start", "overview");
 
-		/* the category sizes depend on the filters too */
-		request_categories_load (self);
+		/* the category sizes depend on the filters too; invalidated
+		 * before the watch, so a first watch loads them once */
+		gs_store_invalidate_load (self->store, CATEGORIES_LOAD, FALSE);
 	}
+	/* the store loads the categories while the page watches them, and
+	 * again when the metadata changes */
+	gs_store_watch_load (self->store, CATEGORIES_LOAD, NULL);
 
 	gs_overview_page_refresh (self);
 }
@@ -622,18 +603,15 @@ gs_overview_page_filters_changed_cb (GSettings      *settings,
 	gs_overview_page_watch (self);
 }
 
-/* The categories are shown; when the metadata or the filters changed
- * while they loaded, they are loaded again */
+/* The categories are shown; the store loads them again when the metadata
+ * or the filters changed while they loaded, and the page is refreshed
+ * once it committed the end */
 static void
 gs_overview_page_categories_done (GsOverviewPage *self)
 {
-	self->loading_categories = FALSE;
-	if (self->load_categories_again) {
-		self->load_categories_again = FALSE;
-		gs_overview_page_load_categories (self);
+	if (self->store == NULL)
 		return;
-	}
-	gs_overview_page_refresh (self);
+	gs_store_end_load (self->store, CATEGORIES_LOAD, TRUE);
 }
 
 typedef struct {
@@ -1231,16 +1209,18 @@ gs_overview_page_read_deployment_featured_keys (gchar **out_label,
 	return TRUE;
 }
 
+/* The store asks for a load of the categories (CATEGORIES_LOAD) */
 static void
-gs_overview_page_load_categories (GsOverviewPage *self)
+gs_overview_page_load_categories_cb (GsStore     *store,
+				     const gchar *key,
+				     gpointer     user_data)
 {
+	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	GsPluginRefineCategoriesFlags flags = GS_PLUGIN_REFINE_CATEGORIES_FLAGS_INTERACTIVE |
 	                                      GS_PLUGIN_REFINE_CATEGORIES_FLAGS_SIZE;
 	g_autoptr(GetCategoriesData) data = NULL;
 
-	self->loading_categories = TRUE;
-	self->categories_meta = gs_overview_page_get_meta_gen (self);
 	plugin_job = gs_plugin_job_list_categories_new (flags);
 
 	data = g_new0 (GetCategoriesData, 1);
@@ -1286,14 +1266,10 @@ gs_overview_page_switch_to (GsPage *page)
 	gs_grab_focus_when_mapped (self->scrolledwindow_overview);
 
 	first = self->keys[SECTION_FEATURED] == NULL;
-	if (!self->watching) {
-		/* the store loads the sections again if a source changed
-		 * while the page was hidden, keeping their keys meanwhile;
-		 * the page loads the categories again itself */
+	/* the store loads the sections and the categories again if a source
+	 * changed while the page was hidden, keeping their keys meanwhile */
+	if (!self->watching)
 		gs_overview_page_watch (self);
-		if (!first)
-			gs_overview_page_update_categories (self);
-	}
 	if (first)
 		reload_third_party_repo (self);
 }
@@ -1365,6 +1341,8 @@ gs_overview_page_setup (GsPage *page,
 						       g_object_ref (self->store), g_object_unref);
 	g_signal_connect_object (self->store, "committed",
 				 G_CALLBACK (gs_overview_page_store_committed_cb), self, 0);
+	gs_store_add_load (self->store, CATEGORIES_LOAD, GS_SOURCE_CHANGED_META,
+			   gs_overview_page_load_categories_cb, self);
 	self->settings = g_settings_new ("org.gnome.software");
 	g_signal_connect_object (self->settings, "changed::show-only-free-apps",
 				 G_CALLBACK (gs_overview_page_filters_changed_cb), self, 0);
@@ -1462,6 +1440,8 @@ gs_overview_page_dispose (GObject *object)
 		g_clear_pointer (&self->shown_keys[i], g_ptr_array_unref);
 		g_clear_object (&self->models[i]);
 	}
+	if (self->store != NULL)
+		gs_store_remove_load (self->store, CATEGORIES_LOAD);
 	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);

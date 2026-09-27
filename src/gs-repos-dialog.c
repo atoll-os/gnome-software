@@ -33,7 +33,11 @@ struct _GsReposDialog
 
 	GCancellable	*cancellable;
 	GsPluginLoader	*plugin_loader;
-	guint32		 meta_gen;	/* the metadata generation the list was loaded at */
+	/* (owned), the key of the list of repositories as the dialog's
+	 * watched load: the store asks for it again when a plugin's data
+	 * changed, which is what a repository added, removed, enabled or
+	 * disabled makes it say (ARCHITECTURE.md, 9.5) */
+	gchar		*load_key;
 	GtkWidget	*status_empty;
 	GtkWidget	*content_page;
 	GtkWidget	*stack;
@@ -42,7 +46,6 @@ struct _GsReposDialog
 
 G_DEFINE_TYPE (GsReposDialog, gs_repos_dialog, ADW_TYPE_DIALOG)
 
-static void reload_third_party_repos (GsReposDialog *dialog);
 static void toast_show_details_cb (GsReposDialog *self,
                                    AdwToast      *toast);
 
@@ -398,7 +401,8 @@ fedora_third_party_switch_done_cb (GObject *source_object,
 
 	/* Reload the state, because the user could dismiss the authentication prompt
 	   or the repos could change their state. */
-	reload_third_party_repos (self);
+	if (self->plugin_loader != NULL)
+		gs_store_invalidate_load (gs_plugin_loader_get_store (self->plugin_loader), self->load_key, FALSE);
 }
 
 static void
@@ -604,6 +608,16 @@ refine_sources_cb (GObject *source_object,
 	}
 }
 
+/* The list of repositories was loaded; the store loads it again if a
+ * plugin's data changed meanwhile */
+static void
+repos_load_ended (GsReposDialog *dialog)
+{
+	if (dialog->plugin_loader == NULL)
+		return;
+	gs_store_end_load (gs_plugin_loader_get_store (dialog->plugin_loader), dialog->load_key, TRUE);
+}
+
 static void
 get_sources_cb (GsPluginLoader *plugin_loader,
 		GAsyncResult *res,
@@ -626,15 +640,17 @@ get_sources_cb (GsPluginLoader *plugin_loader,
 		    g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
 			g_debug ("get sources cancelled");
 			return;
-		} else {
-			gs_repos_dialog_show_error (dialog,
-						    _("Unable to load repositories"),
-						    error);
 		}
+		repos_load_ended (dialog);
+		gs_repos_dialog_show_error (dialog,
+					    _("Unable to load repositories"),
+					    error);
 		gtk_stack_set_visible_child_name (GTK_STACK (dialog->stack), "empty");
 		return;
 	}
 
+	/* the rest is refining what was listed */
+	repos_load_ended (dialog);
 	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
 
 	/* remove previous */
@@ -866,41 +882,26 @@ get_os_name (void)
 	return name;
 }
 
-static guint32
-get_meta_gen (GsReposDialog *dialog)
-{
-	GsGens gens;
-
-	gs_state_sum_gens (gs_store_get_state (gs_plugin_loader_get_store (dialog->plugin_loader)), &gens);
-
-	return gens.meta;
-}
-
-/* A plugin's data changed, which is what a repository added, removed,
- * enabled or disabled makes it say: list the repositories again */
+/* The store asks for a load of the list of repositories */
 static void
-store_committed_cb (GsStore       *store,
-		    GsCommit      *commit,
-		    GsReposDialog *dialog)
+load_repos_cb (GsStore     *store,
+	       const gchar *key,
+	       gpointer     user_data)
 {
-	guint32 meta_gen;
-
-	if (commit->changes->sources->len == 0)
-		return;
-	meta_gen = get_meta_gen (dialog);
-	if (meta_gen <= dialog->meta_gen)
-		return;
-	dialog->meta_gen = meta_gen;
-	reload_third_party_repos (dialog);
+	reload_third_party_repos (GS_REPOS_DIALOG (user_data));
 }
 
+/* The dialog watches the list for its whole life: the store loads it now,
+ * and again whenever a plugin's data changed */
 static void
 set_plugin_loader (GsReposDialog *dialog, GsPluginLoader *plugin_loader)
 {
+	GsStore *store = gs_plugin_loader_get_store (plugin_loader);
+
 	dialog->plugin_loader = g_object_ref (plugin_loader);
-	dialog->meta_gen = get_meta_gen (dialog);
-	g_signal_connect_object (gs_plugin_loader_get_store (plugin_loader), "committed",
-				 G_CALLBACK (store_committed_cb), dialog, 0);
+	dialog->load_key = g_strdup_printf ("repos-dialog-%p", dialog);
+	gs_store_add_load (store, dialog->load_key, GS_SOURCE_CHANGED_META, load_repos_cb, dialog);
+	gs_store_watch_load (store, dialog->load_key, NULL);
 }
 
 static void
@@ -908,7 +909,10 @@ gs_repos_dialog_dispose (GObject *object)
 {
 	GsReposDialog *dialog = GS_REPOS_DIALOG (object);
 
+	if (dialog->plugin_loader != NULL)
+		gs_store_remove_load (gs_plugin_loader_get_store (dialog->plugin_loader), dialog->load_key);
 	g_clear_object (&dialog->plugin_loader);
+	g_clear_pointer (&dialog->load_key, g_free);
 
 	g_cancellable_cancel (dialog->cancellable);
 	g_clear_pointer (&dialog->third_party_repos, g_hash_table_unref);
@@ -965,9 +969,8 @@ gs_repos_dialog_new (GsPluginLoader *plugin_loader)
 	dialog = g_object_new (GS_TYPE_REPOS_DIALOG,
 			       NULL);
 	dialog->third_party = gs_fedora_third_party_new (plugin_loader);
-	set_plugin_loader (dialog, plugin_loader);
 	gtk_stack_set_visible_child_name (GTK_STACK (dialog->stack), "waiting");
-	reload_third_party_repos (dialog);
+	set_plugin_loader (dialog, plugin_loader);
 
 	return dialog;
 }
