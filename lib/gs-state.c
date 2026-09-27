@@ -1330,12 +1330,38 @@ reduce_job_finished (const GsState *state,
 }
 
 static void
+end_every_tail (const GsState *state,
+		GsPatch       *patch)
+{
+	g_autoptr(GPtrArray) ids = g_ptr_array_new ();
+	GHashTableIter iter;
+	gpointer id, value;
+
+	g_hash_table_iter_init (&iter, patch->tails);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if (value != NULL)
+			g_ptr_array_add (ids, id);
+	}
+	g_hash_table_iter_init (&iter, state->tails);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if (!g_hash_table_contains (patch->tails, id))
+			g_ptr_array_add (ids, id);
+	}
+	for (guint i = 0; i < ids->len; i++)
+		g_hash_table_replace (patch->tails, job_id_key (*(guint64 *) g_ptr_array_index (ids, i)), NULL);
+}
+
+static void
 reduce_job_tail_ended (const GsState *state,
 		       const GsMsg   *msg,
 		       GsPatch       *patch)
 {
 	guint64 id = msg->job.job_id;
 
+	if (id == 0) {
+		end_every_tail (state, patch);
+		return;
+	}
 	if (g_hash_table_lookup (patch->tails, &id) == NULL &&
 	    !g_hash_table_contains (state->tails, &id))
 		return;

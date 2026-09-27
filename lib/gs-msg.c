@@ -257,10 +257,11 @@ gs_msg_new_job_finished (guint64 job_id)
 
 /**
  * gs_msg_new_job_tail_ended:
- * @job_id: the job
+ * @job_id: the job, or 0 for every job
  *
  * The time after the loader job of @job_id ended, in which its plugin
- * reports the changes the job made, is over.
+ * reports the changes the job made, is over. It is over for every job
+ * once a check for updates starts: a change after that is the check's.
  *
  * Returns: (transfer full): a new message
  */

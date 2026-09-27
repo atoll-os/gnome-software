@@ -571,6 +571,15 @@ test_own_change_in_tail (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
 	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
 
+	/* a check for updates ends every tail: what it finds is no
+	 * operation's */
+	post (fx, gs_msg_new_job_tail_ended (0));
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
 	/* a job whose operation never started has no tail */
 	post (fx, gs_msg_new_job_tail_ended (job));
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
