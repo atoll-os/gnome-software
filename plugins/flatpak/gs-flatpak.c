@@ -3359,27 +3359,26 @@ gs_plugin_refine_item_size (GsFlatpak *self,
 static void
 gs_flatpak_refine_appstream_release (XbNode *component, GsApp *app)
 {
+	GsAppState state = gs_app_get_state (app);
 	const gchar *version;
+
+	/* the version is not used in any other state, so do not query for it;
+	 * a new app is refined before its state is known */
+	if (state != GS_APP_STATE_INSTALLED &&
+	    state != GS_APP_STATE_AVAILABLE &&
+	    state != GS_APP_STATE_AVAILABLE_LOCAL &&
+	    state != GS_APP_STATE_UPDATABLE &&
+	    state != GS_APP_STATE_UPDATABLE_LIVE)
+		return;
 
 	/* get first release */
 	version = xb_node_query_attr (component, "releases/release", "version", NULL);
 	if (version == NULL)
 		return;
-	switch (gs_app_get_state (app)) {
-	case GS_APP_STATE_INSTALLED:
-	case GS_APP_STATE_AVAILABLE:
-	case GS_APP_STATE_AVAILABLE_LOCAL:
-		gs_app_set_version (app, version);
-		break;
-	case GS_APP_STATE_UPDATABLE:
-	case GS_APP_STATE_UPDATABLE_LIVE:
+	if (state == GS_APP_STATE_UPDATABLE || state == GS_APP_STATE_UPDATABLE_LIVE)
 		gs_app_set_update_version (app, version);
-		break;
-	default:
-		g_debug ("%s is not installed, so ignoring version of %s",
-			 gs_app_get_unique_id (app), version);
-		break;
-	}
+	else
+		gs_app_set_version (app, version);
 }
 
 /* This function is like gs_flatpak_refine_appstream(), but takes gzip
@@ -3755,6 +3754,89 @@ gs_flatpak_find_component (GsFlatpak     *self,
 	return g_steal_pointer (&component);
 }
 
+static gpointer
+silo_serial_new (XbSilo *silo)
+{
+	static gint last_serial = 0;
+	guint *serial = g_new (guint, 1);
+
+	*serial = (guint) g_atomic_int_add (&last_serial, 1) + 1;
+	return serial;
+}
+
+/* A serial number of @silo, unique in the process, so a record of it does not
+ * need to hold a reference on it, and cannot match a later silo which happens
+ * to be allocated at the same address. */
+static guint
+gs_flatpak_get_silo_serial (XbSilo *silo)
+{
+	return *(guint *) gs_appstream_silo_get_data (silo, "gs-flatpak-silo-serial",
+						      (GsAppstreamSiloDataFunc) silo_serial_new,
+						      g_free);
+}
+
+/* What the AppStream data of an app was read for last: from which silo, and
+ * for which require flags. Listing a category resolves its wildcards again
+ * each time, mostly to apps in the plugin cache, and reading their components
+ * again would only set what is set already. */
+typedef struct {
+	guint silo_serial;
+	GsPluginRefineRequireFlags require_flags;
+} AppstreamRefined;
+
+/* Protects the #AppstreamRefined of all apps, which several threads refine */
+static GMutex appstream_refined_mutex;
+
+static GQuark
+appstream_refined_quark (void)
+{
+	return g_quark_from_static_string ("gs-flatpak-appstream-refined");
+}
+
+static void
+gs_flatpak_mark_appstream_refined (GsApp                      *app,
+                                   XbSilo                     *silo,
+                                   GsPluginRefineRequireFlags  require_flags)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&appstream_refined_mutex);
+	guint silo_serial = gs_flatpak_get_silo_serial (silo);
+	AppstreamRefined *refined = g_object_get_qdata (G_OBJECT (app), appstream_refined_quark ());
+
+	if (refined != NULL && refined->silo_serial == silo_serial) {
+		refined->require_flags |= require_flags;
+		return;
+	}
+
+	refined = g_new0 (AppstreamRefined, 1);
+	refined->silo_serial = silo_serial;
+	refined->require_flags = require_flags;
+	g_object_set_qdata_full (G_OBJECT (app), appstream_refined_quark (), refined, g_free);
+}
+
+/* Whether the AppStream data of @app was read from @silo for @require_flags
+ * already. The update details depend on the state, and the addons are apps of
+ * their own, so a refine asking for them always reads the component again, as
+ * does the refine of a details page. */
+static gboolean
+gs_flatpak_is_appstream_refined (GsApp                      *app,
+                                 XbSilo                     *silo,
+                                 GsPluginRefineRequireFlags  require_flags)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	AppstreamRefined *refined;
+
+	if ((require_flags & (GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_DETAILS |
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS)) != 0)
+		return FALSE;
+
+	locker = g_mutex_locker_new (&appstream_refined_mutex);
+	refined = g_object_get_qdata (G_OBJECT (app), appstream_refined_quark ());
+
+	return (refined != NULL &&
+		refined->silo_serial == gs_flatpak_get_silo_serial (silo) &&
+		(require_flags & ~refined->require_flags) == 0);
+}
+
 static gboolean
 gs_flatpak_refine_appstream (GsFlatpak *self,
 			     GsApp *app,
@@ -3821,6 +3903,8 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 				      silo_filename ? silo_filename : "", self->scope, error))
 		return FALSE;
 
+	gs_flatpak_mark_appstream_refined (app, silo, require_flags);
+
 	/* use the default release as the version number */
 	gs_flatpak_refine_appstream_release (component, app);
 
@@ -3830,6 +3914,9 @@ gs_flatpak_refine_appstream (GsFlatpak *self,
 	return TRUE;
 }
 
+/* @refined_component is the component in @silo which the AppStream data of
+ * @app was read from for @require_flags already, if any, so it is not read
+ * again. */
 static gboolean
 gs_flatpak_refine_app_internal (GsFlatpak *self,
                                 GsApp *app,
@@ -3839,6 +3926,7 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
                                 XbSilo *silo,
 				const gchar *silo_filename,
 				GHashTable *silo_installed_by_desktopid,
+				XbNode *refined_component,
                                 GCancellable *cancellable,
                                 GError **error)
 {
@@ -3850,11 +3938,15 @@ gs_flatpak_refine_app_internal (GsFlatpak *self,
 	if (gs_app_get_bundle_kind (app) != AS_BUNDLE_KIND_FLATPAK)
 		return TRUE;
 
-	/* always do AppStream properties */
-	if (!gs_flatpak_refine_appstream (self, app, silo, silo_filename, silo_installed_by_desktopid,
-					  require_flags, interactive,
-					  &component, cancellable, error))
+	/* always do AppStream properties, unless they are done already */
+	if (refined_component != NULL) {
+		component = g_object_ref (refined_component);
+		gs_flatpak_refine_appstream_release (component, app);
+	} else if (!gs_flatpak_refine_appstream (self, app, silo, silo_filename, silo_installed_by_desktopid,
+						 require_flags, interactive,
+						 &component, cancellable, error)) {
 		return FALSE;
+	}
 
 	/* AppStream sets the source to appname/arch/branch */
 	if (!gs_refine_item_metadata (self, app, error)) {
@@ -4032,7 +4124,7 @@ gs_flatpak_refine_addons (GsFlatpak *self,
 			continue;
 
 		if (!gs_flatpak_refine_app_internal (self, addon, require_flags, interactive, TRUE, silo, silo_filename,
-						     silo_installed_by_desktopid, cancellable, &local_error)) {
+						     silo_installed_by_desktopid, NULL, cancellable, &local_error)) {
 			if (errors)
 				g_string_append_c (errors, '\n');
 			else
@@ -4079,7 +4171,7 @@ gs_flatpak_refine_app (GsFlatpak *self,
 					       gs_silo_wrapper_get_silo (silo_handle),
 					       gs_silo_wrapper_get_filename (silo_handle),
 					       gs_silo_wrapper_get_installed_by_desktopid (silo_handle),
-					       cancellable, error);
+					       NULL, cancellable, error);
 }
 
 gboolean
@@ -4136,14 +4228,24 @@ gs_flatpak_refine_wildcards (GsFlatpak *self,
 		for (guint i = 0; i < components->len; i++) {
 			XbNode *component = g_ptr_array_index (components, i);
 			g_autoptr(GsApp) new = NULL;
+			gboolean created = FALSE;
+			gboolean refined;
 
+			/* An app from the plugin cache is returned as it is,
+			 * while a new app is refined for @require_flags from
+			 * @component already. */
 			GS_PROFILER_BEGIN_SCOPED (FlatpakRefineWildcardCreateAppstreamApp, "Flatpak (create Appstream app)", NULL);
-			new = gs_appstream_create_app (self->plugin, silo, component, silo_filename ? silo_filename : "",
-						       self->scope, error);
+			new = gs_appstream_create_app_full (self->plugin, silo, component, silo_filename ? silo_filename : "",
+							    self->scope, require_flags, silo_installed_by_desktopid,
+							    &created, error);
 			GS_PROFILER_END_SCOPED (FlatpakRefineWildcardCreateAppstreamApp);
 
 			if (new == NULL)
 				return FALSE;
+
+			if (created)
+				gs_flatpak_mark_appstream_refined (new, silo, require_flags);
+			refined = gs_flatpak_is_appstream_refined (new, silo, require_flags);
 
 			gs_flatpak_claim_app (self, new);
 
@@ -4154,7 +4256,15 @@ gs_flatpak_refine_wildcards (GsFlatpak *self,
 				const gchar *xref_str = NULL;
 				g_autoptr(XbNode) child = NULL;
 				g_autoptr(XbNode) next = NULL;
-				for (child = xb_node_get_child (component); child != NULL && xref_str == NULL;
+
+				/* the only source of an app from a flatpak
+				 * bundle is the bundle */
+				if (gs_app_get_bundle_kind (new) == AS_BUNDLE_KIND_FLATPAK &&
+				    gs_app_get_sources (new)->len == 1)
+					xref_str = gs_app_get_default_source (new);
+
+				for (child = (xref_str == NULL) ? xb_node_get_child (component) : NULL;
+				     child != NULL && xref_str == NULL;
 				     g_object_unref (child), child = g_steal_pointer (&next)) {
 					next = xb_node_get_next (child);
 					if (g_strcmp0 (xb_node_get_element (child), "bundle") == 0 &&
@@ -4183,7 +4293,9 @@ gs_flatpak_refine_wildcards (GsFlatpak *self,
 			} else {
 				GS_PROFILER_BEGIN_SCOPED (FlatpakRefineWildcardRefineNewApp, "Flatpak (refine new app)", NULL);
 				if (!gs_flatpak_refine_app_internal (self, new, require_flags, interactive, FALSE,
-								     silo, silo_filename, silo_installed_by_desktopid, cancellable, error))
+								     silo, silo_filename, silo_installed_by_desktopid,
+								     refined ? component : NULL,
+								     cancellable, error))
 					return FALSE;
 				GS_PROFILER_END_SCOPED (FlatpakRefineWildcardRefineNewApp);
 
