@@ -159,6 +159,7 @@ libgnomesoftware = library(
     'gs-plugin-loader.c',
     'gs-plugin-loader-sync.c',
     'gs-profiler.h',
+    'gs-query-view.c',
     'gs-remote-icon.c',
     'gs-result-model.c',
     'gs-rewrite-resources.c',

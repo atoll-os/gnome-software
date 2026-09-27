@@ -18,6 +18,7 @@
 #include "gs-common.h"
 #include "gs-app-row.h"
 #include "gs-derive.h"
+#include "gs-query-view.h"
 #include "gs-result-model.h"
 #include "gs-store.h"
 #include "gs-utils.h"
@@ -57,11 +58,10 @@ struct _GsInstalledPage
 	GsStore			*store;
 	gulong			 committed_id;
 	GCancellable		*cancellable;
-	GsAppQuery		*query;		/* (owned), the installed apps: watched at
-						 * BACKGROUND since setup, and at FOCUS
-						 * while the page is shown (ARCHITECTURE.md, 9.5);
-						 * its result set is always keyed GS_QUERY_INSTALLED */
-	gboolean		 watching_focus;
+	GsQueryView		*view;		/* (owned) (nullable) until setup, the installed
+						 * apps: watched at BACKGROUND since setup, and at
+						 * FOCUS while the page is shown (ARCHITECTURE.md,
+						 * 9.5); its key is always GS_QUERY_INSTALLED */
 	gboolean		 result_loading;	/* for the load-start trace edge */
 	GtkSizeGroup		*sizegroup_name;
 	GtkSizeGroup		*sizegroup_button_label;
@@ -404,13 +404,13 @@ static void
 gs_installed_page_refresh (GsInstalledPage *self)
 {
 	const GsState *state = gs_store_get_state (self->store);
-	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_INSTALLED);
+	const GsResultSet *result = gs_query_view_get_result (self->view);
 	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
 	GPtrArray *sections[GS_UPDATE_LIST_SECTION_LAST];
 	GHashTableIter iter;
 	gpointer key, value;
 	gboolean is_loading;
-	GsResultStatus status = gs_state_get_result_status (state, GS_QUERY_INSTALLED);
+	GsResultStatus status = gs_query_view_get_status (self->view);
 
 	/* the store loads the query itself, whenever it is watched and out
 	 * of date (9.5); this is the same edge the page's own load used to
@@ -523,8 +523,10 @@ gs_installed_page_store_committed_cb (GsStore         *store,
 				      GsCommit        *commit,
 				      GsInstalledPage *self)
 {
+	/* one refresh for the result set, the jobs and the records together,
+	 * so the page does not follow the view's ::changed */
 	gboolean relevant = commit->changes->job_kinds != 0 ||
-			    gs_changeset_has_query (commit->changes, GS_QUERY_INSTALLED);
+			    gs_changeset_has_query (commit->changes, gs_query_view_get_key (self->view));
 
 	for (guint i = 0; !relevant && i < commit->changes->keys->len; i++)
 		relevant = g_hash_table_contains (self->entries, g_ptr_array_index (commit->changes->keys, i));
@@ -592,9 +594,7 @@ gs_installed_page_switch_to (GsPage *page)
 	/* the reducer loads the query when it is out of date and not being
 	 * loaded again (ARCHITECTURE.md, 9.5); it is watched at BACKGROUND
 	 * since setup, so this only raises the priority while shown */
-	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-				      NULL, NULL, GS_QUERY_PRIORITY_FOCUS));
-	self->watching_focus = TRUE;
+	gs_query_view_set_priority (self->view, GS_QUERY_PRIORITY_FOCUS);
 }
 
 static void
@@ -602,10 +602,7 @@ gs_installed_page_switch_from (GsPage *page)
 {
 	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
 
-	if (!self->watching_focus)
-		return;
-	gs_store_unwatch_query (self->store, GS_QUERY_INSTALLED, GS_QUERY_PRIORITY_FOCUS);
-	self->watching_focus = FALSE;
+	gs_query_view_set_priority (self->view, GS_QUERY_PRIORITY_BACKGROUND);
 }
 
 static gboolean
@@ -616,6 +613,7 @@ gs_installed_page_setup (GsPage *page,
                          GError **error)
 {
 	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
+	g_autoptr(GsAppQuery) query = NULL;
 
 	g_return_val_if_fail (GS_IS_INSTALLED_PAGE (self), TRUE);
 
@@ -643,13 +641,13 @@ gs_installed_page_setup (GsPage *page,
 	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5),
 	 * which is also what used to run at startup (gs-shell.c's
 	 * change_mode_idle()); switch_to() raises it to FOCUS while shown */
-	self->query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
-					"refine-require-flags", gs_installed_page_get_refine_require_flags (self),
-					"filter-func", filter_app_kinds_cb,
-					NULL);
-	/* its key is always GS_QUERY_INSTALLED */
-	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-				      NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND));
+	query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
+				  "refine-require-flags", gs_installed_page_get_refine_require_flags (self),
+				  "filter-func", filter_app_kinds_cb,
+				  NULL);
+	self->view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_BACKGROUND);
+	gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	gs_query_view_set_active (self->view, TRUE);
 
 	gs_installed_page_refresh (self);
 	return TRUE;
@@ -712,14 +710,7 @@ gs_installed_page_dispose (GObject *object)
 	g_clear_object (&self->sizegroup_button_label);
 	g_clear_object (&self->sizegroup_button_image);
 
-	if (self->store != NULL) {
-		if (self->watching_focus) {
-			gs_store_unwatch_query (self->store, GS_QUERY_INSTALLED, GS_QUERY_PRIORITY_FOCUS);
-			self->watching_focus = FALSE;
-		}
-		gs_store_unwatch_query (self->store, GS_QUERY_INSTALLED, GS_QUERY_PRIORITY_BACKGROUND);
-	}
-	g_clear_object (&self->query);
+	g_clear_object (&self->view);
 
 	if (self->store != NULL)
 		g_clear_signal_handler (&self->committed_id, self->store);

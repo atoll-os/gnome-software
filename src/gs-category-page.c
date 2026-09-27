@@ -18,6 +18,7 @@
 #include "gs-featured-carousel.h"
 #include "gs-header-scrollable.h"
 #include "gs-key-diff.h"
+#include "gs-query-view.h"
 #include "gs-result-model.h"
 #include "gs-store.h"
 #include "gs-summary-tile.h"
@@ -46,12 +47,10 @@ struct _GsCategoryPage
 	GsCategory	*subcategory;
 
 	/* The result sets of the shown category (ARCHITECTURE.md, 9.5): its
-	 * apps, and its featured subcategory's, which may not exist */
-	GsAppQuery	*main_query;  /* (owned) (nullable) */
-	GsAppQuery	*featured_query;  /* (owned) (nullable) */
-	gchar		*main_key;  /* (owned) (nullable) */
-	gchar		*featured_key;  /* (owned) (nullable) */
-	gboolean	 watching;
+	 * apps, and its featured subcategory's, which may not exist; watched
+	 * while the page is shown */
+	GsQueryView	*main_view;  /* (owned) (nullable) until setup */
+	GsQueryView	*featured_view;  /* (owned) (nullable) until setup */
 
 	/* What the sections show: placeholders until content_valid, then the
 	 * models, changed by keyed diffs */
@@ -65,7 +64,6 @@ struct _GsCategoryPage
 	guint		 apply_id;
 	gulong		 transition_id;
 	guint		 watch_id;
-	gulong		 committed_id;
 
 	GtkWidget	*top_carousel;
 	GtkWidget	*other_heading;
@@ -472,7 +470,6 @@ replace_keys (GPtrArray **shown,
 static void
 gs_category_page_refresh (GsCategoryPage *self)
 {
-	const GsState *state;
 	const GsResultSet *main_result;
 	const GsResultSet *featured_result = NULL;
 	GPtrArray *featured_keys = NULL;
@@ -483,15 +480,14 @@ gs_category_page_refresh (GsCategoryPage *self)
 	const GsCategoryEntry *all_entries;
 
 	/* the first tiles wait until the page has slid in */
-	if (self->main_key == NULL || self->apply_id != 0 || self->transition_id != 0)
+	if (gs_query_view_get_key (self->main_view) == NULL || self->apply_id != 0 || self->transition_id != 0)
 		return;
 
-	state = gs_store_get_state (self->store);
-	main_result = gs_state_lookup_result (state, self->main_key);
+	main_result = gs_query_view_get_result (self->main_view);
 	if (!result_is_settled (main_result))
 		return;
-	if (self->featured_key != NULL) {
-		featured_result = gs_state_lookup_result (state, self->featured_key);
+	if (gs_query_view_get_key (self->featured_view) != NULL) {
+		featured_result = gs_query_view_get_result (self->featured_view);
 		if (!result_is_settled (featured_result))
 			return;
 		featured_keys = featured_result->keys;
@@ -656,70 +652,46 @@ watch_queries (GsCategoryPage *self)
 {
 	g_clear_handle_id (&self->watch_id, g_source_remove);
 
-	if (self->watching || self->main_query == NULL || !gs_page_is_active (GS_PAGE (self)))
+	if (!gs_page_is_active (GS_PAGE (self)))
 		return;
 
-	g_free (gs_store_watch_query (self->store, self->main_query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-				      NULL, NULL, GS_QUERY_PRIORITY_FOCUS));
-	if (self->featured_query != NULL)
-		g_free (gs_store_watch_query (self->store, self->featured_query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-					      NULL, NULL, GS_QUERY_PRIORITY_FOCUS));
-	self->watching = TRUE;
+	gs_query_view_set_active (self->main_view, TRUE);
+	gs_query_view_set_active (self->featured_view, TRUE);
 }
 
 static void
 unwatch_queries (GsCategoryPage *self)
 {
-	if (!self->watching)
-		return;
-
-	gs_store_unwatch_query (self->store, self->main_key, GS_QUERY_PRIORITY_FOCUS);
-	if (self->featured_key != NULL)
-		gs_store_unwatch_query (self->store, self->featured_key, GS_QUERY_PRIORITY_FOCUS);
-	self->watching = FALSE;
+	gs_query_view_set_active (self->main_view, FALSE);
+	gs_query_view_set_active (self->featured_view, FALSE);
 }
 
 /* Points the page at the result sets of its category under the current
- * filters. Returns whether they changed. */
+ * filters; the views watch the new queries before they unwatch the old
+ * ones. Returns whether they changed. */
 static gboolean
 update_queries (GsCategoryPage *self)
 {
 	g_autoptr(GsAppQuery) main_query = NULL;
 	g_autoptr(GsAppQuery) featured_query = NULL;
-	g_autofree gchar *main_key = NULL;
-	g_autofree gchar *featured_key = NULL;
-	gboolean was_watching = self->watching;
+	gboolean changed;
 
-	if (self->subcategory != NULL) {
+	if (self->subcategory != NULL)
 		build_queries (self, self->category, self->subcategory, &main_query, &featured_query);
-		main_key = gs_app_query_dup_key (main_query);
-		if (featured_query != NULL)
-			featured_key = gs_app_query_dup_key (featured_query);
-	}
-	if (g_strcmp0 (main_key, self->main_key) == 0 &&
-	    g_strcmp0 (featured_key, self->featured_key) == 0)
-		return FALSE;
 
-	unwatch_queries (self);
-	g_set_object (&self->main_query, main_query);
-	g_set_object (&self->featured_query, featured_query);
-	g_free (self->main_key);
-	self->main_key = g_steal_pointer (&main_key);
-	g_free (self->featured_key);
-	self->featured_key = g_steal_pointer (&featured_key);
-	if (was_watching)
-		watch_queries (self);
-	return TRUE;
+	changed = gs_query_view_set_query (self->main_view, main_query,
+					   GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	if (gs_query_view_set_query (self->featured_view, featured_query,
+				     GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL))
+		changed = TRUE;
+	return changed;
 }
 
 static void
-store_committed_cb (GsStore        *store,
-		    GsCommit       *commit,
-		    GsCategoryPage *self)
+view_changed_cb (GsQueryView    *view,
+		 GsCategoryPage *self)
 {
-	if (gs_changeset_has_query (commit->changes, self->main_key) ||
-	    gs_changeset_has_query (commit->changes, self->featured_key))
-		gs_category_page_refresh (self);
+	gs_category_page_refresh (self);
 }
 
 /* The filters are part of the queries: the page shows the result sets of
@@ -939,16 +911,15 @@ gs_category_page_dispose (GObject *object)
 	g_clear_handle_id (&self->watch_id, g_source_remove);
 	if (self->shell != NULL)
 		g_clear_signal_handler (&self->transition_id, self->shell);
-	if (self->store != NULL) {
-		unwatch_queries (self);
-		g_clear_signal_handler (&self->committed_id, self->store);
+	if (self->main_view != NULL) {
+		g_signal_handlers_disconnect_by_func (self->main_view, view_changed_cb, self);
+		g_signal_handlers_disconnect_by_func (self->featured_view, view_changed_cb, self);
 	}
+	g_clear_object (&self->main_view);
+	g_clear_object (&self->featured_view);
+
 	g_clear_object (&self->category);
 	g_clear_object (&self->subcategory);
-	g_clear_object (&self->main_query);
-	g_clear_object (&self->featured_query);
-	g_clear_pointer (&self->main_key, g_free);
-	g_clear_pointer (&self->featured_key, g_free);
 	g_clear_pointer (&self->shown_main_keys, g_ptr_array_unref);
 	g_clear_pointer (&self->shown_featured_keys, g_ptr_array_unref);
 
@@ -984,8 +955,10 @@ gs_category_page_setup (GsPage *page,
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
 	self->shell = shell;
-	self->committed_id = g_signal_connect (self->store, "committed",
-					       G_CALLBACK (store_committed_cb), self);
+	self->main_view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_FOCUS);
+	self->featured_view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_FOCUS);
+	g_signal_connect (self->main_view, "changed", G_CALLBACK (view_changed_cb), self);
+	g_signal_connect (self->featured_view, "changed", G_CALLBACK (view_changed_cb), self);
 
 	return TRUE;
 }
