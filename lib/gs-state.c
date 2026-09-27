@@ -16,6 +16,8 @@ struct _GsState {
 	GArray		*sources;	/* (owned) (element-type GsGens), indexed by GsSourceId */
 	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord */
 	GHashTable	*inflight;	/* (owned) GRefString key → (owned) GArray of InflightEntry */
+	GHashTable	*tails;		/* (owned) guint64 id → source + 1, of the operation jobs
+					 * whose tail runs (reduce_job_finished()) */
 	guint64		 next_job_id;
 	guint64		 next_use;	/* the next GsResultSet.last_used */
 	gboolean	 online;
@@ -30,6 +32,7 @@ struct _GsPatch {
 	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord, or job_removed */
 	GHashTable	*inflight;	/* (owned) GRefString key → (owned) GArray of InflightEntry,
 					 * replacing the state's; empty to remove them */
+	GHashTable	*tails;		/* (owned) guint64 id → source + 1, or NULL to remove it */
 	guint64		 next_job_id;	/* 0 if unchanged */
 	guint64		 next_use;	/* 0 if unchanged */
 	gint		 online;	/* -1 if unchanged */
@@ -219,6 +222,7 @@ gs_state_new (void)
 	state->inflight = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						 (GDestroyNotify) g_ref_string_release,
 						 (GDestroyNotify) g_array_unref);
+	state->tails = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
 	state->next_job_id = 1;
 	state->next_use = 1;
 	state->online = TRUE;
@@ -233,6 +237,7 @@ gs_state_free (GsState *state)
 	g_array_unref (state->sources);
 	g_hash_table_unref (state->jobs);
 	g_hash_table_unref (state->inflight);
+	g_hash_table_unref (state->tails);
 	g_free (state);
 }
 
@@ -536,6 +541,16 @@ gs_state_apply (GsState *state,
 	}
 	g_hash_table_remove_all (patch->inflight);
 
+	/* a tail changes nothing a view shows */
+	g_hash_table_iter_init (&iter, patch->tails);
+	while (g_hash_table_iter_next (&iter, &k, &v)) {
+		if (v == NULL)
+			g_hash_table_remove (state->tails, k);
+		else
+			g_hash_table_replace (state->tails, job_id_key (*(guint64 *) k), v);
+	}
+	g_hash_table_remove_all (patch->tails);
+
 	if (patch->next_job_id != 0)
 		state->next_job_id = patch->next_job_id;
 	patch->next_job_id = 0;
@@ -579,6 +594,7 @@ gs_patch_new (void)
 	patch->inflight = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						 (GDestroyNotify) g_ref_string_release,
 						 (GDestroyNotify) g_array_unref);
+	patch->tails = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
 	patch->online = -1;
 	patch->metered = -1;
 	patch->commands = g_ptr_array_new_with_free_func ((GDestroyNotify) command_free);
@@ -593,6 +609,7 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->gens);
 	g_hash_table_unref (patch->jobs);
 	g_hash_table_unref (patch->inflight);
+	g_hash_table_unref (patch->tails);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
 }
@@ -605,6 +622,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       g_hash_table_size (patch->gens) == 0 &&
 	       g_hash_table_size (patch->jobs) == 0 &&
 	       g_hash_table_size (patch->inflight) == 0 &&
+	       g_hash_table_size (patch->tails) == 0 &&
 	       patch->next_job_id == 0 &&
 	       patch->next_use == 0 &&
 	       patch->online < 0 &&
@@ -1144,6 +1162,25 @@ reduce_job_op_done (const GsState *state,
 	set_or_remove_job (patch, g_steal_pointer (&job));
 }
 
+/* Whether an operation of @job started: it may have changed the
+ * installation, and its plugin may report the change */
+static gboolean
+job_has_started_op (const GsJobRecord *job)
+{
+	GHashTableIter iter;
+	gpointer op;
+
+	g_hash_table_iter_init (&iter, job->ops);
+	while (g_hash_table_iter_next (&iter, NULL, &op)) {
+		GsOpStatus status = ((GsOpState *) op)->status;
+
+		if (status == GS_OP_RUNNING || status == GS_OP_DONE ||
+		    status == GS_OP_DONE_AWAITING_FACTS)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static void
 reduce_job_finished (const GsState *state,
 		     const GsMsg   *msg,
@@ -1181,7 +1218,25 @@ reduce_job_finished (const GsState *state,
 		gens->install++;
 		g_hash_table_replace (patch->gens, GUINT_TO_POINTER (source), gens);
 	}
+
+	/* the plugin reports the change the job made after the job ended,
+	 * until the runner ends the job's tail */
+	if (job_has_started_op (job))
+		g_hash_table_replace (patch->tails, job_id_key (job->id), GUINT_TO_POINTER (source + 1));
 	set_or_remove_job (patch, job);
+}
+
+static void
+reduce_job_tail_ended (const GsState *state,
+		       const GsMsg   *msg,
+		       GsPatch       *patch)
+{
+	guint64 id = msg->job.job_id;
+
+	if (g_hash_table_lookup (patch->tails, &id) == NULL &&
+	    !g_hash_table_contains (state->tails, &id))
+		return;
+	g_hash_table_replace (patch->tails, job_id_key (id), NULL);
 }
 
 /* Facts with an install part settle an operation which waited for them. */
@@ -1878,32 +1933,34 @@ find_operation_cb (const GsJobRecord *job,
 		   gpointer           user_data)
 {
 	FindOperationData *data = user_data;
-	GHashTableIter iter;
-	gpointer op;
 
-	if (data->found || job->source != data->source)
-		return;
-	g_hash_table_iter_init (&iter, job->ops);
-	while (g_hash_table_iter_next (&iter, NULL, &op)) {
-		GsOpStatus status = ((GsOpState *) op)->status;
-
-		if (status == GS_OP_RUNNING || status == GS_OP_DONE ||
-		    status == GS_OP_DONE_AWAITING_FACTS) {
-			data->found = TRUE;
-			return;
-		}
-	}
+	if (!data->found && job->source == data->source && job_has_started_op (job))
+		data->found = TRUE;
 }
 
-/* Whether @source runs an operation of the application, or ran one whose
- * job is not settled yet: one which started, not one which waits */
+/* Whether @source runs an operation of the application which started,
+ * not one which waits, or ran one whose job is not settled yet or whose
+ * tail runs */
 static gboolean
 source_has_operation (const GsState *state,
 		      const GsPatch *patch,
 		      GsSourceId     source)
 {
 	FindOperationData data = { source, FALSE };
+	GHashTableIter iter;
+	gpointer id, value;
 
+	g_hash_table_iter_init (&iter, patch->tails);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if (GPOINTER_TO_UINT (value) == source + 1)
+			return TRUE;
+	}
+	g_hash_table_iter_init (&iter, state->tails);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if (!g_hash_table_contains (patch->tails, id) &&
+		    GPOINTER_TO_UINT (value) == source + 1)
+			return TRUE;
+	}
 	patch_foreach_job (patch, state, find_operation_cb, &data);
 	return data.found;
 }
@@ -2011,6 +2068,9 @@ gs_reduce (const GsState *state,
 		break;
 	case GS_MSG_JOB_FINISHED:
 		reduce_job_finished (state, msg, patch);
+		break;
+	case GS_MSG_JOB_TAIL_ENDED:
+		reduce_job_tail_ended (state, msg, patch);
 		break;
 	case GS_MSG_ENVIRONMENT:
 		reduce_environment (state, msg, patch);

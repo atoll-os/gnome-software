@@ -501,13 +501,51 @@ test_other_change_loads_live_results (Fixture *fx, gconstpointer data)
 	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
 	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
 
-	/* the job ended and was settled: the next change is not its own */
+	/* the job ended and was settled, and its tail ended: the next change
+	 * is not its own */
 	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
 	post (fx, gs_msg_new_job_finished (job));
 	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 0);
+	post (fx, gs_msg_new_job_tail_ended (job));
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+}
+
+/* The plugin reports the change after the job ended, as a reload from an
+ * idle or a file monitor: until the runner ends the job's tail, it is the
+ * job's own */
+static void
+test_own_change_in_tail (Fixture *fx, gconstpointer data)
+{
+	guint64 job;
+
+	watch_loaded (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	watch_loaded (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	post (fx, gs_msg_new_job_finished (job));
+	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 0);
+
+	/* two reloads, one of them reaching another plugin */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
+	post (fx, gs_msg_new_source_changed_by (SOURCE + 1, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL, SOURCE));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
+	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
+
+	/* a job whose operation never started has no tail */
+	post (fx, gs_msg_new_job_tail_ended (job));
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	job = job_of (fx, 2);
+	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
 }
 
 static void
@@ -584,6 +622,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
 	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
 	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);
+	ADD ("/store-jobs/own-change-in-tail", test_own_change_in_tail);
 #undef ADD
 	g_test_add_func ("/store-jobs/parse-offline-queue", test_parse_offline_queue);
 

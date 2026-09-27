@@ -36,6 +36,7 @@ typedef enum {
 	GS_MSG_JOB_OP_DONE,	/* it is done; with what the app is now */
 	GS_MSG_JOB_OP_FAILED,	/* it failed */
 	GS_MSG_JOB_FINISHED,	/* the loader job ended */
+	GS_MSG_JOB_TAIL_ENDED,	/* the time after it in which its plugin reports its changes ended */
 	GS_MSG_ENVIRONMENT,	/* the network came or went */
 	GS_MSG_NEED,		/* a view needs fields or the state of an app */
 	GS_MSG_WATCH,		/* a view shows the result of a query */
@@ -159,6 +160,7 @@ GsMsg	*gs_msg_new_job_op_done		(guint64	 job_id,
 					 GsAppFacts	*facts);
 GsMsg	*gs_msg_new_job_op_failed	(guint64	 job_id,
 					 GRefString	*key);
+GsMsg	*gs_msg_new_job_tail_ended	(guint64	 job_id);
 GsMsg	*gs_msg_new_job_finished	(guint64	 job_id);
 GsMsg	*gs_msg_new_environment		(gboolean	 online,
 					 gboolean	 metered);

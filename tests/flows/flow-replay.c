@@ -150,6 +150,8 @@ msg_from_json (JsonObject *obj)
 			return gs_msg_new_job_op_failed (job_id, key);
 		if (g_strcmp0 (type, "job-finished") == 0)
 			return gs_msg_new_job_finished (job_id);
+		if (g_strcmp0 (type, "job-tail-ended") == 0)
+			return gs_msg_new_job_tail_ended (job_id);
 		return NULL;
 	}
 	if (g_strcmp0 (type, "environment") == 0)

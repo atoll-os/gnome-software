@@ -255,6 +255,21 @@ gs_msg_new_job_finished (guint64 job_id)
 	return job_msg_new (GS_MSG_JOB_FINISHED, job_id, NULL);
 }
 
+/**
+ * gs_msg_new_job_tail_ended:
+ * @job_id: the job
+ *
+ * The time after the loader job of @job_id ended, in which its plugin
+ * reports the changes the job made, is over.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_job_tail_ended (guint64 job_id)
+{
+	return job_msg_new (GS_MSG_JOB_TAIL_ENDED, job_id, NULL);
+}
+
 GsMsg *
 gs_msg_new_environment (gboolean online,
 			gboolean metered)
@@ -364,6 +379,7 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_JOB_OP_DONE:
 	case GS_MSG_JOB_OP_FAILED:
 	case GS_MSG_JOB_FINISHED:
+	case GS_MSG_JOB_TAIL_ENDED:
 		g_clear_pointer (&msg->job.key, g_ref_string_release);
 		g_clear_pointer (&msg->job.facts, gs_app_facts_free);
 		break;
