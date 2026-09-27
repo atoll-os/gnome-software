@@ -29,7 +29,6 @@ checkpoint
 quit
 
 [expect]
-xfail the refresh at the end of the install rebuilds the silo while every query waits: the page shown after 3 s
 time mode=details&details.stack=ready @reopen < 1000
 eventually details.app.state=installed @reopen
 never details.app.state=available @reopen

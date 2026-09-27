@@ -44,6 +44,7 @@
 #include "gs-flatpak-transaction.h"
 #include "gs-flatpak-utils.h"
 #include "gs-profiler.h"
+#include "gs-worker-thread.h"
 
 struct _GsFlatpak {
 	GObject			 parent_instance;
@@ -77,7 +78,12 @@ struct _GsFlatpak {
 	/* stamps of the installation (gs_flatpak_dup_changed_stamp()) */
 	GMutex			 stamps_mutex;
 	gchar			*stamp_cached; /* (owned) (nullable); stamps_mutex; what the caches reflect */
-	gchar			*silo_inputs; /* (owned) (nullable); stamps_mutex; what the silo was built from */
+	gchar			*silo_stamp; /* (owned) (nullable); stamps_mutex; the installation the silo was built from */
+	gchar			*silo_remotes; /* (owned) (nullable); stamps_mutex; the remotes it was built from */
+	GMutex			 silo_worker_mutex;
+	GsWorkerThread		*silo_worker; /* (owned) (nullable); silo_worker_mutex; where the silo is rebuilt */
+	gint			 silo_rebuild_queued; /* (atomic) */
+	gint			 silo_rebuild_report; /* (atomic) reload the plugin after the rebuild */
 	gchar			*stamp_reported; /* (owned) (nullable); main thread; the last change reported */
 	gchar			*remotes_reported; /* (owned) (nullable); main thread; the remotes then */
 };
@@ -741,40 +747,37 @@ gs_flatpak_caches_reflect (GsFlatpak   *self,
 	return stamp != NULL && g_strcmp0 (stamp, self->stamp_cached) == 0;
 }
 
-/* What the silo is built from: the installed apps, which the stamp of the
- * installation follows, and the remotes with the age of their metadata */
-static gchar *
-gs_flatpak_dup_silo_inputs (GsFlatpak *self)
-{
-	g_autofree gchar *stamp = gs_flatpak_dup_changed_stamp (self);
-	g_autofree gchar *remotes_state = NULL;
-
-	if (stamp == NULL)
-		return NULL;
-	remotes_state = gs_flatpak_dup_remotes_state (self);
-	if (remotes_state == NULL)
-		return NULL;
-	return g_strconcat (stamp, "\n", remotes_state, NULL);
-}
-
 static void gs_flatpak_invalidate_silo (GsFlatpak *self);
+static void gs_flatpak_request_silo_rebuild (GsFlatpak *self,
+					     gboolean   report);
 
-/* Invalidates the silo unless what it is built from is the same as when it
- * was built, as rebuilding the silo of a large remote takes a second or
- * more, and every query waits for it */
+/* Rebuilds the silo if what it is built from changed since it was built,
+ * as rebuilding the silo of a large remote takes a second or more. A
+ * change of the remotes or of their metadata invalidates it, so that the
+ * next query reads the new apps; a change of the installed apps alone, which
+ * the silo only merges the desktop files of, rebuilds it in the background,
+ * and the queries read the silo in use meanwhile. */
 static void
 gs_flatpak_invalidate_silo_if_changed (GsFlatpak *self)
 {
-	g_autofree gchar *inputs = gs_flatpak_dup_silo_inputs (self);
+	g_autofree gchar *stamp = gs_flatpak_dup_changed_stamp (self);
+	g_autofree gchar *remotes_state = gs_flatpak_dup_remotes_state (self);
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->stamps_mutex);
+	gboolean same_remotes = (remotes_state != NULL && g_strcmp0 (remotes_state, self->silo_remotes) == 0);
+	gboolean same_stamp = (stamp != NULL && g_strcmp0 (stamp, self->silo_stamp) == 0);
 
-	if (inputs != NULL && g_strcmp0 (inputs, self->silo_inputs) == 0) {
-		g_debug ("the installation and the remotes did not change, so the silo is kept");
-		return;
-	}
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
-	gs_flatpak_invalidate_silo (self);
+	if (!same_remotes) {
+		gs_flatpak_invalidate_silo (self);
+		return;
+	}
+	if (!same_stamp) {
+		g_debug ("%s: the installed apps changed, so the silo is rebuilt in the background", gs_flatpak_get_id (self));
+		gs_flatpak_request_silo_rebuild (self, FALSE);
+		return;
+	}
+	g_debug ("%s: the installation and the remotes did not change, so the silo is kept", gs_flatpak_get_id (self));
 }
 
 static void
@@ -786,8 +789,9 @@ gs_flatpak_invalidate_silo (GsFlatpak *self)
 	gs_flatpak_drop_remote_refs_if_changed (self);
 }
 
+/* Drops what is read from the installation, but not the silo */
 static void
-gs_flatpak_internal_data_changed (GsFlatpak *self)
+gs_flatpak_drop_caches (GsFlatpak *self)
 {
 	g_autoptr(GMutexLocker) locker = NULL;
 
@@ -806,10 +810,81 @@ gs_flatpak_internal_data_changed (GsFlatpak *self)
 	g_hash_table_remove_all (self->broken_remotes);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
-	gs_flatpak_invalidate_silo (self);
 	gs_flatpak_note_caches_dropped (self);
 
 	g_atomic_int_set (&self->requires_full_rescan, TRUE);
+}
+
+static void
+gs_flatpak_internal_data_changed (GsFlatpak *self)
+{
+	gs_flatpak_invalidate_silo (self);
+	gs_flatpak_drop_caches (self);
+}
+
+/* Run in the background lane of the plugin's worker */
+static void
+gs_flatpak_rebuild_silo_thread_cb (GTask        *task,
+				   gpointer      source_object,
+				   gpointer      task_data,
+				   GCancellable *cancellable)
+{
+	GsFlatpak *self = GS_FLATPAK (source_object);
+	g_autoptr(GError) local_error = NULL;
+	gboolean replaced = FALSE;
+
+	/* a change from now on queues one more rebuild */
+	g_atomic_int_set (&self->silo_rebuild_queued, FALSE);
+
+	if (!gs_silo_wrapper_rebuild (self->silo_wrapper, FALSE, &replaced, cancellable, &local_error)) {
+		/* the next query builds it and reports the error */
+		g_debug ("%s: failed to rebuild the silo: %s", gs_flatpak_get_id (self), local_error->message);
+		gs_silo_wrapper_invalidate (self->silo_wrapper);
+	} else if (replaced) {
+		g_debug ("%s: the rebuilt silo is in use", gs_flatpak_get_id (self));
+	}
+
+	if (g_atomic_int_compare_and_exchange (&self->silo_rebuild_report, TRUE, FALSE)) {
+		gs_plugin_cache_invalidate (self->plugin);
+		gs_plugin_reload (self->plugin);
+	}
+
+	g_task_return_boolean (task, TRUE);
+}
+
+/* Marks the silo stale and rebuilds it in the background, once for any
+ * number of requests made before the rebuild starts: the queries read the
+ * silo in use meanwhile. With @report, the plugin reloads after it. */
+static void
+gs_flatpak_request_silo_rebuild (GsFlatpak *self,
+				 gboolean   report)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GTask) task = NULL;
+
+	if (report)
+		g_atomic_int_set (&self->silo_rebuild_report, TRUE);
+	gs_silo_wrapper_mark_stale (self->silo_wrapper);
+
+	locker = g_mutex_locker_new (&self->silo_worker_mutex);
+
+	/* no worker, or it is shutting down: the next query rebuilds it */
+	if (self->silo_worker == NULL) {
+		gs_silo_wrapper_invalidate (self->silo_wrapper);
+		if (g_atomic_int_compare_and_exchange (&self->silo_rebuild_report, TRUE, FALSE)) {
+			gs_plugin_cache_invalidate (self->plugin);
+			gs_plugin_reload (self->plugin);
+		}
+		return;
+	}
+
+	if (!g_atomic_int_compare_and_exchange (&self->silo_rebuild_queued, FALSE, TRUE))
+		return;
+
+	task = g_task_new (self, NULL, NULL, NULL);
+	g_task_set_source_tag (task, gs_flatpak_request_silo_rebuild);
+	gs_worker_thread_queue (self->silo_worker, G_PRIORITY_LOW,
+				gs_flatpak_rebuild_silo_thread_cb, g_steal_pointer (&task));
 }
 
 static void
@@ -1029,10 +1104,20 @@ gs_flatpak_claim_changed_idle_cb (gpointer user_data)
 	g_free (self->remotes_reported);
 	self->remotes_reported = g_steal_pointer (&remotes_state);
 
-	if (!gs_flatpak_caches_reflect (self, stamp)) {
+	/* another program changed the remotes: the next query reads them */
+	if (!gs_flatpak_caches_reflect (self, stamp) && remotes_changed) {
 		gs_flatpak_internal_data_changed (self);
 		gs_plugin_cache_invalidate (self->plugin);
 		gs_plugin_reload (self->plugin);
+		return G_SOURCE_REMOVE;
+	}
+
+	/* another program installed, updated or removed apps: their state is
+	 * read again at once, and the plugin reloads once the silo, which
+	 * merges their desktop files, was rebuilt in the background */
+	if (!gs_flatpak_caches_reflect (self, stamp)) {
+		gs_flatpak_drop_caches (self);
+		gs_flatpak_request_silo_rebuild (self, TRUE);
 		return G_SOURCE_REMOVE;
 	}
 
@@ -1455,16 +1540,20 @@ gs_flatpak_build_silo (GsSiloWrapper *wrapper,
 	g_autoptr(GPtrArray) desktop_paths = NULL;
 	g_autoptr(XbBuilder) builder = NULL;
 	g_autoptr(XbSilo) silo = NULL;
-	g_autofree gchar *inputs = NULL;
+	g_autofree gchar *silo_stamp = NULL;
+	g_autofree gchar *silo_remotes = NULL;
 	g_autoptr(GMutexLocker) locker = NULL;
 	gboolean rebuild;
 
 	/* recorded first: a change while building makes them differ */
-	inputs = gs_flatpak_dup_silo_inputs (self);
+	silo_stamp = gs_flatpak_dup_changed_stamp (self);
+	silo_remotes = gs_flatpak_dup_remotes_state (self);
 	locker = g_mutex_locker_new (&self->stamps_mutex);
-	rebuild = (self->silo_inputs != NULL);
-	g_free (self->silo_inputs);
-	self->silo_inputs = g_steal_pointer (&inputs);
+	rebuild = (self->silo_remotes != NULL);
+	g_free (self->silo_stamp);
+	self->silo_stamp = g_steal_pointer (&silo_stamp);
+	g_free (self->silo_remotes);
+	self->silo_remotes = g_steal_pointer (&silo_remotes);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
 	/* for the flow tests: rebuilding the silo of Flathub takes a second
@@ -5405,7 +5494,10 @@ gs_flatpak_finalize (GObject *object)
 	g_free (self->remotes_state);
 	g_mutex_clear (&self->stamps_mutex);
 	g_free (self->stamp_cached);
-	g_free (self->silo_inputs);
+	g_free (self->silo_stamp);
+	g_free (self->silo_remotes);
+	g_mutex_clear (&self->silo_worker_mutex);
+	g_clear_object (&self->silo_worker);
 	g_free (self->stamp_reported);
 	g_free (self->remotes_reported);
 
@@ -5438,6 +5530,7 @@ gs_flatpak_init (GsFlatpak *self)
 	g_mutex_init (&self->remote_refs_mutex);
 	g_cond_init (&self->remote_refs_cond);
 	g_mutex_init (&self->stamps_mutex);
+	g_mutex_init (&self->silo_worker_mutex);
 }
 
 GsFlatpak *
@@ -5489,6 +5582,21 @@ gs_flatpak_get_busy (GsFlatpak *self)
 {
 	g_return_val_if_fail (GS_IS_FLATPAK (self), FALSE);
 	return g_atomic_int_get (&self->busy) > 0;
+}
+
+/* Sets the worker whose background lane rebuilds the silo after a change of
+ * the installed apps, while the queries read the silo in use; %NULL before
+ * it shuts down. Without one, the next query rebuilds it and waits for it. */
+void
+gs_flatpak_set_silo_worker (GsFlatpak      *self,
+			    GsWorkerThread *worker)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+
+	g_return_if_fail (GS_IS_FLATPAK (self));
+
+	locker = g_mutex_locker_new (&self->silo_worker_mutex);
+	g_set_object (&self->silo_worker, worker);
 }
 
 /* Drops the cached installed refs, so that the next lookup lists them again.

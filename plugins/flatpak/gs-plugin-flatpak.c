@@ -258,6 +258,10 @@ gs_plugin_flatpak_add_installation (GsPluginFlatpak      *self,
 		return FALSE;
 	g_debug ("successfully set up %s", gs_flatpak_get_id (flatpak));
 
+	/* the silo is rebuilt in the background lane after a change of the
+	 * installed apps, while the queries read the one in use */
+	gs_flatpak_set_silo_worker (flatpak, self->worker);
+
 	/* add objects that set up correctly */
 	g_ptr_array_add (self->installations, g_steal_pointer (&flatpak));
 	return TRUE;
@@ -471,6 +475,11 @@ gs_plugin_flatpak_shutdown_async (GsPlugin            *plugin,
 	}
 
 	g_clear_pointer (&self->cache_files_to_delete, g_ptr_array_unref);
+
+	/* No silo is rebuilt in the background from now on: nothing can be
+	 * queued to a worker which shuts down. */
+	for (guint i = 0; self->installations != NULL && i < self->installations->len; i++)
+		gs_flatpak_set_silo_worker (g_ptr_array_index (self->installations, i), NULL);
 
 	/* Stop the worker threads. */
 	gs_worker_thread_shutdown_async (self->worker, cancellable, shutdown_cb, g_steal_pointer (&task));

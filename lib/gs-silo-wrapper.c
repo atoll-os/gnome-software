@@ -31,6 +31,13 @@
  * on a valid silo wrapper, it grants the read access to the wrapper
  * members and returns immediately.
  *
+ * A silo which is only out of date, but still valid to read, is marked
+ * with gs_silo_wrapper_mark_stale() instead of gs_silo_wrapper_invalidate():
+ * the readers go on reading it while gs_silo_wrapper_rebuild() builds the
+ * new one, which replaces it once no reader holds the wrapper. The build
+ * writes a new file in place of the old one, which a silo still in use
+ * keeps mapped.
+ *
  * Since: 50
  **/
 #include "config.h"
@@ -40,43 +47,74 @@
 
 #include "gs-silo-wrapper.h"
 
+/* What one build made; the wrapper's members are those of the one in use */
+typedef struct {
+	XbSilo *silo;  /* (owned) (nullable) */
+	gchar *filename;  /* (owned) (nullable) */
+	GHashTable *installed_by_desktopid; /* (element-type utf8 GPtrArray (element-type XbNode)) (owned) (nullable) */
+	AsComponentScope scope;
+	GPtrArray *file_monitors; /* (owned) (element-type GFileMonitor) */
+} GsSiloData;
+
+static void
+gs_silo_data_free (GsSiloData *data)
+{
+	if (data == NULL)
+		return;
+	g_clear_pointer (&data->file_monitors, g_ptr_array_unref);
+	g_clear_pointer (&data->filename, g_free);
+	g_clear_pointer (&data->installed_by_desktopid, g_hash_table_unref);
+	g_clear_object (&data->silo);
+	g_free (data);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsSiloData, gs_silo_data_free)
+
 struct _GsSiloWrapper
 {
 	GObject parent_instance;
 
 	GMutex mutex;
-	GCond cond;
+	GCond cond;  /* broadcast when a reader released, a build ended or the silo was replaced */
 
 	GsSiloWrapperBuildFunc build_func;  /* (not nullable) */
 	gpointer user_data;
 	GDestroyNotify free_user_data;  /* (nullable) */
 
 	guint n_acquired; /* current active users, those whom acquired and did not release yet */
-	gboolean building;
+	gboolean building; /* a build runs: in gs_silo_wrapper_acquire() with the mutex held, or in gs_silo_wrapper_rebuild() without */
+	GsSiloData *build_data; /* (unowned) (nullable); what the running build makes, only for its thread */
 
-	XbSilo *silo;  /* (owned) (nullable) */
-	gchar *filename;  /* (owned) (nullable) */
-	GHashTable *installed_by_desktopid; /* (element-type utf8 GPtrArray (element-type XbNode)) (owned) (nullable) */
-	AsComponentScope scope;
+	GsSiloData *data; /* (owned) (nullable); the silo in use */
+	GsSiloData *pending; /* (owned) (nullable); built by gs_silo_wrapper_rebuild(), to replace @data once no reader holds it */
+	gint pending_change_stamp;
+	gint pending_stale_stamp;
 
-	GPtrArray *file_monitors; /* (owned) (element-type GFileMonitor) */
 	/* The stamps help to avoid locking the silo lock in the main thread
 	   and also to detect changes while loading other appstream data. */
 	gint change_stamp; /* the silo change stamp, increased on every silo change */
 	gint change_stamp_current; /* the currently known silo change stamp, checked for changes */
+	gint stale_stamp; /* (atomic) increased when the silo is out of date but can still be read */
+	gint stale_stamp_current; /* the stale stamp the silo in use was built at */
 };
 
 G_DEFINE_TYPE (GsSiloWrapper, gs_silo_wrapper, G_TYPE_OBJECT)
 
-static gboolean
-gs_silo_wrapper_build (GsSiloWrapper *self,
-		       gboolean interactive,
-		       GCancellable *cancellable,
-		       GError **error)
+/* Calls the build function; with or without the mutex held, as only one
+ * build runs at a time */
+static GsSiloData *
+gs_silo_wrapper_build_data (GsSiloWrapper *self,
+			    gboolean interactive,
+			    GCancellable *cancellable,
+			    GError **error)
 {
 	g_autoptr(GMainContext) old_thread_default = NULL;
+	g_autoptr(GsSiloData) data = g_new0 (GsSiloData, 1);
+	g_autoptr(GPtrArray) installed = NULL;
+	g_autoptr(XbNode) node = NULL;
 
-	g_assert (!self->building);
+	data->file_monitors = g_ptr_array_new_with_free_func (g_object_unref);
+	data->scope = AS_COMPONENT_SCOPE_UNKNOWN;
 
 	/* FIXME: https://gitlab.gnome.org/GNOME/gnome-software/-/issues/1422 */
 	old_thread_default = g_main_context_ref_thread_default ();
@@ -85,74 +123,111 @@ gs_silo_wrapper_build (GsSiloWrapper *self,
 	if (old_thread_default != NULL)
 		g_main_context_pop_thread_default (old_thread_default);
 
-	self->building = TRUE;
-
-	do {
-		g_clear_object (&self->silo);
-		g_clear_pointer (&self->filename, g_free);
-		g_clear_pointer (&self->installed_by_desktopid, g_hash_table_unref);
-		self->scope = AS_COMPONENT_SCOPE_UNKNOWN;
-		g_ptr_array_set_size (self->file_monitors, 0);
-		g_atomic_int_set (&self->change_stamp_current, g_atomic_int_get (&self->change_stamp));
-
-		self->silo = self->build_func (self, interactive, self->user_data, cancellable, error);
-
-		/* libxmlb keeps every node it ever returned for the life of the
-		 * silo unless told not to; nothing here needs a node to stay the
-		 * same object, and a category prefetch or a search would
-		 * otherwise hold most of the silo's nodes */
-		if (self->silo != NULL)
-			xb_silo_set_enable_node_cache (self->silo, FALSE);
-
-		if (self->silo != NULL) {
-			g_autoptr(GPtrArray) installed = NULL;
-			g_autoptr(XbNode) node = NULL;
-
-			self->installed_by_desktopid = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
-
-			installed = xb_silo_query (self->silo, "/component[@type='desktop-application']/launchable[@type='desktop-id']", 0, NULL);
-			for (guint i = 0; installed != NULL && i < installed->len; i++) {
-				XbNode *launchable = g_ptr_array_index (installed, i);
-				const gchar *id = xb_node_get_text (launchable);
-				if (id != NULL && *id != '\0') {
-					GPtrArray *nodes = g_hash_table_lookup (self->installed_by_desktopid, id);
-					if (nodes == NULL) {
-						nodes = g_ptr_array_new_with_free_func (g_object_unref);
-						g_hash_table_insert (self->installed_by_desktopid, g_strdup (id), nodes);
-					}
-					g_ptr_array_add (nodes, xb_node_get_parent (launchable));
-				}
-			}
-
-			/* the 'info' node is added by the plugins (appstream, flatpak, ...) */
-			node = xb_silo_query_first (self->silo, "/components/info", NULL);
-			if (node != NULL) {
-				g_autoptr(XbNode) child = NULL;
-				g_autoptr(XbNode) next = NULL;
-				for (child = xb_node_get_child (node);
-				     child != NULL && (self->filename == NULL || self->scope == AS_COMPONENT_SCOPE_UNKNOWN);
-				     g_object_unref (child), child = g_steal_pointer (&next)) {
-					const gchar *elem = xb_node_get_element (child);
-					next = xb_node_get_next (child);
-					if (self->filename == NULL && g_strcmp0 (elem, "filename") == 0) {
-						self->filename = g_strdup (xb_node_get_text (child));
-					} else if (self->scope == AS_COMPONENT_SCOPE_UNKNOWN && g_strcmp0 (elem, "scope") == 0) {
-						const gchar *tmp = xb_node_get_text (child);
-						if (tmp != NULL)
-							self->scope = as_component_scope_from_string (tmp);
-					}
-				}
-			}
-		}
-	} while (self->silo != NULL && g_atomic_int_get (&self->change_stamp_current) != g_atomic_int_get (&self->change_stamp));
-
-	self->building = FALSE;
+	self->build_data = data;
+	data->silo = self->build_func (self, interactive, self->user_data, cancellable, error);
+	self->build_data = NULL;
 
 	/* FIXME: https://gitlab.gnome.org/GNOME/gnome-software/-/issues/1422 */
 	if (old_thread_default != NULL)
 		g_main_context_push_thread_default (old_thread_default);
 
-	return self->silo != NULL;
+	if (data->silo == NULL)
+		return NULL;
+
+	/* libxmlb keeps every node it ever returned for the life of the
+	 * silo unless told not to; nothing here needs a node to stay the
+	 * same object, and a category prefetch or a search would
+	 * otherwise hold most of the silo's nodes */
+	xb_silo_set_enable_node_cache (data->silo, FALSE);
+
+	data->installed_by_desktopid = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
+
+	installed = xb_silo_query (data->silo, "/component[@type='desktop-application']/launchable[@type='desktop-id']", 0, NULL);
+	for (guint i = 0; installed != NULL && i < installed->len; i++) {
+		XbNode *launchable = g_ptr_array_index (installed, i);
+		const gchar *id = xb_node_get_text (launchable);
+		GPtrArray *nodes;
+
+		if (id == NULL || *id == '\0')
+			continue;
+		nodes = g_hash_table_lookup (data->installed_by_desktopid, id);
+		if (nodes == NULL) {
+			nodes = g_ptr_array_new_with_free_func (g_object_unref);
+			g_hash_table_insert (data->installed_by_desktopid, g_strdup (id), nodes);
+		}
+		g_ptr_array_add (nodes, xb_node_get_parent (launchable));
+	}
+
+	/* the 'info' node is added by the plugins (appstream, flatpak, ...) */
+	node = xb_silo_query_first (data->silo, "/components/info", NULL);
+	if (node != NULL) {
+		g_autoptr(XbNode) child = NULL;
+		g_autoptr(XbNode) next = NULL;
+		for (child = xb_node_get_child (node);
+		     child != NULL && (data->filename == NULL || data->scope == AS_COMPONENT_SCOPE_UNKNOWN);
+		     g_object_unref (child), child = g_steal_pointer (&next)) {
+			const gchar *elem = xb_node_get_element (child);
+			next = xb_node_get_next (child);
+			if (data->filename == NULL && g_strcmp0 (elem, "filename") == 0) {
+				data->filename = g_strdup (xb_node_get_text (child));
+			} else if (data->scope == AS_COMPONENT_SCOPE_UNKNOWN && g_strcmp0 (elem, "scope") == 0) {
+				const gchar *tmp = xb_node_get_text (child);
+				if (tmp != NULL)
+					data->scope = as_component_scope_from_string (tmp);
+			}
+		}
+	}
+
+	return g_steal_pointer (&data);
+}
+
+/* Builds the silo while the caller waits, with the mutex held and no
+ * reader: the silo in use is dropped first */
+static gboolean
+gs_silo_wrapper_build (GsSiloWrapper *self,
+		       gboolean interactive,
+		       GCancellable *cancellable,
+		       GError **error)
+{
+	g_assert (!self->building);
+
+	self->building = TRUE;
+
+	do {
+		gint stale_stamp = g_atomic_int_get (&self->stale_stamp);
+
+		g_clear_pointer (&self->data, gs_silo_data_free);
+		g_clear_pointer (&self->pending, gs_silo_data_free);
+		g_atomic_int_set (&self->change_stamp_current, g_atomic_int_get (&self->change_stamp));
+
+		self->data = gs_silo_wrapper_build_data (self, interactive, cancellable, error);
+		self->stale_stamp_current = stale_stamp;
+	} while (self->data != NULL && g_atomic_int_get (&self->change_stamp_current) != g_atomic_int_get (&self->change_stamp));
+
+	self->building = FALSE;
+
+	return self->data != NULL;
+}
+
+/* Puts the silo gs_silo_wrapper_rebuild() built in use, once no reader
+ * holds the one in use. Called with the mutex held. */
+static void
+gs_silo_wrapper_swap_pending_locked (GsSiloWrapper *self)
+{
+	if (self->pending == NULL || self->n_acquired > 0)
+		return;
+
+	/* invalidated since it was built: the next acquire builds anew */
+	if (self->pending_change_stamp != g_atomic_int_get (&self->change_stamp)) {
+		g_clear_pointer (&self->pending, gs_silo_data_free);
+		return;
+	}
+
+	gs_silo_data_free (self->data);
+	self->data = g_steal_pointer (&self->pending);
+	g_atomic_int_set (&self->change_stamp_current, self->pending_change_stamp);
+	self->stale_stamp_current = self->pending_stale_stamp;
+	g_cond_broadcast (&self->cond);
 }
 
 static void
@@ -165,10 +240,8 @@ gs_silo_wrapper_finalize (GObject *object)
 
 	g_mutex_clear (&self->mutex);
 	g_cond_clear (&self->cond);
-	g_clear_pointer (&self->file_monitors, g_ptr_array_unref);
-	g_clear_pointer (&self->filename, g_free);
-	g_clear_pointer (&self->installed_by_desktopid, g_hash_table_unref);
-	g_clear_object (&self->silo);
+	g_clear_pointer (&self->pending, gs_silo_data_free);
+	g_clear_pointer (&self->data, gs_silo_data_free);
 
 	G_OBJECT_CLASS (gs_silo_wrapper_parent_class)->finalize (object);
 }
@@ -185,8 +258,6 @@ gs_silo_wrapper_init (GsSiloWrapper *self)
 {
 	g_mutex_init (&self->mutex);
 	g_cond_init (&self->cond);
-
-	self->file_monitors = g_ptr_array_new_with_free_func (g_object_unref);
 
 	/* it needs rebuild at the start */
 	self->change_stamp = 0;
@@ -255,13 +326,13 @@ gs_silo_wrapper_add_file_monitor (GsSiloWrapper *self,
 				  GFileMonitor *file_monitor)
 {
 	g_return_if_fail (GS_IS_SILO_WRAPPER (self));
-	g_return_if_fail (self->building);
+	g_return_if_fail (self->build_data != NULL);
 	g_return_if_fail (G_IS_FILE_MONITOR (file_monitor));
 
 	g_signal_connect_object (file_monitor, "changed",
 		G_CALLBACK (gs_silo_wrapper_file_monitor_changed_cb), self, 0);
 
-	g_ptr_array_add (self->file_monitors, g_object_ref (file_monitor));
+	g_ptr_array_add (self->build_data->file_monitors, g_object_ref (file_monitor));
 }
 
 /**
@@ -274,6 +345,9 @@ gs_silo_wrapper_add_file_monitor (GsSiloWrapper *self,
  * Acquires read access on the @self members. If needed, refreshes
  * the underlying silo and all the members before returning, waiting
  * for already acquired users to finish first.
+ *
+ * A silo which is only stale (gs_silo_wrapper_mark_stale()) is read as it
+ * is, without waiting for gs_silo_wrapper_rebuild().
  *
  * Call gs_silo_wrapper_release() when the silo or other members
  * are not needed anymore.
@@ -298,9 +372,11 @@ gs_silo_wrapper_acquire (GsSiloWrapper *self,
 	g_mutex_lock (&self->mutex);
 
 	do {
-		if (self->silo != NULL && g_atomic_int_get (&self->change_stamp_current) == g_atomic_int_get (&self->change_stamp)) {
+		gs_silo_wrapper_swap_pending_locked (self);
+
+		if (self->data != NULL && g_atomic_int_get (&self->change_stamp_current) == g_atomic_int_get (&self->change_stamp)) {
 			success = TRUE;
-		} else if (self->n_acquired == 0) {
+		} else if (self->n_acquired == 0 && !self->building) {
 			success = gs_silo_wrapper_build (self, interactive, cancellable, error);
 			break;
 		} else if (g_cancellable_set_error_if_cancelled (cancellable, error)) {
@@ -346,7 +422,8 @@ gs_silo_wrapper_release (GsSiloWrapper *self)
 	}
 
 	self->n_acquired--;
-	g_cond_signal (&self->cond);
+	gs_silo_wrapper_swap_pending_locked (self);
+	g_cond_broadcast (&self->cond);
 
 	g_mutex_unlock (&self->mutex);
 }
@@ -372,6 +449,102 @@ gs_silo_wrapper_invalidate (GsSiloWrapper *self)
 }
 
 /**
+ * gs_silo_wrapper_mark_stale:
+ * @self: a #GsSiloWrapper
+ *
+ * Marks the silo of @self as out of date, but still valid to read: unlike
+ * after gs_silo_wrapper_invalidate(), gs_silo_wrapper_acquire() goes on
+ * returning it until gs_silo_wrapper_rebuild() replaced it.
+ *
+ * Since: 52
+ **/
+void
+gs_silo_wrapper_mark_stale (GsSiloWrapper *self)
+{
+	g_return_if_fail (GS_IS_SILO_WRAPPER (self));
+
+	g_atomic_int_inc (&self->stale_stamp);
+}
+
+/**
+ * gs_silo_wrapper_rebuild:
+ * @self: a #GsSiloWrapper
+ * @interactive: whether the call is part of an interactive job
+ * @out_replaced: (out) (optional): return location for whether a new silo
+ *    is now in use
+ * @cancellable: a #GCancellable, or %NULL
+ * @error: return location for a #GError, or %NULL
+ *
+ * Builds the silo of @self again if it is stale (gs_silo_wrapper_mark_stale()),
+ * while the readers go on reading the one in use, and puts the new one in
+ * use once no reader holds @self, which this waits for. Only one build runs
+ * at a time: this waits for one which runs.
+ *
+ * Nothing is built while no silo is in use or it was invalidated, as the
+ * next gs_silo_wrapper_acquire() builds it then. The caller must not hold
+ * @self acquired.
+ *
+ * Returns: %FALSE if the build failed
+ *
+ * Since: 52
+ **/
+gboolean
+gs_silo_wrapper_rebuild (GsSiloWrapper *self,
+			 gboolean interactive,
+			 gboolean *out_replaced,
+			 GCancellable *cancellable,
+			 GError **error)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	GsSiloData *data;
+	gint change_stamp, stale_stamp;
+
+	g_return_val_if_fail (GS_IS_SILO_WRAPPER (self), FALSE);
+	g_return_val_if_fail (cancellable == NULL || G_IS_CANCELLABLE (cancellable), FALSE);
+	g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
+
+	if (out_replaced != NULL)
+		*out_replaced = FALSE;
+
+	locker = g_mutex_locker_new (&self->mutex);
+	while (self->building)
+		g_cond_wait (&self->cond, &self->mutex);
+
+	change_stamp = g_atomic_int_get (&self->change_stamp);
+	stale_stamp = g_atomic_int_get (&self->stale_stamp);
+	if (self->data == NULL ||
+	    g_atomic_int_get (&self->change_stamp_current) != change_stamp ||
+	    self->stale_stamp_current == stale_stamp)
+		return TRUE;
+
+	self->building = TRUE;
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	data = gs_silo_wrapper_build_data (self, interactive, cancellable, error);
+
+	locker = g_mutex_locker_new (&self->mutex);
+	self->building = FALSE;
+	g_cond_broadcast (&self->cond);
+	if (data == NULL)
+		return FALSE;
+
+	gs_silo_data_free (self->pending);
+	self->pending = data;
+	self->pending_change_stamp = change_stamp;
+	self->pending_stale_stamp = stale_stamp;
+
+	/* the readers of the silo in use are short, so wait for them */
+	gs_silo_wrapper_swap_pending_locked (self);
+	while (self->pending == data)
+		g_cond_wait (&self->cond, &self->mutex);
+
+	if (out_replaced != NULL)
+		*out_replaced = (self->data == data);
+
+	return TRUE;
+}
+
+/**
  * gs_silo_wrapper_get_silo:
  * @self: a #GsSiloWrapper
  *
@@ -389,7 +562,7 @@ gs_silo_wrapper_get_silo (GsSiloWrapper *self)
 {
 	g_return_val_if_fail (GS_IS_SILO_WRAPPER (self), NULL);
 
-	return self->silo;
+	return (self->data != NULL) ? self->data->silo : NULL;
 }
 
 /**
@@ -412,7 +585,7 @@ gs_silo_wrapper_get_scope (GsSiloWrapper *self)
 {
 	g_return_val_if_fail (GS_IS_SILO_WRAPPER (self), AS_COMPONENT_SCOPE_UNKNOWN);
 
-	return self->scope;
+	return (self->data != NULL) ? self->data->scope : AS_COMPONENT_SCOPE_UNKNOWN;
 }
 
 /**
@@ -433,7 +606,7 @@ gs_silo_wrapper_get_filename (GsSiloWrapper *self)
 {
 	g_return_val_if_fail (GS_IS_SILO_WRAPPER (self), NULL);
 
-	return self->filename;
+	return (self->data != NULL) ? self->data->filename : NULL;
 }
 
 /**
@@ -458,5 +631,5 @@ gs_silo_wrapper_get_installed_by_desktopid (GsSiloWrapper *self)
 {
 	g_return_val_if_fail (GS_IS_SILO_WRAPPER (self), NULL);
 
-	return self->installed_by_desktopid;
+	return (self->data != NULL) ? self->data->installed_by_desktopid : NULL;
 }
