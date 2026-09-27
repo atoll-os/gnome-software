@@ -97,7 +97,9 @@ gs_app_install_equal (const GsAppInstall *a,
 	       g_strcmp0 (a->update_version, b->update_version) == 0 &&
 	       a->urgency == b->urgency &&
 	       a->size_installed == b->size_installed &&
-	       a->size_download == b->size_download;
+	       a->size_download == b->size_download &&
+	       a->size_user_data == b->size_user_data &&
+	       a->size_cache_data == b->size_cache_data;
 }
 
 /* Whether @candidate replaces @old (ARCHITECTURE.md, 5.3): a carried
@@ -226,6 +228,16 @@ meta_merge_into (const GsAppMeta *old,
 			m->permissions = g_object_ref (c->permissions);
 	} else if (m != NULL) {
 		m->permissions = old->permissions != NULL ? g_object_ref (old->permissions) : NULL;
+	}
+
+	/* plain scalar: a reported value replaces the one there, as the quirk
+	 * bitmask has no quality of its own */
+	if (c->quirk != old->quirk) {
+		changed = TRUE;
+		if (m != NULL)
+			m->quirk = c->quirk;
+	} else if (m != NULL) {
+		m->quirk = old->quirk;
 	}
 
 	/* lists: the first one reported stays */

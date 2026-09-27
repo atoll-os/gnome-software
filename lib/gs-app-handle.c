@@ -42,9 +42,11 @@ typedef enum {
 	PROP_PROGRESS,
 	PROP_ACTIONS,
 	PROP_KIND,
+	PROP_QUIRK,
+	PROP_PERMISSIONS,
 } GsAppHandleProperty;
 
-static GParamSpec *obj_props[PROP_KIND + 1] = { NULL, };
+static GParamSpec *obj_props[PROP_PERMISSIONS + 1] = { NULL, };
 
 /* The string fields of the metadata part, compared by value on commit. */
 static const struct {
@@ -153,6 +155,14 @@ notify_meta (GsAppHandle     *self,
 	}
 	if (!icons_equal (old != NULL ? old->icons : NULL, new != NULL ? new->icons : NULL))
 		notify (self, PROP_ICONS);
+
+	if ((old != NULL ? old->quirk : 0) != (new != NULL ? new->quirk : 0))
+		notify (self, PROP_QUIRK);
+
+	/* the sealed permissions object is replaced, never modified in place
+	 * (gs-app-record.c, meta_merge_into()), so a pointer compare is enough */
+	if ((old != NULL ? old->permissions : NULL) != (new != NULL ? new->permissions : NULL))
+		notify (self, PROP_PERMISSIONS);
 }
 
 /* Notifies the install fields which differ between @old and @new. */
@@ -220,6 +230,12 @@ gs_app_handle_get_property (GObject    *object,
 		break;
 	case PROP_KIND:
 		g_value_set_uint (value, record_kind (self->record));
+		break;
+	case PROP_QUIRK:
+		g_value_set_uint64 (value, meta_of (self->record) != NULL ? meta_of (self->record)->quirk : 0);
+		break;
+	case PROP_PERMISSIONS:
+		g_value_set_object (value, meta_of (self->record) != NULL ? meta_of (self->record)->permissions : NULL);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -331,6 +347,26 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 						  AS_COMPONENT_KIND_UNKNOWN, AS_COMPONENT_KIND_LAST,
 						  AS_COMPONENT_KIND_UNKNOWN,
 						  G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:quirk:
+	 *
+	 * The metadata part's #GsAppQuirk bitmask, as #GsApp's own quirk field
+	 * has it (added cheaply for gs-app-context-bar.c and
+	 * gs-safety-context-dialog.c, which only ever read
+	 * %GS_APP_QUIRK_PROVENANCE and %GS_APP_QUIRK_DEVELOPER_VERIFIED).
+	 */
+	obj_props[PROP_QUIRK] = uint64_property ("quirk");
+
+	/**
+	 * GsAppHandle:permissions: (nullable)
+	 *
+	 * The metadata part's sealed permissions object; already part of the
+	 * record (gs-app-record.h), just not notified on its own until now.
+	 */
+	obj_props[PROP_PERMISSIONS] = g_param_spec_object ("permissions", NULL, NULL,
+							   GS_TYPE_APP_PERMISSIONS,
+							   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 }
