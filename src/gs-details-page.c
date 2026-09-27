@@ -140,6 +140,9 @@ struct _GsDetailsPage
 	 * (ARCHITECTURE.md, 8.4 and 9.3) */
 	GsAppHandle		*handle;  /* (owned) (nullable) */
 	gulong			 handle_notify_id;
+	/* whether the page listens to self->app, which it does only while
+	 * the store does not know it */
+	gboolean		 following_app;
 	/* the refine of the first stage runs */
 	gboolean		 loading;
 	/* whether the page watches DETAILS_LOAD, and for which app */
@@ -757,6 +760,43 @@ gs_details_page_notify_state_changed_cb (GsApp *app,
 	g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
 }
 
+/* The page hears of its app from the store's handle once the store knows
+ * it (ARCHITECTURE.md, 9.3): its state, progress, actions and record.
+ * Until then, as for an app loaded from a file no job has returned yet,
+ * it listens to the object itself. */
+static void
+gs_details_page_follow_app (GsDetailsPage *self)
+{
+	gboolean follow;
+
+	if (self->app == NULL)
+		return;
+
+	follow = !gs_app_handle_is_known (self->handle);
+	if (follow == self->following_app)
+		return;
+	self->following_app = follow;
+
+	g_signal_handlers_disconnect_by_func (self->app, gs_details_page_notify_state_changed_cb, self);
+	g_signal_handlers_disconnect_by_func (self->app, gs_details_page_progress_changed_cb, self);
+	g_signal_handlers_disconnect_by_func (self->app, gs_details_page_allow_cancel_changed_cb, self);
+	if (!follow)
+		return;
+
+	g_signal_connect_object (self->app, "notify::state",
+				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
+				 self, 0);
+	g_signal_connect_object (self->app, "notify::quirk",
+				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
+				 self, 0);
+	g_signal_connect_object (self->app, "notify::progress",
+				 G_CALLBACK (gs_details_page_progress_changed_cb),
+				 self, 0);
+	g_signal_connect_object (self->app, "notify::allow-cancel",
+				 G_CALLBACK (gs_details_page_allow_cancel_changed_cb),
+				 self, 0);
+}
+
 static void
 gs_details_page_refresh_app_data_info (GsDetailsPage *self)
 {
@@ -823,6 +863,15 @@ handle_notify_cb (GObject    *object,
 	gs_details_page_refresh_progress (self);
 	gs_details_page_refresh_buttons (self);
 
+	/* the store may know the app only now */
+	gs_details_page_follow_app (self);
+
+	/* a change of the state or the quirks shows beyond the header, as the
+	 * object's own notifications of them did */
+	if (g_strcmp0 (pspec->name, "state") == 0 ||
+	    g_strcmp0 (pspec->name, "quirk") == 0)
+		g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
+
 	/* an uninstall is settled once the lookup after it landed */
 	gs_details_page_update_load_watch (self);
 }
@@ -837,6 +886,9 @@ gs_details_page_update_handle (GsDetailsPage *self)
 				  &self->handle, &self->handle_notify_id,
 				  G_CALLBACK (handle_notify_cb), self))
 		g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
+
+	/* the new key's handle may know the app, or not */
+	gs_details_page_follow_app (self);
 
 	/* the operations on the new key are the ones which change the app */
 	gs_details_page_update_load_watch (self);
@@ -2125,6 +2177,7 @@ gs_details_page_app_refine_cb (GObject *source,
 
 	if (!gs_details_page_refine_finish (self, source, res, NULL))
 		return;
+	gs_details_page_update_handle (self);
 	gs_details_page_refresh_reviews (self);
 	gs_details_page_refresh_addons (self);
 }
@@ -2143,6 +2196,7 @@ gs_details_page_app_slow_refine_cb (GObject      *source,
 	if (g_task_get_cancellable (G_TASK (res)) != self->slow_refine_cancellable)
 		return;
 
+	gs_details_page_update_handle (self);
 	gs_details_page_refresh_all (self);
 }
 
@@ -2182,6 +2236,7 @@ _set_app (GsDetailsPage *self, GsApp *app)
 		g_signal_handlers_disconnect_by_func (self->app, gs_details_page_allow_cancel_changed_cb,
 						      self);
 	}
+	self->following_app = FALSE;
 
 	/* save app; the developer's apps are shown without it */
 	g_set_object (&self->app, app);
@@ -2205,24 +2260,8 @@ _set_app (GsDetailsPage *self, GsApp *app)
 	g_clear_object (&self->app_cancellable);
 	self->app_cancellable = g_cancellable_new ();
 
-	g_signal_connect_object (self->app, "notify::state",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::size",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::quirk",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::progress",
-				 G_CALLBACK (gs_details_page_progress_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::allow-cancel",
-				 G_CALLBACK (gs_details_page_allow_cancel_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::pending-action",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
+	/* the handle, or the object while the store does not know it */
+	gs_details_page_follow_app (self);
 
 	if (gs_app_is_application (self->app)) {
 		gtk_label_set_text (GTK_LABEL (self->label_eol), _("This app is no longer receiving updates, including security fixes"));
@@ -2331,6 +2370,9 @@ gs_details_page_load_stage1_cb (GObject *source,
 	}
 	self->loading = FALSE;
 	gs_details_page_end_load (self);
+
+	/* the refine may have given the app its full key, such as its origin */
+	gs_details_page_update_handle (self);
 
 	if (gs_app_get_kind (self->app) == AS_COMPONENT_KIND_UNKNOWN ||
 	    gs_app_get_state (self->app) == GS_APP_STATE_UNKNOWN) {
