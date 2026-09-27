@@ -887,8 +887,8 @@ gs_app_list_add_list_dedupe_func (void)
 	g_assert_cmpuint (gs_app_list_length (list_at_once), ==, G_N_ELEMENTS (dest_apps) + 9);
 }
 
-/* Apps added one by one are checked for duplicates when the list is next
- * read, all at once: against each other and against the apps the list held */
+/* Apps added one by one without reading the list are checked for duplicates
+ * against each other and against the apps the list held */
 static void
 gs_app_list_pending_dedupe_func (void)
 {
