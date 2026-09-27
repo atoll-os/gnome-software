@@ -185,8 +185,9 @@ application starts), `metadata_delay_ms` (added to each fetch of an app's
 metadata from the remote, as for its permissions), `list_delay_ms` (added
 to each listing of the refs of the remote, as for Flathub) and
 `install_tail_ms` (the install job goes on after the transaction, as
-flatpak prunes the repository and runs the triggers). The delays only
-exist in a build with the UI trace.
+flatpak prunes the repository and runs the triggers) and `silo_rebuild_ms`
+(added to each build of the silo but the first, as for Flathub). The
+delays only exist in a build with the UI trace.
 
 The flows
 ---------
@@ -222,6 +223,7 @@ The flows
 | F27 a repository disabled | an app of a disabled repository shown as available until its page is loaded again |
 | F28 extras kept across an install | the extras page searching again and making its rows again after an install from one of them |
 | F29 category after its prefetch | the category listed again when it opens, to get the records of the apps the prefetch kept only the keys of; the sections chosen before the records are there |
+| F30 details during a rebuild of the silo | the details page opened after an install waiting for the silo to be built again for the installed app (real Flatpak) |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

@@ -1457,13 +1457,20 @@ gs_flatpak_build_silo (GsSiloWrapper *wrapper,
 	g_autoptr(XbSilo) silo = NULL;
 	g_autofree gchar *inputs = NULL;
 	g_autoptr(GMutexLocker) locker = NULL;
+	gboolean rebuild;
 
 	/* recorded first: a change while building makes them differ */
 	inputs = gs_flatpak_dup_silo_inputs (self);
 	locker = g_mutex_locker_new (&self->stamps_mutex);
+	rebuild = (self->silo_inputs != NULL);
 	g_free (self->silo_inputs);
 	self->silo_inputs = g_steal_pointer (&inputs);
 	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	/* for the flow tests: rebuilding the silo of Flathub takes a second
+	 * or more; the first build is not delayed */
+	if (rebuild)
+		gs_flatpak_test_delay ("GS_TEST_FLATPAK_SILO_REBUILD_MS");
 
 	builder = xb_builder_new ();
 
