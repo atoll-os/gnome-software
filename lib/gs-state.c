@@ -1107,6 +1107,9 @@ static void update_live_results_for_presence (const GsState *state,
 					      GsPatch       *patch,
 					      GRefString    *key,
 					      GsAppState     presence);
+static void keep_live_results_current (const GsState *state,
+				       GsPatch       *patch,
+				       const GsGens  *before);
 
 static void
 reduce_job_op_done (const GsState *state,
@@ -1116,6 +1119,7 @@ reduce_job_op_done (const GsState *state,
 	g_autoptr(GsJobRecord) job = NULL;
 	const GsAppFacts *facts = msg->job.facts;
 	GsGens *gens;
+	GsGens before;
 	GsOpState op;
 
 	job = copy_job_for_op (state, msg, patch, &op);
@@ -1123,6 +1127,7 @@ reduce_job_op_done (const GsState *state,
 		return;
 
 	/* the operation changed the installation */
+	patch_sum_gens (patch, state, &before);
 	gens = g_new0 (GsGens, 1);
 	gs_patch_get_gens (patch, state, job->source, gens);
 	gens->install++;
@@ -1151,6 +1156,10 @@ reduce_job_op_done (const GsState *state,
 		op.status = GS_OP_DONE;
 		update_live_results (state, patch, job, msg->job.key, facts->install->presence);
 	} else {
+		/* the lookup below applies the operation to the live results;
+		 * until then they hold what they held */
+		if (job->kind != GS_JOB_KIND_UNINSTALL)
+			keep_live_results_current (state, patch, &before);
 		update_live_results (state, patch, job, msg->job.key, GS_APP_STATE_UNKNOWN);
 
 		/* an uninstall does not know whether the app can be installed
@@ -1189,6 +1198,7 @@ reduce_job_finished (const GsState *state,
 	const GsJobRecord *old = patch_lookup_job (patch, state, msg->job.job_id);
 	GsJobRecord *job;
 	GsSourceId source;
+	GsGens before;
 
 	if (old == NULL)
 		return;
@@ -1196,6 +1206,7 @@ reduce_job_finished (const GsState *state,
 	job = gs_job_record_copy (old);
 	job->finished = TRUE;
 	source = job->source;
+	patch_sum_gens (patch, state, &before);
 
 	/* an operation which started and reported no result is looked up; one
 	 * which never started, such as in a cancelled job, is dropped. It may
@@ -1218,6 +1229,8 @@ reduce_job_finished (const GsState *state,
 		gens->install++;
 		g_hash_table_replace (patch->gens, GUINT_TO_POINTER (source), gens);
 	}
+	/* as after an operation which reported no presence (reduce_job_op_done()) */
+	keep_live_results_current (state, patch, &before);
 
 	/* the plugin reports the change the job made after the job ended,
 	 * until the runner ends the job's tail */
@@ -1967,9 +1980,9 @@ source_has_operation (const GsState *state,
 
 /* Keeps the live result of @query current across a change of the
  * installation which an operation of the application made: the operation
- * already applied it (update_live_results()), so a load would read the
- * same keys. A result which was not current before the change, at @before,
- * stays stale. */
+ * applied it (update_live_results()), or the lookup of its app will, so a
+ * load would read the same keys. A result which was not current before
+ * the change, at @before, stays stale. */
 static void
 keep_live_result_current (const GsState *state,
 			  GsPatch       *patch,
@@ -1978,12 +1991,23 @@ keep_live_result_current (const GsState *state,
 {
 	const GsResultSet *old = patch_lookup_result (patch, state, query);
 	GsResultSet *result;
+	GsGens sums;
 
-	if (old == NULL || result_is_stale_at (old, before))
+	patch_sum_gens (patch, state, &sums);
+	if (old == NULL || result_is_stale_at (old, before) || !result_is_stale_at (old, &sums))
 		return;
 	result = result_set_copy (old);
-	patch_sum_gens (patch, state, &result->gens);
+	result->gens = sums;
 	g_hash_table_replace (patch->results, g_strdup (result->query), result);
+}
+
+static void
+keep_live_results_current (const GsState *state,
+			   GsPatch       *patch,
+			   const GsGens  *before)
+{
+	keep_live_result_current (state, patch, GS_QUERY_INSTALLED, before);
+	keep_live_result_current (state, patch, GS_QUERY_FOR_UPDATE, before);
 }
 
 /* A change of the installation which a source reports while it runs an
@@ -2011,10 +2035,8 @@ reduce_source_changed (const GsState *state,
 	if (msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL)
 		gens->install++;
 	g_hash_table_replace (patch->gens, GUINT_TO_POINTER (msg->source), gens);
-	if (own) {
-		keep_live_result_current (state, patch, GS_QUERY_INSTALLED, &before);
-		keep_live_result_current (state, patch, GS_QUERY_FOR_UPDATE, &before);
-	}
+	if (own)
+		keep_live_results_current (state, patch, &before);
 	rerun_watched_results (state, patch);
 }
 
