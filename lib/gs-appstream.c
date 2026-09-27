@@ -21,13 +21,133 @@
 
 #define	GS_APPSTREAM_MAX_SCREENSHOTS	5
 
+static gboolean gs_appstream_origin_valid (const gchar *origin);
+static void node_set_to_next (XbNode **node);
+
+/* Builds the unique ID which gs_appstream_refine_app() gives a new app for
+ * @component, which is the key gs_appstream_create_app() caches the app under,
+ * without creating the app. This mirrors how gs_appstream_refine_app() sets the
+ * scope, bundle kind, origin, ID and branch, and walks only the children of
+ * @component, so it is much cheaper than creating and refining an app only to
+ * find it in the cache.
+ *
+ * Returns %NULL if an app for @component would not be cached (it would be a
+ * wildcard, or has no ID), or if creating it would fail; the caller then
+ * creates the app to find out. */
+static gchar *
+gs_appstream_build_cache_key (XbNode           *component,
+                              const gchar      *appstream_source_file,
+                              AsComponentScope  default_scope)
+{
+	AsComponentScope scope = AS_COMPONENT_SCOPE_UNKNOWN;
+	AsBundleKind bundle_kind = AS_BUNDLE_KIND_UNKNOWN;
+	const gchar *id = NULL;
+	const gchar *origin = NULL;
+	g_autofree gchar *branch = NULL;
+	gboolean has_name = FALSE, has_metadata_license = FALSE;
+	gboolean has_source = FALSE, has_pkgname = FALSE;
+	g_autoptr(XbNode) child = NULL;
+	g_autoptr(XbNode) parent = NULL;
+
+	for (child = xb_node_get_child (component); child != NULL; node_set_to_next (&child)) {
+		const gchar *element = xb_node_get_element (child);
+
+		if (g_strcmp0 (element, "id") == 0) {
+			if (id == NULL)
+				id = xb_node_get_text (child);
+		} else if (g_strcmp0 (element, "name") == 0) {
+			if (xb_node_get_text (child) != NULL)
+				has_name = TRUE;
+		} else if (g_strcmp0 (element, "metadata_license") == 0) {
+			has_metadata_license = TRUE;
+		} else if (g_strcmp0 (element, "pkgname") == 0) {
+			has_pkgname = TRUE;
+		} else if (g_strcmp0 (element, "bundle") == 0) {
+			const gchar *kind = xb_node_get_attr (child, "type");
+			const gchar *bundle_id = xb_node_get_text (child);
+
+			if (bundle_id == NULL || kind == NULL)
+				continue;
+
+			has_source = TRUE;
+			bundle_kind = as_bundle_kind_from_string (kind);
+			if (bundle_kind == AS_BUNDLE_KIND_FLATPAK) {
+				g_auto(GStrv) split = g_strsplit (bundle_id, "/", -1);
+
+				/* creating the app fails */
+				if (g_strv_length (split) != 4)
+					return NULL;
+
+				g_free (branch);
+				branch = g_strdup (split[3]);
+			}
+		}
+	}
+
+	/* not cached */
+	if (id == NULL || (!has_name && !has_metadata_license))
+		return NULL;
+
+	/* legacy package names */
+	if (bundle_kind == AS_BUNDLE_KIND_UNKNOWN && has_pkgname && !has_source)
+		bundle_kind = AS_BUNDLE_KIND_PACKAGE;
+
+	if (appstream_source_file != NULL) {
+		scope = default_scope;
+	} else {
+		const gchar *tmp = xb_node_query_text (component, "../info/scope", NULL);
+		if (tmp != NULL)
+			scope = as_component_scope_from_string (tmp);
+	}
+
+	parent = xb_node_get_parent (component);
+	if (parent != NULL &&
+	    (bundle_kind == AS_BUNDLE_KIND_FLATPAK || bundle_kind == AS_BUNDLE_KIND_PACKAGE)) {
+		const gchar *tmp = xb_node_get_attr (parent, "origin");
+		if (gs_appstream_origin_valid (tmp))
+			origin = tmp;
+	}
+
+	return gs_utils_build_unique_id (scope, bundle_kind, origin, id, branch);
+}
+
+/**
+ * gs_appstream_create_app_full:
+ * @plugin: (nullable): a #GsPlugin, or %NULL to not use its cache
+ * @silo: an #XbSilo
+ * @component: a component in @silo
+ * @appstream_source_file: (nullable): the file @silo was built from, or ""
+ *   if not known, or %NULL to look it up in @silo
+ * @default_scope: the scope of the apps in @silo
+ * @require_flags: what to refine a new app for
+ * @installed_by_desktopid: (nullable): the installed components of @silo by
+ *   desktop ID, see gs_appstream_refine_app()
+ * @out_created: (out) (optional): return location for whether the app was
+ *   created, rather than found in the cache of @plugin
+ * @error: return location for a #GError
+ *
+ * Gets the app for @component from the cache of @plugin, or creates one and
+ * adds it to the cache.
+ *
+ * An app found in the cache is returned as it is, and the caller has to
+ * refine it for @require_flags if it needs to. A created app is refined for
+ * @require_flags from @component already, so the caller does not have to walk
+ * @component again.
+ *
+ * Returns: (transfer full): the app, or %NULL on error
+ *
+ * Since: 52
+ */
 GsApp *
-gs_appstream_create_app (GsPlugin *plugin,
-			 XbSilo *silo,
-			 XbNode *component,
-			 const gchar *appstream_source_file,
-			 AsComponentScope default_scope,
-			 GError **error)
+gs_appstream_create_app_full (GsPlugin                   *plugin,
+                              XbSilo                     *silo,
+                              XbNode                     *component,
+                              const gchar                *appstream_source_file,
+                              AsComponentScope            default_scope,
+                              GsPluginRefineRequireFlags  require_flags,
+                              GHashTable                 *installed_by_desktopid,
+                              gboolean                   *out_created,
+                              GError                    **error)
 {
 	GsApp *app;
 	g_autoptr(GsApp) app_new = NULL;
@@ -36,32 +156,60 @@ gs_appstream_create_app (GsPlugin *plugin,
 	g_return_val_if_fail (XB_IS_SILO (silo), NULL);
 	g_return_val_if_fail (XB_IS_NODE (component), NULL);
 
+	if (out_created != NULL)
+		*out_created = FALSE;
+
+	/* look for an existing object before creating one */
+	if (plugin != NULL) {
+		g_autofree gchar *key = gs_appstream_build_cache_key (component, appstream_source_file, default_scope);
+
+		app = (key != NULL) ? gs_plugin_cache_lookup (plugin, key) : NULL;
+		if (app != NULL)
+			return app;
+	}
+
 	app_new = gs_app_new (NULL);
 
-	/* refine enough to get the unique ID */
+	/* refine at least enough to get the unique ID */
 	if (!gs_appstream_refine_app (plugin, app_new, silo, component,
-				      GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID,
-				      NULL, appstream_source_file, default_scope, error))
+				      require_flags | GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID,
+				      installed_by_desktopid, appstream_source_file, default_scope, error))
 		return NULL;
+
+	if (out_created != NULL)
+		*out_created = TRUE;
 
 	/* never add wildcard apps to the plugin cache, and only add to
 	 * the cache if it’s available */
 	if (gs_app_has_quirk (app_new, GS_APP_QUIRK_IS_WILDCARD) || plugin == NULL)
 		return g_steal_pointer (&app_new);
 
-	if (plugin == NULL)
-		return g_steal_pointer (&app_new);
-
-	/* look for existing object */
+	/* an existing object can still be found, e.g. one which another
+	 * thread added meanwhile */
 	app = gs_plugin_cache_lookup (plugin, gs_app_get_unique_id (app_new));
-	if (app != NULL)
+	if (app != NULL) {
+		if (out_created != NULL)
+			*out_created = FALSE;
 		return app;
+	}
 
 	/* use the temp object we just created */
 	gs_app_set_metadata (app_new, "GnomeSoftware::Creator",
 			     gs_plugin_get_name (plugin));
 	gs_plugin_cache_add (plugin, NULL, app_new);
 	return g_steal_pointer (&app_new);
+}
+
+GsApp *
+gs_appstream_create_app (GsPlugin *plugin,
+			 XbSilo *silo,
+			 XbNode *component,
+			 const gchar *appstream_source_file,
+			 AsComponentScope default_scope,
+			 GError **error)
+{
+	return gs_appstream_create_app_full (plugin, silo, component, appstream_source_file, default_scope,
+					     GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID, NULL, NULL, error);
 }
 
 /* Helper function to do the equivalent of
