@@ -59,9 +59,7 @@ struct _GsSafetyContextDialog
 	GtkListBox		*permissions_list;
 
 	AdwActionRow		*license_row;
-	GBinding		*license_label_binding;  /* (owned) (nullable) */
 	AdwActionRow		*source_row;
-	GBinding		*source_label_binding;  /* (owned) (nullable) */
 	GtkWidget		*packagename_row;
 	GtkWidget		*sdk_row;
 	GtkWidget		*sdk_eol_button;
@@ -105,6 +103,19 @@ add_permission_row (GtkListBox                   *list_box,
 	gtk_list_box_append (list_box, GTK_WIDGET (row));
 }
 
+/* The license row's subtitle for @license */
+static const gchar *
+license_subtitle (const gchar *license)
+{
+	if (license == NULL)
+		/* Translators: This is used for "License    Unknown" */
+		return C_("Unknown license", "Unknown");
+	if (g_ascii_strncasecmp (license, "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0)
+		/* Translators: This is used for "License    Proprietary" */
+		return _("Proprietary");
+	return license;
+}
+
 static void
 update_permissions_list (GsSafetyContextDialog *self)
 {
@@ -114,6 +125,11 @@ update_permissions_list (GsSafetyContextDialog *self)
 	GsAppPermissionsFlags perm_flags = GS_APP_PERMISSIONS_FLAGS_NONE;
 	GsContextDialogRowImportance chosen_rating;
 	GsContextDialogRowImportance license_rating;
+	const gchar *name;
+	const gchar *license;
+	gboolean is_application;
+	gboolean license_is_free;
+	g_autofree gchar *origin_ui = NULL;
 
 	/* Treat everything as safe to begin with, and downgrade its safety
 	 * based on app properties. */
@@ -125,9 +141,20 @@ update_permissions_list (GsSafetyContextDialog *self)
 	if (self->app == NULL)
 		return;
 
-	/* Prefer the record's permissions, once the store knows the key;
-	 * fall back to the app while it does not yet (ARCHITECTURE.md, 9.4). */
+	/* Prefer the record's fields, once the store knows the key; fall
+	 * back to the app while it does not yet (ARCHITECTURE.md, 9.4). */
 	permissions = gs_app_handle_dup_permissions_or_app (self->handle, self->app);
+	name = gs_app_handle_get_name_or_app (self->handle, self->app);
+	license = gs_app_handle_get_license_or_app (self->handle, self->app);
+	license_is_free = gs_app_handle_get_license_is_free_or_app (self->handle, self->app);
+	is_application = gs_app_handle_is_application_or_app (self->handle, self->app);
+
+	/* the origin shown is derived from the app's quirks, state and local
+	 * file (gs_app_dup_origin_ui()), which the handle notifies as a
+	 * change of "origin-ui" or "quirk" */
+	origin_ui = gs_app_dup_origin_ui (self->app, TRUE);
+	adw_action_row_set_subtitle (self->source_row, origin_ui);
+	adw_action_row_set_subtitle (self->license_row, license_subtitle (license));
 	if (permissions != NULL)
 		perm_flags = gs_app_permissions_get_flags (permissions);
 
@@ -457,14 +484,14 @@ update_permissions_list (GsSafetyContextDialog *self)
 
 	license_rating = GS_CONTEXT_DIALOG_ROW_IMPORTANCE_INFORMATION;
 
-	if (gs_app_get_license (self->app) == NULL) {
+	if (license == NULL) {
 		add_permission_row (self->permissions_list, &chosen_rating,
 				    TRUE,
 				    GS_CONTEXT_DIALOG_ROW_IMPORTANCE_NEUTRAL,
 				    "permissions-warning-symbolic",
 				    /* Translators: This indicates an app does not specify which license it's developed under. */
 				    _("Unknown License"),
-				    gs_app_is_application (self->app) ?
+				    is_application ?
 				    _("This app does not specify what license it is developed under, and may be proprietary") :
 				    _("This software does not specify what license it is developed under, and may be proprietary"),
 				    NULL, NULL, NULL);
@@ -473,7 +500,7 @@ update_permissions_list (GsSafetyContextDialog *self)
 	 * though the code of the latter is technically publicly auditable. This
 	 * is because I don’t want to get into the business of maintaining lists
 	 * of ‘auditable’ source code licenses. */
-	} else if (g_ascii_strncasecmp (gs_app_get_license (self->app), "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0) {
+	} else if (g_ascii_strncasecmp (license, "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0) {
 		add_permission_row (self->permissions_list, &chosen_rating,
 				    TRUE,
 				    license_rating,
@@ -485,18 +512,18 @@ update_permissions_list (GsSafetyContextDialog *self)
 	} else {
 		g_autofree gchar *description = NULL;
 
-		if (!gs_app_get_license_is_free (self->app)) {
-			if (gs_app_is_application (self->app)) {
+		if (!license_is_free) {
+			if (is_application) {
 				/* Translators: The placeholder here is the name of a software license. */
-				description = g_strdup_printf (_("This app is developed under the special license “%s”"), gs_app_get_license (self->app));
+				description = g_strdup_printf (_("This app is developed under the special license “%s”"), license);
 			} else {
 				/* Translators: The placeholder here is the name of a software license. */
-				description = g_strdup_printf (_("This software is developed under the special license “%s”"), gs_app_get_license (self->app));
+				description = g_strdup_printf (_("This software is developed under the special license “%s”"), license);
 			}
 		}
 
 		add_permission_row (self->permissions_list, &chosen_rating,
-				    !gs_app_get_license_is_free (self->app),
+				    !license_is_free,
 				    license_rating,
 				    "software-license-symbolic",
 				    /* Translators: This refers to permissions (for example, from flatpak) which an app requests from the user. */
@@ -514,35 +541,35 @@ update_permissions_list (GsSafetyContextDialog *self)
 		icon_name = "app-safety-ok-symbolic";
 		/* Translators: The app is considered privileged, aka provided by the distribution.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s is privileged"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s is privileged"), name);
 		css_class = "grey";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_UNIMPORTANT:
 		icon_name = "app-safety-ok-symbolic";
 		/* Translators: The app is considered safe to install and run.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s is safe"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s is safe"), name);
 		css_class = "green";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_INFORMATION:
 		icon_name = "app-safety-ok-symbolic";
 		/* Translators: The app is considered probably safe to install and run.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s is probably safe"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s is probably safe"), name);
 		css_class = "yellow";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_WARNING:
 		icon_name = "app-safety-unknown-symbolic";
 		/* Translators: The app is considered potentially unsafe to install and run.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s is potentially unsafe"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s is potentially unsafe"), name);
 		css_class = "orange";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_IMPORTANT:
 		icon_name = "permissions-warning-symbolic";
 		/* Translators: The app is considered unsafe to install and run.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s is unsafe"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s is unsafe"), name);
 		css_class = "red";
 		break;
 	default:
@@ -560,10 +587,10 @@ update_permissions_list (GsSafetyContextDialog *self)
 	gtk_widget_add_css_class (self->lozenge, css_class);
 }
 
-/* update_permissions_list() reads the record's permissions and quirk
- * (through the helpers above) and self->app's own name/license directly;
- * it never reads progress, state or actions, so those are filtered to
- * spare a rebuild on every install tick. */
+/* update_permissions_list() reads the record's permissions, quirk, name,
+ * license and kind (through the helpers above); it never reads progress,
+ * state or actions, so those are filtered to spare a rebuild on every
+ * install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
@@ -632,26 +659,6 @@ app_notify_related_cb (GObject    *obj,
 	GsSafetyContextDialog *self = GS_SAFETY_CONTEXT_DIALOG (user_data);
 
 	update_sdk (self);
-}
-
-static gboolean
-sanitize_license_text_cb (GBinding *binding,
-			  const GValue *from_value,
-			  GValue *to_value,
-			  gpointer user_data)
-{
-	const gchar *license = g_value_get_string (from_value);
-
-	if (license == NULL)
-		/* Translators: This is used for "License    Unknown" */
-		g_value_set_string (to_value, C_("Unknown license", "Unknown"));
-	else if (g_ascii_strncasecmp (license, "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0)
-		/* Translators: This is used for "License    Proprietary" */
-		g_value_set_string (to_value, _("Proprietary"));
-	else
-		g_value_set_string (to_value, license);
-
-	return TRUE;
 }
 
 static void
@@ -818,23 +825,16 @@ gs_safety_context_dialog_set_app (GsSafetyContextDialog *self,
 
 	g_clear_signal_handler (&self->app_notify_handler_related, self->app);
 
-	g_clear_object (&self->license_label_binding);
-	g_clear_object (&self->source_label_binding);
-
 	g_set_object (&self->app, app);
 
 	if (self->app != NULL) {
 		const gchar *packagename_value;
 
-		/* permissions, name, quirk and license are all in the store's
-		 * record now, so they are covered by the handle's "notify"
-		 * below; "related" is not (ARCHITECTURE.md, 4.1) and stays on
-		 * the app object. */
+		/* permissions, name, quirk, license and origin are all in the
+		 * store's record now, so they are covered by the handle's
+		 * "notify" below; "related" is not (ARCHITECTURE.md, 4.1) and
+		 * stays on the app object. */
 		self->app_notify_handler_related = g_signal_connect (self->app, "notify::related", G_CALLBACK (app_notify_related_cb), self);
-
-		self->license_label_binding = g_object_bind_property_full (self->app, "license", self->license_row, "subtitle", G_BINDING_SYNC_CREATE,
-									   sanitize_license_text_cb, NULL, NULL, NULL);
-		self->source_label_binding = g_object_bind_property (self->app, "origin-ui", self->source_row, "subtitle", G_BINDING_SYNC_CREATE);
 
 		packagename_value = gs_app_get_metadata_item (app, "GnomeSoftware::packagename-value");
 		if (packagename_value != NULL && *packagename_value != '\0') {
@@ -868,8 +868,8 @@ gs_safety_context_dialog_set_app (GsSafetyContextDialog *self,
  *
  * Makes the dialog read the permissions and quirk fields the store derives
  * for its app (ARCHITECTURE.md, 9.3) rather than the app object's own, and
- * listen to the store's handle for when they change; name and license stay
- * bound to the app object directly.
+ * listen to the store's handle for when they change; name, license and
+ * kind come from the record too.
  */
 void
 gs_safety_context_dialog_set_store (GsSafetyContextDialog *self,
