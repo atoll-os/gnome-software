@@ -501,13 +501,12 @@ set_target (GPtrArray *target,
 		g_ptr_array_add (target, g_ref_string_acquire (((const GsCategoryEntry *) g_ptr_array_index (entries, i))->key));
 }
 
-/* The carousel takes a list of objects: it is set again only when its keys
- * changed, and takes the keys' objects then. */
+/* The carousel is set again only when its keys changed; its tiles read the
+ * keys' handles. */
 static void
 set_carousel (GsCategoryPage *self)
 {
 	GPtrArray *keys = self->target_carousel;
-	g_autoptr(GsAppList) list = NULL;
 
 	if (self->carousel_bound &&
 	    gs_keys_equal ((GRefString **) keys->pdata, keys->len,
@@ -515,18 +514,12 @@ set_carousel (GsCategoryPage *self)
 		return;
 
 	self->carousel_bound = TRUE;
-	list = gs_app_list_new ();
 	g_ptr_array_set_size (self->carousel_keys, 0);
-	for (guint i = 0; i < keys->len; i++) {
-		GRefString *key = g_ptr_array_index (keys, i);
-		g_autoptr(GsApp) app = gs_store_dup_object (self->store, key);
-
-		g_ptr_array_add (self->carousel_keys, g_ref_string_acquire (key));
-		if (app != NULL)
-			gs_app_list_add (list, app);
-	}
+	for (guint i = 0; i < keys->len; i++)
+		g_ptr_array_add (self->carousel_keys, g_ref_string_acquire (g_ptr_array_index (keys, i)));
 	gtk_widget_set_visible (self->top_carousel, keys->len > 0);
-	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->top_carousel), list);
+	gs_featured_carousel_set_keys (GS_FEATURED_CAROUSEL (self->top_carousel), self->store,
+				       (GRefString **) keys->pdata, keys->len);
 }
 
 /* Adds the tiles of the flow box of @section one at a time until

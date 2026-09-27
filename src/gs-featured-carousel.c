@@ -14,7 +14,8 @@
  *
  * #GsFeaturedCarousel is a carousel widget which rotates through a set of
  * #GsFeatureTiles, displaying them to the user to advertise a given set of
- * featured apps, set with gs_featured_carousel_set_apps().
+ * featured apps, set with gs_featured_carousel_set_keys(), or with
+ * gs_featured_carousel_set_apps() for apps the store does not know.
  *
  * The widget has no special appearance if the app list is empty, so callers
  * will typically want to hide the carousel in that case.
@@ -178,11 +179,14 @@ tile_clicked_cb (GsFeatureTile *tile,
                  gpointer       user_data)
 {
 	GsFeaturedCarousel *self = GS_FEATURED_CAROUSEL (user_data);
-	GsApp *app = gs_feature_tile_get_app (tile);
-	g_autoptr(GRefString) key = NULL;
+	GRefString *key = gs_feature_tile_get_key (tile);
+	g_autoptr(GRefString) app_key = NULL;
 
-	if (app != NULL)
-		key = gs_app_key_for_app (app);
+	/* a tile made for an object has no handle */
+	if (key == NULL && gs_feature_tile_get_app (tile) != NULL) {
+		app_key = gs_app_key_for_app (gs_feature_tile_get_app (tile));
+		key = app_key;
+	}
 	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, key);
 }
 
@@ -397,37 +401,21 @@ gs_featured_carousel_get_apps (GsFeaturedCarousel *self)
 	return self->apps;
 }
 
-/**
- * gs_featured_carousel_set_apps:
- * @self: a #GsFeaturedCarousel
- * @apps: (nullable) (transfer none): list of apps to display in the carousel,
- *     or %NULL for none
- *
- * Set the value of #GsFeaturedCarousel:apps.
- *
- * Since: 40
- */
-void
-gs_featured_carousel_set_apps (GsFeaturedCarousel *self,
-                               GsAppList          *apps)
+/* Shows @tiles, made for @apps in the same order, or a loading tile
+ * without them */
+static void
+show_tiles (GsFeaturedCarousel *self,
+	    GsAppList          *apps,
+	    GPtrArray          *tiles)
 {
-	g_return_if_fail (GS_IS_FEATURED_CAROUSEL (self));
-	g_return_if_fail (apps == NULL || GS_IS_APP_LIST (apps));
-
-	/* Need to cleanup the content also after the widget is created,
-	 * thus always pass through for the NULL 'apps'. */
-	if (apps != NULL && apps == self->apps)
-		return;
-
 	stop_rotation_timer (self);
 	gs_widget_remove_all (GTK_WIDGET (self->carousel), (GsRemoveFunc) adw_carousel_remove);
 
 	g_set_object (&self->apps, apps);
 
-	if (apps != NULL) {
-		for (guint i = 0; i < gs_app_list_length (apps); i++) {
-			GsApp *app = gs_app_list_index (apps, i);
-			GtkWidget *tile = gs_feature_tile_new (app);
+	if (tiles != NULL) {
+		for (guint i = 0; i < tiles->len; i++) {
+			GtkWidget *tile = g_ptr_array_index (tiles, i);
 			gtk_widget_set_hexpand (tile, TRUE);
 			gtk_widget_set_vexpand (tile, TRUE);
 			gtk_widget_set_can_focus (tile, FALSE);
@@ -443,10 +431,80 @@ gs_featured_carousel_set_apps (GsFeaturedCarousel *self,
 		adw_carousel_append (self->carousel, tile);
 	}
 
-	gtk_widget_set_visible (GTK_WIDGET (self->next_button), self->apps != NULL && gs_app_list_length (self->apps) > 1);
-	gtk_widget_set_visible (GTK_WIDGET (self->previous_button), self->apps != NULL && gs_app_list_length (self->apps) > 1);
+	gtk_widget_set_visible (GTK_WIDGET (self->next_button), tiles != NULL && tiles->len > 1);
+	gtk_widget_set_visible (GTK_WIDGET (self->previous_button), tiles != NULL && tiles->len > 1);
 
 	maybe_start_rotation_timer (self);
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_APPS]);
+}
+
+/**
+ * gs_featured_carousel_set_apps:
+ * @self: a #GsFeaturedCarousel
+ * @apps: (nullable) (transfer none): list of apps to display in the carousel,
+ *     or %NULL for none
+ *
+ * Set the value of #GsFeaturedCarousel:apps.
+ *
+ * Since: 40
+ */
+void
+gs_featured_carousel_set_apps (GsFeaturedCarousel *self,
+                               GsAppList          *apps)
+{
+	g_autoptr(GPtrArray) tiles = NULL;
+
+	g_return_if_fail (GS_IS_FEATURED_CAROUSEL (self));
+	g_return_if_fail (apps == NULL || GS_IS_APP_LIST (apps));
+
+	/* Need to cleanup the content also after the widget is created,
+	 * thus always pass through for the NULL 'apps'. */
+	if (apps != NULL && apps == self->apps)
+		return;
+
+	if (apps != NULL) {
+		tiles = g_ptr_array_sized_new (gs_app_list_length (apps));
+		for (guint i = 0; i < gs_app_list_length (apps); i++)
+			g_ptr_array_add (tiles, gs_feature_tile_new (gs_app_list_index (apps, i)));
+	}
+	show_tiles (self, apps, tiles);
+}
+
+/**
+ * gs_featured_carousel_set_keys:
+ * @self: a #GsFeaturedCarousel
+ * @store: the #GsStore the keys are of
+ * @keys: (array length=n_keys): the keys of the apps to display, in order
+ * @n_keys: the number of @keys
+ *
+ * Displays the apps of @keys, each in a tile which reads the store's
+ * record and state through the key's handle (ARCHITECTURE.md, 9.3). A key
+ * whose object the store does not hold is left out.
+ *
+ * #GsFeaturedCarousel:apps is then the store's objects of the keys shown.
+ */
+void
+gs_featured_carousel_set_keys (GsFeaturedCarousel  *self,
+			       GsStore             *store,
+			       GRefString         **keys,
+			       guint                n_keys)
+{
+	g_autoptr(GsAppList) apps = gs_app_list_new ();
+	g_autoptr(GPtrArray) tiles = g_ptr_array_sized_new (n_keys);
+
+	g_return_if_fail (GS_IS_FEATURED_CAROUSEL (self));
+	g_return_if_fail (GS_IS_STORE (store));
+
+	for (guint i = 0; i < n_keys; i++) {
+		g_autoptr(GsApp) app = gs_store_dup_object (store, keys[i]);
+		g_autoptr(GsAppHandle) handle = NULL;
+
+		if (app == NULL)
+			continue;
+		handle = gs_store_get_handle (store, keys[i]);
+		gs_app_list_add (apps, app);
+		g_ptr_array_add (tiles, gs_feature_tile_new_for_handle (handle, app));
+	}
+	show_tiles (self, apps, tiles);
 }

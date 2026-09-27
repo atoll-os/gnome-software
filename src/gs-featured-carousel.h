@@ -15,6 +15,7 @@
 #include <gtk/gtk.h>
 
 #include "gs-app-list.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -27,5 +28,9 @@ GtkWidget	*gs_featured_carousel_new	(GsAppList		*apps);
 GsAppList	*gs_featured_carousel_get_apps	(GsFeaturedCarousel	*self);
 void		 gs_featured_carousel_set_apps	(GsFeaturedCarousel	*self,
 						 GsAppList		*apps);
+void		 gs_featured_carousel_set_keys	(GsFeaturedCarousel	*self,
+						 GsStore		*store,
+						 GRefString		**keys,
+						 guint			 n_keys);
 
 G_END_DECLS

@@ -14,6 +14,7 @@
 #include <adwaita.h>
 
 #include "gs-feature-tile.h"
+#include "gs-app-handle.h"
 #include "gs-layout-manager.h"
 #include "gs-common.h"
 #include "gs-css.h"
@@ -101,6 +102,8 @@ struct _GsFeatureTile
 	GArray		*key_colors_cache;  /* (unowned) (nullable) */
 	gboolean	 narrow_mode;
 	GsApp		*app;
+	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in the store */
+	gulong		 handle_notify_id;
 	guint		 refresh_id;
 };
 
@@ -167,6 +170,9 @@ gs_feature_tile_dispose (GObject *object)
 	GsFeatureTile *tile = GS_FEATURE_TILE (object);
 
 	gs_feature_tile_set_app (tile, NULL);
+	if (tile->handle != NULL)
+		g_clear_signal_handler (&tile->handle_notify_id, tile->handle);
+	g_clear_object (&tile->handle);
 
 	g_clear_object (&tile->tile_provider);
 	g_clear_object (&tile->title_provider);
@@ -362,9 +368,17 @@ gs_feature_tile_refresh (GsFeatureTile *tile)
 	g_autofree gchar *name = NULL;
 	g_autoptr(GIcon) icon = NULL;
 	guint icon_size;
+	const gchar *app_name;
+	const gchar *summary;
 
 	if (app == NULL)
 		return;
+
+	/* the store's record and state once it knows the app (ARCHITECTURE.md,
+	 * 9.4); the icon and the decoration below are not in the record, and
+	 * are read off the object */
+	app_name = gs_app_handle_get_name_or_app (tile->handle, app);
+	summary = gs_app_handle_get_summary_or_app (tile->handle, app);
 
 	gtk_stack_set_visible_child_name (GTK_STACK (tile->stack), "content");
 
@@ -400,8 +414,8 @@ gs_feature_tile_refresh (GsFeatureTile *tile)
 	}
 
 	/* Update text and let it wrap if the widget is narrow. */
-	gtk_label_set_label (GTK_LABEL (tile->title), gs_app_get_name (app));
-	gtk_label_set_label (GTK_LABEL (tile->subtitle), gs_app_get_summary (app));
+	gtk_label_set_label (GTK_LABEL (tile->title), app_name);
+	gtk_label_set_label (GTK_LABEL (tile->subtitle), summary);
 
 	gtk_label_set_wrap (GTK_LABEL (tile->subtitle), tile->narrow_mode);
 	gtk_label_set_lines (GTK_LABEL (tile->subtitle), tile->narrow_mode ? 2 : 1);
@@ -611,27 +625,27 @@ gs_feature_tile_refresh (GsFeatureTile *tile)
 		}
 	}
 
-	switch (gs_app_get_state (app)) {
+	switch (gs_app_handle_state_to_show (tile->handle, app)) {
 	case GS_APP_STATE_INSTALLED:
 	case GS_APP_STATE_REMOVING:
 	case GS_APP_STATE_UPDATABLE:
 	case GS_APP_STATE_UPDATABLE_LIVE:
 		name = g_strdup_printf ("%s (%s)",
-					gs_app_get_name (app),
+					app_name,
 					C_("Single app", "Installed"));
 		break;
 	case GS_APP_STATE_AVAILABLE:
 	case GS_APP_STATE_INSTALLING:
 	case GS_APP_STATE_DOWNLOADING:
 	default:
-		name = g_strdup (gs_app_get_name (app));
+		name = g_strdup (app_name);
 		break;
 	}
 
 	if (name != NULL) {
 		gtk_accessible_update_property (GTK_ACCESSIBLE (tile),
 						GTK_ACCESSIBLE_PROPERTY_LABEL, name,
-						GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, gs_app_get_summary (app),
+						GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, summary,
 						-1);
 	}
 }
@@ -723,6 +737,66 @@ gs_feature_tile_new (GsApp *app)
 			     NULL);
 }
 
+/* The name, summary and state come from the handle; progress and actions
+ * show nowhere on the tile, so they are filtered to spare a refresh on
+ * every install tick. */
+static void
+gs_feature_tile_handle_notify_cb (GObject    *object,
+				  GParamSpec *pspec,
+				  gpointer    user_data)
+{
+	if (g_strcmp0 (pspec->name, "progress") == 0 ||
+	    g_strcmp0 (pspec->name, "actions") == 0)
+		return;
+
+	schedule_refresh (GS_FEATURE_TILE (user_data));
+}
+
+/**
+ * gs_feature_tile_new_for_handle:
+ * @handle: the store's handle of the app to show
+ * @app: the store's object for the key of @handle
+ *
+ * Creates a tile which shows the name, summary and state of the store's
+ * record of @handle (ARCHITECTURE.md, 9.3), and follows the handle for
+ * their changes. The icon and the tile's decoration are not in the record,
+ * and are read off @app, which the tile listens to only for its icons
+ * becoming available.
+ *
+ * Returns: (transfer full): a new #GsFeatureTile
+ */
+GtkWidget *
+gs_feature_tile_new_for_handle (GsAppHandle *handle,
+				GsApp       *app)
+{
+	GsFeatureTile *self;
+
+	g_return_val_if_fail (GS_IS_APP_HANDLE (handle), NULL);
+	g_return_val_if_fail (GS_IS_APP (app), NULL);
+
+	self = g_object_new (GS_TYPE_FEATURE_TILE, "vexpand", FALSE, NULL);
+	self->handle = g_object_ref (handle);
+	self->handle_notify_id = g_signal_connect (handle, "notify",
+						   G_CALLBACK (gs_feature_tile_handle_notify_cb), self);
+	gs_feature_tile_set_app (self, app);
+	return GTK_WIDGET (self);
+}
+
+/**
+ * gs_feature_tile_get_key:
+ * @self: a #GsFeatureTile
+ *
+ * Returns: (transfer none) (nullable): the key of the tile's handle, or
+ *   %NULL for a tile made for an object
+ */
+GRefString *
+gs_feature_tile_get_key (GsFeatureTile *self)
+{
+	g_return_val_if_fail (GS_IS_FEATURE_TILE (self), NULL);
+
+	return (self->handle != NULL) ? gs_app_handle_get_key (self->handle) : NULL;
+}
+
 /**
  * gs_feature_tile_get_app:
  * @self: a #GsFeatureTile
@@ -764,8 +838,9 @@ gs_feature_tile_set_app (GsFeatureTile *self, GsApp *app)
 
 	g_set_object (&self->app, app);
 
+	/* a tile with a handle hears of everything else from it */
 	if (self->app != NULL) {
-		g_signal_connect_swapped (app, "notify",
+		g_signal_connect_swapped (app, (self->handle != NULL) ? "notify::icons-state" : "notify",
 					  G_CALLBACK (schedule_refresh), self);
 		schedule_refresh (self);
 	}
