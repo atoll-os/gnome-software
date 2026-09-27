@@ -31,5 +31,9 @@ void	gs_key_diff	(GRefString	**old,
 			 GRefString	**new,
 			 guint		  n_new,
 			 GArray		 *splices);
+gboolean gs_keys_equal	(GRefString	**a,
+			 guint		  n_a,
+			 GRefString	**b,
+			 guint		  n_b);
 
 G_END_DECLS

@@ -75,6 +75,14 @@ GsAppQuery	*gs_store_dup_query_spec	(GsStore		*self,
 						 GsAppListSortFunc	*out_presort_func,
 						 gpointer		*out_presort_data);
 GArray		*gs_store_dup_gens		(GsStore		*self);
+GObject		*gs_store_handle_item_func	(GRefString		*key,
+						 gpointer		 store);
+gboolean	 gs_store_bind_handle		(GsStore		*self,
+						 GsApp			*app,
+						 GsAppHandle		**handle,
+						 gulong			*notify_id,
+						 GCallback		 notify_cb,
+						 gpointer		 user_data);
 void		 gs_store_note_object		(GsStore		*self,
 						 GRefString		*key,
 						 GsApp			*app);

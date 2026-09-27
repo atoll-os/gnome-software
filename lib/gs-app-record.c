@@ -191,7 +191,8 @@ meta_merge_into (const GsAppMeta *old,
 
 #define MERGE_QUALITY(field, strictly) \
 	if (quality_replaces (c->field, c->field##_quality, old->field##_quality, strictly) && \
-	    (g_strcmp0 (c->field, old->field) != 0 || c->field##_quality != old->field##_quality)) { \
+	    ((c->field != old->field && g_strcmp0 (c->field, old->field) != 0) || \
+	     c->field##_quality != old->field##_quality)) { \
 		changed = TRUE; \
 		if (m != NULL) { \
 			m->field = g_ref_string_acquire (c->field); \
@@ -210,7 +211,7 @@ meta_merge_into (const GsAppMeta *old,
 	/* plain values: a reported value replaces the one there, as the
 	 * setters do */
 #define MERGE_LATEST_STR(field) \
-	if (c->field != NULL && g_strcmp0 (c->field, old->field) != 0) { \
+	if (c->field != NULL && c->field != old->field && g_strcmp0 (c->field, old->field) != 0) { \
 		changed = TRUE; \
 		if (m != NULL) \
 			m->field = g_ref_string_acquire (c->field); \

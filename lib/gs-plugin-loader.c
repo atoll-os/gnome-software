@@ -2739,8 +2739,13 @@ emit_job_signal (GsPluginLoader *plugin_loader,
 		 guint           signal_id,
 		 GsPluginJob    *plugin_job)
 {
-	JobSignalData *data = g_new0 (JobSignalData, 1);
+	JobSignalData *data;
 
+	/* only the UI trace listens; don't queue an idle per job without it */
+	if (!g_signal_has_handler_pending (plugin_loader, signal_id, 0, FALSE))
+		return;
+
+	data = g_new0 (JobSignalData, 1);
 	data->plugin_loader = g_object_ref (plugin_loader);
 	data->plugin_job = g_object_ref (plugin_job);
 	data->signal_id = signal_id;

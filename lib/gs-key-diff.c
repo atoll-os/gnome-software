@@ -137,3 +137,28 @@ gs_key_diff (GRefString **old,
 		new_next = new_index + 1;
 	}
 }
+
+/**
+ * gs_keys_equal:
+ * @a: (array length=n_a): interned keys
+ * @n_a: the length of @a
+ * @b: (array length=n_b): interned keys
+ * @n_b: the length of @b
+ *
+ * Returns: whether @a and @b hold the same keys in the same order; keys
+ *   are interned, so they compare by pointer
+ */
+gboolean
+gs_keys_equal (GRefString **a,
+	       guint        n_a,
+	       GRefString **b,
+	       guint        n_b)
+{
+	if (n_a != n_b)
+		return FALSE;
+	for (guint i = 0; i < n_a; i++) {
+		if (a[i] != b[i])
+			return FALSE;
+	}
+	return TRUE;
+}

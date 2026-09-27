@@ -255,6 +255,41 @@ gs_state_lookup_result (const GsState *state,
 	return g_hash_table_lookup (state->results, query);
 }
 
+/**
+ * gs_state_get_result_status:
+ * @state: the state
+ * @query: (nullable): a query's key
+ *
+ * Returns: what a view of @query's result set shows; a query without
+ *   one is still to be loaded
+ */
+GsResultStatus
+gs_state_get_result_status (const GsState *state,
+			    const gchar   *query)
+{
+	const GsResultSet *result = query != NULL ? gs_state_lookup_result (state, query) : NULL;
+
+	if (result == NULL)
+		return GS_RESULT_STATUS_LOADING;
+	return gs_result_set_get_status (result);
+}
+
+/**
+ * gs_state_sum_gens:
+ * @state: the state
+ * @out_sum: (out caller-allocates): the sums
+ *
+ * Sums the generations of every source, for a view to tell whether
+ * anything changed since it last loaded something which spans sources.
+ */
+void
+gs_state_sum_gens (const GsState *state,
+		   GsGens        *out_sum)
+{
+	out_sum->meta = gs_gens_array_sum_meta (state->sources);
+	out_sum->install = gs_gens_array_sum_install (state->sources);
+}
+
 void
 gs_state_get_gens (const GsState *state,
 		   GsSourceId     source,
@@ -566,6 +601,26 @@ gs_state_apply (GsState *state,
 
 	state->version++;
 	return changes;
+}
+
+/**
+ * gs_changeset_has_query:
+ * @changes: what a commit changed
+ * @query: (nullable): a query's key
+ *
+ * Returns: whether the commit replaced @query's result set
+ */
+gboolean
+gs_changeset_has_query (const GsChangeset *changes,
+			const gchar       *query)
+{
+	if (query == NULL)
+		return FALSE;
+	for (guint i = 0; i < changes->queries->len; i++) {
+		if (g_str_equal (g_ptr_array_index (changes->queries, i), query))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 void

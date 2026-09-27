@@ -96,6 +96,9 @@ typedef struct {
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
 } GsChangeset;
 
+gboolean		 gs_changeset_has_query	(const GsChangeset	*changes,
+						 const gchar		*query);
+
 GsResultSet		*gs_result_set_ref	(GsResultSet		*result);
 void			 gs_result_set_unref	(GsResultSet		*result);
 GsResultStatus		 gs_result_set_get_status	(const GsResultSet	*result);
@@ -111,6 +114,10 @@ const GsAppRecord	*gs_state_lookup_record	(const GsState		*state,
 						 GRefString		*key);
 const GsResultSet	*gs_state_lookup_result	(const GsState		*state,
 						 const gchar		*query);
+GsResultStatus		 gs_state_get_result_status	(const GsState		*state,
+							 const gchar		*query);
+void			 gs_state_sum_gens	(const GsState		*state,
+						 GsGens			*out_sum);
 void			 gs_state_get_gens	(const GsState		*state,
 						 GsSourceId		 source,
 						 GsGens			*out_gens);

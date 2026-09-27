@@ -7,6 +7,7 @@
 #include "config.h"
 
 #include "gs-app-handle.h"
+#include "gs-app-key.h"
 #include "gs-store.h"
 
 /* What the plugins returned for a key: the object a job for the key is run
@@ -657,6 +658,67 @@ gs_store_dup_gens (GsStore *self)
 
 	locker = g_mutex_locker_new (&self->mutex);
 	return g_array_copy (self->gens);
+}
+
+/**
+ * gs_store_handle_item_func:
+ * @key: a key of a result set
+ * @store: (type GsStore): the store
+ *
+ * A #GsResultModelItemFunc whose items are the store's handles; pass the
+ * store as its data.
+ *
+ * Returns: (transfer full): the handle for @key
+ */
+GObject *
+gs_store_handle_item_func (GRefString *key,
+			   gpointer    store)
+{
+	return G_OBJECT (gs_store_get_handle (GS_STORE (store), key));
+}
+
+/**
+ * gs_store_bind_handle:
+ * @self: (nullable): a #GsStore
+ * @app: (nullable): the app a widget shows
+ * @handle: (inout) (nullable) (transfer full): the widget's handle
+ * @notify_id: (inout): the widget's handler of @handle's #GObject::notify
+ * @notify_cb: the handler to connect
+ * @user_data: its data
+ *
+ * Points a widget's handle at the key of @app (ARCHITECTURE.md, 9.3); the
+ * key can change while the plugins learn more about the app, such as its
+ * origin. Without a store or an app, the widget has no handle.
+ *
+ * Returns: whether the handle changed
+ */
+gboolean
+gs_store_bind_handle (GsStore      *self,
+		      GsApp        *app,
+		      GsAppHandle **handle,
+		      gulong       *notify_id,
+		      GCallback     notify_cb,
+		      gpointer      user_data)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (self != NULL && app != NULL)
+		key = gs_app_key_for_app (app);
+	if (*handle != NULL && key != NULL && gs_app_handle_get_key (*handle) == key)
+		return FALSE;
+	if (*handle == NULL && key == NULL)
+		return FALSE;
+
+	if (*handle != NULL) {
+		g_clear_signal_handler (notify_id, *handle);
+		g_clear_object (handle);
+	}
+	if (key == NULL)
+		return TRUE;
+
+	*handle = gs_store_get_handle (self, key);
+	*notify_id = g_signal_connect (*handle, "notify", notify_cb, user_data);
+	return TRUE;
 }
 
 /**
