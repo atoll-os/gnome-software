@@ -16,6 +16,7 @@
 
 #include "gs-app.h"
 #include "gs-info-window.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -28,5 +29,7 @@ GsStorageContextDialog	*gs_storage_context_dialog_new		(GsApp			*app);
 GsApp			*gs_storage_context_dialog_get_app	(GsStorageContextDialog	*self);
 void			 gs_storage_context_dialog_set_app	(GsStorageContextDialog	*self,
 								 GsApp			*app);
+void			 gs_storage_context_dialog_set_store	(GsStorageContextDialog	*self,
+								 GsStore		*store);
 
 G_END_DECLS

@@ -15,6 +15,7 @@
 #include <gtk/gtk.h>
 
 #include "gs-app.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -27,5 +28,7 @@ GtkWidget	*gs_app_context_bar_new		(GsApp			*app);
 GsApp		*gs_app_context_bar_get_app	(GsAppContextBar	*self);
 void		 gs_app_context_bar_set_app	(GsAppContextBar	*self,
 						 GsApp			*app);
+void		 gs_app_context_bar_set_store	(GsAppContextBar	*self,
+						 GsStore		*store);
 
 G_END_DECLS

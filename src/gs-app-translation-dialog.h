@@ -16,6 +16,7 @@
 
 #include "gs-app.h"
 #include "gs-info-window.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -26,6 +27,8 @@ G_DECLARE_FINAL_TYPE (GsAppTranslationDialog, gs_app_translation_dialog, GS, APP
 GsAppTranslationDialog	*gs_app_translation_dialog_new		(GsApp			*app);
 
 GsApp			*gs_app_translation_dialog_get_app	(GsAppTranslationDialog	*self);
+void			 gs_app_translation_dialog_set_store	(GsAppTranslationDialog	*self,
+								 GsStore		*store);
 
 gboolean		 gs_app_translation_dialog_app_has_url	(GsApp			*app);
 

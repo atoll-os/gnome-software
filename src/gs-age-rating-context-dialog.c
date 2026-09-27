@@ -37,9 +37,12 @@
 #include <locale.h>
 
 #include "gs-app.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
 #include "gs-common.h"
 #include "gs-context-dialog-row.h"
 #include "gs-age-rating-context-dialog.h"
+#include "gs-store.h"
 
 typedef enum {
 	GS_AGE_RATING_GROUP_TYPE_DRUGS,
@@ -66,7 +69,11 @@ struct _GsAgeRatingContextDialog
 
 	GsApp			*app;  /* (nullable) (owned) */
 	gulong			 app_notify_handler_content_rating;
-	gulong			 app_notify_handler_name;
+
+	GsStore			*store;  /* (owned) (nullable) */
+	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
+	gulong			 handle_notify_id;
+
 	GsContextDialogRow	*rows[GS_AGE_RATING_GROUP_TYPE_COUNT];  /* (unowned) */
 	GList			*attributes[GS_AGE_RATING_GROUP_TYPE_COUNT];  /* (element-type GsAgeRatingAttribute) */
 
@@ -1066,6 +1073,41 @@ app_notify_cb (GObject    *obj,
 	update_attributes_list (self);
 }
 
+static void
+handle_notify_cb (GObject    *obj,
+                  GParamSpec *pspec,
+                  gpointer    user_data)
+{
+	GsAgeRatingContextDialog *self = GS_AGE_RATING_CONTEXT_DIALOG (user_data);
+
+	update_attributes_list (self);
+}
+
+/* Takes the store's handle for the key of self->app; the key can change
+ * while the plugins learn more about the app (ARCHITECTURE.md, 9.3), as
+ * gs-app-row.c does. */
+static void
+gs_age_rating_context_dialog_update_handle (GsAgeRatingContextDialog *self)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (self->store != NULL && self->app != NULL)
+		key = gs_app_key_for_app (self->app);
+	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
+		return;
+
+	if (self->handle != NULL) {
+		g_clear_signal_handler (&self->handle_notify_id, self->handle);
+		g_clear_object (&self->handle);
+	}
+	if (key == NULL)
+		return;
+
+	self->handle = gs_store_get_handle (self->store, key);
+	self->handle_notify_id = g_signal_connect (self->handle, "notify",
+						   G_CALLBACK (handle_notify_cb), self);
+}
+
 static gint
 sort_cb (GtkListBoxRow *row1,
          GtkListBoxRow *row2,
@@ -1150,6 +1192,7 @@ gs_age_rating_context_dialog_dispose (GObject *object)
 	GsAgeRatingContextDialog *self = GS_AGE_RATING_CONTEXT_DIALOG (object);
 
 	gs_age_rating_context_dialog_set_app (self, NULL);
+	g_clear_object (&self->store);
 
 	G_OBJECT_CLASS (gs_age_rating_context_dialog_parent_class)->dispose (object);
 }
@@ -1248,17 +1291,41 @@ gs_age_rating_context_dialog_set_app (GsAgeRatingContextDialog *self,
 		return;
 
 	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
-	g_clear_signal_handler (&self->app_notify_handler_name, self->app);
 
 	g_set_object (&self->app, app);
 
 	if (self->app != NULL) {
+		/* content rating is not (yet) in the store's record
+		 * (ARCHITECTURE.md, 4.1), so it stays on the app object;
+		 * name is, and is covered by the handle's "notify" below. */
 		self->app_notify_handler_content_rating = g_signal_connect (self->app, "notify::content-rating", G_CALLBACK (app_notify_cb), self);
-		self->app_notify_handler_name = g_signal_connect (self->app, "notify::name", G_CALLBACK (app_notify_cb), self);
 	}
+
+	gs_age_rating_context_dialog_update_handle (self);
 
 	/* Update the UI. */
 	update_attributes_list (self);
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_APP]);
+}
+
+/**
+ * gs_age_rating_context_dialog_set_store:
+ * @self: a #GsAgeRatingContextDialog
+ * @store: (nullable): the #GsStore to take the app's record from
+ *
+ * Makes the dialog read the name the store derives for its app
+ * (ARCHITECTURE.md, 9.3) rather than the app object's own, and listen to
+ * the store's handle for when it changes.
+ */
+void
+gs_age_rating_context_dialog_set_store (GsAgeRatingContextDialog *self,
+                                        GsStore                  *store)
+{
+	g_return_if_fail (GS_IS_AGE_RATING_CONTEXT_DIALOG (self));
+
+	if (!g_set_object (&self->store, store))
+		return;
+	gs_age_rating_context_dialog_update_handle (self);
+	update_attributes_list (self);
 }

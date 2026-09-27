@@ -15,6 +15,7 @@
 #include <adwaita.h>
 
 #include "gs-app.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -27,5 +28,7 @@ GtkWidget	*gs_license_tile_new		(GsApp *app);
 GsApp		*gs_license_tile_get_app	(GsLicenseTile *self);
 void		 gs_license_tile_set_app	(GsLicenseTile *self,
 						 GsApp         *app);
+void		 gs_license_tile_set_store	(GsLicenseTile *self,
+						 GsStore       *store);
 
 G_END_DECLS

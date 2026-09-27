@@ -36,17 +36,23 @@
 #include <locale.h>
 
 #include "gs-app.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
 #include "gs-common.h"
 #include "gs-context-dialog-row.h"
 #include "gs-lozenge.h"
 #include "gs-storage-context-dialog.h"
+#include "gs-store.h"
 
 struct _GsStorageContextDialog
 {
 	GsInfoWindow		 parent_instance;
 
 	GsApp			*app;  /* (nullable) (owned) */
-	gulong			 app_notify_handler;
+
+	GsStore			*store;  /* (owned) (nullable) */
+	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
+	gulong			 handle_notify_id;
 
 	GtkSizeGroup		*lozenge_size_group;
 	GtkWidget		*lozenge;
@@ -104,6 +110,16 @@ add_size_row (GtkListBox   *list_box,
 	gtk_list_box_append (list_box, GTK_WIDGET (row));
 }
 
+/* The store's record of self->app's key, when the store knows it; used to
+ * read the fields it carries (ARCHITECTURE.md, 9.4) instead of self->app's
+ * own copy. Fields the record does not carry yet stay read from self->app
+ * directly (permitted by the narrower Stage 6 goal: read-only is fine). */
+static const GsAppRecord *
+current_record (GsStorageContextDialog *self)
+{
+	return (self->handle != NULL) ? gs_app_handle_get_record (self->handle) : NULL;
+}
+
 static void
 update_sizes_list (GsStorageContextDialog *self)
 {
@@ -123,12 +139,27 @@ update_sizes_list (GsStorageContextDialog *self)
 	if (gs_app_is_installed (self->app)) {
 		guint64 size_installed_bytes, size_user_data_bytes, size_cache_data_bytes;
 		GsSizeType size_installed_type, size_user_data_type, size_cache_data_type;
+		const GsAppRecord *record = current_record (self);
+		const GsAppInstall *install = (record != NULL) ? record->install : NULL;
 
 		/* Don’t list the size of the dependencies as that space likely
-		 * won’t be reclaimed unless many other apps are removed. */
-		size_installed_type = gs_app_get_size_installed (self->app, &size_installed_bytes);
-		size_user_data_type = gs_app_get_size_user_data (self->app, &size_user_data_bytes);
-		size_cache_data_type = gs_app_get_size_cache_data (self->app, &size_cache_data_bytes);
+		 * won’t be reclaimed unless many other apps are removed.
+		 *
+		 * Prefer the store's record, which is what a commit last
+		 * derived for this key; fall back to the app object directly
+		 * while the store does not know it yet (ARCHITECTURE.md, 9.4). */
+		if (install != NULL) {
+			size_installed_bytes = install->size_installed;
+			size_installed_type = (size_installed_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+			size_user_data_bytes = install->size_user_data;
+			size_user_data_type = (size_user_data_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+			size_cache_data_bytes = install->size_cache_data;
+			size_cache_data_type = (size_cache_data_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+		} else {
+			size_installed_type = gs_app_get_size_installed (self->app, &size_installed_bytes);
+			size_user_data_type = gs_app_get_size_user_data (self->app, &size_user_data_bytes);
+			size_cache_data_type = gs_app_get_size_cache_data (self->app, &size_cache_data_bytes);
+		}
 
 		title = _("Installed Size");
 		title_size_bytes = size_installed_bytes;
@@ -158,8 +189,18 @@ update_sizes_list (GsStorageContextDialog *self)
 	} else {
 		guint64 size_download_bytes, size_download_dependencies_bytes;
 		GsSizeType size_download_type, size_download_dependencies_type;
+		const GsAppRecord *record = current_record (self);
+		const GsAppInstall *install = (record != NULL) ? record->install : NULL;
 
-		size_download_type = gs_app_get_size_download (self->app, &size_download_bytes);
+		if (install != NULL) {
+			size_download_bytes = install->size_download;
+			size_download_type = (size_download_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+		} else {
+			size_download_type = gs_app_get_size_download (self->app, &size_download_bytes);
+		}
+		/* The dependencies size is a recursive computation over the
+		 * runtime and related apps; it is not in the record yet
+		 * (ARCHITECTURE.md, 4.1), so always read it from the app. */
 		size_download_dependencies_type = gs_app_get_size_download_dependencies (self->app, &size_download_dependencies_bytes);
 
 		title = _("Download Size");
@@ -198,22 +239,45 @@ update_sizes_list (GsStorageContextDialog *self)
 	gtk_widget_set_visible (GTK_WIDGET (self->manage_storage_label), cache_row_added);
 }
 
+/* The store's handle notifies its "state", "size-installed",
+ * "size-download", "size-cache-data" and "size-user-data" properties
+ * (ARCHITECTURE.md, 9.3), which is every field this dialog watched app-side
+ * notify for except the dependencies sizes — those are a recursive
+ * computation with no property of their own on the app object either, so
+ * this is not a narrowing of what used to be caught. */
 static void
-app_notify_cb (GObject    *obj,
-               GParamSpec *pspec,
-               gpointer    user_data)
+handle_notify_cb (GObject    *obj,
+                  GParamSpec *pspec,
+                  gpointer    user_data)
 {
 	GsStorageContextDialog *self = GS_STORAGE_CONTEXT_DIALOG (user_data);
-	GQuark pspec_name_quark = g_param_spec_get_name_quark (pspec);
 
-	if (pspec_name_quark == g_quark_from_static_string ("state") ||
-	    pspec_name_quark == g_quark_from_static_string ("size-installed") ||
-	    pspec_name_quark == g_quark_from_static_string ("size-installed-dependencies") ||
-	    pspec_name_quark == g_quark_from_static_string ("size-download") ||
-	    pspec_name_quark == g_quark_from_static_string ("size-download-dependencies") ||
-	    pspec_name_quark == g_quark_from_static_string ("size-cache-data") ||
-	    pspec_name_quark == g_quark_from_static_string ("size-user-data"))
-		update_sizes_list (self);
+	update_sizes_list (self);
+}
+
+/* Takes the store's handle for the key of self->app; the key can change
+ * while the plugins learn more about the app (ARCHITECTURE.md, 9.3), as
+ * gs-app-row.c does. */
+static void
+gs_storage_context_dialog_update_handle (GsStorageContextDialog *self)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (self->store != NULL && self->app != NULL)
+		key = gs_app_key_for_app (self->app);
+	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
+		return;
+
+	if (self->handle != NULL) {
+		g_clear_signal_handler (&self->handle_notify_id, self->handle);
+		g_clear_object (&self->handle);
+	}
+	if (key == NULL)
+		return;
+
+	self->handle = gs_store_get_handle (self->store, key);
+	self->handle_notify_id = g_signal_connect (self->handle, "notify",
+						   G_CALLBACK (handle_notify_cb), self);
 }
 
 static gboolean
@@ -306,6 +370,7 @@ gs_storage_context_dialog_dispose (GObject *object)
 	GsStorageContextDialog *self = GS_STORAGE_CONTEXT_DIALOG (object);
 
 	gs_storage_context_dialog_set_app (self, NULL);
+	g_clear_object (&self->store);
 
 	G_OBJECT_CLASS (gs_storage_context_dialog_parent_class)->dispose (object);
 }
@@ -405,15 +470,33 @@ gs_storage_context_dialog_set_app (GsStorageContextDialog *self,
 	if (app == self->app)
 		return;
 
-	g_clear_signal_handler (&self->app_notify_handler, self->app);
-
 	g_set_object (&self->app, app);
 
-	if (self->app != NULL)
-		self->app_notify_handler = g_signal_connect (self->app, "notify", G_CALLBACK (app_notify_cb), self);
+	gs_storage_context_dialog_update_handle (self);
 
 	/* Update the UI. */
 	update_sizes_list (self);
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_APP]);
+}
+
+/**
+ * gs_storage_context_dialog_set_store:
+ * @self: a #GsStorageContextDialog
+ * @store: (nullable): the #GsStore to take the app's record from
+ *
+ * Makes the dialog read the sizes and state the store derives for its app
+ * (ARCHITECTURE.md, 9.3) rather than the app object's own, and listen to
+ * the store's handle for when they change.
+ */
+void
+gs_storage_context_dialog_set_store (GsStorageContextDialog *self,
+                                     GsStore                *store)
+{
+	g_return_if_fail (GS_IS_STORAGE_CONTEXT_DIALOG (self));
+
+	if (!g_set_object (&self->store, store))
+		return;
+	gs_storage_context_dialog_update_handle (self);
+	update_sizes_list (self);
 }

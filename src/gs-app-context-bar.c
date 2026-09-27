@@ -36,11 +36,14 @@
 #include "gs-age-rating-context-dialog.h"
 #include "gs-app.h"
 #include "gs-app-context-bar.h"
+#include "gs-app-handle.h"
+#include "gs-app-key.h"
 #include "gs-common.h"
 #include "gs-hardware-support-context-dialog.h"
 #include "gs-lozenge.h"
 #include "gs-safety-context-dialog.h"
 #include "gs-storage-context-dialog.h"
+#include "gs-store.h"
 
 typedef struct
 {
@@ -64,7 +67,12 @@ struct _GsAppContextBar
 	GtkBox			 parent_instance;
 
 	GsApp			*app;  /* (nullable) (owned) */
-	gulong			 app_notify_handler;
+	gulong			 app_notify_handler_relations;
+	gulong			 app_notify_handler_content_rating;
+
+	GsStore			*store;  /* (owned) (nullable) */
+	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
+	gulong			 handle_notify_id;
 
 	GsAppContextTile	tiles[N_TILE_TYPES];
 };
@@ -113,6 +121,30 @@ show_tile_for_non_applications (GsAppContextBar      *self,
 	return is_application;
 }
 
+/* The store's record of self->app's key, when the store knows it; used to
+ * read the fields it carries (ARCHITECTURE.md, 9.4) instead of self->app's
+ * own copy. Fields the record does not carry yet stay read from self->app
+ * directly (permitted by the narrower Stage 6 goal: read-only is fine). */
+static const GsAppRecord *
+current_record (GsAppContextBar *self)
+{
+	return (self->handle != NULL) ? gs_app_handle_get_record (self->handle) : NULL;
+}
+
+/* Prefer the record's quirk bitmask over self->app's own, once the store
+ * knows the key (added cheaply to GsAppMeta for exactly this pair of
+ * checks; see lib/gs-app-record.h). */
+static gboolean
+current_has_quirk (GsAppContextBar *self,
+		   GsAppQuirk       quirk)
+{
+	const GsAppRecord *record = current_record (self);
+
+	if (record != NULL)
+		return (record->meta->quirk & quirk) != 0;
+	return gs_app_has_quirk (self->app, quirk);
+}
+
 static void
 update_storage_tile (GsAppContextBar *self)
 {
@@ -130,10 +162,24 @@ update_storage_tile (GsAppContextBar *self)
 		GsSizeType size_installed_type, size_user_data_type, size_cache_data_type;
 		g_autofree gchar *size_user_data_str = NULL;
 		g_autofree gchar *size_cache_data_str = NULL;
+		const GsAppRecord *record = current_record (self);
+		const GsAppInstall *install = (record != NULL) ? record->install : NULL;
 
-		size_installed_type = gs_app_get_size_installed (self->app, &size_installed);
-		size_user_data_type = gs_app_get_size_user_data (self->app, &size_user_data);
-		size_cache_data_type = gs_app_get_size_cache_data (self->app, &size_cache_data);
+		/* Prefer the store's record, which is what a commit last derived
+		 * for this key; fall back to the app object directly while the
+		 * store does not know it yet (ARCHITECTURE.md, 9.4). */
+		if (install != NULL) {
+			size_installed = install->size_installed;
+			size_installed_type = (size_installed > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+			size_user_data = install->size_user_data;
+			size_user_data_type = (size_user_data > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+			size_cache_data = install->size_cache_data;
+			size_cache_data_type = (size_cache_data > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+		} else {
+			size_installed_type = gs_app_get_size_installed (self->app, &size_installed);
+			size_user_data_type = gs_app_get_size_user_data (self->app, &size_user_data);
+			size_cache_data_type = gs_app_get_size_cache_data (self->app, &size_cache_data);
+		}
 
 		/* Treat `0` sizes as `unknown`, to not show `0 bytes` in the text. */
 		if (size_user_data == 0)
@@ -175,8 +221,18 @@ update_storage_tile (GsAppContextBar *self)
 	} else {
 		guint64 app_download_size_bytes, dependencies_download_size_bytes;
 		GsSizeType app_download_size_type, dependencies_download_size_type;
+		const GsAppRecord *record = current_record (self);
+		const GsAppInstall *install = (record != NULL) ? record->install : NULL;
 
-		app_download_size_type = gs_app_get_size_download (self->app, &app_download_size_bytes);
+		if (install != NULL) {
+			app_download_size_bytes = install->size_download;
+			app_download_size_type = (app_download_size_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+		} else {
+			app_download_size_type = gs_app_get_size_download (self->app, &app_download_size_bytes);
+		}
+		/* The dependencies size is a recursive computation over the
+		 * runtime and related apps; it is not in the record yet
+		 * (ARCHITECTURE.md, 4.1), so always read it from the app. */
 		dependencies_download_size_type = gs_app_get_size_download_dependencies (self->app, &dependencies_download_size_bytes);
 
 		size_bytes = app_download_size_bytes;
@@ -271,8 +327,10 @@ update_safety_tile (GsAppContextBar *self)
 	g_autofree gchar *reviewed_by = NULL;
 	g_autofree gchar *description = NULL;
 	g_autoptr(GPtrArray) descriptions = g_ptr_array_new_with_free_func (NULL);
-	g_autoptr(GsAppPermissions) permissions = NULL;
+	g_autoptr(GsAppPermissions) permissions_owned = NULL;
+	GsAppPermissions *permissions;
 	GsAppPermissionsFlags perm_flags = GS_APP_PERMISSIONS_FLAGS_NONE;
+	const GsAppRecord *record = current_record (self);
 
 	/* Treat everything as safe to begin with, and downgrade its safety
 	 * based on app properties. */
@@ -280,12 +338,20 @@ update_safety_tile (GsAppContextBar *self)
 
 	g_assert (self->app != NULL);
 
-	permissions = gs_app_dup_permissions (self->app);
+	/* Prefer the record's permissions (already part of GsAppMeta, just
+	 * newly notified on its own, see gs-app-handle.c); fall back to the
+	 * app while the store does not know the key yet. */
+	if (record != NULL) {
+		permissions = record->meta->permissions;
+	} else {
+		permissions_owned = gs_app_dup_permissions (self->app);
+		permissions = permissions_owned;
+	}
 	if (permissions != NULL)
 		perm_flags = gs_app_permissions_get_flags (permissions);
 
 	if ((permissions == NULL || gs_app_permissions_is_empty (permissions)) &&
-	    (permissions != NULL || !gs_app_has_quirk (self->app, GS_APP_QUIRK_PROVENANCE))) {
+	    (permissions != NULL || !current_has_quirk (self, GS_APP_QUIRK_PROVENANCE))) {
 		add_to_safety_rating (&chosen_rating, descriptions,
 				      SAFETY_SAFE,
 				      /* Translators: This indicates an app requires no permissions to run.
@@ -436,7 +502,7 @@ update_safety_tile (GsAppContextBar *self)
 		}
 	}
 
-	if (gs_app_has_quirk (self->app, GS_APP_QUIRK_DEVELOPER_VERIFIED))
+	if (current_has_quirk (self, GS_APP_QUIRK_DEVELOPER_VERIFIED))
 		add_to_safety_rating (&chosen_rating, descriptions,
 				      SAFETY_SAFE,
 				      /* Translators: This indicates an app was written and released by a developer who has been verified.
@@ -452,7 +518,7 @@ update_safety_tile (GsAppContextBar *self)
 	 * bugs in the software, but it does mean they’re not accidentally
 	 * installing something which is actively malicious. */
 	if (permissions == NULL &&
-	    gs_app_has_quirk (self->app, GS_APP_QUIRK_PROVENANCE)) {
+	    current_has_quirk (self, GS_APP_QUIRK_PROVENANCE)) {
 		/* It's a new key suggested at https://github.com/systemd/systemd/issues/27777 */
 		g_autofree gchar *name = g_get_os_info ("VENDOR_NAME");
 		if (name == NULL) {
@@ -878,22 +944,68 @@ app_notify_cb (GObject    *obj,
 }
 
 static void
+handle_notify_cb (GObject    *obj,
+                  GParamSpec *pspec,
+                  gpointer    user_data)
+{
+	GsAppContextBar *self = GS_APP_CONTEXT_BAR (user_data);
+
+	update_tiles (self);
+}
+
+/* Takes the store's handle for the key of self->app; the key can change
+ * while the plugins learn more about the app (ARCHITECTURE.md, 9.3), as
+ * gs-app-row.c does. */
+static void
+gs_app_context_bar_update_handle (GsAppContextBar *self)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (self->store != NULL && self->app != NULL)
+		key = gs_app_key_for_app (self->app);
+	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
+		return;
+
+	if (self->handle != NULL) {
+		g_clear_signal_handler (&self->handle_notify_id, self->handle);
+		g_clear_object (&self->handle);
+	}
+	if (key == NULL)
+		return;
+
+	self->handle = gs_store_get_handle (self->store, key);
+	self->handle_notify_id = g_signal_connect (self->handle, "notify",
+						   G_CALLBACK (handle_notify_cb), self);
+}
+
+static void
 tile_clicked_cb (GtkWidget *widget,
                  gpointer   user_data)
 {
 	GsAppContextBar *self = GS_APP_CONTEXT_BAR (user_data);
 	AdwDialog *dialog;
 
-	if (widget == self->tiles[STORAGE_TILE].tile)
-		dialog = ADW_DIALOG (gs_storage_context_dialog_new (self->app));
-	else if (widget == self->tiles[SAFETY_TILE].tile)
-		dialog = ADW_DIALOG (gs_safety_context_dialog_new (self->app));
-	else if (widget == self->tiles[HARDWARE_SUPPORT_TILE].tile)
-		dialog = ADW_DIALOG (gs_hardware_support_context_dialog_new (self->app));
-	else if (widget == self->tiles[AGE_RATING_TILE].tile)
-		dialog = ADW_DIALOG (gs_age_rating_context_dialog_new (self->app));
-	else
+	/* Each dialog gets the same store, so it reads and is notified from
+	 * the same record this bar is (ARCHITECTURE.md, 9.3). */
+	if (widget == self->tiles[STORAGE_TILE].tile) {
+		GsStorageContextDialog *storage_dialog = gs_storage_context_dialog_new (self->app);
+		gs_storage_context_dialog_set_store (storage_dialog, self->store);
+		dialog = ADW_DIALOG (storage_dialog);
+	} else if (widget == self->tiles[SAFETY_TILE].tile) {
+		GsSafetyContextDialog *safety_dialog = gs_safety_context_dialog_new (self->app);
+		gs_safety_context_dialog_set_store (safety_dialog, self->store);
+		dialog = ADW_DIALOG (safety_dialog);
+	} else if (widget == self->tiles[HARDWARE_SUPPORT_TILE].tile) {
+		GsHardwareSupportContextDialog *hardware_dialog = gs_hardware_support_context_dialog_new (self->app);
+		gs_hardware_support_context_dialog_set_store (hardware_dialog, self->store);
+		dialog = ADW_DIALOG (hardware_dialog);
+	} else if (widget == self->tiles[AGE_RATING_TILE].tile) {
+		GsAgeRatingContextDialog *age_rating_dialog = gs_age_rating_context_dialog_new (self->app);
+		gs_age_rating_context_dialog_set_store (age_rating_dialog, self->store);
+		dialog = ADW_DIALOG (age_rating_dialog);
+	} else {
 		g_assert_not_reached ();
+	}
 
 	adw_dialog_present (dialog, GTK_WIDGET (self));
 
@@ -948,11 +1060,14 @@ gs_app_context_bar_dispose (GObject *object)
 {
 	GsAppContextBar *self = GS_APP_CONTEXT_BAR (object);
 
-	if (self->app_notify_handler != 0) {
-		g_signal_handler_disconnect (self->app, self->app_notify_handler);
-		self->app_notify_handler = 0;
-	}
+	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
+	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
 	g_clear_object (&self->app);
+
+	if (self->handle != NULL)
+		g_clear_signal_handler (&self->handle_notify_id, self->handle);
+	g_clear_object (&self->handle);
+	g_clear_object (&self->store);
 
 	G_OBJECT_CLASS (gs_app_context_bar_parent_class)->dispose (object);
 }
@@ -1063,18 +1178,48 @@ gs_app_context_bar_set_app (GsAppContextBar *self,
 	if (app == self->app)
 		return;
 
-	if (self->app_notify_handler != 0) {
-		g_signal_handler_disconnect (self->app, self->app_notify_handler);
-		self->app_notify_handler = 0;
-	}
+	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
+	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
 
 	g_set_object (&self->app, app);
 
-	if (self->app != NULL)
-		self->app_notify_handler = g_signal_connect (self->app, "notify", G_CALLBACK (app_notify_cb), self);
+	if (self->app != NULL) {
+		/* These two are not (yet) in the store's record
+		 * (ARCHITECTURE.md, 4.1): relations for the hardware-support
+		 * tile, content rating for the age-rating tile. Everything
+		 * else this bar shows either comes from the record already
+		 * (size, license, quirk, permissions) or barely changes at
+		 * runtime (kind), so it is covered by the handle's "notify"
+		 * below instead of a bare app-wide listener. */
+		self->app_notify_handler_relations = g_signal_connect (self->app, "notify::relations", G_CALLBACK (app_notify_cb), self);
+		self->app_notify_handler_content_rating = g_signal_connect (self->app, "notify::content-rating", G_CALLBACK (app_notify_cb), self);
+	}
+
+	gs_app_context_bar_update_handle (self);
 
 	/* Update the tiles. */
 	update_tiles (self);
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_APP]);
+}
+
+/**
+ * gs_app_context_bar_set_store:
+ * @self: a #GsAppContextBar
+ * @store: (nullable): the #GsStore to take the app's record from
+ *
+ * Makes the bar read the size, license, quirk and permissions fields the
+ * store derives for its app (ARCHITECTURE.md, 9.3) rather than the app
+ * object's own, and listen to the store's handle for when they change.
+ */
+void
+gs_app_context_bar_set_store (GsAppContextBar *self,
+                              GsStore         *store)
+{
+	g_return_if_fail (GS_IS_APP_CONTEXT_BAR (self));
+
+	if (!g_set_object (&self->store, store))
+		return;
+	gs_app_context_bar_update_handle (self);
+	update_tiles (self);
 }

@@ -16,6 +16,7 @@
 
 #include "gs-app.h"
 #include "gs-info-window.h"
+#include "gs-store.h"
 
 G_BEGIN_DECLS
 
@@ -28,5 +29,7 @@ GsSafetyContextDialog	*gs_safety_context_dialog_new		(GsApp			*app);
 GsApp			*gs_safety_context_dialog_get_app	(GsSafetyContextDialog	*self);
 void			 gs_safety_context_dialog_set_app	(GsSafetyContextDialog	*self,
 								 GsApp			*app);
+void			 gs_safety_context_dialog_set_store	(GsSafetyContextDialog	*self,
+								 GsStore		*store);
 
 G_END_DECLS
