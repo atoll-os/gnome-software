@@ -1400,6 +1400,33 @@ gs_extras_page_switch_from (GsPage *page)
 	gs_extras_page_set_watching (self, FALSE);
 }
 
+/* The filters are part of the queries: each search watches the query of
+ * the new filters, and the page shows its result once it is there */
+static void
+gs_extras_page_query_filters_changed (GsPage *page)
+{
+	GsExtrasPage *self = GS_EXTRAS_PAGE (page);
+	gboolean changed = FALSE;
+
+	if (self->array_search_data == NULL)
+		return;
+
+	for (guint i = 0; i < self->array_search_data->len; i++) {
+		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
+		g_autoptr(GsAppQuery) query = NULL;
+
+		if (search_data->view == NULL)
+			continue;
+
+		query = gs_extras_page_new_query (self, search_data);
+		if (gs_query_view_set_query (search_data->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL))
+			changed = TRUE;
+	}
+
+	if (changed)
+		gs_extras_page_refresh (self);
+}
+
 static void
 row_activated_cb (GtkListBox *list_box,
                   GtkListBoxRow *row,
@@ -1631,6 +1658,7 @@ gs_extras_page_class_init (GsExtrasPageClass *klass)
 
 	page_class->switch_to = gs_extras_page_switch_to;
 	page_class->switch_from = gs_extras_page_switch_from;
+	page_class->query_filters_changed = gs_extras_page_query_filters_changed;
 	page_class->setup = gs_extras_page_setup;
 
 	g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");
