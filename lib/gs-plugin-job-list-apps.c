@@ -75,6 +75,9 @@ struct _GsPluginJobListApps
 
 	/* Results. */
 	GsAppList *result_list;  /* (owned) (nullable) */
+	GHashTable *dedupe_groups;  /* (owned) (nullable) (element-type GsApp GPtrArray),
+				     * the duplicates of each app kept, with
+				     * %GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED only */
 
 #ifdef HAVE_SYSPROF
 	gint64 begin_time_nsec;
@@ -106,6 +109,7 @@ gs_plugin_job_list_apps_dispose (GObject *object)
 	g_assert (self->refined_list == NULL);
 
 	g_clear_object (&self->result_list);
+	g_clear_pointer (&self->dedupe_groups, g_hash_table_unref);
 	g_clear_object (&self->query);
 
 	G_OBJECT_CLASS (gs_plugin_job_list_apps_parent_class)->dispose (object);
@@ -392,13 +396,32 @@ plugin_list_apps_cb (GObject      *source_object,
 	finish_op (task, g_steal_pointer (&local_error));
 }
 
+/* Removes the duplicates in @list the query asks to. Which of them an
+ * installed app is kept over depends on the install state, so then the
+ * others are noted in @self->dedupe_groups: the store keeps them with the
+ * result, and chooses among them from its records (ARCHITECTURE.md, 9.1). */
+static void
+filter_duplicates (GsPluginJobListApps *self,
+		   GsAppList           *list)
+{
+	GsAppListFilterFlags dedupe_flags = GS_APP_LIST_FILTER_FLAG_NONE;
+
+	if (self->query != NULL)
+		dedupe_flags = gs_app_query_get_dedupe_flags (self->query);
+	if (dedupe_flags == GS_APP_LIST_FILTER_FLAG_NONE)
+		return;
+	if ((dedupe_flags & GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED) && self->dedupe_groups == NULL)
+		self->dedupe_groups = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
+							     (GDestroyNotify) g_ptr_array_unref);
+	gs_app_list_filter_duplicates_full (list, dedupe_flags, self->dedupe_groups);
+}
+
 /* Filters @list as requested by the query, and removes duplicates. */
 static void
 filter_apps (GsPluginJobListApps *self,
              GsPluginLoader      *plugin_loader,
              GsAppList           *list)
 {
-	GsAppListFilterFlags dedupe_flags = GS_APP_LIST_FILTER_FLAG_NONE;
 	GsAppQueryLicenseType license_type = GS_APP_QUERY_LICENSE_ANY;
 	GsAppQueryDeveloperVerifiedType developer_verified_type = GS_APP_QUERY_DEVELOPER_VERIFIED_ANY;
 	GsAppQueryTristate is_for_update = GS_APP_QUERY_TRISTATE_UNSET;
@@ -442,11 +465,7 @@ filter_apps (GsPluginJobListApps *self,
 
 	/* Filter duplicates with priority, taking into account the source name
 	 * & version, so we combine available updates with the installed app */
-	if (self->query != NULL)
-		dedupe_flags = gs_app_query_get_dedupe_flags (self->query);
-
-	if (dedupe_flags != GS_APP_LIST_FILTER_FLAG_NONE)
-		gs_app_list_filter_duplicates (list, dedupe_flags);
+	filter_duplicates (self, list);
 }
 
 /* Only as many apps as needed are refined if requested, and if there are a lot
@@ -614,7 +633,6 @@ refine_batch_cb (GObject      *source_object,
 	g_autoptr(GsPluginJobRefine) refine_job = NULL;
 	g_autoptr(GsAppList) refined_list = NULL;
 	GsAppList *batch;
-	GsAppListFilterFlags dedupe_flags = GS_APP_LIST_FILTER_FLAG_NONE;
 	g_autoptr(GError) local_error = NULL;
 
 	if (!gs_plugin_loader_job_process_finish (plugin_loader, result, (GsPluginJob **) &refine_job, &local_error)) {
@@ -628,9 +646,6 @@ refine_batch_cb (GObject      *source_object,
 
 	/* only the new apps need filtering, and duplicates across batches
 	 * removing */
-	if (self->query != NULL)
-		dedupe_flags = gs_app_query_get_dedupe_flags (self->query);
-
 	batch = gs_plugin_job_refine_get_result_list (refine_job);
 	filter_apps (self, plugin_loader, batch);
 
@@ -638,8 +653,7 @@ refine_batch_cb (GObject      *source_object,
 		self->refined_list = g_object_ref (batch);
 	} else {
 		gs_app_list_add_list (self->refined_list, batch);
-		if (dedupe_flags != GS_APP_LIST_FILTER_FLAG_NONE)
-			gs_app_list_filter_duplicates (self->refined_list, dedupe_flags);
+		filter_duplicates (self, self->refined_list);
 	}
 
 	/* refine until there are more apps than needed, so the results are
@@ -867,4 +881,25 @@ gs_plugin_job_list_apps_get_result_list (GsPluginJobListApps *self)
 	g_return_val_if_fail (GS_IS_PLUGIN_JOB_LIST_APPS (self), NULL);
 
 	return self->result_list;
+}
+
+/**
+ * gs_plugin_job_list_apps_get_dedupe_groups:
+ * @self: a #GsPluginJobListApps
+ *
+ * Gets the duplicates the job removed in favour of each app it kept, for
+ * a query whose #GsAppQuery:dedupe-flags prefer installed apps: which of
+ * them is kept depends on the install state then. The job must have
+ * finished.
+ *
+ * Returns: (transfer none) (nullable) (element-type GsApp GPtrArray): an
+ *   app kept → every app it was kept over and itself, or %NULL if the
+ *   query does not prefer installed apps
+ */
+GHashTable *
+gs_plugin_job_list_apps_get_dedupe_groups (GsPluginJobListApps *self)
+{
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB_LIST_APPS (self), NULL);
+
+	return self->dedupe_groups;
 }

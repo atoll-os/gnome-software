@@ -30,5 +30,6 @@ void		 gs_plugin_job_list_apps_set_presort_func	(GsPluginJobListApps *self,
 								 GsAppListSortFunc    presort_func,
 								 gpointer             user_data);
 GsAppList	*gs_plugin_job_list_apps_get_result_list	(GsPluginJobListApps *self);
+GHashTable	*gs_plugin_job_list_apps_get_dedupe_groups	(GsPluginJobListApps *self);
 
 G_END_DECLS

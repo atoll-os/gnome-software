@@ -426,6 +426,8 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_RESULT_FAILED:
 		g_free (msg->result.query);
 		g_clear_pointer (&msg->result.keys, g_ptr_array_unref);
+		g_clear_pointer (&msg->result.alternates, g_hash_table_unref);
+		g_clear_pointer (&msg->result.candidates, g_ptr_array_unref);
 		break;
 	case GS_MSG_INTENT:
 		g_clear_pointer (&msg->intent.keys, g_ptr_array_unref);

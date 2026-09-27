@@ -2488,14 +2488,128 @@ meta_was_sent (GsStore                    *store,
 	       gs_store_has_meta_from (store, key, app, gens->meta, have & GS_APP_RECORD_FIELDS);
 }
 
+static gint
+compare_priority_cb (gconstpointer a,
+		     gconstpointer b)
+{
+	return gs_app_compare_priority (*(GsApp * const *) a, *(GsApp * const *) b);
+}
+
+/* The duplicates of @apps of which a list job kept the installed one
+ * (gs_plugin_job_list_apps_get_dedupe_groups()): @out_extras gets the
+ * apps it did not keep, and @out_alternates each key of a group → its
+ * keys, in the order of priority, from which the store chooses the one
+ * the result lists (ARCHITECTURE.md, 9.1). Both %NULL if there are none. */
+static void
+collect_alternates (GPtrArray   *apps,
+		    GHashTable  *groups,
+		    GPtrArray  **out_extras,
+		    GHashTable **out_alternates)
+{
+	g_autoptr(GPtrArray) extras = NULL;
+	g_autoptr(GHashTable) alternates = NULL;
+
+	*out_extras = NULL;
+	*out_alternates = NULL;
+	if (groups == NULL)
+		return;
+
+	for (guint i = 0; i < apps->len; i++) {
+		GsApp *app = g_ptr_array_index (apps, i);
+		GPtrArray *group = g_hash_table_lookup (groups, app);
+		g_autoptr(GPtrArray) sorted = NULL;
+		g_autoptr(GPtrArray) keys = NULL;
+
+		if (group == NULL || group->len < 2)
+			continue;
+		sorted = g_ptr_array_copy (group, NULL, NULL);
+		/* stable: ties keep the order the job met them in */
+		g_ptr_array_sort (sorted, compare_priority_cb);
+		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+		for (guint j = 0; j < sorted->len; j++) {
+			GsApp *member = g_ptr_array_index (sorted, j);
+			GRefString *key = gs_app_key_for_app (member);
+
+			if (key == NULL || g_ptr_array_find (keys, key, NULL)) {
+				g_clear_pointer (&key, g_ref_string_release);
+				continue;
+			}
+			g_ptr_array_add (keys, key);
+			if (member == app)
+				continue;
+			if (extras == NULL)
+				extras = g_ptr_array_new ();
+			g_ptr_array_add (extras, member);
+		}
+		if (keys->len < 2)
+			continue;
+		if (alternates == NULL)
+			alternates = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+							    (GDestroyNotify) g_ref_string_release,
+							    (GDestroyNotify) g_ptr_array_unref);
+		for (guint j = 0; j < keys->len; j++)
+			g_hash_table_insert (alternates, g_ref_string_acquire (g_ptr_array_index (keys, j)),
+					     g_ptr_array_ref (keys));
+	}
+	*out_extras = g_steal_pointer (&extras);
+	*out_alternates = g_steal_pointer (&alternates);
+}
+
+/* Posts @app's facts, or with @keys_only notes its object (11.1), adding
+ * them to @facts_by_source. Returns: (transfer full) (nullable): its key */
+static GRefString *
+post_app (GsStore                    *store,
+	  GsApp                      *app,
+	  GsPluginRefineRequireFlags  have,
+	  GsProvenance                provenance,
+	  GArray                     *gens,
+	  gboolean                    keys_only,
+	  GHashTable                 *facts_by_source)
+{
+	g_autoptr(GsPlugin) plugin = NULL;
+	GsSourceId app_source;
+	GPtrArray *source_facts;
+	GsAppFacts *app_facts;
+	GsGens app_gens;
+
+	if (keys_only) {
+		GRefString *key = gs_app_key_for_app (app);
+
+		if (key != NULL)
+			gs_store_note_object (store, key, app);
+		return key;
+	}
+
+	plugin = gs_app_dup_management_plugin (app);
+	app_source = (plugin != NULL) ? gs_store_register_source (store, gs_plugin_get_name (plugin)) : 0;
+	gs_gens_array_get (gens, app_source, &app_gens);
+	app_facts = gs_app_snapshot_facts (app, have, &app_gens, provenance,
+					   !meta_was_sent (store, app, &app_gens, have, provenance));
+	if (app_facts == NULL)
+		return NULL;
+	app_facts->source = app_source;
+
+	gs_store_note_facts (store, app, app_facts);
+	source_facts = g_hash_table_lookup (facts_by_source, GUINT_TO_POINTER (app_source));
+	if (source_facts == NULL) {
+		source_facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+		g_hash_table_insert (facts_by_source, GUINT_TO_POINTER (app_source), source_facts);
+	}
+	g_ptr_array_add (source_facts, app_facts);
+	return g_ref_string_acquire (app_facts->key);
+}
+
 /* Posts @apps to the store (ARCHITECTURE.md, 7.1): one FACTS message per
  * source, stamped with the generations @gens the apps were read at, and,
  * with a @query, the result set they are, truncated from @truncated_peak
  * matches unless 0. A @keys_only result notes the objects and posts no
- * facts (11.1). */
+ * facts (11.1). The @extras are posted the same way and are not in the
+ * result: they are the duplicates the store chooses among by @alternates. */
 static void
 post_facts (GsPluginLoader             *plugin_loader,
 	    GPtrArray                  *apps,
+	    GPtrArray                  *extras,
+	    GHashTable                 *alternates,
 	    GsPluginRefineRequireFlags  have,
 	    GsProvenance                provenance,
 	    GArray                     *gens,
@@ -2519,42 +2633,21 @@ post_facts (GsPluginLoader             *plugin_loader,
 	keys_only = keys_only && keys != NULL;
 
 	for (guint i = 0; i < apps->len; i++) {
-		GsApp *app = g_ptr_array_index (apps, i);
-		g_autoptr(GsPlugin) plugin = NULL;
-		GsSourceId app_source;
-		GPtrArray *source_facts;
-		GsAppFacts *app_facts;
-		GsGens app_gens;
+		GRefString *key = post_app (store, g_ptr_array_index (apps, i), have, provenance,
+					    gens, keys_only, facts_by_source);
 
-		if (keys_only) {
-			GRefString *key = gs_app_key_for_app (app);
-
-			if (key == NULL)
-				continue;
-			gs_store_note_object (store, key, app);
-			g_ptr_array_add (keys, key);
+		if (key == NULL)
 			continue;
-		}
-
-		plugin = gs_app_dup_management_plugin (app);
-		app_source = (plugin != NULL) ? gs_store_register_source (store, gs_plugin_get_name (plugin)) : 0;
-		gs_gens_array_get (gens, app_source, &app_gens);
-		app_facts = gs_app_snapshot_facts (app, have, &app_gens, provenance,
-						   !meta_was_sent (store, app, &app_gens, have, provenance));
-		if (app_facts == NULL)
-			continue;
-		app_facts->source = app_source;
-
-		gs_store_note_facts (store, app, app_facts);
 		if (keys != NULL)
-			g_ptr_array_add (keys, g_ref_string_acquire (app_facts->key));
+			g_ptr_array_add (keys, key);
+		else
+			g_ref_string_release (key);
+	}
+	for (guint i = 0; extras != NULL && i < extras->len; i++) {
+		GRefString *key = post_app (store, g_ptr_array_index (extras, i), have, provenance,
+					    gens, keys_only, facts_by_source);
 
-		source_facts = g_hash_table_lookup (facts_by_source, GUINT_TO_POINTER (app_source));
-		if (source_facts == NULL) {
-			source_facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
-			g_hash_table_insert (facts_by_source, GUINT_TO_POINTER (app_source), source_facts);
-		}
-		g_ptr_array_add (source_facts, app_facts);
+		g_clear_pointer (&key, g_ref_string_release);
 	}
 
 	g_hash_table_iter_init (&iter, facts_by_source);
@@ -2581,6 +2674,25 @@ post_facts (GsPluginLoader             *plugin_loader,
 		msg = gs_msg_new_result (0, &result_gens, query,
 					 g_steal_pointer (&keys), installed);
 	msg->result.keys_only = keys_only;
+	if (alternates != NULL && g_hash_table_size (alternates) > 0) {
+		g_autoptr(GHashTable) shown = g_hash_table_new (g_direct_hash, g_direct_equal);
+		GHashTableIter alt_iter;
+		gpointer key;
+
+		msg->result.alternates = g_hash_table_ref (alternates);
+		msg->result.candidates = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+		for (guint i = 0; i < msg->result.keys->len; i++) {
+			GRefString *shown_key = g_ptr_array_index (msg->result.keys, i);
+
+			g_hash_table_add (shown, shown_key);
+			g_ptr_array_add (msg->result.candidates, g_ref_string_acquire (shown_key));
+		}
+		g_hash_table_iter_init (&alt_iter, alternates);
+		while (g_hash_table_iter_next (&alt_iter, &key, NULL)) {
+			if (!g_hash_table_contains (shown, key))
+				g_ptr_array_add (msg->result.candidates, g_ref_string_acquire (key));
+		}
+	}
 	gs_store_post (store, msg);
 }
 
@@ -2593,6 +2705,9 @@ post_facts (GsPluginLoader             *plugin_loader,
  * @truncated_peak: how many apps matched, if @apps is truncated; else 0
  * @have: what the apps were refined with
  * @gens: (element-type GsGens): the generations the apps were read at
+ * @extras: (element-type GsApp) (nullable): the duplicates of @apps the
+ *   result may list instead, which @alternates names
+ * @alternates: (nullable): the result set's #GsResultSet:alternates
  *
  * Posts @apps to the store exactly as a finished list job of @query
  * which read them would: their facts, carried, and the result set.
@@ -2600,6 +2715,8 @@ post_facts (GsPluginLoader             *plugin_loader,
 void
 gs_plugin_loader_post_list_facts (GsPluginLoader             *plugin_loader,
 				  GPtrArray                  *apps,
+				  GPtrArray                  *extras,
+				  GHashTable                 *alternates,
 				  const gchar                *query,
 				  gboolean                    installed,
 				  guint                       truncated_peak,
@@ -2609,7 +2726,7 @@ gs_plugin_loader_post_list_facts (GsPluginLoader             *plugin_loader,
 	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
 	g_return_if_fail (query != NULL);
 
-	post_facts (plugin_loader, apps, have, GS_PROVENANCE_CARRIED, gens,
+	post_facts (plugin_loader, apps, extras, alternates, have, GS_PROVENANCE_CARRIED, gens,
 		    query, installed, FALSE, truncated_peak);
 }
 
@@ -2627,6 +2744,9 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	g_autofree gchar *query = NULL;
 	gboolean installed = FALSE;
 	g_autoptr(GPtrArray) apps = NULL;
+	g_autoptr(GPtrArray) extras = NULL;
+	g_autoptr(GHashTable) alternates = NULL;
+	GHashTable *groups = NULL;
 	guint truncated_peak = 0;
 
 	/* its apps reach the store another way, or not at all (11.1) */
@@ -2638,6 +2758,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 
 		list = gs_plugin_job_list_apps_get_result_list (GS_PLUGIN_JOB_LIST_APPS (plugin_job));
 		query = store_query_for_job (plugin_job, &installed);
+		groups = gs_plugin_job_list_apps_get_dedupe_groups (GS_PLUGIN_JOB_LIST_APPS (plugin_job));
 		g_object_get (plugin_job, "query", &app_query, NULL);
 		if (app_query != NULL)
 			have = gs_app_query_get_refine_require_flags (app_query);
@@ -2681,8 +2802,11 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	if (gs_app_list_has_flag (list, GS_APP_LIST_FLAG_IS_TRUNCATED))
 		truncated_peak = MAX (gs_app_list_get_size_peak (list), 1);
 
+	if (query != NULL)
+		collect_alternates (apps, groups, &extras, &alternates);
+
 	/* a prefetch posts the keys and notes their objects, without facts (11.1) */
-	post_facts (plugin_loader, apps, have, provenance, gens, query, installed,
+	post_facts (plugin_loader, apps, extras, alternates, have, provenance, gens, query, installed,
 		    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY,
 		    truncated_peak);
 }

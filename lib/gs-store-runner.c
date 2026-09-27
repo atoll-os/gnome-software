@@ -486,6 +486,8 @@ promote_query (GsStoreRunner   *runner,
 	g_autoptr(GsAppQuery) query = NULL;
 	g_autoptr(GArray) gens = NULL;
 	g_autoptr(GPtrArray) apps = NULL;
+	g_autoptr(GPtrArray) extras = NULL;
+	g_autoptr(GHashTable) shown = NULL;
 	GsPluginListAppsFlags flags;
 	GsAppListSortFunc presort_func;
 	gpointer presort_data;
@@ -518,8 +520,29 @@ promote_query (GsStoreRunner   *runner,
 		g_ptr_array_add (apps, app);
 	}
 
+	/* the duplicates it may list instead are posted too (9.1) */
+	shown = g_hash_table_new (g_direct_hash, g_direct_equal);
+	for (guint i = 0; i < result->keys->len; i++)
+		g_hash_table_add (shown, g_ptr_array_index (result->keys, i));
+	for (guint i = 0; result->alternates != NULL && i < result->candidates->len; i++) {
+		GRefString *key = g_ptr_array_index (result->candidates, i);
+		GsApp *app;
+
+		if (g_hash_table_contains (shown, key))
+			continue;
+		app = gs_store_dup_object (runner->store, key);
+		if (app == NULL) {
+			run_query (runner, command);
+			return;
+		}
+		if (extras == NULL)
+			extras = g_ptr_array_new_with_free_func (g_object_unref);
+		g_ptr_array_add (extras, app);
+	}
+
 	gs_store_post (runner->store, gs_msg_new_result_started (command->query, result->installed));
-	gs_plugin_loader_post_list_facts (runner->plugin_loader, apps, command->query,
+	gs_plugin_loader_post_list_facts (runner->plugin_loader, apps, extras, result->alternates,
+					  command->query,
 					  result->installed,
 					  result->truncated ? MAX (result->size_peak, 1) : 0,
 					  gs_app_query_get_refine_require_flags (query),

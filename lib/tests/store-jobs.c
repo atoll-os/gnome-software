@@ -720,6 +720,136 @@ test_parse_offline_queue (void)
 	g_assert_cmpuint (g_strv_length (keys), ==, 0);
 }
 
+/* A result selected by the catalogues alone (ARCHITECTURE.md, 9.1) is not
+ * loaded again for a change of the installation, one which selects by the
+ * install state is; a change of the metadata loads both */
+#define CATALOGUE_QUERY "category=a/b;dedupe=24"
+#define SELECTING_QUERY "is-installed=0;keywords=example"
+
+static void
+test_install_spares_catalogue_results (Fixture *fx, gconstpointer data)
+{
+	guint64 job;
+
+	watch_loaded (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	watch_loaded (fx, CATALOGUE_QUERY, FALSE, keys (2, 1, 2));
+	watch_loaded (fx, SELECTING_QUERY, FALSE, keys (2, 1, 2));
+
+	/* an install of the store's, and the source's change after it */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	g_assert_false (gs_result_set_is_stale (gs_state_lookup_result (fx->state, CATALOGUE_QUERY), fx->state));
+	g_assert_true (gs_result_set_is_stale (gs_state_lookup_result (fx->state, SELECTING_QUERY), fx->state));
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, CATALOGUE_QUERY), ==, 0);
+	g_assert_cmpuint (n_runs (fx, SELECTING_QUERY), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	load (fx, SELECTING_QUERY, FALSE, keys (1, 2));
+
+	/* a view which shows it again loads nothing either */
+	post (fx, gs_msg_new_watch (CATALOGUE_QUERY, FALSE, GS_QUERY_PRIORITY_FOCUS));
+	g_assert_cmpuint (n_runs (fx, CATALOGUE_QUERY), ==, 0);
+
+	/* another program's install loads the installed apps, not the category */
+	post (fx, gs_msg_new_source_changed (SOURCE + 1, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, SELECTING_QUERY), ==, 1);
+	g_assert_cmpuint (n_runs (fx, CATALOGUE_QUERY), ==, 0);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (2, 1, 3));
+	load (fx, SELECTING_QUERY, FALSE, keys (1, 2));
+
+	/* the metadata: every one */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	g_assert_cmpuint (n_runs (fx, CATALOGUE_QUERY), ==, 1);
+	g_assert_cmpuint (n_runs (fx, SELECTING_QUERY), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+}
+
+/* The result of a query which prefers installed duplicates lists the one
+ * the records say is installed: an install or an uninstall changes which,
+ * without a load */
+static void
+test_duplicate_follows_install (Fixture *fx, gconstpointer data)
+{
+	GsGens gens = { 0, 0 };
+	g_autoptr(GRefString) k1 = key_n (1);
+	g_autoptr(GRefString) k2 = key_n (2);
+	g_autoptr(GRefString) k3 = key_n (3);
+	g_autoptr(GPtrArray) group = keys (2, 1, 2);
+	const GsResultSet *result;
+	GsMsg *msg;
+	guint64 job;
+
+	msg = gs_msg_new_result (SOURCE, &gens, CATALOGUE_QUERY, keys (2, 3, 1), FALSE);
+	msg->result.alternates = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+							(GDestroyNotify) g_ref_string_release,
+							(GDestroyNotify) g_ptr_array_unref);
+	g_hash_table_insert (msg->result.alternates, g_ref_string_acquire (k1), g_ptr_array_ref (group));
+	g_hash_table_insert (msg->result.alternates, g_ref_string_acquire (k2), g_ptr_array_ref (group));
+	msg->result.candidates = keys (3, 3, 1, 2);
+	post (fx, gs_msg_new_watch (CATALOGUE_QUERY, FALSE, GS_QUERY_PRIORITY_FOCUS));
+	post (fx, gs_msg_new_result_started (CATALOGUE_QUERY, FALSE));
+	post (fx, msg);
+	result = gs_state_lookup_result (fx->state, CATALOGUE_QUERY);
+	g_assert_cmpuint (result->keys->len, ==, 2);
+	g_assert_true (g_ptr_array_index (result->keys, 0) == k3);
+	g_assert_true (g_ptr_array_index (result->keys, 1) == k1);
+	g_assert_cmpuint (gs_result_set_get_candidates (result)->len, ==, 3);
+
+	/* the other duplicate installed: listed in its place */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	job = job_of (fx, 2);
+	post (fx, gs_msg_new_job_op_started (job, key_n (2), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (2), facts_for (2, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	result = gs_state_lookup_result (fx->state, CATALOGUE_QUERY);
+	g_assert_cmpuint (result->keys->len, ==, 2);
+	g_assert_true (g_ptr_array_index (result->keys, 0) == k3);
+	g_assert_true (g_ptr_array_index (result->keys, 1) == k2);
+	g_assert_false (gs_result_set_is_stale (result, fx->state));
+	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_tail_ended (job));
+
+	/* both installed: the first in the order of priority */
+	post (fx, facts_msg (1, GS_PROVENANCE_LOOKUP, 1, GS_APP_STATE_INSTALLED));
+	result = gs_state_lookup_result (fx->state, CATALOGUE_QUERY);
+	g_assert_true (g_ptr_array_index (result->keys, 1) == k1);
+
+	/* uninstalled again by another program: the other installed one */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, CATALOGUE_QUERY), ==, 0);
+	post (fx, facts_msg (1, GS_PROVENANCE_LOOKUP, 2, GS_APP_STATE_AVAILABLE));
+	result = gs_state_lookup_result (fx->state, CATALOGUE_QUERY);
+	g_assert_true (g_ptr_array_index (result->keys, 1) == k2);
+	g_assert_cmpuint (n_runs (fx, CATALOGUE_QUERY), ==, 0);
+}
+
+/* Which parts of a query's key make its result depend on the install state */
+static void
+test_query_deps (void)
+{
+	const GsSourceChanged both = GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL;
+
+	g_assert_cmpint (gs_query_get_deps (CATALOGUE_QUERY), ==, GS_SOURCE_CHANGED_META);
+	g_assert_cmpint (gs_query_get_deps ("keywords=gimp;max-results=10;sort=1,2;dedupe=24;developer-verified-type=1"),
+			 ==, GS_SOURCE_CHANGED_META);
+	g_assert_cmpint (gs_query_get_deps ("is-featured=1;is-curated=1;deployment-featured=x;developers=y;released-since=30"),
+			 ==, GS_SOURCE_CHANGED_META);
+	g_assert_cmpint (gs_query_get_deps ("component-kinds=desktop-application"), ==, GS_SOURCE_CHANGED_META);
+	g_assert_cmpint (gs_query_get_deps (GS_QUERY_INSTALLED), ==, both);
+	g_assert_cmpint (gs_query_get_deps (GS_QUERY_FOR_UPDATE), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("is-installed=0;keywords=gimp"), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("is-historical-update=1"), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("component-kinds=desktop-application,repository"), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("category=a/b;filter=1,0"), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("category=a/b;license-type=1"), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("alternate-of=x;dedupe=0"), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("provides=1:x"), ==, both);
+	g_assert_cmpint (gs_query_get_deps ("something-new=1"), ==, both);
+	g_assert_cmpint (gs_query_get_deps (""), ==, both);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -743,8 +873,11 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/own-change-in-tail", test_own_change_in_tail);
 	ADD ("/store-jobs/own-change-keeps-other-change", test_own_change_keeps_other_change);
 	ADD ("/store-jobs/own-change-after-lookup", test_own_change_after_lookup);
+	ADD ("/store-jobs/install-spares-catalogue-results", test_install_spares_catalogue_results);
+	ADD ("/store-jobs/duplicate-follows-install", test_duplicate_follows_install);
 #undef ADD
 	g_test_add_func ("/store-jobs/parse-offline-queue", test_parse_offline_queue);
+	g_test_add_func ("/store-jobs/query-deps", test_query_deps);
 
 	return g_test_run ();
 }

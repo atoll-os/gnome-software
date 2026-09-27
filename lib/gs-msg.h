@@ -99,6 +99,14 @@ typedef struct {
 			gboolean truncated;	/* GS_MSG_RESULT: more apps matched than @keys holds */
 			guint size_peak;	/* GS_MSG_RESULT: how many matched before the truncation */
 			gboolean keys_only;	/* GS_MSG_RESULT: no facts were posted for @keys */
+			GHashTable *alternates;	/* (owned) (nullable) (element-type GRefString GPtrArray),
+						 * GS_MSG_RESULT: each key of a group of duplicates
+						 * of which the result lists the installed one →
+						 * the group's keys, in the order of priority
+						 * (GsResultSet.alternates) */
+			GPtrArray *candidates;	/* (owned) (nullable) (element-type GRefString),
+						 * GS_MSG_RESULT: @keys and the other keys of
+						 * @alternates; %NULL without @alternates */
 		} result;
 		struct {
 			GsSourceChanged what;

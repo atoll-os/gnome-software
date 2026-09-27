@@ -16,7 +16,9 @@
 #include "gs-store.h"
 
 #define SOURCE 1
-#define QUERY "keywords=gimp"
+/* a query whose result depends on the install state too, as it has a
+ * filter function (gs_query_get_deps()), so any change makes it stale */
+#define QUERY "keywords=gimp;filter=1,0"
 
 typedef struct {
 	GsState *state;

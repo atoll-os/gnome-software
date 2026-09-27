@@ -48,11 +48,21 @@ typedef enum {
 typedef struct {
 	gatomicrefcount	 ref_count;
 	gchar		*query;
+	GsSourceChanged	 deps;		/* the generations its keys can change with, from
+					 * @query alone (ARCHITECTURE.md, 9.1) */
 	GsSourceId	 source;
 	GsGens		 gens;		/* the sums of the generations of every source the
-					 * result was read at */
+					 * result was read at, both whatever @deps says */
 	gboolean	 installed;	/* whether the query lists installed apps */
 	GPtrArray	*keys;		/* (element-type GRefString), in order, never modified */
+	GHashTable	*alternates;	/* (nullable) (element-type GRefString GPtrArray), never
+					 * modified: each key of a group of duplicates of which
+					 * @keys holds the installed one → the group's keys,
+					 * in the order of priority; the reducer chooses from
+					 * the records (9.1) */
+	GPtrArray	*candidates;	/* (nullable) (element-type GRefString), never modified:
+					 * every key of the load, @keys as it listed them and the
+					 * other keys of @alternates; %NULL without @alternates */
 	gboolean	 truncated;	/* more apps matched than @keys holds */
 	guint		 size_peak;	/* how many apps matched, at least @keys->len */
 	gboolean	 loaded;	/* whether a load ever returned keys */
@@ -146,6 +156,8 @@ gboolean		 gs_result_set_is_current	(const GsResultSet	*result,
 gboolean		 gs_result_set_is_stale	(const GsResultSet	*result,
 						 const GsState		*state);
 guint			 gs_result_set_get_n_watchers	(const GsResultSet	*result);
+GPtrArray		*gs_result_set_get_candidates	(const GsResultSet	*result);
+GsSourceChanged		 gs_query_get_deps	(const gchar		*query);
 gboolean		 gs_result_set_is_foreground	(const GsResultSet	*result);
 
 GsState			*gs_state_new		(void);

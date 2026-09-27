@@ -96,7 +96,75 @@ gs_result_set_unref (GsResultSet *result)
 		return;
 	g_free (result->query);
 	g_ptr_array_unref (result->keys);
+	g_clear_pointer (&result->alternates, g_hash_table_unref);
+	g_clear_pointer (&result->candidates, g_ptr_array_unref);
 	g_free (result);
+}
+
+/* The names of the parts of a query's key (gs_app_query_dup_key()) which
+ * select apps by what the catalogues say, not by what is installed. */
+static const gchar * const meta_only_parts[] = {
+	"keywords", "category", "is-featured", "is-curated", "released-since",
+	"deployment-featured", "developers", "is-langpack-for-locale",
+	"developer-verified-type", "max-results", "sort", "dedupe", NULL
+};
+
+/* Whether the part @name=@value of a query's key selects apps by the
+ * catalogues alone */
+static gboolean
+query_part_is_meta_only (const gchar *name,
+			 const gchar *value)
+{
+	g_auto(GStrv) kinds = NULL;
+
+	if (g_strv_contains (meta_only_parts, name))
+		return TRUE;
+	if (!g_str_equal (name, "component-kinds"))
+		return FALSE;
+	/* the sources are listed by what is installed */
+	kinds = g_strsplit (value, ",", -1);
+	return !g_strv_contains ((const gchar * const *) kinds,
+				 as_component_kind_to_string (AS_COMPONENT_KIND_REPOSITORY));
+}
+
+/**
+ * gs_query_get_deps:
+ * @query: the key of a query (gs_app_query_dup_key())
+ *
+ * Gets the generations the result of @query can change with (ARCHITECTURE.md,
+ * 9.1). Every result depends on the metadata. It depends on the install
+ * state too if a part of its key selects by it: the live results, the
+ * installed, updatable or recently updated apps, the sources, the free
+ * apps, which keep installed non-free ones, the alternates and providers
+ * of something, which plugins may list from the installation, and any
+ * filter function, which may read anything; so does a key with a part
+ * this does not know. Which of a group of duplicates the dedupe flags
+ * prefer, the installed one, is no such part: the reducer chooses it from
+ * the records (#GsResultSet:alternates). Pure.
+ *
+ * Returns: the generations the result of @query depends on
+ */
+GsSourceChanged
+gs_query_get_deps (const gchar *query)
+{
+	g_auto(GStrv) parts = NULL;
+
+	g_return_val_if_fail (query != NULL, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
+
+	if (g_str_equal (query, GS_QUERY_INSTALLED) || g_str_equal (query, GS_QUERY_FOR_UPDATE) ||
+	    *query == '\0')
+		return GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL;
+	parts = g_strsplit (query, ";", -1);
+	for (guint i = 0; parts[i] != NULL; i++) {
+		gchar *eq = strchr (parts[i], '=');
+
+		if (eq == NULL)
+			return GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL;
+		*eq = '\0';
+		if (!query_part_is_meta_only (parts[i], eq + 1))
+			return GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL;
+	}
+	return GS_SOURCE_CHANGED_META;
 }
 
 static GsResultSet *
@@ -107,6 +175,7 @@ result_set_new (const gchar *query,
 
 	g_atomic_ref_count_init (&result->ref_count);
 	result->query = g_strdup (query);
+	result->deps = gs_query_get_deps (query);
 	result->installed = installed;
 	result->keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	return result;
@@ -120,10 +189,15 @@ result_set_copy (const GsResultSet *old)
 
 	g_atomic_ref_count_init (&result->ref_count);
 	result->query = g_strdup (old->query);
+	result->deps = old->deps;
 	result->source = old->source;
 	result->gens = old->gens;
 	result->installed = old->installed;
 	result->keys = g_ptr_array_ref (old->keys);
+	if (old->alternates != NULL)
+		result->alternates = g_hash_table_ref (old->alternates);
+	if (old->candidates != NULL)
+		result->candidates = g_ptr_array_ref (old->candidates);
 	result->truncated = old->truncated;
 	result->size_peak = old->size_peak;
 	result->loaded = old->loaded;
@@ -180,14 +254,17 @@ gs_result_set_get_n_watchers (const GsResultSet *result)
  * @result: a result set
  * @state: the state
  *
- * Returns: whether @result has keys read at the current install generation
- *   of every source, so that a load now would read the same
+ * Returns: whether @result has keys, read at the current install generation
+ *   of every source if it depends on it, so that a load now would read the
+ *   same apart from the metadata
  */
 gboolean
 gs_result_set_is_current (const GsResultSet *result,
 			  const GsState     *state)
 {
-	return result->loaded &&
+	if (!result->loaded)
+		return FALSE;
+	return !(result->deps & GS_SOURCE_CHANGED_INSTALL) ||
 	       result->gens.install >= gs_gens_array_sum_install (state->sources);
 }
 
@@ -197,16 +274,32 @@ gs_result_set_is_current (const GsResultSet *result,
  * @state: the state
  *
  * Returns: whether @result has no keys, or keys read before the current
- *   install or metadata generation of a source, so that a load now could
- *   read other keys
+ *   generation of a source which it depends on (#GsResultSet:deps), so
+ *   that a load now could read other keys
  */
 gboolean
 gs_result_set_is_stale (const GsResultSet *result,
 			const GsState     *state)
 {
-	return !result->loaded ||
-	       result->gens.install < gs_gens_array_sum_install (state->sources) ||
-	       result->gens.meta < gs_gens_array_sum_meta (state->sources);
+	if (!result->loaded)
+		return TRUE;
+	if (result->gens.meta < gs_gens_array_sum_meta (state->sources))
+		return TRUE;
+	return (result->deps & GS_SOURCE_CHANGED_INSTALL) &&
+	       result->gens.install < gs_gens_array_sum_install (state->sources);
+}
+
+/**
+ * gs_result_set_get_candidates:
+ * @result: a result set
+ *
+ * Returns: (transfer none) (element-type GRefString): every key @result
+ *   may list: its keys and the other keys of its alternates
+ */
+GPtrArray *
+gs_result_set_get_candidates (const GsResultSet *result)
+{
+	return (result->candidates != NULL) ? result->candidates : result->keys;
 }
 
 static void
@@ -1083,6 +1176,27 @@ patch_set_record (GsPatch     *patch,
 	g_hash_table_replace (patch->records, g_ref_string_acquire (record->key), record);
 }
 
+static gboolean record_is_installed (const GsAppRecord *record);
+static void rechoose_duplicates_of (const GsState *state,
+				    GsPatch       *patch,
+				    GRefString    *key);
+
+/* Replaces @old, the record of its key, with @record (transfer full): the
+ * results listing a duplicate of it follow a change of its install state */
+static void
+patch_replace_record (const GsState     *state,
+		      GsPatch           *patch,
+		      const GsAppRecord *old,
+		      GsAppRecord       *record)
+{
+	gboolean was_installed = record_is_installed (old);
+	GRefString *key = record->key;
+
+	patch_set_record (patch, record);
+	if (record_is_installed (record) != was_installed)
+		rechoose_duplicates_of (state, patch, key);
+}
+
 static void
 patch_add_lookup (GsPatch    *patch,
 		  GsSourceId  source,
@@ -1534,7 +1648,7 @@ reduce_job_op_done (const GsState *state,
 		reported->source = job->source;
 		merged = gs_app_record_merge (old, reported, gens);
 		if (merged != old)
-			patch_set_record (patch, g_steal_pointer (&merged));
+			patch_replace_record (state, patch, old, g_steal_pointer (&merged));
 		op.status = GS_OP_DONE;
 		update_live_results (state, patch, job, msg->job.key, facts->install->presence, &before);
 	} else {
@@ -1903,7 +2017,7 @@ reduce_facts (const GsState *state,
 		    merged->install->provenance != GS_PROVENANCE_CARRIED &&
 		    (old == NULL || old->install != merged->install))
 			update_live_results_for_presence (state, patch, facts->key, merged->install->presence);
-		patch_set_record (patch, g_steal_pointer (&merged));
+		patch_replace_record (state, patch, old, g_steal_pointer (&merged));
 	}
 }
 
@@ -1958,14 +2072,127 @@ result_is_busy (const GsResultSet *result)
 }
 
 /* Whether a load now could read other keys than @result has, at the
- * sums of the generations of every source @sums */
+ * sums of the generations of every source @sums: one read before a change
+ * of a generation it depends on (9.1) */
 static gboolean
 result_is_stale_at (const GsResultSet *result,
 		    const GsGens      *sums)
 {
-	return !result->loaded ||
-	       result->gens.install < sums->install ||
-	       result->gens.meta < sums->meta;
+	if (!result->loaded)
+		return TRUE;
+	if (result->gens.meta < sums->meta)
+		return TRUE;
+	return (result->deps & GS_SOURCE_CHANGED_INSTALL) && result->gens.install < sums->install;
+}
+
+/* Whether keys read at @gens are older than @than for @result: a change
+ * between them could change them */
+static gboolean
+result_read_before (const GsResultSet *result,
+		    const GsGens      *gens,
+		    const GsGens      *than)
+{
+	if (gens->meta < than->meta)
+		return TRUE;
+	return (result->deps & GS_SOURCE_CHANGED_INSTALL) && gens->install < than->install;
+}
+
+static gboolean
+record_is_installed (const GsAppRecord *record)
+{
+	return record != NULL && record->install != NULL &&
+	       (record->install->presence == GS_APP_STATE_INSTALLED ||
+		record->install->presence == GS_APP_STATE_UPDATABLE ||
+		record->install->presence == GS_APP_STATE_UPDATABLE_LIVE);
+}
+
+/* The key of the duplicates @group a result lists: the first installed
+ * one, in the order of priority, else the first, as the dedupe flags'
+ * %GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED keeps it (9.1) */
+static GRefString *
+choose_duplicate (const GsState *state,
+		  const GsPatch *patch,
+		  GPtrArray     *group)
+{
+	for (guint i = 0; i < group->len; i++) {
+		GRefString *key = g_ptr_array_index (group, i);
+
+		if (record_is_installed (gs_patch_lookup_record (patch, state, key)))
+			return key;
+	}
+	return g_ptr_array_index (group, 0);
+}
+
+/* Lists in @result, an unpublished copy, the duplicates the records
+ * prefer now. Returns: whether its keys changed */
+static gboolean
+result_choose_duplicates (const GsState *state,
+			  const GsPatch *patch,
+			  GsResultSet   *result)
+{
+	g_autoptr(GPtrArray) keys = NULL;
+
+	if (result->alternates == NULL)
+		return FALSE;
+	for (guint i = 0; i < result->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (result->keys, i);
+		GPtrArray *group = g_hash_table_lookup (result->alternates, key);
+		GRefString *chosen = (group != NULL) ? choose_duplicate (state, patch, group) : key;
+
+		if (keys == NULL && chosen == key)
+			continue;
+		if (keys == NULL) {
+			keys = g_ptr_array_new_full (result->keys->len, (GDestroyNotify) g_ref_string_release);
+			for (guint j = 0; j < i; j++)
+				g_ptr_array_add (keys, g_ref_string_acquire (g_ptr_array_index (result->keys, j)));
+		}
+		g_ptr_array_add (keys, g_ref_string_acquire (chosen));
+	}
+	if (keys == NULL)
+		return FALSE;
+	g_ptr_array_unref (result->keys);
+	result->keys = g_steal_pointer (&keys);
+	return TRUE;
+}
+
+/* The install state of @key changed: the results which list one of its
+ * duplicates list the one the records prefer now, without a load (9.1) */
+static void
+rechoose_duplicates_of (const GsState *state,
+			GsPatch       *patch,
+			GRefString    *key)
+{
+	g_autoptr(GPtrArray) affected = g_ptr_array_new ();
+	GHashTableIter iter;
+	gpointer query, value;
+
+	g_hash_table_iter_init (&iter, state->results);
+	while (g_hash_table_iter_next (&iter, &query, &value)) {
+		const GsResultSet *result = value;
+
+		if (!g_hash_table_contains (patch->results, query) &&
+		    result->alternates != NULL && g_hash_table_contains (result->alternates, key))
+			g_ptr_array_add (affected, value);
+	}
+	g_hash_table_iter_init (&iter, patch->results);
+	while (g_hash_table_iter_next (&iter, &query, &value)) {
+		const GsResultSet *result = value;
+
+		if (value != &result_removed &&
+		    result->alternates != NULL && g_hash_table_contains (result->alternates, key))
+			g_ptr_array_add (affected, value);
+	}
+
+	for (guint i = 0; i < affected->len; i++) {
+		GsResultSet *result = result_set_copy (g_ptr_array_index (affected, i));
+
+		if (!result_choose_duplicates (state, patch, result)) {
+			gs_result_set_unref (result);
+			continue;
+		}
+		/* not a use: a change is not a reason to keep a result */
+		g_hash_table_replace (patch->results, g_strdup (result->query), result);
+	}
 }
 
 /* Whether the state may drop @result: no view watches it, nothing loads
@@ -2138,10 +2365,8 @@ reduce_result (const GsState *state,
 	 * the keys there stay until the load after the change (9.5) */
 	patch_sum_gens (patch, state, &sums);
 	if (old != NULL && old->loaded &&
-	    (msg->gens.meta < old->gens.meta ||
-	     msg->gens.install < old->gens.install ||
-	     msg->gens.meta < sums.meta ||
-	     msg->gens.install < sums.install))
+	    (result_read_before (old, &msg->gens, &old->gens) ||
+	     result_read_before (old, &msg->gens, &sums)))
 		out_of_date = TRUE;
 
 	if (!out_of_date && old != NULL && old->loaded &&
@@ -2162,6 +2387,15 @@ reduce_result (const GsState *state,
 		result->size_peak = MAX (msg->result.size_peak, msg->result.keys->len);
 		result->loaded = TRUE;
 		result->failed = FALSE;
+		g_clear_pointer (&result->alternates, g_hash_table_unref);
+		g_clear_pointer (&result->candidates, g_ptr_array_unref);
+		/* a result which depends on the install state is loaded
+		 * again for its change anyway */
+		if (msg->result.alternates != NULL && !(result->deps & GS_SOURCE_CHANGED_INSTALL)) {
+			result->alternates = g_hash_table_ref (msg->result.alternates);
+			result->candidates = g_ptr_array_ref (msg->result.candidates);
+			result_choose_duplicates (state, patch, result);
+		}
 	}
 	result_load_ended (state, patch, result, TRUE);
 	patch_set_result (patch, state, result);

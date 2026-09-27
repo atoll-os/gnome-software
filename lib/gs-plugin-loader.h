@@ -126,6 +126,8 @@ void		 gs_plugin_loader_run_adopt		(GsPluginLoader *plugin_loader,
 							 GsAppList *list);
 void		 gs_plugin_loader_post_list_facts	(GsPluginLoader *plugin_loader,
 							 GPtrArray *apps,
+							 GPtrArray *extras,
+							 GHashTable *alternates,
 							 const gchar *query,
 							 gboolean installed,
 							 guint truncated_peak,

@@ -139,8 +139,8 @@ struct _GsStore {
 	guint64			 n_drains;	/* inboxes drained by gs_store_flush() */
 
 	GHashTable		*result_keys;	/* (owned) utf8 query → (owned) GPtrArray, the keys
-						 * of each result set as of the last commit, main
-						 * thread only */
+						 * each result set may list as of the last commit
+						 * (gs_result_set_get_candidates()), main thread only */
 	GHashTable		*result_refs;	/* (owned) GRefString key → count of the result sets
 						 * naming it, main thread only */
 	GHashTable		*unreferenced;	/* (owned) (element-type GRefString) keys which lost
@@ -500,7 +500,7 @@ update_result_refs (GsStore     *self,
 	for (guint i = 0; i < changes->queries->len; i++) {
 		const gchar *query = g_ptr_array_index (changes->queries, i);
 		const GsResultSet *result = gs_state_lookup_result (self->state, query);
-		GPtrArray *keys = (result != NULL) ? result->keys : NULL;
+		GPtrArray *keys = (result != NULL) ? gs_result_set_get_candidates (result) : NULL;
 		g_autofree gchar *old_query = NULL;
 		g_autoptr(GPtrArray) old = NULL;
 

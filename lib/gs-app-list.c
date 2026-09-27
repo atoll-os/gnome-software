@@ -1059,6 +1059,31 @@ gs_app_list_filter_app_get_keys (GsApp *app, GsAppListFilterFlags flags)
 	return keys;
 }
 
+/* Adds the duplicates of @app, @app itself unless it has a group in
+ * @groups, to the group of @into, which gets one if it has none. */
+static void
+dedupe_group_merge (GHashTable *groups,
+		    GsApp      *into,
+		    GsApp      *app)
+{
+	GPtrArray *group = g_hash_table_lookup (groups, into);
+	g_autoptr(GPtrArray) from = NULL;
+
+	if (group == NULL) {
+		group = g_ptr_array_new_with_free_func (g_object_unref);
+		g_ptr_array_add (group, g_object_ref (into));
+		g_hash_table_insert (groups, into, group);
+	}
+	if (app == into)
+		return;
+	if (!g_hash_table_steal_extended (groups, app, NULL, (gpointer *) &from)) {
+		g_ptr_array_add (group, g_object_ref (app));
+		return;
+	}
+	for (guint i = 0; i < from->len; i++)
+		g_ptr_array_add (group, g_object_ref (g_ptr_array_index (from, i)));
+}
+
 /**
  * gs_app_list_filter_duplicates:
  * @list: A #GsAppList
@@ -1070,6 +1095,28 @@ gs_app_list_filter_app_get_keys (GsApp *app, GsAppListFilterFlags flags)
  **/
 void
 gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
+{
+	gs_app_list_filter_duplicates_full (list, flags, NULL);
+}
+
+/**
+ * gs_app_list_filter_duplicates_full:
+ * @list: A #GsAppList
+ * @flags: a #GsAppListFilterFlags, e.g. GS_APP_LIST_FILTER_KEY_ID
+ * @groups: (nullable) (element-type GsApp GPtrArray): the duplicates
+ *   of each kept app, updated
+ *
+ * Like gs_app_list_filter_duplicates(), and notes in @groups, for each
+ * app kept, every app it was kept over and itself, in the order they
+ * were met, in no particular order: an app kept → a #GPtrArray of
+ * #GsApp. Filtering again with the same @groups, as after adding more
+ * apps, merges the groups of the duplicates it removes into those of the
+ * apps it keeps.
+ **/
+void
+gs_app_list_filter_duplicates_full (GsAppList            *list,
+				    GsAppListFilterFlags  flags,
+				    GHashTable           *groups)
 {
 	g_autoptr(GHashTable) hash = NULL;
 	g_autoptr(GHashTable) kept_apps = NULL;
@@ -1118,7 +1165,12 @@ gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
 			}
 			g_hash_table_remove (kept_apps, found);
 			g_hash_table_add (kept_apps, app);
+			if (groups != NULL)
+				dedupe_group_merge (groups, app, found);
+			continue;
 		}
+		if (groups != NULL)
+			dedupe_group_merge (groups, found, app);
 	}
 
 	/* deep copy to a temp list and clear the current one */
