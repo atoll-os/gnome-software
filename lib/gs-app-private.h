@@ -37,10 +37,13 @@ typedef void (*GsOperationObserverFunc)	(GsApp		*app,
 					 gboolean	 allow_cancel,
 					 gpointer	 user_data);
 
-void		 gs_app_set_operation_observer	(GsApp			*app,
+guint		 gs_app_add_operation_observer	(GsApp			*app,
 						 GsOperationObserverFunc func,
 						 gpointer		 user_data,
 						 GDestroyNotify		 user_data_free);
+void		 gs_app_remove_operation_observer
+						(GsApp			*app,
+						 guint			 id);
 GsAppFacts	*gs_app_snapshot_facts		(GsApp		*app,
 						 GsPluginRefineRequireFlags have,
 						 const GsGens	*gens,

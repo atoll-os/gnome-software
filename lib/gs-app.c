@@ -72,6 +72,20 @@
 #include "gs-remote-icon.h"
 #include "gs-utils.h"
 
+/* An operation observer (ARCHITECTURE.md, 7.3); a reference is held while
+ * it is called, so that removing it meanwhile does not free its data. */
+typedef struct {
+	gatomicrefcount		 ref_count;
+	guint			 id;
+	GsOperationObserverFunc	 func;
+	gpointer		 data;
+	GDestroyNotify		 data_free;  /* (nullable) */
+	/* under the app's mutex: */
+	GThread			*thread;  /* (unowned) (nullable), the operation's thread once known */
+	gboolean		 ended;  /* its operation reported a final state */
+	gboolean		 retired;  /* another job's operation took its thread */
+} OperationObserver;
+
 typedef struct
 {
 	GMutex			 mutex;
@@ -165,10 +179,8 @@ typedef struct
 	gboolean		 key_color_for_dark_set;
 	GdkRGBA			 key_color_for_dark;
 	gboolean		 mok_key_pending;
-	GsOperationObserverFunc	 observer_func;  /* (nullable) */
-	gpointer		 observer_data;
-	GDestroyNotify		 observer_data_free;
-	GThread			*observer_thread;  /* (unowned) (nullable), the operation's thread once known */
+	GPtrArray		*observers;  /* (nullable) (owned) (element-type OperationObserver), under mutex */
+	guint			 next_observer_id;  /* under mutex */
 	GPtrArray		*pending_notify;  /* (nullable) (owned) (element-type GParamSpec), under notify_lock */
 } GsAppPrivate;
 
@@ -1228,71 +1240,197 @@ state_is_operation (GsAppState state)
 	       state == GS_APP_STATE_DOWNLOADING;
 }
 
+static OperationObserver *
+operation_observer_ref (OperationObserver *observer)
+{
+	g_atomic_ref_count_inc (&observer->ref_count);
+	return observer;
+}
+
+static void
+operation_observer_unref (OperationObserver *observer)
+{
+	if (!g_atomic_ref_count_dec (&observer->ref_count))
+		return;
+	if (observer->data_free != NULL)
+		observer->data_free (observer->data);
+	g_free (observer);
+}
+
+/* The first observer of @priv which never bound to a thread, or %NULL.
+ * The mutex must be held. */
+static OperationObserver *
+gs_app_find_unbound_observer_unlocked (GsAppPrivate *priv)
+{
+	for (guint i = 0; i < priv->observers->len; i++) {
+		OperationObserver *observer = g_ptr_array_index (priv->observers, i);
+
+		if (observer->thread == NULL && !observer->retired)
+			return observer;
+	}
+	return NULL;
+}
+
+/* The observer of @priv which learns of a change of @state on @thread.
+ *
+ * An observer binds to the thread which sets the first operation state;
+ * one thread is one observer's. When several operation jobs have the app,
+ * the first unbound observer binds, as the plugin runs the operations on
+ * an app in the order they were asked for. A plugin may run them one after
+ * the other on one thread, as Flatpak's long running worker does: once an
+ * observer saw its operation end, the next operation state on its thread
+ * is the next job's, if an observer waits for one, and its own again
+ * otherwise, as a download followed by the install.
+ * The mutex must be held. */
+static OperationObserver *
+gs_app_find_observer_unlocked (GsAppPrivate *priv,
+			       GThread      *thread,
+			       GsAppState    state)
+{
+	OperationObserver *bound = NULL;
+	OperationObserver *next;
+	gboolean operation = state_is_operation (state);
+
+	if (priv->observers == NULL)
+		return NULL;
+	for (guint i = 0; i < priv->observers->len && bound == NULL; i++) {
+		OperationObserver *observer = g_ptr_array_index (priv->observers, i);
+
+		if (observer->thread == thread && !observer->retired)
+			bound = observer;
+	}
+
+	if (bound != NULL) {
+		if (!operation) {
+			bound->ended = TRUE;
+			return bound;
+		}
+		if (!bound->ended)
+			return bound;
+		bound->ended = FALSE;
+		next = gs_app_find_unbound_observer_unlocked (priv);
+		if (next == NULL)
+			return bound;
+		bound->retired = TRUE;
+		next->thread = thread;
+		return next;
+	}
+
+	if (!operation)
+		return NULL;
+	next = gs_app_find_unbound_observer_unlocked (priv);
+	if (next != NULL)
+		next->thread = thread;
+	return next;
+}
+
 /* Reports what an operation changed to the app's operation observer
- * (ARCHITECTURE.md, 7.3). The observer binds to the thread which sets the
+ * (ARCHITECTURE.md, 7.3). An observer binds to the thread which sets the
  * first operation state, the thread the plugin runs the operation on; a
  * refine never sets one. Changes from other threads are not reported: they
- * are not the operation's. Called without the app's lock held. */
+ * are not the operation's. The observer is called with a reference held,
+ * so that it may be removed meanwhile. Called without the app's lock held. */
 static void
 gs_app_report_to_observer (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	GsOperationObserverFunc func;
-	gpointer data;
+	OperationObserver *observer;
 	GsAppState state;
 	guint progress;
 	gboolean allow_cancel;
 
 	g_mutex_lock (&priv->mutex);
-	func = priv->observer_func;
-	data = priv->observer_data;
 	state = priv->state;
 	progress = priv->progress;
 	allow_cancel = priv->allow_cancel;
-	if (func != NULL && priv->observer_thread == NULL && state_is_operation (state))
-		priv->observer_thread = g_thread_self ();
-	if (priv->observer_thread != g_thread_self ())
-		func = NULL;
+	observer = gs_app_find_observer_unlocked (priv, g_thread_self (), state);
+	if (observer != NULL)
+		operation_observer_ref (observer);
 	g_mutex_unlock (&priv->mutex);
 
-	if (func != NULL)
-		func (app, state, progress, allow_cancel, data);
+	if (observer == NULL)
+		return;
+	observer->func (app, state, progress, allow_cancel, observer->data);
+	operation_observer_unref (observer);
 }
 
 /**
- * gs_app_set_operation_observer:
+ * gs_app_add_operation_observer:
  * @app: a #GsApp
- * @func: (nullable): the observer, or %NULL to remove it
+ * @func: the observer
  * @user_data: data for @func
  * @user_data_free: (nullable): frees @user_data
  *
- * Sets the function which learns what an operation does to @app: its
+ * Adds a function which learns what one operation does to @app: its
  * state and progress as the thread running the operation sets them
- * (ARCHITECTURE.md, 7.3). Setting an observer unbinds it from any thread.
+ * (ARCHITECTURE.md, 7.3). An app has an observer per operation job it is
+ * part of; each binds to the thread of its own operation.
+ *
+ * Returns: the ID of the observer, for gs_app_remove_operation_observer()
  */
-void
-gs_app_set_operation_observer (GsApp                   *app,
+guint
+gs_app_add_operation_observer (GsApp                   *app,
 			       GsOperationObserverFunc  func,
 			       gpointer                 user_data,
 			       GDestroyNotify           user_data_free)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	gpointer old_data;
-	GDestroyNotify old_data_free;
+	OperationObserver *observer;
+	guint id;
+
+	g_return_val_if_fail (GS_IS_APP (app), 0);
+	g_return_val_if_fail (func != NULL, 0);
+
+	observer = g_new0 (OperationObserver, 1);
+	g_atomic_ref_count_init (&observer->ref_count);
+	observer->func = func;
+	observer->data = user_data;
+	observer->data_free = user_data_free;
+
+	g_mutex_lock (&priv->mutex);
+	if (priv->observers == NULL)
+		priv->observers = g_ptr_array_new ();
+	/* never 0, even after it wrapped */
+	if (++priv->next_observer_id == 0)
+		priv->next_observer_id = 1;
+	id = observer->id = priv->next_observer_id;
+	g_ptr_array_add (priv->observers, observer);
+	g_mutex_unlock (&priv->mutex);
+
+	return id;
+}
+
+/**
+ * gs_app_remove_operation_observer:
+ * @app: a #GsApp
+ * @id: an ID gs_app_add_operation_observer() returned
+ *
+ * Removes the observer @id, if @app still has it; another operation's
+ * observer stays. Its data is freed once a call running meanwhile
+ * returned.
+ */
+void
+gs_app_remove_operation_observer (GsApp *app,
+				  guint  id)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	OperationObserver *removed = NULL;
 
 	g_return_if_fail (GS_IS_APP (app));
 
 	g_mutex_lock (&priv->mutex);
-	old_data = priv->observer_data;
-	old_data_free = priv->observer_data_free;
-	priv->observer_func = func;
-	priv->observer_data = user_data;
-	priv->observer_data_free = user_data_free;
-	priv->observer_thread = NULL;
+	for (guint i = 0; priv->observers != NULL && i < priv->observers->len; i++) {
+		OperationObserver *observer = g_ptr_array_index (priv->observers, i);
+
+		if (observer->id == id) {
+			removed = g_ptr_array_steal_index (priv->observers, i);
+			break;
+		}
+	}
 	g_mutex_unlock (&priv->mutex);
 
-	if (old_data_free != NULL)
-		old_data_free (old_data);
+	if (removed != NULL)
+		operation_observer_unref (removed);
 }
 
 void
@@ -5785,9 +5923,11 @@ gs_app_dispose (GObject *object)
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 
 	g_clear_object (&priv->runtime);
-	if (priv->observer_data_free != NULL)
-		g_clear_pointer (&priv->observer_data, priv->observer_data_free);
-	priv->observer_func = NULL;
+	if (priv->observers != NULL) {
+		for (guint i = 0; i < priv->observers->len; i++)
+			operation_observer_unref (g_ptr_array_index (priv->observers, i));
+		g_clear_pointer (&priv->observers, g_ptr_array_unref);
+	}
 
 	g_clear_pointer (&priv->addons, g_object_unref);
 	g_clear_pointer (&priv->history, g_object_unref);

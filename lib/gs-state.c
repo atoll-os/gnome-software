@@ -678,7 +678,7 @@ gs_state_collect_job_keys (const GsState *state,
 		for (guint i = 0; i < job->keys->len; i++) {
 			GRefString *k = g_ptr_array_index (job->keys, i);
 
-			if (gs_state_lookup_job_for_key (state, k, NULL) != NULL)
+			if (gs_state_lookup_job_for_key (state, k, NULL) == job)
 				g_hash_table_add (out_keys, k);
 		}
 	}
@@ -1379,6 +1379,11 @@ reduce_job_op (const GsState *state,
 		op.allow_cancel = msg->job.allow_cancel;
 		break;
 	case GS_MSG_JOB_OP_FAILED:
+		/* only an operation which never started fails so: one which
+		 * started ends with its own report, or is looked up at the
+		 * end of its job (reduce_job_finished()) */
+		if (op.status != GS_OP_PENDING)
+			return;
 		op.status = GS_OP_FAILED;
 		break;
 	default:
@@ -1392,7 +1397,8 @@ static void update_live_results (const GsState     *state,
 				 GsPatch           *patch,
 				 const GsJobRecord *job,
 				 GRefString        *key,
-				 GsAppState         presence);
+				 GsAppState         presence,
+				 const GsGens      *before);
 static void update_live_results_for_presence (const GsState *state,
 					      GsPatch       *patch,
 					      GRefString    *key,
@@ -1451,13 +1457,13 @@ reduce_job_op_done (const GsState *state,
 		if (merged != old)
 			patch_set_record (patch, g_steal_pointer (&merged));
 		op.status = GS_OP_DONE;
-		update_live_results (state, patch, job, msg->job.key, facts->install->presence);
+		update_live_results (state, patch, job, msg->job.key, facts->install->presence, &before);
 	} else {
 		/* the lookup below applies the operation to the live results;
 		 * until then they hold what they held */
 		if (job->kind != GS_JOB_KIND_UNINSTALL)
 			keep_live_results_current (state, patch, &before);
-		update_live_results (state, patch, job, msg->job.key, GS_APP_STATE_UNKNOWN);
+		update_live_results (state, patch, job, msg->job.key, GS_APP_STATE_UNKNOWN, &before);
 
 		/* an uninstall does not know whether the app can be installed
 		 * again: its state stays until a lookup tells (R7, I2) */
@@ -1509,8 +1515,11 @@ reduce_job_finished (const GsState *state,
 	patch_sum_gens (patch, state, &before);
 
 	/* an operation which started and reported no result is looked up; one
-	 * which never started, such as in a cancelled job, is dropped. It may
-	 * have changed the installation, so the lookup is at a new install
+	 * which never started, as in a cancelled or failed job, is dropped:
+	 * it no longer shows, and nothing is looked up. The runner posts the
+	 * end of the job after everything the operations reported, so this
+	 * sees their last status. An operation which started may have
+	 * changed the installation, so the lookup is at a new install
 	 * generation: at the old one it could not replace what an earlier
 	 * operation reported. */
 	for (guint i = 0; i < job->keys->len; i++) {
@@ -1518,6 +1527,11 @@ reduce_job_finished (const GsState *state,
 		GsOpState op = *gs_job_record_get_op (job, key);
 		GsGens *gens;
 
+		if (op.status == GS_OP_PENDING) {
+			op.status = GS_OP_FAILED;
+			gs_job_record_set_op (job, key, &op);
+			continue;
+		}
 		if (op.status != GS_OP_RUNNING)
 			continue;
 		op.status = GS_OP_DONE_AWAITING_FACTS;
@@ -2205,9 +2219,14 @@ rerun_watched_results (const GsState *state,
 
 /* Keeps the membership of @key in the result of @query as an operation or
  * a lookup left it (ARCHITECTURE.md, 9.1): added if @member and @may_add,
- * removed if not @member. After an operation (@current) the result holds
- * what it changed, so a load dispatched before it is out of date when it
- * arrives; a lookup changes the keys only. */
+ * removed if not @member. After an operation, whose change @before is the
+ * sums of the generations from before, a result which was current then
+ * holds what it changed, so a load dispatched before it is out of date
+ * when it arrives. One which was stale then, as after another program's
+ * change whose load still runs, stays stale, like
+ * keep_live_result_current() keeps it: that load, out of date when it
+ * arrives, is run again, and the other change is not lost. A lookup
+ * (@before %NULL) changes the keys only. */
 static void
 set_live_membership (const GsState *state,
 		     GsPatch       *patch,
@@ -2215,18 +2234,20 @@ set_live_membership (const GsState *state,
 		     GRefString    *key,
 		     gboolean       member,
 		     gboolean       may_add,
-		     gboolean       current)
+		     const GsGens  *before)
 {
 	const GsResultSet *old = patch_lookup_result (patch, state, query);
 	GsResultSet *result;
 	gboolean has;
 	gboolean changes;
+	gboolean current;
 
 	if (old == NULL || !old->loaded)
 		return;
 
 	has = g_ptr_array_find (old->keys, key, NULL);
 	changes = has != member && (has || may_add);
+	current = before != NULL && old->gens.install >= before->install;
 	if (!changes && !current)
 		return;
 
@@ -2256,11 +2277,11 @@ update_live_results_full (const GsState *state,
 			  GRefString    *key,
 			  gboolean       installed,
 			  gboolean       updatable,
-			  gboolean       current)
+			  const GsGens  *before)
 {
-	set_live_membership (state, patch, GS_QUERY_INSTALLED, key, installed, TRUE, current);
+	set_live_membership (state, patch, GS_QUERY_INSTALLED, key, installed, TRUE, before);
 	/* an update found by an operation or a lookup is listed by the next load */
-	set_live_membership (state, patch, GS_QUERY_FOR_UPDATE, key, updatable, FALSE, current);
+	set_live_membership (state, patch, GS_QUERY_FOR_UPDATE, key, updatable, FALSE, before);
 }
 
 static gboolean
@@ -2280,17 +2301,19 @@ update_live_results_for_presence (const GsState *state,
 
 	update_live_results_full (state, patch, key,
 				  updatable || presence == GS_APP_STATE_INSTALLED,
-				  updatable, FALSE);
+				  updatable, NULL);
 }
 
 /* An operation on @key ended with @presence (GS_APP_STATE_UNKNOWN if it
- * does not know, which only an uninstall leaves unknown) */
+ * does not know, which only an uninstall leaves unknown); @before is the
+ * sums of the generations before its change */
 static void
 update_live_results (const GsState     *state,
 		     GsPatch           *patch,
 		     const GsJobRecord *job,
 		     GRefString        *key,
-		     GsAppState         presence)
+		     GsAppState         presence,
+		     const GsGens      *before)
 {
 	gboolean updatable = presence_is_updatable (presence);
 
@@ -2298,7 +2321,7 @@ update_live_results (const GsState     *state,
 		return;
 	update_live_results_full (state, patch, key,
 				  updatable || presence == GS_APP_STATE_INSTALLED,
-				  updatable, TRUE);
+				  updatable, before);
 }
 
 typedef struct {

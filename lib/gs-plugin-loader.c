@@ -2459,6 +2459,10 @@ store_query_for_job (GsPluginJob *plugin_job,
 		return NULL;
 	*out_installed = gs_app_query_get_is_installed (query) == GS_APP_QUERY_TRISTATE_TRUE ||
 			 gs_app_query_get_is_for_update (query) == GS_APP_QUERY_TRISTATE_TRUE;
+	/* the key the job was asked for, or started with, although the
+	 * query's changed since (gs_plugin_job_set_store_query()) */
+	if (gs_plugin_job_get_store_query (plugin_job) != NULL)
+		return g_strdup (gs_plugin_job_get_store_query (plugin_job));
 	/* GS_QUERY_INSTALLED and GS_QUERY_FOR_UPDATE are two of these */
 	return gs_app_query_dup_key (query);
 }
@@ -2999,8 +3003,11 @@ gs_plugin_loader_job_process_async (GsPluginLoader *plugin_loader,
 	data->begin_time_nsec = 0;  /* set in job_process_cb() */
 	data->gens = gs_store_dup_gens (plugin_loader->store);
 	data->query = store_query_for_job (plugin_job, &installed);
-	if (data->query != NULL)
+	if (data->query != NULL) {
+		/* the load ends under the key it started with */
+		gs_plugin_job_set_store_query (plugin_job, data->query);
 		gs_store_post (plugin_loader->store, gs_msg_new_result_started (data->query, installed));
+	}
 	data->event_handler_id = g_signal_connect (plugin_job, "event", G_CALLBACK (job_process_event_cb), task);
 	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) job_process_data_free);
 

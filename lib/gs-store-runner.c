@@ -59,6 +59,7 @@ typedef struct {
 	guint64		 job_id;
 	GCancellable	*cancellable;	/* (owned) */
 	GsAppList	*apps;		/* (owned) */
+	GArray		*observer_ids;	/* (owned) (element-type guint), of each of @apps */
 	GsPluginJob	*plugin_job;	/* (owned) */
 } RunningJob;
 
@@ -74,10 +75,13 @@ typedef struct {
 static void
 running_job_free (RunningJob *running)
 {
+	/* only this job's observers: another job of an app has its own */
 	for (guint i = 0; i < gs_app_list_length (running->apps); i++)
-		gs_app_set_operation_observer (gs_app_list_index (running->apps, i), NULL, NULL, NULL);
+		gs_app_remove_operation_observer (gs_app_list_index (running->apps, i),
+						  g_array_index (running->observer_ids, guint, i));
 	g_object_unref (running->cancellable);
 	g_object_unref (running->apps);
+	g_array_unref (running->observer_ids);
 	g_object_unref (running->plugin_job);
 	g_free (running);
 }
@@ -190,23 +194,17 @@ run_job_cb (GObject      *source_object,
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
 	RunningJob *running = user_data;
 	GsStoreRunner *runner = running->runner;
-	const GsJobRecord *job;
 	g_autoptr(GError) local_error = NULL;
 
 	gs_plugin_loader_job_process_finish (plugin_loader, result, NULL, &local_error);
 	if (local_error != NULL && !g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		g_debug ("operation job %" G_GUINT64_FORMAT " failed: %s", running->job_id, local_error->message);
 
-	/* the operations which did not report their end failed, unless the
-	 * job was cancelled; the job's end has them looked up either way */
-	job = gs_state_lookup_job (gs_store_get_state (runner->store), running->job_id);
-	for (guint i = 0; job != NULL && local_error != NULL && i < job->keys->len; i++) {
-		GRefString *key = g_ptr_array_index (job->keys, i);
-		const GsOpState *op = gs_job_record_get_op (job, key);
-
-		if (op->status == GS_OP_PENDING)
-			gs_store_post (runner->store, gs_msg_new_job_op_failed (running->job_id, key));
-	}
+	/* the job's end, after everything its operations reported: the
+	 * reducer drops the operations which never started and looks up
+	 * those which started and reported no end. The committed state is
+	 * not read here, as what the operations reported may not be reduced
+	 * yet. */
 	gs_store_post (runner->store, gs_msg_new_job_finished (running->job_id));
 	start_tail (runner, running->job_id);
 	gs_plugin_loader_emit_operation_finished (plugin_loader, running->plugin_job, local_error);
@@ -220,6 +218,7 @@ run_job (GsStoreRunner *runner,
 {
 	const GsJobRecord *job = gs_state_lookup_job (gs_store_get_state (runner->store), job_id);
 	g_autoptr(GsAppList) apps = gs_app_list_new ();
+	g_autoptr(GArray) observer_ids = g_array_new (FALSE, FALSE, sizeof (guint));
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	RunningJob *running;
 
@@ -230,6 +229,8 @@ run_job (GsStoreRunner *runner,
 		GRefString *key = g_ptr_array_index (job->keys, i);
 		g_autoptr(GsApp) app = gs_store_dup_object (runner->store, key);
 		ObserverData *data;
+		guint n_apps;
+		guint id;
 
 		/* nothing returned the app: there is nothing to run on */
 		if (app == NULL) {
@@ -237,12 +238,18 @@ run_job (GsStoreRunner *runner,
 			continue;
 		}
 
+		/* the list keeps an app once */
+		n_apps = gs_app_list_length (apps);
+		gs_app_list_add (apps, app);
+		if (gs_app_list_length (apps) == n_apps)
+			continue;
+
 		data = g_new0 (ObserverData, 1);
 		data->store = g_object_ref (runner->store);
 		data->job_id = job_id;
 		data->key = g_ref_string_acquire (key);
-		gs_app_set_operation_observer (app, observer_cb, data, (GDestroyNotify) observer_data_free);
-		gs_app_list_add (apps, app);
+		id = gs_app_add_operation_observer (app, observer_cb, data, (GDestroyNotify) observer_data_free);
+		g_array_append_val (observer_ids, id);
 	}
 
 	if (gs_app_list_length (apps) == 0) {
@@ -268,6 +275,7 @@ run_job (GsStoreRunner *runner,
 	running->job_id = job_id;
 	running->cancellable = g_cancellable_new ();
 	running->apps = g_object_ref (apps);
+	running->observer_ids = g_array_ref (observer_ids);
 	running->plugin_job = g_object_ref (plugin_job);
 	g_hash_table_insert (runner->running, g_memdup2 (&job_id, sizeof (job_id)), running);
 
@@ -351,18 +359,14 @@ dispatch_query (GsStoreRunner       *runner,
 		gpointer             callback_data)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
-	g_autofree gchar *key = gs_app_query_dup_key (run->query);
-
-	/* a key which changed since, as released-since across midnight,
-	 * ends the load asked for: the job loads under the new key */
-	if (g_strcmp0 (key, run->key) != 0) {
-		gs_store_post (runner->store, gs_msg_new_result_started (run->key, FALSE));
-		gs_store_post (runner->store, gs_msg_new_result_failed (run->key));
-	}
 
 	plugin_job = gs_plugin_job_list_apps_new (run->query,
 						  run->flags |
 						  (interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE : 0));
+	/* the job loads the result a view watches, although the query's key
+	 * changed since, as released-since across midnight: under a new key
+	 * nothing would watch it, and the watched one would not be loaded */
+	gs_plugin_job_set_store_query (plugin_job, run->key);
 	/* a prefetch keeps the keys and the objects, not a record of every
 	 * app of the catalogue (11.1): watched by a view, it is loaded again
 	 * with them. The live results are shown from their records whatever

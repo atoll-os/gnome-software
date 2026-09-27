@@ -27,5 +27,8 @@ typedef enum {
 void			 gs_plugin_job_set_store_posting	(GsPluginJob		*self,
 								 GsPluginJobStorePosting posting);
 GsPluginJobStorePosting	 gs_plugin_job_get_store_posting	(GsPluginJob		*self);
+void			 gs_plugin_job_set_store_query		(GsPluginJob		*self,
+								 const gchar		*query);
+const gchar		*gs_plugin_job_get_store_query		(GsPluginJob		*self);
 
 G_END_DECLS

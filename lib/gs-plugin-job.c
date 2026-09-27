@@ -20,6 +20,7 @@ typedef struct
 	gint64			 time_created;
 	GCancellable		*cancellable; /* (nullable) (owned) */
 	GsPluginJobStorePosting	 store_posting;
+	gchar			*store_query; /* (nullable) (owned) */
 } GsPluginJobPrivate;
 
 typedef enum {
@@ -72,6 +73,7 @@ gs_plugin_job_finalize (GObject *obj)
 	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
 
 	g_clear_object (&priv->cancellable);
+	g_free (priv->store_query);
 
 	G_OBJECT_CLASS (gs_plugin_job_parent_class)->finalize (obj);
 }
@@ -246,6 +248,41 @@ gs_plugin_job_get_store_posting (GsPluginJob *self)
 	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), GS_PLUGIN_JOB_STORE_POST_ALL);
 
 	return priv->store_posting;
+}
+
+/**
+ * gs_plugin_job_set_store_query:
+ * @self: a #GsPluginJob
+ * @query: (nullable): the key of the result set the job's list is posted
+ *   as, or %NULL to take the key of its #GsAppQuery
+ *
+ * Fixes the key a list job posts its result under (ARCHITECTURE.md,
+ * 9.1). The key of a query can change while it loads, as the days of
+ * #GsAppQuery:released-since counted across midnight: the key fixed when
+ * the load was asked for, or when it started, is the one it ends under.
+ */
+void
+gs_plugin_job_set_store_query (GsPluginJob *self,
+			       const gchar *query)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
+
+	if (priv->store_query == query)
+		return;
+	g_free (priv->store_query);
+	priv->store_query = g_strdup (query);
+}
+
+const gchar *
+gs_plugin_job_get_store_query (GsPluginJob *self)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), NULL);
+
+	return priv->store_query;
 }
 
 /**
