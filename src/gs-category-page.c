@@ -52,17 +52,32 @@ struct _GsCategoryPage
 	GsQueryView	*main_view;  /* (owned) (nullable) until setup */
 	GsQueryView	*featured_view;  /* (owned) (nullable) until setup */
 
-	/* What the sections show: placeholders until content_valid, then the
-	 * models, changed by keyed diffs */
+	/* What the sections show: the keys category_buckets() put in each
+	 * section and in the carousel, once content_valid. Opening a category
+	 * shows placeholders, and the fill replaces them section by section
+	 * while the page slides in, adding a few tiles a frame to each model
+	 * (fill_id); once filled, the models change by keyed diffs at once. */
 	gboolean	 content_valid;
+	gboolean	 filled;
 	GsResultModel	*models[SECTION_LAST];  /* (owned) */
+	GPtrArray	*target_keys[SECTION_LAST];  /* (owned) (element-type GRefString) */
+	GPtrArray	*target_carousel;  /* (owned) (element-type GRefString) */
+	guint		 bound_sections;  /* bit per Section, showing its model */
+	gboolean	 carousel_bound;
 	GPtrArray	*shown_main_keys;  /* (owned) (nullable), the result's keys shown */
 	GPtrArray	*shown_featured_keys;  /* (owned) (nullable) */
 	GPtrArray	*carousel_keys;  /* (owned) (element-type GRefString) */
 	GsSortKeys	*sort_keys;  /* (owned), of the keys of the main result shown */
 
-	guint		 apply_id;
-	gulong		 transition_id;
+	/* The fill's tick callback, and what it learns of the cost of a tile:
+	 * a flow box makes its tiles as its model grows, the grid makes them
+	 * when it is laid out, for the keys it shows */
+	guint		 fill_id;
+	gint64		 tile_usec;
+	guint		 grid_added;  /* keys added to the grid by the last fill */
+	guint		 grid_binds;  /* tiles the grid bound since then */
+	gint64		 grid_usec;  /* the time making and binding them took */
+
 	guint		 watch_id;
 
 	GtkWidget	*top_carousel;
@@ -76,6 +91,11 @@ struct _GsCategoryPage
 };
 
 G_DEFINE_TYPE (GsCategoryPage, gs_category_page, GS_TYPE_PAGE)
+
+/* The time the fill spends adding tiles in a frame, and what a tile is
+ * taken to cost until one was measured */
+#define FILL_BUDGET_USEC	4000
+#define FILL_TILE_USEC		250
 
 typedef enum {
 	PROP_CATEGORY = 1,
@@ -220,6 +240,7 @@ other_apps_setup_cb (GtkSignalListItemFactory *factory,
                      GsCategoryPage           *self)
 {
 	GtkListItem *item = GTK_LIST_ITEM (object);
+	gint64 start = g_get_monotonic_time ();
 	GtkWidget *tile = gs_summary_tile_new (NULL);
 
 	gs_app_tile_set_store (GS_APP_TILE (tile), self->store);
@@ -229,6 +250,9 @@ other_apps_setup_cb (GtkSignalListItemFactory *factory,
 	gtk_widget_set_focusable (tile, FALSE);
 	gtk_list_item_set_selectable (item, FALSE);
 	gtk_list_item_set_child (item, tile);
+
+	if (self->fill_id != 0)
+		self->grid_usec += g_get_monotonic_time () - start;
 }
 
 /* A tile which scrolls out of view is bound to the app scrolling into view
@@ -241,6 +265,7 @@ other_apps_bind_cb (GtkSignalListItemFactory *factory,
                     GsCategoryPage           *self)
 {
 	GtkListItem *item = GTK_LIST_ITEM (object);
+	gint64 start = g_get_monotonic_time ();
 	g_autoptr(GsApp) app = dup_app_for_item (self, gtk_list_item_get_item (item));
 	GsAppTile *tile = GS_APP_TILE (gtk_list_item_get_child (item));
 
@@ -253,6 +278,11 @@ other_apps_bind_cb (GtkSignalListItemFactory *factory,
 
 	queue_icon_download (self, app);
 	gs_app_tile_set_app (tile, app);
+
+	if (self->fill_id != 0) {
+		self->grid_binds++;
+		self->grid_usec += g_get_monotonic_time () - start;
+	}
 }
 
 static void
@@ -269,6 +299,15 @@ other_apps_activate_cb (GtkGridView    *grid,
 	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, app);
 }
 
+static void
+stop_fill (GsCategoryPage *self)
+{
+	if (self->fill_id == 0)
+		return;
+	gtk_widget_remove_tick_callback (GTK_WIDGET (self), self->fill_id);
+	self->fill_id = 0;
+}
+
 /* Shows loading tiles where the apps of the category will be: a category
  * with featured apps likely has the featured and recent sections, others
  * only the grid */
@@ -277,7 +316,14 @@ show_placeholders (GsCategoryPage *self)
 {
 	GsCategory *featured_subcat = gs_category_find_child (self->category, "featured");
 
+	stop_fill (self);
 	self->content_valid = FALSE;
+	self->filled = FALSE;
+	self->bound_sections = 0;
+	self->carousel_bound = FALSE;
+	for (guint i = 0; i < SECTION_LAST; i++)
+		g_ptr_array_set_size (self->target_keys[i], 0);
+	g_ptr_array_set_size (self->target_carousel, 0);
 	g_clear_pointer (&self->shown_main_keys, g_ptr_array_unref);
 	g_clear_pointer (&self->shown_featured_keys, g_ptr_array_unref);
 	g_ptr_array_set_size (self->carousel_keys, 0);
@@ -318,24 +364,69 @@ show_placeholders (GsCategoryPage *self)
 		gs_result_model_set_keys (self->models[i], NULL, 0);
 }
 
-/* Shows the models in place of the placeholders */
+/* Shows each section bound to its model only if it has apps; the others
+ * keep their placeholders */
 static void
-bind_models (GsCategoryPage *self)
+update_visibility (GsCategoryPage *self)
 {
-	GS_UI_TRACE_EVENT ("tiles-replaced", "category");
+	GtkWidget *widgets[SECTION_LAST] = {
+		self->featured_flow_box,
+		self->recently_updated_flow_box,
+		self->web_apps_flow_box,
+		self->other_apps_grid,
+	};
 
-	gtk_flow_box_bind_model (GTK_FLOW_BOX (self->featured_flow_box),
-				 G_LIST_MODEL (self->models[SECTION_FEATURED]),
-				 create_tile_cb, self, NULL);
-	gtk_flow_box_bind_model (GTK_FLOW_BOX (self->recently_updated_flow_box),
-				 G_LIST_MODEL (self->models[SECTION_RECENT]),
-				 create_recent_tile_cb, self, NULL);
-	gtk_flow_box_bind_model (GTK_FLOW_BOX (self->web_apps_flow_box),
-				 G_LIST_MODEL (self->models[SECTION_WEB]),
-				 create_tile_cb, self, NULL);
-	gtk_no_selection_set_model (get_grid_selection (self), G_LIST_MODEL (self->models[SECTION_OTHER]));
-	g_list_store_remove_all (self->other_apps_store);
-	self->content_valid = TRUE;
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		if (self->bound_sections & (1u << i))
+			gtk_widget_set_visible (widgets[i], self->target_keys[i]->len > 0);
+	}
+
+	/* Don't show "Other Software" heading if it's the only heading  */
+	gtk_widget_set_visible (self->other_heading, gtk_widget_get_visible (self->other_apps_grid) && (
+				gtk_widget_get_visible (self->featured_flow_box) ||
+				gtk_widget_get_visible (self->recently_updated_flow_box) ||
+				gtk_widget_get_visible (self->web_apps_flow_box)));
+}
+
+/* Shows the model of @section in place of its placeholders; the
+ * placeholders count as replaced when the first section is bound */
+static void
+bind_section (GsCategoryPage *self,
+	      Section         section)
+{
+	if (self->bound_sections == 0)
+		GS_UI_TRACE_EVENT ("tiles-replaced", "category");
+	self->bound_sections |= 1u << section;
+
+	switch (section) {
+	case SECTION_FEATURED:
+		gtk_flow_box_bind_model (GTK_FLOW_BOX (self->featured_flow_box),
+					 G_LIST_MODEL (self->models[SECTION_FEATURED]),
+					 create_tile_cb, self, NULL);
+		break;
+	case SECTION_RECENT:
+		gtk_flow_box_bind_model (GTK_FLOW_BOX (self->recently_updated_flow_box),
+					 G_LIST_MODEL (self->models[SECTION_RECENT]),
+					 create_recent_tile_cb, self, NULL);
+		break;
+	case SECTION_WEB:
+		gtk_flow_box_bind_model (GTK_FLOW_BOX (self->web_apps_flow_box),
+					 G_LIST_MODEL (self->models[SECTION_WEB]),
+					 create_tile_cb, self, NULL);
+		break;
+	case SECTION_OTHER:
+		gtk_no_selection_set_model (get_grid_selection (self), G_LIST_MODEL (self->models[SECTION_OTHER]));
+		g_list_store_remove_all (self->other_apps_store);
+		self->grid_added = 0;
+		self->grid_binds = 0;
+		self->grid_usec = 0;
+		break;
+	case SECTION_LAST:
+	default:
+		g_assert_not_reached ();
+	}
+
+	update_visibility (self);
 }
 
 /* Whether one of @icons is at least @size wide at @scale, as
@@ -397,52 +488,181 @@ result_is_settled (const GsResultSet *result)
 		gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED);
 }
 
-/* The keys of @entries (element-type GsCategoryEntry), unowned */
-static GPtrArray *
-entry_keys (GPtrArray *entries)
-{
-	GPtrArray *keys = g_ptr_array_sized_new (entries->len);
-
-	for (guint i = 0; i < entries->len; i++)
-		g_ptr_array_add (keys, ((const GsCategoryEntry *) g_ptr_array_index (entries, i))->key);
-	return keys;
-}
-
+/* Sets @target (element-type GRefString) to the keys of @entries
+ * (element-type GsCategoryEntry) */
 static void
-set_section_keys (GsCategoryPage *self,
-		  Section         section,
-		  GPtrArray      *entries)
+set_target (GPtrArray *target,
+	    GPtrArray *entries)
 {
-	g_autoptr(GPtrArray) keys = entry_keys (entries);
-
-	gs_result_model_set_keys (self->models[section], (GRefString **) keys->pdata, keys->len);
+	g_ptr_array_set_size (target, 0);
+	for (guint i = 0; i < entries->len; i++)
+		g_ptr_array_add (target, g_ref_string_acquire (((const GsCategoryEntry *) g_ptr_array_index (entries, i))->key));
 }
 
 /* The carousel takes a list of objects: it is set again only when its keys
  * changed, and takes the keys' objects then. */
 static void
-set_carousel (GsCategoryPage *self,
-	      GPtrArray      *entries)
+set_carousel (GsCategoryPage *self)
 {
-	g_autoptr(GsAppList) list = gs_app_list_new ();
-	g_autoptr(GPtrArray) keys = entry_keys (entries);
+	GPtrArray *keys = self->target_carousel;
+	g_autoptr(GsAppList) list = NULL;
 
-	if (self->content_valid &&
+	if (self->carousel_bound &&
 	    gs_keys_equal ((GRefString **) keys->pdata, keys->len,
 			   (GRefString **) self->carousel_keys->pdata, self->carousel_keys->len))
 		return;
 
+	self->carousel_bound = TRUE;
+	list = gs_app_list_new ();
 	g_ptr_array_set_size (self->carousel_keys, 0);
-	for (guint i = 0; i < entries->len; i++) {
-		const GsCategoryEntry *entry = g_ptr_array_index (entries, i);
-		g_autoptr(GsApp) app = gs_store_dup_object (self->store, entry->key);
+	for (guint i = 0; i < keys->len; i++) {
+		GRefString *key = g_ptr_array_index (keys, i);
+		g_autoptr(GsApp) app = gs_store_dup_object (self->store, key);
 
-		g_ptr_array_add (self->carousel_keys, g_ref_string_acquire (entry->key));
+		g_ptr_array_add (self->carousel_keys, g_ref_string_acquire (key));
 		if (app != NULL)
 			gs_app_list_add (list, app);
 	}
-	gtk_widget_set_visible (self->top_carousel, entries->len > 0);
+	gtk_widget_set_visible (self->top_carousel, keys->len > 0);
 	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->top_carousel), list);
+}
+
+/* Adds the tiles of the flow box of @section one at a time until
+ * @deadline, timing each; returns whether all its keys are shown */
+static gboolean
+fill_flow_box (GsCategoryPage *self,
+	       Section         section,
+	       gint64          deadline)
+{
+	GsResultModel *model = self->models[section];
+	GPtrArray *keys = self->target_keys[section];
+
+	for (guint n = g_list_model_get_n_items (G_LIST_MODEL (model)); n < keys->len; n++) {
+		gint64 start = g_get_monotonic_time ();
+
+		if (start >= deadline)
+			return FALSE;
+		gs_result_model_set_keys (model, (GRefString **) keys->pdata, n + 1);
+		self->tile_usec = MAX (1, g_get_monotonic_time () - start);
+	}
+
+	return TRUE;
+}
+
+/* Adds as many keys to the grid as the tiles the rest of the frame's
+ * budget pays for: the grid makes their tiles when it is laid out, after
+ * this. Once it made tiles for only some of the keys added last, it has
+ * the tiles it shows, and makes none for the keys past them, so the rest
+ * is added at once. Returns whether all its keys are shown. */
+static gboolean
+fill_grid (GsCategoryPage *self,
+	   gint64          deadline)
+{
+	GsResultModel *model = self->models[SECTION_OTHER];
+	GPtrArray *keys = self->target_keys[SECTION_OTHER];
+	guint n_shown = g_list_model_get_n_items (G_LIST_MODEL (model));
+	guint n_new = keys->len;
+	gint64 now;
+
+	if (n_shown >= keys->len)
+		return TRUE;
+
+	if (self->grid_added == 0 || self->grid_binds >= self->grid_added) {
+		if (self->grid_added > 0)
+			self->tile_usec = MAX (1, self->grid_usec / self->grid_binds);
+		now = g_get_monotonic_time ();
+		if (now >= deadline)
+			return FALSE;
+		n_new = (guint) MIN ((gint64) keys->len, n_shown + MAX (1, (deadline - now) / self->tile_usec));
+	}
+
+	self->grid_added = n_new - n_shown;
+	self->grid_binds = 0;
+	self->grid_usec = 0;
+	gs_result_model_set_keys (model, (GRefString **) keys->pdata, n_new);
+	return n_new >= keys->len;
+}
+
+/* One frame of the fill: the carousel in a frame of its own, as its tiles
+ * pick their colours from the icons, then the sections in the order they
+ * are shown, so the first screenful comes first. A section keeps its
+ * placeholders until the fill reaches it. Returns whether more is left. */
+static gboolean
+fill_step (GsCategoryPage *self,
+	   gint64          deadline)
+{
+	if (!self->carousel_bound) {
+		set_carousel (self);
+		if (self->carousel_keys->len > 0)
+			return TRUE;
+	}
+
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		gboolean done;
+
+		if (!(self->bound_sections & (1u << i))) {
+			/* don't swap placeholders for an empty box */
+			if (self->target_keys[i]->len > 0 && g_get_monotonic_time () >= deadline)
+				return TRUE;
+			bind_section (self, i);
+		}
+		if (i == SECTION_OTHER)
+			done = fill_grid (self, deadline);
+		else
+			done = fill_flow_box (self, i, deadline);
+		if (!done)
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
+static gboolean
+fill_tick_cb (GtkWidget     *widget,
+	      GdkFrameClock *frame_clock,
+	      gpointer       user_data)
+{
+	GsCategoryPage *self = GS_CATEGORY_PAGE (widget);
+
+	if (fill_step (self, g_get_monotonic_time () + FILL_BUDGET_USEC))
+		return G_SOURCE_CONTINUE;
+
+	self->fill_id = 0;
+	self->filled = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+/* Fills the page while it is shown; the fill pauses while another page is
+ * shown, and goes on when the page is shown again */
+static void
+start_fill (GsCategoryPage *self)
+{
+	if (self->fill_id != 0 || self->filled || !self->content_valid ||
+	    !gs_page_is_active (GS_PAGE (self)))
+		return;
+
+	self->fill_id = gtk_widget_add_tick_callback (GTK_WIDGET (self), fill_tick_cb, NULL, NULL);
+}
+
+/* Shows the sections' keys: at once on a filled page, where each model
+ * changes by a keyed diff, so the tiles of the apps which stay are kept,
+ * with the scroll position; else the fill adds them. While it fills, each
+ * model holds a prefix of its section's keys, of the new keys from now. */
+static void
+show_sections (GsCategoryPage *self)
+{
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		GPtrArray *keys = self->target_keys[i];
+		guint n_keys = keys->len;
+
+		if (!self->filled)
+			n_keys = MIN (n_keys, g_list_model_get_n_items (G_LIST_MODEL (self->models[i])));
+		gs_result_model_set_keys (self->models[i], (GRefString **) keys->pdata, n_keys);
+	}
+	if (self->filled || self->carousel_bound)
+		set_carousel (self);
+	update_visibility (self);
+	start_fill (self);
 }
 
 /* Whether @keys are @shown, in the same order; keys are interned */
@@ -467,9 +687,9 @@ replace_keys (GPtrArray **shown,
 
 /* Shows the result sets of the category (ARCHITECTURE.md, 9.5): once both
  * have keys, the apps are split into the sections by category_buckets(),
- * and each section's model changes by a keyed diff, so the tiles of the
- * apps which stay are kept, with the scroll position. Placeholders are
- * shown until then; a load which returns the same keys changes nothing. */
+ * straight away, also while the page slides in; show_sections() then
+ * shows them. Placeholders are shown until then; a load which returns the
+ * same keys changes nothing. */
 static void
 gs_category_page_refresh (GsCategoryPage *self)
 {
@@ -483,8 +703,7 @@ gs_category_page_refresh (GsCategoryPage *self)
 	GPtrArray *buckets[GS_CATEGORY_BUCKET_LAST];
 	const GsCategoryEntry *all_entries;
 
-	/* the first tiles wait until the page has slid in */
-	if (gs_query_view_get_key (self->main_view) == NULL || self->apply_id != 0 || self->transition_id != 0)
+	if (gs_query_view_get_key (self->main_view) == NULL)
 		return;
 
 	main_result = gs_query_view_get_result (self->main_view);
@@ -552,61 +771,16 @@ gs_category_page_refresh (GsCategoryPage *self)
 		 buckets[GS_CATEGORY_BUCKET_RECENT]->len, buckets[GS_CATEGORY_BUCKET_WEB]->len,
 		 buckets[GS_CATEGORY_BUCKET_OTHER]->len, entries->len);
 
-	set_section_keys (self, SECTION_FEATURED, buckets[GS_CATEGORY_BUCKET_FEATURED]);
-	set_section_keys (self, SECTION_RECENT, buckets[GS_CATEGORY_BUCKET_RECENT]);
-	set_section_keys (self, SECTION_WEB, buckets[GS_CATEGORY_BUCKET_WEB]);
-	set_section_keys (self, SECTION_OTHER, buckets[GS_CATEGORY_BUCKET_OTHER]);
-	set_carousel (self, buckets[GS_CATEGORY_BUCKET_CAROUSEL]);
-	if (!self->content_valid)
-		bind_models (self);
-
-	/* Show each of the sections only if they have apps. */
-	gtk_widget_set_visible (self->featured_flow_box, buckets[GS_CATEGORY_BUCKET_FEATURED]->len > 0);
-	gtk_widget_set_visible (self->recently_updated_flow_box, buckets[GS_CATEGORY_BUCKET_RECENT]->len > 0);
-	gtk_widget_set_visible (self->web_apps_flow_box, buckets[GS_CATEGORY_BUCKET_WEB]->len > 0);
-	gtk_widget_set_visible (self->other_apps_grid, buckets[GS_CATEGORY_BUCKET_OTHER]->len > 0);
-
-	/* Don't show "Other Software" heading if it's the only heading  */
-	gtk_widget_set_visible (self->other_heading, gtk_widget_get_visible (self->other_apps_grid) && (
-				gtk_widget_get_visible (self->featured_flow_box) ||
-				gtk_widget_get_visible (self->recently_updated_flow_box) ||
-				gtk_widget_get_visible (self->web_apps_flow_box)));
+	set_target (self->target_keys[SECTION_FEATURED], buckets[GS_CATEGORY_BUCKET_FEATURED]);
+	set_target (self->target_keys[SECTION_RECENT], buckets[GS_CATEGORY_BUCKET_RECENT]);
+	set_target (self->target_keys[SECTION_WEB], buckets[GS_CATEGORY_BUCKET_WEB]);
+	set_target (self->target_keys[SECTION_OTHER], buckets[GS_CATEGORY_BUCKET_OTHER]);
+	set_target (self->target_carousel, buckets[GS_CATEGORY_BUCKET_CAROUSEL]);
+	self->content_valid = TRUE;
+	show_sections (self);
 
 	for (guint i = 0; i < GS_CATEGORY_BUCKET_LAST; i++)
 		g_ptr_array_unref (buckets[i]);
-}
-
-static void
-transition_running_cb (GObject    *shell,
-		       GParamSpec *pspec,
-		       gpointer    user_data)
-{
-	GsCategoryPage *self = GS_CATEGORY_PAGE (user_data);
-
-	if (gs_shell_get_transition_running (GS_SHELL (shell)))
-		return;
-
-	g_clear_signal_handler (&self->transition_id, shell);
-	gs_category_page_refresh (self);
-}
-
-static gboolean
-apply_cb (gpointer user_data)
-{
-	GsCategoryPage *self = GS_CATEGORY_PAGE (user_data);
-
-	self->apply_id = 0;
-
-	/* adding the tiles takes a moment, so wait until the page has slid in
-	 * rather than making the animation stutter */
-	if (self->shell != NULL && gs_shell_get_transition_running (self->shell)) {
-		self->transition_id = g_signal_connect (self->shell, "notify::transition-running",
-							G_CALLBACK (transition_running_cb), self);
-		return G_SOURCE_REMOVE;
-	}
-
-	gs_category_page_refresh (self);
-	return G_SOURCE_REMOVE;
 }
 
 /* Builds the queries of @subcategory of @category: its apps, and the
@@ -800,6 +974,9 @@ gs_category_page_switch_to (GsPage *page)
 	 * not the queries of the category shown before */
 	if (self->watch_id == 0)
 		self->watch_id = g_idle_add (watch_cb, self);
+
+	/* coming back to a page left before it was filled */
+	start_fill (self);
 }
 
 static void
@@ -809,6 +986,7 @@ gs_category_page_switch_from (GsPage *page)
 
 	g_clear_handle_id (&self->watch_id, g_source_remove);
 	unwatch_queries (self);
+	stop_fill (self);
 }
 
 void
@@ -846,13 +1024,10 @@ gs_category_page_set_category (GsCategoryPage *self, GsCategory *category)
 		show_placeholders (self);
 		watch_queries (self);
 
-		/* Show the page with the placeholders first, and add the
-		 * tiles once it is shown, so opening it responds straight
-		 * away. */
-		if (self->shell != NULL)
-			g_clear_signal_handler (&self->transition_id, self->shell);
-		if (self->apply_id == 0)
-			self->apply_id = g_idle_add (apply_cb, self);
+		/* The page slides in with the placeholders, and the fill
+		 * replaces them while it does: the sections are chosen now
+		 * if the records are there, else once they are posted. */
+		gs_category_page_refresh (self);
 	}
 
 	/* notify of the updates — the category’s title will have changed too */
@@ -876,6 +1051,10 @@ gs_category_page_init (GsCategoryPage *self)
 
 	for (guint i = 0; i < SECTION_LAST; i++)
 		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE, model_item_cb, self, NULL);
+	for (guint i = 0; i < SECTION_LAST; i++)
+		self->target_keys[i] = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	self->target_carousel = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	self->tile_usec = FILL_TILE_USEC;
 	self->carousel_keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	self->sort_keys = gs_sort_keys_new ();
 
@@ -935,10 +1114,8 @@ gs_category_page_dispose (GObject *object)
 {
 	GsCategoryPage *self = GS_CATEGORY_PAGE (object);
 
-	g_clear_handle_id (&self->apply_id, g_source_remove);
+	stop_fill (self);
 	g_clear_handle_id (&self->watch_id, g_source_remove);
-	if (self->shell != NULL)
-		g_clear_signal_handler (&self->transition_id, self->shell);
 	if (self->main_view != NULL) {
 		g_signal_handlers_disconnect_by_func (self->main_view, view_changed_cb, self);
 		g_signal_handlers_disconnect_by_func (self->featured_view, view_changed_cb, self);
@@ -963,6 +1140,9 @@ gs_category_page_finalize (GObject *object)
 
 	for (guint i = 0; i < SECTION_LAST; i++)
 		g_object_unref (self->models[i]);
+	for (guint i = 0; i < SECTION_LAST; i++)
+		g_ptr_array_unref (self->target_keys[i]);
+	g_ptr_array_unref (self->target_carousel);
 	g_ptr_array_unref (self->carousel_keys);
 	gs_sort_keys_free (self->sort_keys);
 	g_clear_object (&self->store);
