@@ -45,6 +45,8 @@ struct _GsSearchPage
 	GSettings		*settings;	/* (owned) (nullable) until setup */
 
 	GsResultModel		*model;		/* the keys of @shown */
+	GPtrArray		*walked_keys;	/* (owned) (nullable), the keys whose rows were
+						 * last given the store's objects */
 	GListStore		*more;		/* (element-type GtkStringObject), the "more matches" row, if any */
 
 	GtkWidget		*list_box_search;
@@ -141,6 +143,25 @@ gs_search_page_set_more (GsSearchPage *self,
 	}
 }
 
+/* Gives each row the object a plugin returned last for its key */
+static void
+gs_search_page_update_row_apps (GsSearchPage *self)
+{
+	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_search);
+	     row != NULL;
+	     row = gtk_widget_get_next_sibling (row)) {
+		g_autoptr(GRefString) key = NULL;
+		g_autoptr(GsApp) app = NULL;
+
+		if (!GS_IS_APP_ROW (row))
+			continue;
+		key = gs_app_key_for_app (gs_app_row_get_app (GS_APP_ROW (row)));
+		app = (key != NULL) ? gs_store_dup_object (self->store, key) : NULL;
+		if (app != NULL && app != gs_app_row_get_app (GS_APP_ROW (row)))
+			gs_app_row_set_app (GS_APP_ROW (row), app);
+	}
+}
+
 /* Shows the result set of the search (ARCHITECTURE.md, 9.5): its keys
  * change the model by a keyed diff, so the rows of the apps which stay are
  * kept, and a result being loaded again keeps the keys it had. */
@@ -153,13 +174,13 @@ gs_search_page_refresh (GsSearchPage *self)
 
 	if (self->shown == NULL)
 		return;
-	result = gs_state_lookup_result (state, self->shown);
 
 	/* the rows of the term before stay until those of this one are
 	 * there, and the spinner comes after a delay */
-	status = (result != NULL) ? gs_result_set_get_status (result) : GS_RESULT_STATUS_LOADING;
+	status = gs_state_get_result_status (state, self->shown);
 	if (status == GS_RESULT_STATUS_LOADING)
 		return;
+	result = gs_state_lookup_result (state, self->shown);
 	gs_search_page_waiting_cancel (self);
 
 	if (result->keys->len == 0) {
@@ -179,19 +200,13 @@ gs_search_page_refresh (GsSearchPage *self)
 	gs_result_model_set_keys (self->model, (GRefString **) result->keys->pdata, result->keys->len);
 	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_search), "results");
 
-	/* the rows show the object a plugin returned last for their key */
-	for (GtkWidget *row = gtk_widget_get_first_child (self->list_box_search);
-	     row != NULL;
-	     row = gtk_widget_get_next_sibling (row)) {
-		g_autoptr(GRefString) key = NULL;
-		g_autoptr(GsApp) app = NULL;
-
-		if (!GS_IS_APP_ROW (row))
-			continue;
-		key = gs_app_key_for_app (gs_app_row_get_app (GS_APP_ROW (row)));
-		app = (key != NULL) ? gs_store_dup_object (self->store, key) : NULL;
-		if (app != NULL && app != gs_app_row_get_app (GS_APP_ROW (row)))
-			gs_app_row_set_app (GS_APP_ROW (row), app);
+	/* the rows show the object a plugin returned last for their key; a
+	 * result replaced without new keys, as a watch changed it, keeps the
+	 * rows of the last walk */
+	if (result->keys != self->walked_keys) {
+		g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
+		self->walked_keys = g_ptr_array_ref (result->keys);
+		gs_search_page_update_row_apps (self);
 	}
 
 	/* too many results */
@@ -224,14 +239,8 @@ gs_search_page_store_committed_cb (GsStore      *store,
                                    GsCommit     *commit,
                                    GsSearchPage *self)
 {
-	if (self->shown == NULL)
-		return;
-	for (guint i = 0; i < commit->changes->queries->len; i++) {
-		if (g_str_equal (g_ptr_array_index (commit->changes->queries, i), self->shown)) {
-			gs_search_page_refresh (self);
-			return;
-		}
-	}
+	if (gs_changeset_has_query (commit->changes, self->shown))
+		gs_search_page_refresh (self);
 }
 
 static gboolean
@@ -445,6 +454,7 @@ gs_search_page_clear (GsSearchPage *self)
 	gs_search_page_waiting_cancel (self);
 	g_clear_pointer (&self->shown, g_free);
 	g_clear_pointer (&self->value, g_free);
+	g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
 
 	/* Reset the UI so we don’t show a glimpse of old search results when
 	 * next switching to the search page. */
@@ -476,15 +486,6 @@ gs_search_page_switch_from (GsPage *page)
 	GsSearchPage *self = GS_SEARCH_PAGE (page);
 
 	gs_search_page_unwatch (self);
-}
-
-static GObject *
-gs_search_page_model_item_cb (GRefString *key,
-                              gpointer    user_data)
-{
-	GsSearchPage *self = GS_SEARCH_PAGE (user_data);
-
-	return G_OBJECT (gs_store_get_handle (self->store, key));
 }
 
 static GtkWidget *
@@ -564,8 +565,8 @@ gs_search_page_setup (GsPage *page,
 	/* the rows of the result set, then the row saying how many more
 	 * apps matched */
 	self->model = gs_result_model_new (GS_TYPE_APP_HANDLE,
-					   gs_search_page_model_item_cb,
-					   self, NULL);
+					   gs_store_handle_item_func,
+					   self->store, NULL);
 	self->more = g_list_store_new (GTK_TYPE_STRING_OBJECT);
 	models = g_list_store_new (G_TYPE_LIST_MODEL);
 	g_list_store_append (models, self->model);
@@ -639,6 +640,7 @@ gs_search_page_dispose (GObject *object)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	}
 	g_clear_object (&self->model);
+	g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
 	g_clear_object (&self->more);
 	g_clear_object (&self->settings);
 	g_clear_object (&self->store);
