@@ -637,10 +637,13 @@ build_queries (GsCategoryPage  *self,
 						  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
 						  NULL);
 
+	/* the apps are shown as GsSummaryTile/GsFeatureTile (icon, name,
+	 * summary only) or a bare record over a handle, neither of which
+	 * reads a rating or a kudos anywhere on this page: RATING (ODRS)
+	 * and KUDOS just cost every app in the category a refine for
+	 * nothing shown. */
 	*out_main = gs_app_query_new ("category", subcategory,
-				      "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-							      GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-							      GS_PLUGIN_REFINE_REQUIRE_FLAGS_KUDOS,
+				      "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
 				      "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
 						      GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
 				      "license-type", gs_page_get_query_license_type (GS_PAGE (self)),

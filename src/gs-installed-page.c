@@ -560,17 +560,21 @@ gs_installed_page_get_refine_require_flags (GsInstalledPage *self)
 {
 	GsPluginRefineRequireFlags flags;
 
+	/* the row's own remove button acts on this object directly, with no
+	 * further refine, so SETUP_ACTION stays: PackageKit/Flatpak need it
+	 * (among the other flags requested here) to resolve the source id or
+	 * ref the operation is built from. HISTORY (PackageKit history),
+	 * ORIGIN_HOSTNAME (the row never shows its origin here), PROVENANCE
+	 * (only affects repository apps and the compulsory quirk of desktop
+	 * apps, which appstream sets unconditionally), CATEGORIES and RATING
+	 * (ODRS) are read by no code on this page's rows: the details page
+	 * refines those itself when it needs them. */
 	flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_HISTORY |
 		GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION |
 		GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
 		GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_HOSTNAME |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_PROVENANCE |
 		GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
-		GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING;
+		GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE;
 
 	if (should_show_installed_size (self))
 		flags |= GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE;
