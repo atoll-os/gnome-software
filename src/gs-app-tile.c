@@ -187,21 +187,15 @@ gs_app_tile_set_store (GsAppTile *self, GsStore *store)
 	gs_app_tile_schedule_refresh (self);
 }
 
-/**
- * gs_app_tile_set_app:
- * @self: a #GsAppTile
- * @app: (transfer none) (nullable): the new value for #GsAppTile:app
- *
- * Set the value of #GsAppTile:app.
- */
-void
-gs_app_tile_set_app (GsAppTile *self, GsApp *app)
+/* Shows @app, refreshing the tile once; @update_handle is %FALSE when the
+ * caller set the handle of its key */
+static void
+gs_app_tile_show_app (GsAppTile *self,
+		      GsApp     *app,
+		      gboolean   update_handle)
 {
 	GsAppTileClass *klass = GS_APP_TILE_GET_CLASS (self);
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-
-	g_return_if_fail (GS_IS_APP_TILE (self));
-	g_return_if_fail (!app || GS_IS_APP (app));
 
 	/* cancel pending refresh */
 	g_clear_handle_id (&priv->app_notify_idle_id, g_source_remove);
@@ -210,7 +204,8 @@ gs_app_tile_set_app (GsAppTile *self, GsApp *app)
 	if (priv->app != NULL)
 		g_signal_handlers_disconnect_by_func (priv->app, gs_app_tile_app_notify_cb, self);
 	g_set_object (&priv->app, app);
-	gs_app_tile_update_handle (self);
+	if (update_handle)
+		gs_app_tile_update_handle (self);
 
 	/* optional refresh */
 	if (klass->refresh != NULL && priv->app != NULL) {
@@ -225,6 +220,58 @@ gs_app_tile_set_app (GsAppTile *self, GsApp *app)
 		gtk_widget_remove_css_class (GTK_WIDGET (self), "activatable");
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_APP]);
+}
+
+/**
+ * gs_app_tile_set_app:
+ * @self: a #GsAppTile
+ * @app: (transfer none) (nullable): the new value for #GsAppTile:app
+ *
+ * Set the value of #GsAppTile:app.
+ */
+void
+gs_app_tile_set_app (GsAppTile *self, GsApp *app)
+{
+	g_return_if_fail (GS_IS_APP_TILE (self));
+	g_return_if_fail (!app || GS_IS_APP (app));
+
+	gs_app_tile_show_app (self, app, TRUE);
+}
+
+/**
+ * gs_app_tile_bind_handle:
+ * @self: a #GsAppTile without a store or an app
+ * @store: the #GsStore @handle belongs to
+ * @handle: the handle of the app to show
+ * @app: (nullable): @store's object for the key of @handle
+ *
+ * Sets the tile's store, handle and app at once, as
+ * gs_app_tile_set_store() and gs_app_tile_set_app() would, but takes
+ * @handle rather than looking up the handle of @app's key again, and
+ * refreshes the tile once. Without @app the tile shows as loading, and
+ * has no handle, as with gs_app_tile_set_app().
+ */
+void
+gs_app_tile_bind_handle (GsAppTile   *self,
+			 GsStore     *store,
+			 GsAppHandle *handle,
+			 GsApp       *app)
+{
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_APP_TILE (self));
+	g_return_if_fail (GS_IS_STORE (store));
+	g_return_if_fail (GS_IS_APP_HANDLE (handle));
+	g_return_if_fail (!app || GS_IS_APP (app));
+	g_return_if_fail (priv->store == NULL && priv->app == NULL && priv->handle == NULL);
+
+	priv->store = g_object_ref (store);
+	if (app != NULL) {
+		priv->handle = g_object_ref (handle);
+		priv->handle_notify_id = g_signal_connect (handle, "notify",
+							   G_CALLBACK (gs_app_tile_handle_notify_cb), self);
+	}
+	gs_app_tile_show_app (self, app, FALSE);
 }
 
 void

@@ -32,5 +32,9 @@ void		 gs_app_tile_set_app	(GsAppTile	*self,
 GsAppState	 gs_app_tile_get_state	(GsAppTile	*self);
 void		 gs_app_tile_set_store	(GsAppTile	*self,
 					 GsStore	*store);
+void		 gs_app_tile_bind_handle	(GsAppTile	*self,
+					 GsStore	*store,
+					 GsAppHandle	*handle,
+					 GsApp		*app);
 
 G_END_DECLS

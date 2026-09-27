@@ -322,7 +322,8 @@ gs_summary_tile_new (GsApp *app)
  *   date on hover
  *
  * Makes a tile for the app of @handle, bound to @store. It shows a loading
- * tile when the store has no object for the handle's key.
+ * tile when the store has no object for the handle's key. The tile takes
+ * @handle as it is, and is refreshed once.
  *
  * Returns: (transfer floating): a new #GsSummaryTile
  */
@@ -334,9 +335,9 @@ gs_summary_tile_new_for_handle (GsStore     *store,
 	g_autoptr(GsApp) app = gs_store_dup_object (store, gs_app_handle_get_key (handle));
 	const GsAppRecord *record = gs_app_handle_get_record (handle);
 	g_autofree gchar *tooltip = NULL;
-	GtkWidget *tile = gs_summary_tile_new (app);
+	GtkWidget *tile = g_object_new (GS_TYPE_SUMMARY_TILE, NULL);
 
-	gs_app_tile_set_store (GS_APP_TILE (tile), store);
+	gs_app_tile_bind_handle (GS_APP_TILE (tile), store, handle, app);
 	if (!release_date_tooltip || app == NULL)
 		return tile;
 
