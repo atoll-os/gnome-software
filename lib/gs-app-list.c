@@ -33,7 +33,9 @@ struct _GsAppList
 	GPtrArray		*array;
 	GArray			*pending;	/* (owned) (element-type PendingApp), added and
 						 * not yet checked for duplicates, see gs_app_list_lock() */
-	GMutex			 mutex;
+	GRecMutex		 mutex;		/* see gs_app_list_lock() */
+	guint			 lock_depth;	/* protected by @mutex */
+	gboolean		 progress_changed; /* protected by @mutex, notified on unlock */
 	guint			 size_peak;
 	GsAppListFlags		 flags;
 	guint			 progress;  /* 0–100 inclusive, or %GS_APP_PROGRESS_UNKNOWN */
@@ -100,12 +102,48 @@ static guint signals [SIGNAL_LAST] = { 0 };
  **/
 static void gs_app_list_merge_pending (GsAppList *list);
 
+/* The list's lock is recursive, as upstream's list could be read from the
+ * callbacks it calls: a #GsAppListFilterFunc or #GsAppListSortFunc is called
+ * with the lock held, and may read the list from the same thread, but must
+ * not change it. #GsAppList:progress is notified once the outermost lock is
+ * released, so a handler never runs with the lock held and may do anything
+ * with the list. Lock order: a list, then its apps; never take a list's lock
+ * with an app's lock held. */
+typedef void GsAppListLocker;
+
+static GsAppListLocker *
+gs_app_list_lock_unmerged (GsAppList *list)
+{
+	g_rec_mutex_lock (&list->mutex);
+	list->lock_depth++;
+	return list;
+}
+
+static void
+gs_app_list_unlock (GsAppListLocker *locker)
+{
+	GsAppList *list = locker;
+	gboolean notify = FALSE;
+
+	list->lock_depth--;
+	if (list->lock_depth == 0) {
+		notify = list->progress_changed;
+		list->progress_changed = FALSE;
+	}
+	g_rec_mutex_unlock (&list->mutex);
+
+	if (notify)
+		g_object_notify_by_pspec (G_OBJECT (list), properties[PROP_PROGRESS]);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppListLocker, gs_app_list_unlock)
+
 /* Locks @list and merges the apps added since it was last read: whoever
  * reads or changes the list does so through this */
-static GMutexLocker *
+static GsAppListLocker *
 gs_app_list_lock (GsAppList *list)
 {
-	GMutexLocker *locker = g_mutex_locker_new (&list->mutex);
+	GsAppListLocker *locker = gs_app_list_lock_unmerged (list);
 
 	gs_app_list_merge_pending (list);
 	return locker;
@@ -116,7 +154,7 @@ gs_app_list_lock (GsAppList *list)
 static void
 gs_app_list_ensure_merged (GsAppList *list)
 {
-	g_autoptr(GMutexLocker) locker = gs_app_list_lock (list);
+	g_autoptr(GsAppListLocker) locker = gs_app_list_lock (list);
 }
 
 guint
@@ -246,15 +284,18 @@ gs_app_list_invalidate_progress (GsAppList *self)
 		progress = GS_APP_PROGRESS_UNKNOWN;
 	}
 
+	/* notified by gs_app_list_unlock() */
 	if (self->progress != progress) {
 		self->progress = progress;
-		g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_PROGRESS]);
+		self->progress_changed = TRUE;
 	}
 }
 
 static void
 gs_app_list_progress_notify_cb (GsApp *app, GParamSpec *pspec, GsAppList *self)
 {
+	g_autoptr(GsAppListLocker) locker = gs_app_list_lock (self);
+
 	gs_app_list_invalidate_progress (self);
 }
 
@@ -366,7 +407,7 @@ gs_app_list_lookup_safe (GsAppList *list, const gchar *unique_id)
 GsApp *
 gs_app_list_lookup (GsAppList *list, const gchar *unique_id)
 {
-	g_autoptr(GMutexLocker) locker = gs_app_list_lock (list);
+	g_autoptr(GsAppListLocker) locker = gs_app_list_lock (list);
 	return gs_app_list_lookup_safe (list, unique_id);
 }
 
@@ -636,10 +677,10 @@ gs_app_list_merge_pending (GsAppList *list)
 void
 gs_app_list_add (GsAppList *list, GsApp *app)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (GS_IS_APP (app));
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock_unmerged (list);
 
 	/* checked for duplicates with the others added since the list was
 	 * last read, at once (gs_app_list_merge_pending()): checking each
@@ -667,7 +708,7 @@ gs_app_list_add (GsAppList *list, GsApp *app)
 gboolean
 gs_app_list_remove (GsAppList *list, GsApp *app)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 	gboolean removed;
 
 	g_return_val_if_fail (GS_IS_APP_LIST (list), FALSE);
@@ -697,15 +738,15 @@ gs_app_list_remove (GsAppList *list, GsApp *app)
 void
 gs_app_list_add_list (GsAppList *list, GsAppList *donor)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_autoptr(GMutexLocker) donor_locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) donor_locker = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (GS_IS_APP_LIST (donor));
 	g_return_if_fail (list != donor);
 
 	donor_locker = gs_app_list_lock (donor);
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock_unmerged (list);
 	for (guint i = 0; i < donor->array->len; i++)
 		pending_app_add (list->pending, g_ptr_array_index (donor->array, i));
 	gs_app_list_merge_pending (list);
@@ -769,7 +810,7 @@ gs_app_list_remove_all_safe (GsAppList *list)
 void
 gs_app_list_remove_all (GsAppList *list)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	locker = gs_app_list_lock (list);
 	gs_app_list_remove_all_safe (list);
@@ -783,6 +824,9 @@ gs_app_list_remove_all (GsAppList *list)
  *
  * If func() returns TRUE for the GsApp, then the app is kept.
  *
+ * @func is called with the list locked: it may read @list, but must not
+ * change it.
+ *
  * Since: 3.22
  **/
 void
@@ -791,7 +835,7 @@ gs_app_list_filter (GsAppList *list, GsAppListFilterFunc func, gpointer user_dat
 	guint i;
 	GsApp *app;
 	g_autoptr(GsAppList) old = NULL;
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (func != NULL);
@@ -832,12 +876,15 @@ gs_app_list_sort_cb (gconstpointer a, gconstpointer b, gpointer user_data)
  *
  * Sorts the application list.
  *
+ * @func is called with the list locked: it may read @list, but must not
+ * change it.
+ *
  * Since: 3.22
  **/
 void
 gs_app_list_sort (GsAppList *list, GsAppListSortFunc func, gpointer user_data)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 	GsAppListSortHelper helper;
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	locker = gs_app_list_lock (list);
@@ -859,7 +906,7 @@ gs_app_list_sort (GsAppList *list, GsAppListSortFunc func, gpointer user_data)
 void
 gs_app_list_truncate (GsAppList *list, guint length)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (length <= list->array->len);
@@ -892,7 +939,7 @@ gs_app_list_randomize (GsAppList *list)
 {
 	GRand *rand;
 	g_autoptr(GDateTime) date = NULL;
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 
@@ -1005,7 +1052,7 @@ gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
 	g_autoptr(GHashTable) hash = NULL;
 	g_autoptr(GHashTable) kept_apps = NULL;
 	g_autoptr(GsAppList) old = NULL;
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 
@@ -1080,7 +1127,7 @@ gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
 GsAppList *
 gs_app_list_copy (GsAppList *list)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GsAppListLocker) locker = NULL;
 
 	g_return_val_if_fail (GS_IS_APP_LIST (list), NULL);
 
@@ -1118,7 +1165,7 @@ gs_app_list_finalize (GObject *object)
 	GsAppList *list = GS_APP_LIST (object);
 	g_ptr_array_unref (list->array);
 	g_array_unref (list->pending);
-	g_mutex_clear (&list->mutex);
+	g_rec_mutex_clear (&list->mutex);
 	G_OBJECT_CLASS (gs_app_list_parent_class)->finalize (object);
 }
 
@@ -1163,7 +1210,7 @@ gs_app_list_class_init (GsAppListClass *klass)
 static void
 gs_app_list_init (GsAppList *list)
 {
-	g_mutex_init (&list->mutex);
+	g_rec_mutex_init (&list->mutex);
 	list->array = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	list->pending = g_array_new (FALSE, FALSE, sizeof (PendingApp));
 	g_array_set_clear_func (list->pending, (GDestroyNotify) pending_app_clear);
