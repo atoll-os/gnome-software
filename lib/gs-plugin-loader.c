@@ -71,7 +71,8 @@ struct _GsPluginLoader
 
 	GPowerProfileMonitor	*power_profile_monitor;  /* (owned) (nullable) */
 
-	GPtrArray		*active_plugin_jobs;  /* (owned) (not nullable) (element-type GsPluginJob); main thread only */
+	GMutex			 jobs_mutex;  /* protects active_plugin_jobs, idle_tasks and shutting_down */
+	GPtrArray		*active_plugin_jobs;  /* (owned) (not nullable) (element-type GsPluginJob) */
 	gboolean		 shutting_down;  /* main thread only */
 	GPtrArray		*idle_tasks;  /* (owned) (not nullable) (element-type GTask); pending gs_plugin_loader_wait_until_idle_async() calls */
 	GsStore			*store;  /* (owned) (not nullable) */
@@ -1903,6 +1904,7 @@ gs_plugin_loader_finalize (GObject *object)
 	g_ptr_array_unref (plugin_loader->idle_queue);
 	g_mutex_unlock (&plugin_loader->idle_queue_mutex);
 	g_mutex_clear (&plugin_loader->idle_queue_mutex);
+	g_mutex_clear (&plugin_loader->jobs_mutex);
 
 	g_strfreev (plugin_loader->compatible_projects);
 	g_ptr_array_unref (plugin_loader->locations);
@@ -2142,6 +2144,7 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	g_mutex_init (&plugin_loader->idle_queue_mutex);
 	plugin_loader->idle_queue = g_ptr_array_new_with_free_func ((GDestroyNotify) g_source_unref);
 
+	g_mutex_init (&plugin_loader->jobs_mutex);
 	plugin_loader->active_plugin_jobs = g_ptr_array_new_with_free_func (g_object_unref);
 	plugin_loader->idle_tasks = g_ptr_array_new_with_free_func (g_object_unref);
 	plugin_loader->store = gs_store_new ();
@@ -2687,24 +2690,69 @@ static void job_process_cb (GTask *task);
 static void plugin_job_completed_cb (GsPluginJob *plugin_job,
                                      gpointer     user_data);
 
-/* Tracks @plugin_job for as long as it is running: ARCHITECTURE.md's job
- * manager, folded into the loader that is its only real owner. Jobs are
- * only ever added and removed on the main thread (gs_plugin_loader_job_process_async()
- * is never called from a worker), so no lock is needed. */
+typedef struct {
+	GsPluginLoader	*plugin_loader;  /* (owned) */
+	GsPluginJob	*plugin_job;  /* (owned) */
+	guint		 signal_id;
+} JobSignalData;
+
+static void
+job_signal_data_free (JobSignalData *data)
+{
+	g_object_unref (data->plugin_loader);
+	g_object_unref (data->plugin_job);
+	g_free (data);
+}
+
+static gboolean
+emit_job_signal_cb (gpointer user_data)
+{
+	JobSignalData *data = user_data;
+
+	g_signal_emit (data->plugin_loader, data->signal_id, 0, data->plugin_job);
+	return G_SOURCE_REMOVE;
+}
+
+/* The job-added and job-removed signals are for the UI (the trace), so they
+ * are emitted on the main context whichever thread added or removed the
+ * job, in the order the jobs came and went. */
+static void
+emit_job_signal (GsPluginLoader *plugin_loader,
+		 guint           signal_id,
+		 GsPluginJob    *plugin_job)
+{
+	JobSignalData *data = g_new0 (JobSignalData, 1);
+
+	data->plugin_loader = g_object_ref (plugin_loader);
+	data->plugin_job = g_object_ref (plugin_job);
+	data->signal_id = signal_id;
+	/* always from an idle, as the job manager's watches were, so the
+	 * trace sees a job after the call which started it has returned */
+	g_idle_add_full (G_PRIORITY_DEFAULT, emit_job_signal_cb, data,
+			 (GDestroyNotify) job_signal_data_free);
+}
+
+/* Tracks @plugin_job for as long as it is running: the job manager of old,
+ * folded into the loader that is its only owner. Jobs are added and
+ * removed from any thread (plugin tests and sync helpers run them off the
+ * main thread), so the list is locked. */
 static void
 gs_plugin_loader_track_job_added (GsPluginLoader *plugin_loader,
                                   GsPluginJob    *plugin_job)
 {
-	g_assert (g_main_context_is_owner (g_main_context_default ()));
+	gboolean shutting_down;
 
+	g_mutex_lock (&plugin_loader->jobs_mutex);
 	g_ptr_array_add (plugin_loader->active_plugin_jobs, g_object_ref (plugin_job));
+	shutting_down = plugin_loader->shutting_down;
+	g_mutex_unlock (&plugin_loader->jobs_mutex);
+
 	g_signal_connect (plugin_job, "completed", G_CALLBACK (plugin_job_completed_cb), plugin_loader);
-	g_signal_emit (plugin_loader, signals[SIGNAL_JOB_ADDED], 0, plugin_job);
+	emit_job_signal (plugin_loader, signals[SIGNAL_JOB_ADDED], plugin_job);
 
 	/* A job started after gs_plugin_loader_wait_until_idle_async() is
-	 * cancelled as soon as it is added, same as the old job manager's
-	 * "Adding job while being shut down". */
-	if (plugin_loader->shutting_down)
+	 * cancelled as soon as it is added, as the old job manager did */
+	if (shutting_down)
 		gs_plugin_job_cancel (plugin_job);
 }
 
@@ -2712,24 +2760,27 @@ static void
 gs_plugin_loader_track_job_removed (GsPluginLoader *plugin_loader,
                                     GsPluginJob    *plugin_job)
 {
+	g_autoptr(GPtrArray) done = NULL;
+	g_autoptr(GsPluginJob) job_ref = NULL;
 	guint index;
 
-	g_assert (g_main_context_is_owner (g_main_context_default ()));
-
-	if (!g_ptr_array_find (plugin_loader->active_plugin_jobs, plugin_job, &index))
+	g_mutex_lock (&plugin_loader->jobs_mutex);
+	if (!g_ptr_array_find (plugin_loader->active_plugin_jobs, plugin_job, &index)) {
+		g_mutex_unlock (&plugin_loader->jobs_mutex);
 		return;
-
-	g_ptr_array_remove_index_fast (plugin_loader->active_plugin_jobs, index);
-	g_signal_handlers_disconnect_by_func (plugin_job, plugin_job_completed_cb, plugin_loader);
-	g_signal_emit (plugin_loader, signals[SIGNAL_JOB_REMOVED], 0, plugin_job);
-
-	if (plugin_loader->shutting_down && plugin_loader->active_plugin_jobs->len == 0) {
-		g_autoptr(GPtrArray) done = g_steal_pointer (&plugin_loader->idle_tasks);
-
-		plugin_loader->idle_tasks = g_ptr_array_new_with_free_func (g_object_unref);
-		for (guint i = 0; i < done->len; i++)
-			g_task_return_boolean (g_ptr_array_index (done, i), TRUE);
 	}
+	job_ref = g_ptr_array_steal_index_fast (plugin_loader->active_plugin_jobs, index);
+	if (plugin_loader->shutting_down && plugin_loader->active_plugin_jobs->len == 0) {
+		done = g_steal_pointer (&plugin_loader->idle_tasks);
+		plugin_loader->idle_tasks = g_ptr_array_new_with_free_func (g_object_unref);
+	}
+	g_mutex_unlock (&plugin_loader->jobs_mutex);
+
+	g_signal_handlers_disconnect_by_func (plugin_job, plugin_job_completed_cb, plugin_loader);
+	emit_job_signal (plugin_loader, signals[SIGNAL_JOB_REMOVED], plugin_job);
+
+	for (guint i = 0; done != NULL && i < done->len; i++)
+		g_task_return_boolean (g_ptr_array_index (done, i), TRUE);
 }
 
 static void
@@ -2763,29 +2814,31 @@ gs_plugin_loader_wait_until_idle_async (GsPluginLoader *plugin_loader,
 					gpointer user_data)
 {
 	g_autoptr(GTask) task = NULL;
+	g_autoptr(GPtrArray) running = NULL;
 
 	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
 
 	task = g_task_new (plugin_loader, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_loader_wait_until_idle_async);
 
+	g_mutex_lock (&plugin_loader->jobs_mutex);
 	plugin_loader->shutting_down = TRUE;
-
-	for (guint i = 0; i < plugin_loader->active_plugin_jobs->len; i++) {
-		GsPluginJob *job = g_ptr_array_index (plugin_loader->active_plugin_jobs, i);
-		gs_plugin_job_cancel (job);
-	}
-
-	if (plugin_loader->active_plugin_jobs->len == 0) {
-		g_task_return_boolean (task, TRUE);
-		return;
-	}
-
+	running = g_ptr_array_copy (plugin_loader->active_plugin_jobs, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+	g_ptr_array_set_free_func (running, g_object_unref);
 	/* Completed from gs_plugin_loader_track_job_removed() once the last
 	 * active job (including any started while shutting down) is gone.
 	 * More than one caller can be waiting at once (quit and restart share
 	 * this path). */
-	g_ptr_array_add (plugin_loader->idle_tasks, g_steal_pointer (&task));
+	if (running->len > 0)
+		g_ptr_array_add (plugin_loader->idle_tasks, g_object_ref (task));
+	g_mutex_unlock (&plugin_loader->jobs_mutex);
+
+	if (running->len == 0) {
+		g_task_return_boolean (task, TRUE);
+		return;
+	}
+	for (guint i = 0; i < running->len; i++)
+		gs_plugin_job_cancel (g_ptr_array_index (running, i));
 }
 
 /**
