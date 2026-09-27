@@ -11,7 +11,6 @@
 
 #include "gs-app-tile.h"
 #include "gs-app-handle.h"
-#include "gs-app-key.h"
 #include "gs-common.h"
 
 typedef struct {
@@ -114,9 +113,16 @@ gs_app_tile_schedule_refresh (GsAppTile *self)
 	priv->app_notify_idle_id = g_idle_add (gs_app_tile_app_notify_idle_cb, self);
 }
 
+/* gs_app_tile_get_state() is the only thing a tile reads off the handle;
+ * progress and actions are filtered to spare a refresh for a property
+ * change nothing here shows. */
 static void
 gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_data)
 {
+	if (g_strcmp0 (pspec->name, "progress") == 0 ||
+	    g_strcmp0 (pspec->name, "actions") == 0)
+		return;
+
 	gs_app_tile_schedule_refresh (GS_APP_TILE (user_data));
 }
 
@@ -126,23 +132,9 @@ static void
 gs_app_tile_update_handle (GsAppTile *self)
 {
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-	g_autoptr(GRefString) key = NULL;
 
-	if (priv->store != NULL && priv->app != NULL)
-		key = gs_app_key_for_app (priv->app);
-	if (priv->handle != NULL && key != NULL && gs_app_handle_get_key (priv->handle) == key)
-		return;
-
-	if (priv->handle != NULL) {
-		g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
-		g_clear_object (&priv->handle);
-	}
-	if (key == NULL)
-		return;
-
-	priv->handle = gs_store_get_handle (priv->store, key);
-	priv->handle_notify_id = g_signal_connect (priv->handle, "notify",
-						   G_CALLBACK (gs_app_tile_handle_notify_cb), self);
+	gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
+			      G_CALLBACK (gs_app_tile_handle_notify_cb), self);
 }
 
 static void

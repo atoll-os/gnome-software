@@ -37,7 +37,6 @@
 
 #include "gs-app.h"
 #include "gs-app-handle.h"
-#include "gs-app-key.h"
 #include "gs-common.h"
 #include "gs-context-dialog-row.h"
 #include "gs-lozenge.h"
@@ -106,39 +105,13 @@ add_permission_row (GtkListBox                   *list_box,
 	gtk_list_box_append (list_box, GTK_WIDGET (row));
 }
 
-/* The store's record of self->app's key, when the store knows it; used to
- * read the fields it carries (ARCHITECTURE.md, 9.4) instead of self->app's
- * own copy. Fields the record does not carry yet stay read from self->app
- * directly (permitted by the narrower Stage 6 goal: read-only is fine). */
-static const GsAppRecord *
-current_record (GsSafetyContextDialog *self)
-{
-	return (self->handle != NULL) ? gs_app_handle_get_record (self->handle) : NULL;
-}
-
-/* Prefer the record's quirk bitmask over self->app's own, once the store
- * knows the key (added cheaply to GsAppMeta for exactly this pair of
- * checks; see lib/gs-app-record.h). */
-static gboolean
-current_has_quirk (GsSafetyContextDialog *self,
-		   GsAppQuirk             quirk)
-{
-	const GsAppRecord *record = current_record (self);
-
-	if (record != NULL)
-		return (record->meta->quirk & quirk) != 0;
-	return gs_app_has_quirk (self->app, quirk);
-}
-
 static void
 update_permissions_list (GsSafetyContextDialog *self)
 {
 	const gchar *icon_name, *css_class;
 	g_autofree gchar *title = NULL;
-	g_autoptr(GsAppPermissions) permissions_owned = NULL;
-	GsAppPermissions *permissions;
+	g_autoptr(GsAppPermissions) permissions = NULL;
 	GsAppPermissionsFlags perm_flags = GS_APP_PERMISSIONS_FLAGS_NONE;
-	const GsAppRecord *record;
 	GsContextDialogRowImportance chosen_rating;
 	GsContextDialogRowImportance license_rating;
 
@@ -152,13 +125,9 @@ update_permissions_list (GsSafetyContextDialog *self)
 	if (self->app == NULL)
 		return;
 
-	record = current_record (self);
-	if (record != NULL) {
-		permissions = record->meta->permissions;
-	} else {
-		permissions_owned = gs_app_dup_permissions (self->app);
-		permissions = permissions_owned;
-	}
+	/* Prefer the record's permissions, once the store knows the key;
+	 * fall back to the app while it does not yet (ARCHITECTURE.md, 9.4). */
+	permissions = gs_app_handle_dup_permissions_or_app (self->handle, self->app);
 	if (permissions != NULL)
 		perm_flags = gs_app_permissions_get_flags (permissions);
 
@@ -171,7 +140,7 @@ update_permissions_list (GsSafetyContextDialog *self)
 	if (permissions == NULL) {
 		chosen_rating = GS_CONTEXT_DIALOG_ROW_IMPORTANCE_NEUTRAL;
 
-		if (current_has_quirk (self, GS_APP_QUIRK_PROVENANCE)) {
+		if (gs_app_handle_has_quirk_or_app (self->handle, self->app, GS_APP_QUIRK_PROVENANCE)) {
 			/* It's a new key suggested at https://github.com/systemd/systemd/issues/27777 */
 			g_autofree gchar *name = g_get_os_info ("VENDOR_NAME");
 			g_autofree gchar *reviewed_by = NULL;
@@ -465,7 +434,7 @@ update_permissions_list (GsSafetyContextDialog *self)
 	}
 
 	add_permission_row (self->permissions_list, &chosen_rating,
-			    current_has_quirk (self, GS_APP_QUIRK_DEVELOPER_VERIFIED),
+			    gs_app_handle_has_quirk_or_app (self->handle, self->app, GS_APP_QUIRK_DEVELOPER_VERIFIED),
 			    GS_CONTEXT_DIALOG_ROW_IMPORTANCE_UNIMPORTANT,
 			    "app-verified-symbolic",
 			    /* Translators: This indicates an app was written and released by a developer who has been verified.
@@ -591,12 +560,21 @@ update_permissions_list (GsSafetyContextDialog *self)
 	gtk_widget_add_css_class (self->lozenge, css_class);
 }
 
+/* update_permissions_list() reads the record's permissions and quirk
+ * (through the helpers above) and self->app's own name/license directly;
+ * it never reads progress, state or actions, so those are filtered to
+ * spare a rebuild on every install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
                   gpointer    user_data)
 {
 	GsSafetyContextDialog *self = GS_SAFETY_CONTEXT_DIALOG (user_data);
+
+	if (g_strcmp0 (pspec->name, "progress") == 0 ||
+	    g_strcmp0 (pspec->name, "state") == 0 ||
+	    g_strcmp0 (pspec->name, "actions") == 0)
+		return;
 
 	update_permissions_list (self);
 }
@@ -607,23 +585,8 @@ handle_notify_cb (GObject    *obj,
 static void
 gs_safety_context_dialog_update_handle (GsSafetyContextDialog *self)
 {
-	g_autoptr(GRefString) key = NULL;
-
-	if (self->store != NULL && self->app != NULL)
-		key = gs_app_key_for_app (self->app);
-	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
-		return;
-
-	if (self->handle != NULL) {
-		g_clear_signal_handler (&self->handle_notify_id, self->handle);
-		g_clear_object (&self->handle);
-	}
-	if (key == NULL)
-		return;
-
-	self->handle = gs_store_get_handle (self->store, key);
-	self->handle_notify_id = g_signal_connect (self->handle, "notify",
-						   G_CALLBACK (handle_notify_cb), self);
+	gs_store_bind_handle (self->store, self->app, &self->handle, &self->handle_notify_id,
+			      G_CALLBACK (handle_notify_cb), self);
 }
 
 static void
@@ -903,9 +866,10 @@ gs_safety_context_dialog_set_app (GsSafetyContextDialog *self,
  * @self: a #GsSafetyContextDialog
  * @store: (nullable): the #GsStore to take the app's record from
  *
- * Makes the dialog read the permissions, quirk, name and license fields
- * the store derives for its app (ARCHITECTURE.md, 9.3) rather than the app
- * object's own, and listen to the store's handle for when they change.
+ * Makes the dialog read the permissions and quirk fields the store derives
+ * for its app (ARCHITECTURE.md, 9.3) rather than the app object's own, and
+ * listen to the store's handle for when they change; name and license stay
+ * bound to the app object directly.
  */
 void
 gs_safety_context_dialog_set_store (GsSafetyContextDialog *self,

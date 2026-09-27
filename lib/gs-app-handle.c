@@ -587,3 +587,77 @@ gs_app_handle_get_icons (GsAppHandle *self)
 	meta = meta_of (self->record);
 	return (meta != NULL) ? meta->icons : NULL;
 }
+
+/**
+ * gs_app_handle_has_quirk_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ * @quirk: the quirk to test for
+ *
+ * Whether @quirk is set, preferring the record's quirk bitmask once the
+ * store knows the key, and @app's own otherwise (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: %TRUE if @quirk is set
+ */
+gboolean
+gs_app_handle_has_quirk_or_app (GsAppHandle *self,
+				GsApp       *app,
+				GsAppQuirk   quirk)
+{
+	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
+
+	if (meta != NULL)
+		return (meta->quirk & quirk) != 0;
+	return gs_app_has_quirk (app, quirk);
+}
+
+/**
+ * gs_app_handle_get_size_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ * @installed: %TRUE for the installed size, %FALSE for the download size
+ * @out_size: (out): the size in bytes
+ *
+ * The install part's `size_installed` or `size_download` field, preferring
+ * the store's record once it has an install part, and @app's own otherwise
+ * (ARCHITECTURE.md, 9.4) — including while the record exists but has no
+ * install part yet (`install == NULL` until something reports presence).
+ *
+ * Returns: a #GsSizeType
+ */
+GsSizeType
+gs_app_handle_get_size_or_app (GsAppHandle *self,
+			       GsApp       *app,
+			       gboolean     installed,
+			       guint64     *out_size)
+{
+	const GsAppInstall *install = install_of ((self != NULL) ? self->record : NULL);
+
+	if (install != NULL) {
+		*out_size = installed ? install->size_installed : install->size_download;
+		return (*out_size > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+	}
+	return installed ? gs_app_get_size_installed (app, out_size)
+			 : gs_app_get_size_download (app, out_size);
+}
+
+/**
+ * gs_app_handle_dup_permissions_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ *
+ * The record's permissions, once the store knows the key, or @app's own
+ * otherwise (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: (transfer full) (nullable): the permissions
+ */
+GsAppPermissions *
+gs_app_handle_dup_permissions_or_app (GsAppHandle *self,
+				      GsApp       *app)
+{
+	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
+
+	if (meta != NULL)
+		return (meta->permissions != NULL) ? g_object_ref (meta->permissions) : NULL;
+	return gs_app_dup_permissions (app);
+}

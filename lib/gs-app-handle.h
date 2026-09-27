@@ -42,6 +42,16 @@ GsAppState		 gs_app_handle_state_to_show	(GsAppHandle		*self,
 							 GsApp			*app);
 guint			 gs_app_handle_progress_to_show	(GsAppHandle		*self,
 							 GsApp			*app);
+gboolean		 gs_app_handle_has_quirk_or_app	(GsAppHandle		*self,
+							 GsApp			*app,
+							 GsAppQuirk		 quirk);
+GsSizeType		 gs_app_handle_get_size_or_app	(GsAppHandle		*self,
+							 GsApp			*app,
+							 gboolean		 installed,
+							 guint64		*out_size);
+GsAppPermissions	*gs_app_handle_dup_permissions_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
 
 /* For GsStore only. */
 GsAppHandle		*gs_app_handle_new		(GRefString		*key,

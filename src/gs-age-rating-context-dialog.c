@@ -38,7 +38,6 @@
 
 #include "gs-app.h"
 #include "gs-app-handle.h"
-#include "gs-app-key.h"
 #include "gs-common.h"
 #include "gs-context-dialog-row.h"
 #include "gs-age-rating-context-dialog.h"
@@ -1073,12 +1072,21 @@ app_notify_cb (GObject    *obj,
 	update_attributes_list (self);
 }
 
+/* The handle is only ever a change signal here: update_attributes_list()
+ * reads self->app directly, never the record. Progress, state and actions
+ * never matter to it, so they are filtered to spare a rebuild on every
+ * install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
                   gpointer    user_data)
 {
 	GsAgeRatingContextDialog *self = GS_AGE_RATING_CONTEXT_DIALOG (user_data);
+
+	if (g_strcmp0 (pspec->name, "progress") == 0 ||
+	    g_strcmp0 (pspec->name, "state") == 0 ||
+	    g_strcmp0 (pspec->name, "actions") == 0)
+		return;
 
 	update_attributes_list (self);
 }
@@ -1089,23 +1097,8 @@ handle_notify_cb (GObject    *obj,
 static void
 gs_age_rating_context_dialog_update_handle (GsAgeRatingContextDialog *self)
 {
-	g_autoptr(GRefString) key = NULL;
-
-	if (self->store != NULL && self->app != NULL)
-		key = gs_app_key_for_app (self->app);
-	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
-		return;
-
-	if (self->handle != NULL) {
-		g_clear_signal_handler (&self->handle_notify_id, self->handle);
-		g_clear_object (&self->handle);
-	}
-	if (key == NULL)
-		return;
-
-	self->handle = gs_store_get_handle (self->store, key);
-	self->handle_notify_id = g_signal_connect (self->handle, "notify",
-						   G_CALLBACK (handle_notify_cb), self);
+	gs_store_bind_handle (self->store, self->app, &self->handle, &self->handle_notify_id,
+			      G_CALLBACK (handle_notify_cb), self);
 }
 
 static gint
@@ -1312,11 +1305,11 @@ gs_age_rating_context_dialog_set_app (GsAgeRatingContextDialog *self,
 /**
  * gs_age_rating_context_dialog_set_store:
  * @self: a #GsAgeRatingContextDialog
- * @store: (nullable): the #GsStore to take the app's record from
+ * @store: (nullable): the #GsStore to take the app's handle from
  *
- * Makes the dialog read the name the store derives for its app
- * (ARCHITECTURE.md, 9.3) rather than the app object's own, and listen to
- * the store's handle for when it changes.
+ * Makes the dialog listen to the store's handle for its app
+ * (ARCHITECTURE.md, 9.3), as the change signal for a rebuild of the
+ * attributes list, which still reads the app object directly.
  */
 void
 gs_age_rating_context_dialog_set_store (GsAgeRatingContextDialog *self,
