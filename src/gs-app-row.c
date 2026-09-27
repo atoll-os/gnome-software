@@ -25,6 +25,7 @@ typedef struct
 	GsStore		*store;  /* (owned) (nullable) */
 	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
 	gulong		 handle_notify_id;
+	gboolean	 following_app;  /* reads the object, not the handle */
 	GtkWidget	*image;
 	GtkWidget	*name_box;
 	GtkWidget	*name_label;
@@ -844,9 +845,27 @@ gs_app_row_schedule_refresh (GsAppRow *app_row)
 	priv->pending_refresh_id = g_idle_add (gs_app_row_refresh_idle_cb, app_row);
 }
 
+static gboolean gs_app_row_update_handle (GsAppRow *app_row);
+
+/* Whether the row reads its app's state and progress off the object rather
+ * than the handle, as gs_app_handle_state_to_show() does while the store
+ * does not know the app; returns whether that changed. */
+static gboolean
+gs_app_row_follow_app (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+	gboolean follow = !gs_app_handle_is_known (priv->handle);
+
+	if (follow == priv->following_app)
+		return FALSE;
+	priv->following_app = follow;
+	return TRUE;
+}
+
 /* The row reads "state" and "progress" off the handle (gs_app_row_get_state(),
  * the progress bar below); "actions" is never read, so it is filtered to
- * spare a refresh for a property change nothing here shows.
+ * spare a refresh for a property change nothing here shows, unless it made
+ * the store know the app.
  *
  * A new record is also when a plugin may have returned another object for
  * the key: the row takes it itself, so the pages no longer swap objects
@@ -860,6 +879,14 @@ gs_app_row_handle_notify_cb (GObject    *object,
 	GsAppRow *app_row = GS_APP_ROW (user_data);
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
 	g_autoptr(GsApp) app = NULL;
+
+	/* the row's app may have moved to another key, whose object is not
+	 * one to swap in for the handle of the old one */
+	if (gs_app_row_update_handle (app_row) ||
+	    gs_app_row_follow_app (app_row)) {
+		gs_app_row_schedule_refresh (app_row);
+		return;
+	}
 
 	if (g_strcmp0 (pspec->name, "actions") == 0)
 		return;
@@ -876,57 +903,41 @@ gs_app_row_handle_notify_cb (GObject    *object,
 }
 
 /* Takes the store's handle for the key of the app; the key can change while
- * the plugins learn more about the app, such as its origin. */
-static void
+ * the plugins learn more about the app, such as its origin. Returns whether
+ * the handle changed. */
+static gboolean
 gs_app_row_update_handle (GsAppRow *app_row)
 {
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
 
-	gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
-			      G_CALLBACK (gs_app_row_handle_notify_cb), app_row);
+	if (!gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
+				   G_CALLBACK (gs_app_row_handle_notify_cb), app_row))
+		return FALSE;
+	gs_app_row_follow_app (app_row);
+	return TRUE;
 }
 
+/* A row hears of its app's state, progress, actions and record from the
+ * handle once the store knows the app (ARCHITECTURE.md, 9.3), and of them
+ * from the object before, as in the dialogs which show apps no store
+ * knows; the rating is in no record. Any change of the object may also
+ * have moved it to another key. */
 static void
 gs_app_row_notify_props_changed_cb (GsApp *app,
 				    GParamSpec *pspec,
 				    GsAppRow *app_row)
 {
-	gs_app_row_update_handle (app_row);
-	gs_app_row_schedule_refresh (app_row);
-}
-
-/* A row with a handle hears of its app's state, progress, actions and
- * record from the handle (ARCHITECTURE.md, 9.3), and listens to the object
- * only for its rating, which no record holds; a row without one, as in
- * the dialogs which show apps no store knows, listens to what it shows. */
-static void
-gs_app_row_follow_app (GsAppRow *app_row)
-{
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+	const gchar *name = pspec->name;
 
-	if (priv->app == NULL)
-		return;
-
-	g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
-
-	g_signal_connect_object (priv->app, "notify::rating",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	if (priv->handle != NULL)
-		return;
-
-	g_signal_connect_object (priv->app, "notify::state",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::show-reviews",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::progress",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::allow-cancel",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
+	if (gs_app_row_update_handle (app_row) ||
+	    g_strcmp0 (name, "rating") == 0 ||
+	    (priv->following_app &&
+	     (g_strcmp0 (name, "state") == 0 ||
+	      g_strcmp0 (name, "show-reviews") == 0 ||
+	      g_strcmp0 (name, "progress") == 0 ||
+	      g_strcmp0 (name, "allow-cancel") == 0)))
+		gs_app_row_schedule_refresh (app_row);
 }
 
 /**
@@ -958,13 +969,14 @@ gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
 
 	g_object_notify_by_pspec (G_OBJECT (app_row), obj_props[PROP_APP]);
 
-	if (priv->app == NULL) {
-		gs_app_row_update_handle (app_row);
-		return;
-	}
-
 	gs_app_row_update_handle (app_row);
 	gs_app_row_follow_app (app_row);
+	if (priv->app == NULL)
+		return;
+
+	g_signal_connect_object (priv->app, "notify",
+				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
+				 app_row, 0);
 	gs_app_row_schedule_refresh (app_row);
 }
 
@@ -987,7 +999,6 @@ gs_app_row_set_store (GsAppRow *app_row, GsStore *store)
 	if (!g_set_object (&priv->store, store))
 		return;
 	gs_app_row_update_handle (app_row);
-	gs_app_row_follow_app (app_row);
 	gs_app_row_schedule_refresh (app_row);
 }
 
