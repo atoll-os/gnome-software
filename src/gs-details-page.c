@@ -1461,14 +1461,12 @@ update_action_row_from_link (AdwActionRow *row,
 static void
 app_activated_cb (GsDetailsPage *self, GsAppTile *tile)
 {
-	GsApp *app;
+	GRefString *key = gs_app_tile_get_key (tile);
 
-	app = gs_app_tile_get_app (tile);
-
-	if (!app)
+	if (key == NULL)
 		return;
 
-	g_signal_emit (self, signals[SIGNAL_APP_CLICKED], 0, app);
+	g_signal_emit (self, signals[SIGNAL_APP_CLICKED], 0, key);
 }
 
 /* Consider app IDs with and without the ".desktop" suffix being the same app */
@@ -3251,18 +3249,19 @@ gs_details_page_class_init (GsDetailsPageClass *klass)
 
 	/**
 	 * GsDetailsPage::app-clicked:
-	 * @app: the #GsApp which was clicked on
+	 * @key: the key of the app which was clicked on
 	 *
 	 * Emitted when one of the app tiles is clicked. Typically the caller
-	 * should display the details of the given app in the callback.
+	 * should display the details of the given app in the callback, with
+	 * gs_shell_show_key().
 	 *
 	 * Since: 43
 	 */
 	signals[SIGNAL_APP_CLICKED] =
 		g_signal_new ("app-clicked",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__OBJECT,
-			      G_TYPE_NONE, 1, GS_TYPE_APP);
+			      0, NULL, NULL, g_cclosure_marshal_VOID__STRING,
+			      G_TYPE_NONE, 1, G_TYPE_STRING | G_SIGNAL_TYPE_STATIC_SCOPE);
 
 	gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/Software/gs-details-page.ui");
 

@@ -66,6 +66,8 @@ void		 gs_shell_show_repositories	(GsShell	*shell);
 void		 gs_shell_show_prefs		(GsShell	*shell);
 void		 gs_shell_show_app		(GsShell	*shell,
 						 GsApp		*app);
+void		 gs_shell_show_key		(GsShell	*shell,
+						 const gchar	*key);
 void		 gs_shell_show_category		(GsShell	*shell,
 						 GsCategory	*category);
 void		 gs_shell_show_search		(GsShell	*shell,

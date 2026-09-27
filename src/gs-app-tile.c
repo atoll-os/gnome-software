@@ -167,6 +167,25 @@ gs_app_tile_get_state (GsAppTile *self)
 }
 
 /**
+ * gs_app_tile_get_key:
+ * @self: a #GsAppTile
+ *
+ * The key of the app the tile shows, for gs_shell_show_key().
+ *
+ * Returns: (transfer none) (nullable): the key of the tile's handle, or
+ *   %NULL for a tile without a store or an app
+ */
+GRefString *
+gs_app_tile_get_key (GsAppTile *self)
+{
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+
+	g_return_val_if_fail (GS_IS_APP_TILE (self), NULL);
+
+	return (priv->handle != NULL) ? gs_app_handle_get_key (priv->handle) : NULL;
+}
+
+/**
  * gs_app_tile_set_store:
  * @self: a #GsAppTile
  * @store: (nullable): the #GsStore to take the app's state from

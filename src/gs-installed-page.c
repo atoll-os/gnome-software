@@ -202,9 +202,7 @@ gs_installed_page_app_row_activated_cb (GtkListBox *list_box,
                                         GtkListBoxRow *row,
                                         GsInstalledPage *self)
 {
-	GsApp *app;
-	app = gs_app_row_get_app (GS_APP_ROW (row));
-	gs_shell_show_app (self->shell, app);
+	gs_shell_show_key (self->shell, gs_app_row_get_key (GS_APP_ROW (row)));
 }
 
 static void

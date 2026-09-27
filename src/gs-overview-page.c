@@ -120,24 +120,27 @@ static void count_categories (GsOverviewPage    *self,
 static void
 app_activated_cb (GsOverviewPage *self, GsAppTile *tile)
 {
-	GsApp *app;
-
-	app = gs_app_tile_get_app (tile);
-
-	if (!app)
-		return;
-
-	gs_shell_show_app (self->shell, app);
+	gs_shell_show_key (self->shell, gs_app_tile_get_key (tile));
 }
 
 static void
 featured_carousel_app_clicked_cb (GsFeaturedCarousel *carousel,
-                                  GsApp              *app,
+                                  const gchar        *key,
                                   gpointer            user_data)
 {
 	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
+	GsAppList *apps;
 
-	gs_shell_show_app (self->shell, app);
+	if (!self->featured_overwritten) {
+		gs_shell_show_key (self->shell, key);
+		return;
+	}
+
+	/* the metainfo preview which overrides the carousel is no app the
+	 * store knows: it passes through as the object it is */
+	apps = gs_featured_carousel_get_apps (carousel);
+	if (apps != NULL && gs_app_list_length (apps) > 0)
+		gs_shell_show_app (self->shell, gs_app_list_index (apps, 0));
 }
 
 static gint

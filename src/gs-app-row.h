@@ -46,6 +46,7 @@ void		 gs_app_row_set_show_installed		(GsAppRow	*app_row,
 							 gboolean	 show_installed);
 GsApp		*gs_app_row_get_app			(GsAppRow	*app_row);
 GsAppState	 gs_app_row_get_state			(GsAppRow	*app_row);
+GRefString	*gs_app_row_get_key			(GsAppRow	*app_row);
 void		 gs_app_row_set_store			(GsAppRow	*app_row,
 							 GsStore	*store);
 void		 gs_app_row_set_app			(GsAppRow	*app_row,

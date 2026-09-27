@@ -107,6 +107,25 @@ gs_app_row_get_state (GsAppRow *app_row)
 	return gs_app_handle_state_to_show (priv->handle, priv->app);
 }
 
+/**
+ * gs_app_row_get_key:
+ * @app_row: a #GsAppRow
+ *
+ * The key of the app the row shows, for gs_shell_show_key().
+ *
+ * Returns: (transfer none) (nullable): the key of the row's handle, or
+ *   %NULL for a row without a store or an app
+ */
+GRefString *
+gs_app_row_get_key (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	g_return_val_if_fail (GS_IS_APP_ROW (app_row), NULL);
+
+	return (priv->handle != NULL) ? gs_app_handle_get_key (priv->handle) : NULL;
+}
+
 /*
  * gs_app_row_get_description:
  *
