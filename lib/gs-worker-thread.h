@@ -21,6 +21,7 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (GsWorkerThread, gs_worker_thread, GS, WORKER_THREAD, GObject)
 
 GsWorkerThread	*gs_worker_thread_new			(const gchar *name);
+GsWorkerThread	*gs_worker_thread_new_with_lanes	(const gchar *name);
 
 void		 gs_worker_thread_update_cpu_priority	(GsWorkerThread  *self,
 							 GDBusConnection *system_bus_connection,

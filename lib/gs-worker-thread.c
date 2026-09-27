@@ -29,6 +29,16 @@
  * become hard to ensure the thread pool isn’t overwhelmed and that tasks are
  * executed in the right order.
  *
+ * A #GsWorkerThread created with gs_worker_thread_new_with_lanes() has two
+ * lanes, each its own thread and queue: tasks queued at #G_PRIORITY_DEFAULT
+ * or a higher priority run in the interactive lane, the others in the
+ * background lane. A task cannot be interrupted once it runs, so with one
+ * lane an interactive task waits for whatever background task is running,
+ * such as a long list or refine; with two it does not. The two lanes run
+ * their tasks at the same time, so whatever the tasks share must be
+ * thread-safe. gs_worker_thread_is_in_worker_context() is true in either
+ * lane.
+ *
  * The worker thread will continue executing tasks until
  * gs_worker_thread_shutdown_async() is called. This must be called before the
  * final reference to the #GsWorkerThread is dropped.
@@ -66,6 +76,10 @@ struct _GsWorkerThread
 
 	GMutex			 queue_mutex;
 	GQueue			 queue;
+
+	/* the lane of the tasks below %G_PRIORITY_DEFAULT; set at construction
+	 * and kept until dispose */
+	GsWorkerThread		*background;  /* (owned) (nullable) */
 };
 
 typedef enum {
@@ -139,6 +153,7 @@ gs_worker_thread_dispose (GObject *object)
 
 	g_clear_pointer (&self->name, g_free);
 	g_clear_pointer (&self->worker_context, g_main_context_unref);
+	g_clear_object (&self->background);
 
 	g_mutex_lock (&self->queue_mutex);
 	g_queue_clear_full (&self->queue, (GDestroyNotify) work_data_free);
@@ -286,6 +301,34 @@ gs_worker_thread_new (const gchar *name)
 }
 
 /**
+ * gs_worker_thread_new_with_lanes:
+ * @name: (not nullable): name for the worker thread
+ *
+ * Create and start a new #GsWorkerThread with an interactive and a
+ * background lane: tasks queued with gs_worker_thread_queue() at a lower
+ * priority than #G_PRIORITY_DEFAULT run in the background lane, the others
+ * in the interactive lane, so an interactive task never waits for a
+ * background one to finish. Whatever the tasks share must be thread-safe.
+ *
+ * Returns: (transfer full): a new #GsWorkerThread
+ * Since: 52
+ */
+GsWorkerThread *
+gs_worker_thread_new_with_lanes (const gchar *name)
+{
+	g_autoptr(GsWorkerThread) self = NULL;
+	g_autofree gchar *background_name = NULL;
+
+	g_return_val_if_fail (name != NULL, NULL);
+
+	self = gs_worker_thread_new (name);
+	background_name = g_strconcat (name, "-bg", NULL);
+	self->background = gs_worker_thread_new (background_name);
+
+	return g_steal_pointer (&self);
+}
+
+/**
  * gs_worker_thread_update_cpu_priority:
  * @self: a worker thread
  * @system_bus_connection: a connection to the D-Bus system bus
@@ -304,6 +347,9 @@ gs_worker_thread_new (const gchar *name)
  * worker thread for all jobs until it is next called. This is because setting
  * the CPU priority (several D-Bus calls) is a lot more expensive than setting
  * the I/O priority (one syscall).
+ *
+ * The background lane of a #GsWorkerThread with lanes always runs at
+ * %G_PRIORITY_LOW, so it does not take the CPU from the interactive lane.
  *
  * Since: 50
  */
@@ -335,6 +381,36 @@ gs_worker_thread_update_cpu_priority (GsWorkerThread  *self,
 	new_niceness = (priority == G_PRIORITY_DEFAULT) ? 0 : 15;
 
 	gs_set_thread_cpu_niceness (system_bus_connection, tid, new_niceness);
+
+	if (self->background != NULL)
+		gs_worker_thread_update_cpu_priority (self->background, system_bus_connection, G_PRIORITY_LOW);
+}
+
+/* Queues @task in the lane of @self itself, whatever its @priority. */
+static void
+queue_in_lane (GsWorkerThread  *self,
+               gint             priority,
+               GTaskThreadFunc  work_func,
+               GTask           *task)
+{
+	g_autoptr(WorkData) data = NULL;
+	g_autoptr(GMutexLocker) locker = NULL;
+	GList *sibling;
+
+	data = g_new0 (WorkData, 1);
+	data->work_func = work_func;
+	data->task = g_steal_pointer (&task);
+	data->priority = priority;
+
+	locker = g_mutex_locker_new (&self->queue_mutex);
+
+	/* Queue after all tasks of the same or a higher priority, so tasks of
+	 * equal priority run in the order they were queued. */
+	for (sibling = self->queue.tail;
+	     sibling != NULL && ((WorkData *) sibling->data)->priority > priority;
+	     sibling = sibling->prev);
+	g_queue_insert_after (&self->queue, sibling, g_steal_pointer (&data));
+	g_main_context_wakeup (self->worker_context);
 }
 
 /**
@@ -366,6 +442,9 @@ gs_worker_thread_update_cpu_priority (GsWorkerThread  *self,
  * #GsWorkerThread, @work_func will still be executed. @work_func is responsible
  * for checking whether the #GCancellable has been cancelled.
  *
+ * With lanes (gs_worker_thread_new_with_lanes()), a @priority lower than
+ * #G_PRIORITY_DEFAULT queues @task in the background lane.
+ *
  * It is an error to call this function after gs_worker_thread_shutdown_async()
  * has called.
  *
@@ -377,38 +456,26 @@ gs_worker_thread_queue (GsWorkerThread  *self,
                         GTaskThreadFunc  work_func,
                         GTask           *task)
 {
-	g_autoptr(WorkData) data = NULL;
-	g_autoptr(GMutexLocker) locker = NULL;
-	GList *sibling;
-
 	g_return_if_fail (GS_IS_WORKER_THREAD (self));
 	g_return_if_fail (work_func != NULL);
 	g_return_if_fail (G_IS_TASK (task));
 
-	g_assert (g_atomic_int_get (&self->worker_state) == GS_WORKER_THREAD_STATE_RUNNING ||
-		  g_task_get_source_tag (task) == gs_worker_thread_shutdown_async);
+	g_assert (g_atomic_int_get (&self->worker_state) == GS_WORKER_THREAD_STATE_RUNNING);
 
-	data = g_new0 (WorkData, 1);
-	data->work_func = work_func;
-	data->task = g_steal_pointer (&task);
-	data->priority = priority;
+	if (self->background != NULL && priority > G_PRIORITY_DEFAULT) {
+		gs_worker_thread_queue (self->background, priority, work_func, task);
+		return;
+	}
 
-	locker = g_mutex_locker_new (&self->queue_mutex);
-
-	/* Queue after all tasks of the same or a higher priority, so tasks of
-	 * equal priority run in the order they were queued. */
-	for (sibling = self->queue.tail;
-	     sibling != NULL && ((WorkData *) sibling->data)->priority > priority;
-	     sibling = sibling->prev);
-	g_queue_insert_after (&self->queue, sibling, g_steal_pointer (&data));
-	g_main_context_wakeup (self->worker_context);
+	queue_in_lane (self, priority, work_func, task);
 }
 
 /**
  * gs_worker_thread_is_in_worker_context:
  * @self: a #GsWorkerThread
  *
- * Returns whether the calling thread is the worker thread.
+ * Returns whether the calling thread is the worker thread, or with lanes,
+ * the thread of either lane.
  *
  * This is intended to be used as a precondition check to ensure that worker
  * code is not accidentally run from the wrong thread.
@@ -429,13 +496,35 @@ gs_worker_thread_queue (GsWorkerThread  *self,
 gboolean
 gs_worker_thread_is_in_worker_context (GsWorkerThread *self)
 {
-	return g_main_context_is_owner (self->worker_context);
+	if (g_main_context_is_owner (self->worker_context))
+		return TRUE;
+
+	return self->background != NULL &&
+	       gs_worker_thread_is_in_worker_context (self->background);
 }
 
 static void shutdown_cb (GTask        *task,
                          gpointer      source_object,
                          gpointer      task_data,
                          GCancellable *cancellable);
+
+/* The background lane stopped: stop the interactive lane, which kept
+ * running its tasks meanwhile. */
+static void
+background_shutdown_cb (GObject      *source_object,
+                        GAsyncResult *result,
+                        gpointer      user_data)
+{
+	g_autoptr(GTask) task = G_TASK (user_data);
+	GsWorkerThread *self = g_task_get_source_object (task);
+	g_autoptr(GError) local_error = NULL;
+
+	if (!gs_worker_thread_shutdown_finish (GS_WORKER_THREAD (source_object), result, &local_error))
+		g_warning ("Failed to stop the background lane of %s: %s", self->name, local_error->message);
+
+	queue_in_lane (self, G_MAXINT  /* lowest priority */,
+		       shutdown_cb, g_steal_pointer (&task));
+}
 
 /**
  * gs_worker_thread_shutdown_async:
@@ -449,6 +538,8 @@ static void shutdown_cb (GTask        *task,
  * The thread will finish processing whatever task it’s currently processing
  * (if any), will return %G_IO_ERROR_CANCELLED for all remaining queued
  * tasks, and will then join the main process.
+ *
+ * With lanes, the background lane stops first, then the interactive lane.
  *
  * This is a no-op if called subsequently.
  *
@@ -476,8 +567,15 @@ gs_worker_thread_shutdown_async (GsWorkerThread      *self,
 
 	/* Signal the worker thread to stop processing tasks. */
 	g_atomic_int_set (&self->worker_state, GS_WORKER_THREAD_STATE_SHUTTING_DOWN);
-	gs_worker_thread_queue (self, G_MAXINT  /* lowest priority */,
-				shutdown_cb, g_steal_pointer (&task));
+
+	if (self->background != NULL) {
+		gs_worker_thread_shutdown_async (self->background, NULL,
+						 background_shutdown_cb, g_steal_pointer (&task));
+		return;
+	}
+
+	queue_in_lane (self, G_MAXINT  /* lowest priority */,
+		       shutdown_cb, g_steal_pointer (&task));
 }
 
 static void
