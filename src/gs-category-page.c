@@ -55,7 +55,7 @@ struct _GsCategoryPage
 	/* What the sections show: the keys category_buckets() put in each
 	 * section and in the carousel, once content_valid. Opening a category
 	 * shows placeholders, and the fill replaces them section by section
-	 * while the page slides in, adding a few tiles a frame to each model
+	 * while the page slides in, adding a few rows of tiles a frame to each model
 	 * (fill_id); once filled, the models change by keyed diffs at once. */
 	gboolean	 content_valid;
 	gboolean	 filled;
@@ -78,6 +78,18 @@ struct _GsCategoryPage
 	guint		 grid_binds;  /* tiles the grid bound since then */
 	gint64		 grid_usec;  /* the time making and binding them took */
 
+	/* The fill shows the tiles of a section in groups of whole rows, so
+	 * that they appear together rather than one after another: the tiles
+	 * a row of each section had when it was last laid out, whether the
+	 * current frame added tiles already, and the group waiting for the
+	 * icons of its apps, and since when */
+	guint		 columns[SECTION_LAST];
+	gboolean	 frame_used;
+	Section		 icon_wait_section;
+	guint		 icon_wait_start;
+	guint		 icon_wait_end;
+	gint64		 icon_wait_usec;  /* 0 if no group waits */
+
 	guint		 watch_id;
 
 	GtkWidget	*top_carousel;
@@ -96,6 +108,13 @@ G_DEFINE_TYPE (GsCategoryPage, gs_category_page, GS_TYPE_PAGE)
  * taken to cost until one was measured */
 #define FILL_BUDGET_USEC	4000
 #define FILL_TILE_USEC		250
+
+/* The rows of tiles the fill shows at a time, the tiles in a row until a
+ * row was laid out (the clamp leaves room for three), and how long a group
+ * waits for the icons of its apps before it is shown without them */
+#define FILL_GROUP_ROWS		2
+#define FILL_COLUMNS		3
+#define FILL_ICON_WAIT_USEC	(150 * 1000)
 
 typedef enum {
 	PROP_CATEGORY = 1,
@@ -304,6 +323,7 @@ other_apps_activate_cb (GtkGridView    *grid,
 static void
 stop_fill (GsCategoryPage *self)
 {
+	self->icon_wait_usec = 0;
 	if (self->fill_id == 0)
 		return;
 	gtk_widget_remove_tick_callback (GTK_WIDGET (self), self->fill_id);
@@ -522,8 +542,141 @@ set_carousel (GsCategoryPage *self)
 				       (GRefString **) keys->pdata, keys->len);
 }
 
-/* Adds the tiles of the flow box of @section one at a time until
- * @deadline, timing each; returns whether all its keys are shown */
+static GtkWidget *
+section_widget (GsCategoryPage *self,
+		Section         section)
+{
+	switch (section) {
+	case SECTION_FEATURED:
+		return self->featured_flow_box;
+	case SECTION_RECENT:
+		return self->recently_updated_flow_box;
+	case SECTION_WEB:
+		return self->web_apps_flow_box;
+	case SECTION_OTHER:
+		return self->other_apps_grid;
+	case SECTION_LAST:
+	default:
+		g_assert_not_reached ();
+	}
+}
+
+/* The tiles in the top row of @section as it was last laid out, its
+ * placeholders' before its model is bound. All of its tiles may fit in the
+ * row, so a row holding all of them only tells that a row has room for at
+ * least as many. Returns what the section had last, or a guess until one
+ * of its rows was laid out. */
+static guint
+section_columns (GsCategoryPage *self,
+		 Section         section)
+{
+	GtkWidget *widget = section_widget (self, section);
+	gfloat top = G_MAXFLOAT;
+	guint n_children = 0;
+	guint n_top = 0;
+
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		graphene_point_t point;
+
+		if (!gtk_widget_should_layout (child) || gtk_widget_get_width (child) == 0)
+			continue;
+		if (!gtk_widget_compute_point (child, widget, &GRAPHENE_POINT_INIT (0, 0), &point))
+			continue;
+
+		n_children++;
+		if (point.y < top - 0.5f) {
+			top = point.y;
+			n_top = 1;
+		} else if (point.y <= top + 0.5f) {
+			n_top++;
+		}
+	}
+
+	if (n_top > 0 && (n_top < n_children || n_top > self->columns[section]))
+		self->columns[section] = n_top;
+	if (self->columns[section] > 0)
+		return self->columns[section];
+	return FILL_COLUMNS;
+}
+
+/* Whether the apps of the keys @start to @end of @section have their
+ * icons, asking for those still missing. The group the fill shows next
+ * (@may_wait) waits for them for a short while only, so that a slow
+ * download never holds it back; the others are shown with it only if
+ * their icons are there. */
+static gboolean
+group_icons_ready (GsCategoryPage *self,
+		   Section         section,
+		   guint           start,
+		   guint           end,
+		   gboolean        may_wait)
+{
+	GPtrArray *keys = self->target_keys[section];
+	gboolean ready = TRUE;
+	gint64 now;
+
+	for (guint i = start; i < end; i++) {
+		g_autoptr(GsApp) app = gs_store_dup_object (self->store, g_ptr_array_index (keys, i));
+
+		/* the tile of a key without an app shows as loading anyway */
+		if (app == NULL)
+			continue;
+		queue_icon_download (self, app);
+		if (gs_app_get_icons_state (app) != GS_APP_ICONS_STATE_AVAILABLE)
+			ready = FALSE;
+	}
+
+	if (ready)
+		return TRUE;
+	if (!may_wait)
+		return FALSE;
+
+	now = g_get_monotonic_time ();
+	if (self->icon_wait_usec == 0 || self->icon_wait_section != section ||
+	    self->icon_wait_start != start || self->icon_wait_end != end) {
+		self->icon_wait_section = section;
+		self->icon_wait_start = start;
+		self->icon_wait_end = end;
+		self->icon_wait_usec = now;
+	}
+	return now - self->icon_wait_usec >= FILL_ICON_WAIT_USEC;
+}
+
+/* The number of keys of @section to show after @n_shown: whole groups of
+ * FILL_GROUP_ROWS rows, each once its icons are there, as many as the
+ * rest of the frame's budget pays for, and at least one a frame. A group
+ * which follows a row left part full, as the section got wider, fills that
+ * row first; only the last group of the section may end in a part row. */
+static guint
+reveal_end (GsCategoryPage *self,
+	    Section         section,
+	    guint           n_shown,
+	    gint64          deadline)
+{
+	GPtrArray *keys = self->target_keys[section];
+	guint columns = section_columns (self, section);
+	guint n = n_shown;
+
+	while (n < keys->len) {
+		guint end = MIN (keys->len, (n / columns + FILL_GROUP_ROWS) * columns);
+		gboolean first = !self->frame_used && n == n_shown;
+
+		if (!first && g_get_monotonic_time () + (gint64) (end - n_shown) * self->tile_usec > deadline)
+			break;
+		if (!group_icons_ready (self, section, n, end, n == n_shown))
+			break;
+		n = end;
+	}
+
+	if (n > n_shown)
+		self->icon_wait_usec = 0;
+	return n;
+}
+
+/* Adds the tiles of the flow box of @section in groups of rows until
+ * @deadline, timing them; returns whether all its keys are shown */
 static gboolean
 fill_flow_box (GsCategoryPage *self,
 	       Section         section,
@@ -531,24 +684,29 @@ fill_flow_box (GsCategoryPage *self,
 {
 	GsResultModel *model = self->models[section];
 	GPtrArray *keys = self->target_keys[section];
+	guint n_shown = g_list_model_get_n_items (G_LIST_MODEL (model));
+	guint n_new;
+	gint64 start;
 
-	for (guint n = g_list_model_get_n_items (G_LIST_MODEL (model)); n < keys->len; n++) {
-		gint64 start = g_get_monotonic_time ();
+	if (n_shown >= keys->len)
+		return TRUE;
 
-		if (start >= deadline)
-			return FALSE;
-		gs_result_model_set_keys (model, (GRefString **) keys->pdata, n + 1);
-		self->tile_usec = MAX (1, g_get_monotonic_time () - start);
-	}
+	n_new = reveal_end (self, section, n_shown, deadline);
+	if (n_new == n_shown)
+		return FALSE;
 
-	return TRUE;
+	start = g_get_monotonic_time ();
+	gs_result_model_set_keys (model, (GRefString **) keys->pdata, n_new);
+	self->tile_usec = MAX (1, (g_get_monotonic_time () - start) / (n_new - n_shown));
+	self->frame_used = TRUE;
+	return n_new >= keys->len;
 }
 
-/* Adds as many keys to the grid as the tiles the rest of the frame's
- * budget pays for: the grid makes their tiles when it is laid out, after
- * this. Once it made tiles for only some of the keys added last, it has
- * the tiles it shows, and makes none for the keys past them, so the rest
- * is added at once. Returns whether all its keys are shown. */
+/* Adds groups of rows of keys to the grid as the rest of the frame's
+ * budget pays for their tiles: the grid makes them when it is laid out,
+ * after this. Once it made tiles for only some of the keys added last, it
+ * has the tiles it shows, and makes none for the keys past them, so the
+ * rest is added at once. Returns whether all its keys are shown. */
 static gboolean
 fill_grid (GsCategoryPage *self,
 	   gint64          deadline)
@@ -557,7 +715,6 @@ fill_grid (GsCategoryPage *self,
 	GPtrArray *keys = self->target_keys[SECTION_OTHER];
 	guint n_shown = g_list_model_get_n_items (G_LIST_MODEL (model));
 	guint n_new = keys->len;
-	gint64 now;
 
 	if (n_shown >= keys->len)
 		return TRUE;
@@ -565,15 +722,15 @@ fill_grid (GsCategoryPage *self,
 	if (self->grid_added == 0 || self->grid_binds >= self->grid_added) {
 		if (self->grid_added > 0)
 			self->tile_usec = MAX (1, self->grid_usec / self->grid_binds);
-		now = g_get_monotonic_time ();
-		if (now >= deadline)
+		n_new = reveal_end (self, SECTION_OTHER, n_shown, deadline);
+		if (n_new == n_shown)
 			return FALSE;
-		n_new = (guint) MIN ((gint64) keys->len, n_shown + MAX (1, (deadline - now) / self->tile_usec));
 	}
 
 	self->grid_added = n_new - n_shown;
 	self->grid_binds = 0;
 	self->grid_usec = 0;
+	self->frame_used = TRUE;
 	gs_result_model_set_keys (model, (GRefString **) keys->pdata, n_new);
 	return n_new >= keys->len;
 }
@@ -599,6 +756,8 @@ fill_step (GsCategoryPage *self,
 			/* don't swap placeholders for an empty box */
 			if (self->target_keys[i]->len > 0 && g_get_monotonic_time () >= deadline)
 				return TRUE;
+			/* the placeholders show how many tiles fit in a row */
+			section_columns (self, i);
 			bind_section (self, i);
 		}
 		if (i == SECTION_OTHER)
@@ -619,6 +778,7 @@ fill_tick_cb (GtkWidget     *widget,
 {
 	GsCategoryPage *self = GS_CATEGORY_PAGE (widget);
 
+	self->frame_used = FALSE;
 	if (fill_step (self, g_get_monotonic_time () + FILL_BUDGET_USEC))
 		return G_SOURCE_CONTINUE;
 
