@@ -5497,6 +5497,16 @@ gs_app_has_quirk (GsApp *app, GsAppQuirk quirk)
 	return (priv->quirk & quirk) > 0;
 }
 
+/* The whole quirk bitmask, as gs_app_snapshot_facts() copies it */
+GsAppQuirk
+gs_app_get_quirks (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_return_val_if_fail (GS_IS_APP (app), GS_APP_QUIRK_NONE);
+
+	return priv->quirk;
+}
+
 /**
  * gs_app_add_quirk:
  * @app: a #GsApp
@@ -7308,7 +7318,9 @@ gs_app_set_mok_key_pending (GsApp    *app,
 	#endif
 }
 
-/* References to the apps of @list; takes the list's lock only */
+/* References to the apps of @list; takes the list's lock, under which a
+ * list locks its apps (gs_app_list_lock()), so it is called with no app's
+ * lock held */
 static GPtrArray *
 ref_list_apps (GsAppList *list)
 {
@@ -7356,13 +7368,13 @@ interned_or_null (const gchar *str)
 }
 
 /* The metadata part of a snapshot; called with the app's lock held. The
- * relations are returned as objects, to become keys once it is released,
- * so that no two apps' locks are held at once. */
+ * relations are returned as objects, to be read and become keys once it is
+ * released, so that no list's or other app's lock is taken under it. */
 static GsAppMeta *
 snapshot_meta_unlocked (GsAppPrivate  *priv,
 			guint32        gen,
-			GPtrArray    **out_addons,
-			GPtrArray    **out_related,
+			GsAppList    **out_addons,
+			GsAppList    **out_related,
 			GsApp        **out_runtime)
 {
 	GsAppMeta *meta = gs_app_meta_new (gen);
@@ -7394,8 +7406,10 @@ snapshot_meta_unlocked (GsAppPrivate  *priv,
 	meta->release_date = priv->release_date;
 	meta->special_kind = priv->special_kind;
 
-	*out_addons = ref_list_apps (priv->addons);
-	*out_related = ref_list_apps (priv->related);
+	if (priv->addons != NULL)
+		*out_addons = g_object_ref (priv->addons);
+	if (priv->related != NULL)
+		*out_related = g_object_ref (priv->related);
 	if (priv->runtime != NULL)
 		*out_runtime = g_object_ref (priv->runtime);
 	return meta;
@@ -7430,8 +7444,8 @@ gs_app_snapshot_facts (GsApp                      *app,
 	g_autoptr(GRefString) key = NULL;
 	g_autoptr(GsAppMeta) meta = NULL;
 	g_autoptr(GsAppInstall) install = NULL;
-	g_autoptr(GPtrArray) addons = NULL;
-	g_autoptr(GPtrArray) related = NULL;
+	g_autoptr(GsAppList) addons = NULL;
+	g_autoptr(GsAppList) related = NULL;
 	g_autoptr(GsApp) runtime = NULL;
 	AsComponentKind kind;
 
@@ -7471,8 +7485,11 @@ gs_app_snapshot_facts (GsApp                      *app,
 	g_mutex_unlock (&priv->mutex);
 
 	if (meta != NULL) {
-		meta->addons = keys_for_apps (addons);
-		meta->related = keys_for_apps (related);
+		g_autoptr(GPtrArray) addon_apps = ref_list_apps (addons);
+		g_autoptr(GPtrArray) related_apps = ref_list_apps (related);
+
+		meta->addons = keys_for_apps (addon_apps);
+		meta->related = keys_for_apps (related_apps);
 		if (runtime != NULL)
 			meta->runtime = gs_app_key_for_app (runtime);
 	}

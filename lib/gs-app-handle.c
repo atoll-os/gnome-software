@@ -619,7 +619,9 @@ gs_app_handle_get_icons (GsAppHandle *self)
  * @quirk: the quirk to test for
  *
  * Whether @quirk is set, preferring the record's quirk bitmask once the
- * store knows the key, and @app's own otherwise (ARCHITECTURE.md, 9.4).
+ * store has read the key's metadata, and @app's own otherwise
+ * (ARCHITECTURE.md, 9.4): a record only install facts reached knows no
+ * quirks.
  *
  * Returns: %TRUE if @quirk is set
  */
@@ -630,7 +632,7 @@ gs_app_handle_has_quirk_or_app (GsAppHandle *self,
 {
 	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
 
-	if (meta != NULL)
+	if (meta != NULL && !meta->unread)
 		return (meta->quirk & quirk) != 0;
 	return gs_app_has_quirk (app, quirk);
 }
@@ -643,9 +645,11 @@ gs_app_handle_has_quirk_or_app (GsAppHandle *self,
  * @out_size: (out): the size in bytes
  *
  * One of the install part's size fields, preferring the store's record once
- * it has an install part, and @app's own otherwise (ARCHITECTURE.md, 9.4) —
- * including while the record exists but has no install part yet
- * (`install == NULL` until something reports presence).
+ * it has a size in its install part, and @app's own otherwise
+ * (ARCHITECTURE.md, 9.4) — including while the record exists but has no
+ * install part yet (`install == NULL` until something reports presence).
+ * The record holds only valid, non-zero sizes (0 is unknown), so a size
+ * which is known to be 0, or unknowable, comes from @app.
  *
  * Returns: a #GsSizeType
  */
@@ -656,10 +660,11 @@ gs_app_handle_get_size_or_app (GsAppHandle *self,
 			       guint64     *out_size)
 {
 	const GsAppInstall *install = install_of ((self != NULL) ? self->record : NULL);
+	guint64 size = install_size (install, kind);
 
-	if (install != NULL) {
-		*out_size = install_size (install, kind);
-		return (*out_size > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+	if (size > 0) {
+		*out_size = size;
+		return GS_SIZE_TYPE_VALID;
 	}
 	switch (kind) {
 	case GS_SIZE_KIND_DOWNLOAD:
@@ -679,8 +684,9 @@ gs_app_handle_get_size_or_app (GsAppHandle *self,
  * @self: (nullable): the #GsAppHandle of @app
  * @app: a #GsApp
  *
- * The record's permissions, once the store knows the key, or @app's own
- * otherwise (ARCHITECTURE.md, 9.4).
+ * The record's permissions, once the store has them, or @app's own
+ * otherwise (ARCHITECTURE.md, 9.4). The record keeps only sealed
+ * permissions, so a record without any does not say the app has none.
  *
  * Returns: (transfer full) (nullable): the permissions
  */
@@ -690,8 +696,8 @@ gs_app_handle_dup_permissions_or_app (GsAppHandle *self,
 {
 	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
 
-	if (meta != NULL)
-		return (meta->permissions != NULL) ? g_object_ref (meta->permissions) : NULL;
+	if (meta != NULL && meta->permissions != NULL)
+		return g_object_ref (meta->permissions);
 	return gs_app_dup_permissions (app);
 }
 

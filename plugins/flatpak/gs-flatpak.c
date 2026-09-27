@@ -2788,6 +2788,18 @@ gs_flatpak_refine_app_state (GsFlatpak *self,
 	return gs_flatpak_refine_app_state_internal (self, app, interactive, force_state_update, cancellable, error);
 }
 
+/* Whether @app is the runtime of @split, its name, arch and branch: a
+ * cached app found under the unique ID of a runtime need not be, as the
+ * unique ID does not have the arch, and may have wildcards */
+static gboolean
+gs_flatpak_app_is_runtime (GsApp        *app,
+			   gchar       **split)
+{
+	return g_strcmp0 (gs_flatpak_app_get_ref_name (app), split[0]) == 0 &&
+	       g_strcmp0 (gs_flatpak_app_get_ref_arch (app), split[1]) == 0 &&
+	       g_strcmp0 (gs_app_get_branch (app), split[2]) == 0;
+}
+
 static GsApp *
 gs_flatpak_create_runtime (GsFlatpak   *self,
                            GsApp       *parent,
@@ -2836,10 +2848,7 @@ gs_flatpak_create_runtime (GsFlatpak   *self,
 
 	/* search in the cache */
 	app_cache = gs_plugin_cache_lookup (self->plugin, gs_app_get_unique_id (app));
-	if (app_cache != NULL &&
-	    g_strcmp0 (gs_flatpak_app_get_ref_name (app_cache), split[0]) == 0 &&
-	    g_strcmp0 (gs_flatpak_app_get_ref_arch (app_cache), split[1]) == 0 &&
-	    g_strcmp0 (gs_app_get_branch (app_cache), split[2]) == 0) {
+	if (app_cache != NULL && gs_flatpak_app_is_runtime (app_cache, split)) {
 		/* since the cached runtime can have been created somewhere else
 		 * (we're using a global cache), we need to make sure that a
 		 * source is set */
@@ -2856,10 +2865,7 @@ gs_flatpak_create_runtime (GsFlatpak   *self,
 	if (gs_app_get_scope (parent) == AS_COMPONENT_SCOPE_USER) {
 		gs_app_set_scope (app, AS_COMPONENT_SCOPE_UNKNOWN);
 		app_cache = gs_plugin_cache_lookup (self->plugin, gs_app_get_unique_id (app));
-		if (app_cache != NULL &&
-		    g_strcmp0 (gs_flatpak_app_get_ref_name (app_cache), split[0]) == 0 &&
-		    g_strcmp0 (gs_flatpak_app_get_ref_arch (app_cache), split[1]) == 0 &&
-		    g_strcmp0 (gs_app_get_branch (app_cache), split[2]) == 0) {
+		if (app_cache != NULL && gs_flatpak_app_is_runtime (app_cache, split)) {
 			return g_steal_pointer (&app_cache);
 		} else {
 			g_clear_object (&app_cache);
@@ -2874,8 +2880,15 @@ gs_flatpak_create_runtime (GsFlatpak   *self,
 	if (!gs_flatpak_refine_app_state_internal (self, app, interactive, FALSE, NULL, &local_error))
 		g_debug ("Failed to refine state for runtime '%s': %s", gs_app_get_unique_id (app), local_error->message);
 
-	/* save in the cache, unless another thread did meanwhile */
-	return gs_plugin_cache_add_or_lookup (self->plugin, app);
+	/* save in the cache, unless another thread cached this runtime
+	 * meanwhile; an app cached under the unique ID which is not this
+	 * runtime was rejected above, and is replaced, as before */
+	app_cache = gs_plugin_cache_add_or_lookup (self->plugin, app);
+	if (app_cache == app || gs_flatpak_app_is_runtime (app_cache, split))
+		return g_steal_pointer (&app_cache);
+	g_clear_object (&app_cache);
+	gs_plugin_cache_add (self->plugin, NULL, app);
+	return g_steal_pointer (&app);
 }
 
 static gboolean

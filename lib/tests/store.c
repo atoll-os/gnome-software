@@ -193,6 +193,15 @@ test_meta_sent_once (void)
 	g_assert_false (gs_store_has_meta_from (store, key, app, 2, icon));
 	g_assert_false (gs_store_has_meta_from (store, key, other, 1, icon));
 
+	/* a quirk added to the same object, at the same generation and
+	 * with no field asked for, is news */
+	gs_app_add_quirk (app, GS_APP_QUIRK_PROVENANCE);
+	g_assert_false (gs_store_has_meta_from (store, key, app, 1, 0));
+	facts = gs_app_snapshot_facts (app, icon, &gens, GS_PROVENANCE_CARRIED, TRUE);
+	gs_store_note_facts (store, app, facts);
+	g_clear_pointer (&facts, gs_app_facts_free);
+	g_assert_true (gs_store_has_meta_from (store, key, app, 1, icon));
+
 	/* facts without the metadata part change nothing of that */
 	facts = gs_app_snapshot_facts (app, icon, &gens, GS_PROVENANCE_CARRIED, FALSE);
 	g_assert_null (facts->meta);

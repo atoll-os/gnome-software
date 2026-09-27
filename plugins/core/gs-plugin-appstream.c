@@ -1247,6 +1247,7 @@ refine_thread_cb (GTask        *task,
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		gboolean found = FALSE;
 		GsApp *app = gs_app_list_index (list, i);
+		g_autoptr(GsWorkerThreadClaim) claim = NULL;
 
 		/* not us */
 		if (gs_app_get_bundle_kind (app) != AS_BUNDLE_KIND_PACKAGE &&
@@ -1255,6 +1256,10 @@ refine_thread_cb (GTask        *task,
 
 		if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD))
 			continue;
+
+		/* a refine in the other lane may have the same app: refining
+		 * checks what the app has, then adds to it */
+		claim = gs_worker_thread_claim (self->worker, app);
 
 		/* find by ID then fall back to package name */
 		if (!gs_plugin_refine_from_id (self, app, require_flags, apps_by_id, apps_by_origin_and_id, silo, silo_filename,

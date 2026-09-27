@@ -7,6 +7,7 @@
 #include "config.h"
 
 #include "gs-app-handle.h"
+#include "gs-app-private.h"
 #include "gs-app-key.h"
 #include "gs-store.h"
 
@@ -24,10 +25,16 @@
 typedef struct {
 	GsApp		*last;		/* (owned) */
 	guint64		 noted_drain;	/* GsStore.n_drains when @last was noted */
-	/* the metadata the store was sent from @last, to send it only once */
+	/* the metadata the store was sent from @last, to send it only once;
+	 * the fields no refine flag asks for are compared by value, as they
+	 * change without a new generation or field (a quirk the provenance
+	 * plugin adds, a release date) */
 	gboolean	 has_meta;
 	guint32		 meta_gen;
 	GsPluginRefineRequireFlags meta_have;
+	guint64		 meta_quirk;
+	guint64		 meta_release_date;
+	GsAppSpecialKind meta_special_kind;
 #ifdef ENABLE_UI_TRACE
 	GPtrArray	*seen;		/* (owned) (element-type GWeakRef) */
 #endif
@@ -1014,6 +1021,9 @@ gs_store_note_facts (GsStore          *self,
 		entry->meta_have = 0;
 	}
 	entry->meta_have |= facts->have;
+	entry->meta_quirk = facts->meta->quirk;
+	entry->meta_release_date = facts->meta->release_date;
+	entry->meta_special_kind = facts->meta->special_kind;
 }
 
 /**
@@ -1025,9 +1035,10 @@ gs_store_note_facts (GsStore          *self,
  * @have: the fields the job asked for
  *
  * Whether facts with the metadata of @app, read at @meta_gen with at least
- * @have, were posted already, and @app is still the object of @key: a job
- * which returns the same object again then only needs to send its install
- * part. Safe from any thread.
+ * @have, were posted already, and @app is still the object of @key, with
+ * the quirks, release date and special kind it had then: a job which
+ * returns the same object again then only needs to send its install part.
+ * Safe from any thread.
  *
  * Returns: %TRUE if the metadata part of @app need not be sent again
  */
@@ -1040,8 +1051,17 @@ gs_store_has_meta_from (GsStore                    *self,
 {
 	g_autoptr(GMutexLocker) locker = NULL;
 	ObjectEntry *entry;
+	guint64 quirk;
+	guint64 release_date;
+	GsAppSpecialKind special_kind;
 
 	g_return_val_if_fail (GS_IS_STORE (self), FALSE);
+	g_return_val_if_fail (GS_IS_APP (app), FALSE);
+
+	/* read before taking the store's lock, so no app is read under it */
+	quirk = gs_app_get_quirks (app);
+	release_date = gs_app_get_release_date (app);
+	special_kind = gs_app_get_special_kind (app);
 
 	locker = g_mutex_locker_new (&self->mutex);
 	entry = g_hash_table_lookup (self->objects, key);
@@ -1049,7 +1069,10 @@ gs_store_has_meta_from (GsStore                    *self,
 	       entry->last == app &&
 	       entry->has_meta &&
 	       entry->meta_gen == meta_gen &&
-	       (have & ~entry->meta_have) == 0;
+	       (have & ~entry->meta_have) == 0 &&
+	       entry->meta_quirk == quirk &&
+	       entry->meta_release_date == release_date &&
+	       entry->meta_special_kind == special_kind;
 }
 
 /**

@@ -44,6 +44,7 @@ guint		 gs_app_add_operation_observer	(GsApp			*app,
 void		 gs_app_remove_operation_observer
 						(GsApp			*app,
 						 guint			 id);
+GsAppQuirk	 gs_app_get_quirks		(GsApp		*app);
 GsAppFacts	*gs_app_snapshot_facts		(GsApp		*app,
 						 GsPluginRefineRequireFlags have,
 						 const GsGens	*gens,
