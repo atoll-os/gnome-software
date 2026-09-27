@@ -145,6 +145,9 @@ struct _GsDetailsPage
 	gboolean		 following_app;
 	/* the refine of the first stage runs */
 	gboolean		 loading;
+	/* the load which runs, or ran last, loads again the app the page
+	 * shows, as its data changed: what the page shows is kept */
+	gboolean		 reloading;
 	/* whether the page watches DETAILS_LOAD, and for which app */
 	gboolean		 load_watched;
 	GRefString		*load_subject;  /* (owned) (nullable) */
@@ -1318,11 +1321,13 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 }
 
 /* Shows the alternates the store loaded; while a load of them runs, what
- * is shown stays */
+ * is shown stays, and so it does when a load of them again failed or
+ * gave keys the store has no object for (yet) */
 static void
 gs_details_page_refresh_alternates (GsDetailsPage *self)
 {
 	const GsResultSet *result = get_ready_result (self, self->alternates_view);
+	const GsState *state = gs_store_get_state (self->store);
 	g_autoptr(GsAppList) list = NULL;
 
 	if (result == NULL) {
@@ -1340,16 +1345,32 @@ gs_details_page_refresh_alternates (GsDetailsPage *self)
 	/* the result was replaced without new keys, as a watch changed it */
 	if (self->alternates_shown && result->keys == self->alternates_keys)
 		return;
-	g_clear_pointer (&self->alternates_keys, g_ptr_array_unref);
-	self->alternates_keys = g_ptr_array_ref (result->keys);
 
+	/* a load again failed: the alternates shown are still the best known */
+	if (self->alternates_shown &&
+	    gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED)
+		return;
+
+	/* the key of an alternate may have moved since it was listed, as an
+	 * install can give the app its full key: its object is under the
+	 * key it moved to */
 	list = gs_app_list_new ();
 	for (guint i = 0; i < result->keys->len; i++) {
-		g_autoptr(GsApp) app = gs_store_dup_object (self->store, g_ptr_array_index (result->keys, i));
+		GRefString *key = gs_state_resolve_key (state, g_ptr_array_index (result->keys, i));
+		g_autoptr(GsApp) app = gs_store_dup_object (self->store, key);
 
 		if (app != NULL)
 			gs_app_list_add (list, app);
 	}
+
+	/* keys without an object give no row: rather than an empty list,
+	 * which hides the button until the next result, keep what is shown */
+	if (self->alternates_shown && result->keys->len > 0 &&
+	    gs_app_list_length (list) == 0)
+		return;
+
+	g_clear_pointer (&self->alternates_keys, g_ptr_array_unref);
+	self->alternates_keys = g_ptr_array_ref (result->keys);
 	gs_details_page_show_alternates (self, list);
 }
 
@@ -2288,6 +2309,7 @@ _set_app (GsDetailsPage *self, GsApp *app)
 
 	/* do not show all the reviews by default */
 	self->show_all_reviews = FALSE;
+	self->reloading = FALSE;
 
 	/* disconnect the old handlers */
 	if (self->app != NULL) {
@@ -2360,6 +2382,9 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 	g_autofree gchar *tmp = NULL;
 	g_autoptr(GsAppQuery) query = NULL;
 	g_autoptr(GsPluginJob) plugin_job1 = NULL;
+	gboolean reload = self->reloading;
+
+	self->reloading = FALSE;
 
 	/* print what we've got */
 	tmp = gs_app_to_string (self->app);
@@ -2372,7 +2397,13 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 	gs_details_page_refresh_screenshots (self);
 	gs_details_page_refresh_reviews (self);
 	gs_details_page_refresh_all (self);
-	gs_details_page_update_origin_button (self, FALSE);
+
+	/* on a reload, the button stays as the alternates shown left it,
+	 * usable or hidden, until the store has them again */
+	if (!reload || !self->alternates_shown)
+		gs_details_page_update_origin_button (self, FALSE);
+	else if (gtk_widget_get_visible (self->origin_box))
+		gs_details_page_update_origin_button (self, gtk_widget_get_sensitive (self->origin_box));
 
 	if (!continue_loading)
 		return;
@@ -2402,8 +2433,11 @@ gs_details_page_load_stage2 (GsDetailsPage *self,
 					    self);
 
 	/* the alternates of this load are shown once the store has them
-	 * current, at once if it has already */
-	self->alternates_shown = FALSE;
+	 * current, at once if it has already. A reload keeps those shown and
+	 * the instance of the app: taking the one of the alternates again
+	 * would load the page again, and each load may bring another */
+	if (!reload)
+		self->alternates_shown = FALSE;
 	gs_query_view_set_query (self->alternates_view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
 	gs_details_page_refresh_alternates (self);
 }
@@ -2558,6 +2592,7 @@ gs_details_page_cancel_loading (GsDetailsPage *self)
 
 	/* what is loaded next reads the metadata as it is now */
 	self->loading = FALSE;
+	self->reloading = FALSE;
 	gs_store_begin_load (self->store, DETAILS_LOAD);
 	g_cancellable_cancel (self->cancellable);
 	g_cancellable_cancel (self->slow_refine_cancellable);
@@ -2625,6 +2660,7 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
 
 	gs_details_page_cancel_loading (self);
 	self->loading = TRUE;
+	self->reloading = reload;
 	gs_details_page_update_load_watch (self);
 
 	/* get extra details about the app */
