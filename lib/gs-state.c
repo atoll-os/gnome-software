@@ -1388,6 +1388,8 @@ reduce_job_op_done (const GsState *state,
 		install->urgency = facts->install->urgency;
 		install->size_installed = facts->install->size_installed;
 		install->size_download = facts->install->size_download;
+		install->size_user_data = facts->install->size_user_data;
+		install->size_cache_data = facts->install->size_cache_data;
 		reported = gs_app_facts_new (msg->job.key, facts->kind, 0, NULL, install);
 		reported->source = job->source;
 		merged = gs_app_record_merge (old, reported, gens);
