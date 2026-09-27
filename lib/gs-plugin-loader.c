@@ -920,13 +920,23 @@ gs_plugin_loader_updates_changed (GsPluginLoader *plugin_loader)
 					    NULL);
 }
 
+/* Tells the store the data of @plugin changed, which is how every view
+ * learns about it (ARCHITECTURE.md, 9.5) */
+static void
+gs_plugin_loader_post_source_changed (GsPluginLoader  *plugin_loader,
+				      GsPlugin        *plugin,
+				      GsSourceChanged  what)
+{
+	gs_store_post (plugin_loader->store,
+		       gs_msg_new_source_changed (gs_store_register_source (plugin_loader->store, gs_plugin_get_name (plugin)),
+						  what));
+}
+
 static void
 gs_plugin_loader_job_updates_changed_cb (GsPlugin *plugin,
 					 GsPluginLoader *plugin_loader)
 {
-	gs_store_post (plugin_loader->store,
-		       gs_msg_new_source_changed (gs_store_register_source (plugin_loader->store, gs_plugin_get_name (plugin)),
-						  GS_SOURCE_CHANGED_INSTALL));
+	gs_plugin_loader_post_source_changed (plugin_loader, plugin, GS_SOURCE_CHANGED_INSTALL);
 
 	plugin_loader->updates_changed_cnt++;
 
@@ -956,15 +966,15 @@ gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 			    GsPluginLoader *plugin_loader)
 {
 	/* the plugin posts this only after its caches reflect the change */
-	gs_store_post (plugin_loader->store,
-		       gs_msg_new_source_changed (gs_store_register_source (plugin_loader->store, gs_plugin_get_name (in_plugin)),
-						  GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
+	gs_plugin_loader_post_source_changed (plugin_loader, in_plugin,
+					      GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
 
 	if (plugin_loader->reload_id != 0)
 		return;
 	/* Let also the plugins know that the reload had been initiated;
 	   The GsPluginClass::reload is a signal function, but its default
-	   implementation can be used to notify the plugin. */
+	   implementation can be used to notify the plugin. Such a plugin
+	   drops what it read (AppStream its silo), so its data changed too. */
 	for (guint i = 0; i < plugin_loader->plugins->len; i++) {
 		GsPlugin *plugin = g_ptr_array_index (plugin_loader->plugins, i);
 		GsPluginClass *plugin_class = GS_PLUGIN_GET_CLASS (plugin);
@@ -972,6 +982,8 @@ gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 			g_signal_handlers_block_by_func (plugin, gs_plugin_loader_reload_cb, plugin_loader);
 			plugin_class->reload (plugin);
 			g_signal_handlers_unblock_by_func (plugin, gs_plugin_loader_reload_cb, plugin_loader);
+			gs_plugin_loader_post_source_changed (plugin_loader, plugin,
+							      GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
 		}
 	}
 	plugin_loader->reload_id =
@@ -986,6 +998,7 @@ gs_plugin_loader_repository_changed_cb (GsPlugin *plugin,
 					GsPluginLoader *plugin_loader)
 {
 	GApplication *application = g_application_get_default ();
+	GsPlugin *appstream;
 
 	/* Can be NULL when running the tests */
 	if (application) {
@@ -993,6 +1006,13 @@ gs_plugin_loader_repository_changed_cb (GsPlugin *plugin,
 			"repository-changed",
 			repository);
 	}
+
+	/* the apps of the repository change state, not what is known about
+	 * them; AppStream has updated the state it caches for them above */
+	gs_plugin_loader_post_source_changed (plugin_loader, plugin, GS_SOURCE_CHANGED_INSTALL);
+	appstream = gs_plugin_loader_find_plugin (plugin_loader, "appstream");
+	if (appstream != NULL && appstream != plugin)
+		gs_plugin_loader_post_source_changed (plugin_loader, appstream, GS_SOURCE_CHANGED_INSTALL);
 }
 
 static void
