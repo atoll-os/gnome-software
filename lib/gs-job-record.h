@@ -85,6 +85,9 @@ void		 gs_job_record_set_op	(GsJobRecord		*job,
 gboolean	 gs_job_record_has_key	(const GsJobRecord	*job,
 					 GRefString		*key);
 gboolean	 gs_job_record_is_settled	(const GsJobRecord	*job);
+gboolean	 gs_job_record_op_shows	(const GsJobRecord	*job,
+					 const GsOpState	*op);
+gboolean	 gs_job_record_op_is_done	(const GsOpState	*op);
 
 GsOpType	 gs_op_type_for_job_kind	(GsJobKind		 kind);
 

@@ -3917,12 +3917,13 @@ describe_pending_job_cb (gpointer key,
 	DescribePendingData *data = user_data;
 	const GsOpState *op = gs_job_record_get_op (job, data->key);
 
-	if (op != NULL && op->status != GS_OP_DONE && op->status != GS_OP_FAILED)
+	if (gs_job_record_op_shows (job, op))
 		data->kinds[job->kind] = TRUE;
 }
 
-/* The store's operations on the app which are not done: queued, waiting,
- * running, or done while its state is being looked up */
+/* The store's operations the app shows (gs_job_record_op_shows()):
+ * queued, waiting, running, done while its state is being looked up, or an
+ * uninstall done while its job runs */
 static void
 gs_details_page_describe_pending_ui (GsDetailsPage *self,
                                      JsonBuilder   *builder)

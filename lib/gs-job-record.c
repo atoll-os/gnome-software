@@ -110,6 +110,45 @@ gs_job_record_has_key (const GsJobRecord *job,
 	return g_hash_table_contains (job->ops, key);
 }
 
+/**
+ * gs_job_record_op_shows:
+ * @job: a job
+ * @op: (nullable): its operation on an app
+ *
+ * Whether the app shows @op (ARCHITECTURE.md, 8.4): an operation which is
+ * still to come or in progress, or done while the lookup of its app's
+ * presence is on its way (R7). An uninstall which is done shows until its
+ * job ends too: the plugin still removes what the app leaves behind, such
+ * as its related refs, and prunes the repository, so the app is not gone
+ * until then, and saying it is would hide the uninstall from the user.
+ *
+ * Returns: %TRUE if the app shows @op
+ */
+gboolean
+gs_job_record_op_shows (const GsJobRecord *job,
+			const GsOpState   *op)
+{
+	if (op == NULL)
+		return FALSE;
+	if (op->status == GS_OP_FAILED)
+		return FALSE;
+	if (op->status != GS_OP_DONE)
+		return TRUE;
+	return job->kind == GS_JOB_KIND_UNINSTALL && !job->finished;
+}
+
+/**
+ * gs_job_record_op_is_done:
+ * @op: an operation
+ *
+ * Returns: whether @op is done, whether or not its app's presence is known
+ */
+gboolean
+gs_job_record_op_is_done (const GsOpState *op)
+{
+	return op->status == GS_OP_DONE || op->status == GS_OP_DONE_AWAITING_FACTS;
+}
+
 /* Whether nothing of @job is still to come: it finished, and no operation
  * waits for the lookup of its app's presence. */
 gboolean
