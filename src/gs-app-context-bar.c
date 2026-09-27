@@ -96,7 +96,7 @@ show_tile_for_non_applications (GsAppContextBar      *self,
 	GtkWidget *sibling;
 	GtkBox *parent_box;
 	gboolean any_siblings_visible;
-	AsComponentKind app_kind = gs_app_get_kind (self->app);
+	AsComponentKind app_kind = gs_app_handle_get_kind_or_app (self->handle, self->app);
 	gboolean is_application = (app_kind == AS_COMPONENT_KIND_DESKTOP_APP ||
 				   app_kind == AS_COMPONENT_KIND_CONSOLE_APP ||
 				   app_kind == AS_COMPONENT_KIND_WEB_APP);
@@ -132,7 +132,7 @@ update_storage_tile (GsAppContextBar *self)
 
 	g_assert (self->app != NULL);
 
-	if (gs_app_is_installed (self->app)) {
+	if (gs_app_handle_is_installed_or_app (self->handle, self->app)) {
 		guint64 size_installed, size_user_data, size_cache_data;
 		GsSizeType size_installed_type, size_user_data_type, size_cache_data_type;
 		g_autofree gchar *size_user_data_str = NULL;
@@ -513,20 +513,20 @@ update_safety_tile (GsAppContextBar *self)
 	 * though the code of the latter is technically publicly auditable. This
 	 * is because I don’t want to get into the business of maintaining lists
 	 * of ‘auditable’ source code licenses. */
-	if (gs_app_get_license_is_free (self->app)) {
+	if (gs_app_handle_get_license_is_free_or_app (self->handle, self->app)) {
 		add_to_safety_rating (&chosen_rating, descriptions,
 				      SAFETY_SAFE,
 				      /* Translators: This indicates an app’s source code is freely available, so can be audited for security.
 				       * It’s used in a context tile, so should be short. */
 				      _("Auditable code"));
-	} else if (gs_app_get_license (self->app) == NULL) {
+	} else if (gs_app_handle_get_license_or_app (self->handle, self->app) == NULL) {
 		add_to_safety_rating_full (&chosen_rating, descriptions,
 					   SAFETY_PRIVILEGED,
 					   /* Translators: This indicates an app does not specify which license it's developed under.
 					    * It’s used in a context tile, so should be short. */
 					   _("Unknown license"),
 					   FALSE);
-	} else if (g_ascii_strncasecmp (gs_app_get_license (self->app), "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0) {
+	} else if (g_ascii_strncasecmp (gs_app_handle_get_license_or_app (self->handle, self->app), "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0) {
 		add_to_safety_rating_full (&chosen_rating, descriptions,
 					   SAFETY_PROBABLY_SAFE,
 					   /* Translators: This indicates an app is not licensed under a free software license.
@@ -892,10 +892,11 @@ app_notify_cb (GObject    *obj,
 	update_tiles (self);
 }
 
-/* update_tiles() reads the record's size, quirk and permissions fields
- * (through the helpers above) and self->app's own kind, relations and
- * content rating directly; "state" is kept because update_storage_tile()
- * branches on gs_app_is_installed(), but progress and actions are read
+/* update_tiles() reads the record's size, quirk, permissions, kind and
+ * license fields (through the helpers above) and self->app's own relations
+ * and content rating directly; "state" is kept because
+ * update_storage_tile() branches on whether the app shows as installed,
+ * but progress and actions are read
  * nowhere here, so they are filtered to spare rebuilding every tile on
  * every install tick. */
 static void
