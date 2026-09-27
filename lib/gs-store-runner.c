@@ -351,18 +351,14 @@ dispatch_query (GsStoreRunner       *runner,
 		gpointer             callback_data)
 {
 	g_autoptr(GsPluginJob) plugin_job = NULL;
-	g_autofree gchar *key = gs_app_query_dup_key (run->query);
-
-	/* a key which changed since, as released-since across midnight,
-	 * ends the load asked for: the job loads under the new key */
-	if (g_strcmp0 (key, run->key) != 0) {
-		gs_store_post (runner->store, gs_msg_new_result_started (run->key, FALSE));
-		gs_store_post (runner->store, gs_msg_new_result_failed (run->key));
-	}
 
 	plugin_job = gs_plugin_job_list_apps_new (run->query,
 						  run->flags |
 						  (interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE : 0));
+	/* the job loads the result a view watches, although the query's key
+	 * changed since, as released-since across midnight: under a new key
+	 * nothing would watch it, and the watched one would not be loaded */
+	gs_plugin_job_set_store_query (plugin_job, run->key);
 	/* a prefetch keeps the keys and the objects, not a record of every
 	 * app of the catalogue (11.1): watched by a view, it is loaded again
 	 * with them. The live results are shown from their records whatever
