@@ -17,6 +17,7 @@
 #include "gs-common.h"
 #include "gs-app-row.h"
 #include "gs-plugin-private.h"
+#include "gs-query-view.h"
 #include "gs-removal-dialog.h"
 #include "gs-store.h"
 #include "gs-update-monitor.h"
@@ -51,11 +52,10 @@ struct _GsUpdatesPage
 	GsPluginLoader		*plugin_loader;
 	GsStore			*store;
 	gulong			 committed_id;
-	GsAppQuery		*query;		/* (owned), the updates: watched at
-						 * BACKGROUND since setup, at FOCUS
-						 * while shown (ARCHITECTURE.md, 9.5);
-						 * its result set is always keyed GS_QUERY_FOR_UPDATE */
-	gboolean		 watching_focus;
+	GsQueryView		*view;		/* (owned) (nullable) until setup, the updates:
+						 * watched at BACKGROUND since setup, at FOCUS
+						 * while shown (ARCHITECTURE.md, 9.5); its key
+						 * is always GS_QUERY_FOR_UPDATE */
 	gboolean		 result_loading;	/* for the load-start trace edge */
 	GPtrArray		*update_keys;	/* (nullable) (element-type GRefString), of the last list */
 	gboolean		 system_loaded;	/* the system app and the upgrades were asked for */
@@ -532,7 +532,7 @@ static void
 gs_updates_page_refresh (GsUpdatesPage *self)
 {
 	const GsState *state = gs_store_get_state (self->store);
-	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
+	const GsResultSet *result = gs_query_view_get_result (self->view);
 	GArray *sections[GS_UPDATES_SECTION_KIND_LAST];
 	GsUpdatesPageState next_state;
 	g_autoptr(GHashTable) old_sections = g_steal_pointer (&self->sections_by_key);
@@ -540,7 +540,7 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	GHashTableIter iter;
 	gpointer key;
 	gboolean is_loading;
-	GsResultStatus status = gs_state_get_result_status (state, GS_QUERY_FOR_UPDATE);
+	GsResultStatus status = gs_query_view_get_status (self->view);
 
 	/* the store loads the query itself, whenever it is watched and out
 	 * of date (9.5); this is the same edge the page's own load used to
@@ -642,7 +642,7 @@ same_key_set (GPtrArray *a,
 static void
 gs_updates_page_check_updates_changed (GsUpdatesPage *self)
 {
-	const GsResultSet *result = gs_state_lookup_result (gs_store_get_state (self->store), GS_QUERY_FOR_UPDATE);
+	const GsResultSet *result = gs_query_view_get_result (self->view);
 	gboolean first;
 
 	if (result == NULL || gs_result_set_get_status (result) != GS_RESULT_STATUS_READY)
@@ -674,16 +674,22 @@ gs_updates_page_system_is_stale (GsUpdatesPage *self)
 	       gens.meta > self->system_gens.meta;
 }
 
+/* The store replaced the updates' result set */
+static void
+gs_updates_page_view_changed_cb (GsQueryView   *view,
+				 GsUpdatesPage *self)
+{
+	gs_updates_page_check_updates_changed (self);
+	gs_updates_page_refresh (self);
+}
+
+/* Runs after gs_updates_page_view_changed_cb(), as the view connected to
+ * the store first */
 static void
 gs_updates_page_store_committed_cb (GsStore       *store,
 				    GsCommit      *commit,
 				    GsUpdatesPage *self)
 {
-	if (gs_changeset_has_query (commit->changes, GS_QUERY_FOR_UPDATE)) {
-		gs_updates_page_check_updates_changed (self);
-		gs_updates_page_refresh (self);
-	}
-
 	/* the system app and the distro upgrades are not list queries the
 	 * store can watch: while the page is shown, it loads them again when
 	 * a source changed; otherwise when it is shown next */
@@ -906,9 +912,7 @@ gs_updates_page_switch_to (GsPage *page)
 	/* the reducer loads the updates list when it is out of date
 	 * (ARCHITECTURE.md, 9.5); it is watched at BACKGROUND since setup,
 	 * so this only raises the priority while shown */
-	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-				      NULL, NULL, GS_QUERY_PRIORITY_FOCUS));
-	self->watching_focus = TRUE;
+	gs_query_view_set_priority (self->view, GS_QUERY_PRIORITY_FOCUS);
 
 	/* the system app and the distro upgrades are not list queries the
 	 * store can watch: load them here when a source changed since they
@@ -925,10 +929,7 @@ gs_updates_page_switch_from (GsPage *page)
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
 
-	if (self->watching_focus) {
-		gs_store_unwatch_query (self->store, GS_QUERY_FOR_UPDATE, GS_QUERY_PRIORITY_FOCUS);
-		self->watching_focus = FALSE;
-	}
+	gs_query_view_set_priority (self->view, GS_QUERY_PRIORITY_BACKGROUND);
 	gs_updates_page_remove_last_checked_timeout (self);
 }
 
@@ -1353,6 +1354,7 @@ gs_updates_page_setup (GsPage *page,
                        GError **error)
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
+	g_autoptr(GsAppQuery) query = NULL;
 
 	g_return_val_if_fail (GS_IS_UPDATES_PAGE (self), TRUE);
 
@@ -1410,18 +1412,22 @@ gs_updates_page_setup (GsPage *page,
 	if (!gs_plugin_loader_get_allow_updates (self->plugin_loader))
 		self->state = GS_UPDATES_PAGE_STATE_MANAGED;
 
-	self->committed_id = g_signal_connect (self->store, "committed",
-					       G_CALLBACK (gs_updates_page_store_committed_cb),
-					       self);
-
 	/* watched for the page's whole lifetime, at BACKGROUND priority: the
 	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5),
 	 * which is also what used to run at startup (gs-shell.c's
-	 * change_mode_idle()); switch_to() raises it to FOCUS while shown */
-	self->query = gs_common_updates_query_new ();
-	/* its key is always GS_QUERY_FOR_UPDATE */
-	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-				      NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND));
+	 * change_mode_idle()); switch_to() raises it to FOCUS while shown.
+	 * The view connects to the store before the page does, so the
+	 * updates are shown before the system app is looked at. */
+	query = gs_common_updates_query_new ();
+	self->view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_BACKGROUND);
+	g_signal_connect (self->view, "changed",
+			  G_CALLBACK (gs_updates_page_view_changed_cb), self);
+	gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	gs_query_view_set_active (self->view, TRUE);
+
+	self->committed_id = g_signal_connect (self->store, "committed",
+					       G_CALLBACK (gs_updates_page_store_committed_cb),
+					       self);
 
 	gs_updates_page_refresh (self);
 	return TRUE;
@@ -1500,14 +1506,9 @@ gs_updates_page_dispose (GObject *object)
 		}
 	}
 
-	if (self->store != NULL) {
-		if (self->watching_focus) {
-			gs_store_unwatch_query (self->store, GS_QUERY_FOR_UPDATE, GS_QUERY_PRIORITY_FOCUS);
-			self->watching_focus = FALSE;
-		}
-		gs_store_unwatch_query (self->store, GS_QUERY_FOR_UPDATE, GS_QUERY_PRIORITY_BACKGROUND);
-	}
-	g_clear_object (&self->query);
+	if (self->view != NULL)
+		g_signal_handlers_disconnect_by_func (self->view, gs_updates_page_view_changed_cb, self);
+	g_clear_object (&self->view);
 	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
 
 	if (self->store != NULL)
