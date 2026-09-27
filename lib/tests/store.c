@@ -264,7 +264,9 @@ test_objects_pruned (void)
 	commit_result (store, "keywords=first", key, shown_key);
 	handle = gs_store_get_handle (store, shown_key);
 
-	/* the store holds the only reference now */
+	/* the store holds the only reference now, once the app's queued
+	 * notifications, which hold one each, have run */
+	while (g_main_context_iteration (NULL, FALSE));
 	g_weak_ref_init (&weak, app);
 	g_object_unref (app);
 	assert_object (store, key);
