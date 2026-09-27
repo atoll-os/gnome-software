@@ -487,6 +487,41 @@ gs_state_lookup_job_for_key (const GsState    *state,
 	return pick_job_for_key (state->jobs, NULL, key, out_op);
 }
 
+/**
+ * gs_state_collect_job_keys:
+ * @state: the state
+ * @job_kinds: a bit (1 << GsJobKind) per kind of job to collect
+ * @out_keys: (element-type GRefString): the keys of a job of one of
+ *   @job_kinds are added to this, if it is the job an app shows the
+ *   operation of (gs_state_lookup_job_for_key())
+ *
+ * Collects the keys an "in progress" section shows even when a fresher
+ * query no longer names them (ARCHITECTURE.md, 6.5, 9.1): a running
+ * install, uninstall or update stays shown until its job ends.
+ */
+void
+gs_state_collect_job_keys (const GsState *state,
+			   guint          job_kinds,
+			   GHashTable    *out_keys)
+{
+	GHashTableIter iter;
+	gpointer id, value;
+
+	g_hash_table_iter_init (&iter, state->jobs);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		const GsJobRecord *job = value;
+
+		if ((job_kinds & (1u << job->kind)) == 0)
+			continue;
+		for (guint i = 0; i < job->keys->len; i++) {
+			GRefString *k = g_ptr_array_index (job->keys, i);
+
+			if (gs_state_lookup_job_for_key (state, k, NULL) != NULL)
+				g_hash_table_add (out_keys, k);
+		}
+	}
+}
+
 void
 gs_state_foreach_record (const GsState *state,
 			 GHFunc         func,
