@@ -533,6 +533,7 @@ read_offline_queue (const gchar *path,
 typedef struct {
 	GsStore		*store;		/* (owned) */
 	GPtrArray	*keys;		/* (owned) (element-type GRefString) */
+	GPtrArray	*apps;		/* (owned) (nullable) (element-type GsApp), of @keys */
 } QueueLoad;
 
 static void
@@ -540,6 +541,7 @@ queue_load_free (QueueLoad *load)
 {
 	g_object_unref (load->store);
 	g_ptr_array_unref (load->keys);
+	g_clear_pointer (&load->apps, g_ptr_array_unref);
 	g_free (load);
 }
 
@@ -555,6 +557,9 @@ post_queue_intents_cb (gpointer user_data)
 	for (guint i = 0; i < load->keys->len; i++) {
 		GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 
+		/* noted with the intent, which keeps the object with its job */
+		gs_store_note_object (load->store, g_ptr_array_index (load->keys, i),
+				      g_ptr_array_index (load->apps, i));
 		g_ptr_array_add (keys, g_ref_string_acquire (g_ptr_array_index (load->keys, i)));
 		gs_store_post (load->store, gs_msg_new_intent (GS_INTENT_INSTALL, keys, 0));
 	}
@@ -581,6 +586,7 @@ load_offline_queue_refined_cb (GObject      *source_object,
 	found = g_new0 (QueueLoad, 1);
 	found->store = g_object_ref (asked->store);
 	found->keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	found->apps = g_ptr_array_new_with_free_func (g_object_unref);
 
 	/* the apps asked for which are still to be installed; a wildcard
 	 * can resolve to other apps, too */
@@ -606,7 +612,7 @@ load_offline_queue_refined_cb (GObject      *source_object,
 			continue;
 		}
 
-		gs_store_note_object (found->store, key, app);
+		g_ptr_array_add (found->apps, g_object_ref (app));
 		g_ptr_array_add (found->keys, g_steal_pointer (&key));
 	}
 	if (found->keys->len == 0)

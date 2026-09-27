@@ -206,6 +206,99 @@ test_meta_sent_once (void)
 	g_assert_false (gs_store_has_meta_from (store, key, other, 1, icon));
 }
 
+/* Posts a loaded result of @query with @keys and commits it. */
+static void
+commit_result (GsStore *store, const gchar *query, GRefString *key1, GRefString *key2)
+{
+	GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	GsGens gens = { 0, 0 };
+
+	if (key1 != NULL)
+		g_ptr_array_add (keys, g_ref_string_acquire (key1));
+	if (key2 != NULL)
+		g_ptr_array_add (keys, g_ref_string_acquire (key2));
+	gs_store_post (store, gs_msg_new_result_started (query, FALSE));
+	gs_store_post (store, gs_msg_new_result (0, &gens, query, keys, FALSE));
+	gs_store_flush (store);
+}
+
+static void
+assert_no_object (GsStore *store, GRefString *key)
+{
+	g_autoptr(GsApp) object = gs_store_dup_object (store, key);
+
+	g_assert_null (object);
+}
+
+static void
+assert_object (GsStore *store, GRefString *key)
+{
+	g_autoptr(GsApp) object = gs_store_dup_object (store, key);
+
+	g_assert_nonnull (object);
+}
+
+/* The store drops the object of a key once no result set, handle or job
+ * names it, as when the result set which named it is pruned, even though
+ * its record stays; a live handle keeps it until it goes. */
+static void
+test_objects_pruned (void)
+{
+	g_autoptr(GsStore) store = gs_store_new ();
+	GsApp *app = gs_app_new ("org.example.App0");
+	g_autoptr(GsApp) shown = gs_app_new ("org.example.App1");
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GRefString) shown_key = NULL;
+	g_autoptr(GsAppHandle) handle = NULL;
+	g_autoptr(GsApp) alive = NULL;
+	GWeakRef weak;
+
+	set_up_flathub_app (app);
+	set_up_flathub_app (shown);
+	key = gs_app_key_for_app (app);
+	shown_key = gs_app_key_for_app (shown);
+	g_assert_true (key != shown_key);
+
+	gs_store_note_object (store, key, app);
+	gs_store_note_object (store, shown_key, shown);
+	commit_result (store, "keywords=first", key, shown_key);
+	handle = gs_store_get_handle (store, shown_key);
+
+	/* the store holds the only reference now */
+	g_weak_ref_init (&weak, app);
+	g_object_unref (app);
+	assert_object (store, key);
+
+	/* a result set naming the key again keeps it */
+	commit_result (store, "keywords=again", key, NULL);
+	commit_result (store, "keywords=again", NULL, NULL);
+	assert_object (store, key);
+
+	/* enough other result sets prune the first one, the least recently used */
+	for (guint i = 0; i < GS_STATE_MAX_UNWATCHED_RESULTS; i++) {
+		g_autofree gchar *query = g_strdup_printf ("keywords=term%u", i);
+
+		commit_result (store, query, NULL, NULL);
+	}
+	g_assert_null (gs_state_lookup_result (gs_store_get_state (store), "keywords=first"));
+
+	alive = g_weak_ref_get (&weak);
+	g_assert_null (alive);
+	g_weak_ref_clear (&weak);
+	assert_no_object (store, key);
+
+	/* the shown app's handle keeps its object until it goes */
+	assert_object (store, shown_key);
+	g_clear_object (&handle);
+	commit_result (store, "keywords=last", NULL, NULL);
+	assert_no_object (store, shown_key);
+
+	/* a key which is returned again has its object again */
+	gs_store_note_object (store, shown_key, shown);
+	commit_result (store, "keywords=shown", shown_key, NULL);
+	assert_object (store, shown_key);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -219,6 +312,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/store/scheduler-once-per-burst", test_scheduler_once_per_burst);
 	g_test_add_func ("/store/reduced-in-order", test_reduced_in_order);
 	g_test_add_func ("/store/meta-sent-once", test_meta_sent_once);
+	g_test_add_func ("/store/objects-pruned", test_objects_pruned);
 
 	return g_test_run ();
 }
