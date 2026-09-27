@@ -139,9 +139,27 @@ GsMsg *
 gs_msg_new_source_changed (GsSourceId      source,
 			   GsSourceChanged what)
 {
+	return gs_msg_new_source_changed_by (source, what, source);
+}
+
+/**
+ * gs_msg_new_source_changed_by:
+ * @source: the source which changed
+ * @what: what changed
+ * @cause: the source whose change made @source change, as a plugin's reload
+ *   makes the plugins it reaches drop what they read
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_source_changed_by (GsSourceId      source,
+			      GsSourceChanged what,
+			      GsSourceId      cause)
+{
 	GsMsg *msg = msg_new (GS_MSG_SOURCE_CHANGED, source, NULL);
 
 	msg->source_changed.what = what;
+	msg->source_changed.cause = cause;
 	return msg;
 }
 
@@ -235,6 +253,21 @@ GsMsg *
 gs_msg_new_job_finished (guint64 job_id)
 {
 	return job_msg_new (GS_MSG_JOB_FINISHED, job_id, NULL);
+}
+
+/**
+ * gs_msg_new_job_tail_ended:
+ * @job_id: the job
+ *
+ * The time after the loader job of @job_id ended, in which its plugin
+ * reports the changes the job made, is over.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_job_tail_ended (guint64 job_id)
+{
+	return job_msg_new (GS_MSG_JOB_TAIL_ENDED, job_id, NULL);
 }
 
 GsMsg *
@@ -346,6 +379,7 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_JOB_OP_DONE:
 	case GS_MSG_JOB_OP_FAILED:
 	case GS_MSG_JOB_FINISHED:
+	case GS_MSG_JOB_TAIL_ENDED:
 		g_clear_pointer (&msg->job.key, g_ref_string_release);
 		g_clear_pointer (&msg->job.facts, gs_app_facts_free);
 		break;

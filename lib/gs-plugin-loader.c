@@ -888,16 +888,33 @@ gs_plugin_loader_ask_untrusted_cb (GsPlugin *plugin,
 	return accepts;
 }
 
-/* Tells the store the data of @plugin changed, which is how every view
- * learns about it (ARCHITECTURE.md, 9.5) */
+static GsSourceId
+gs_plugin_loader_source_of (GsPluginLoader *plugin_loader,
+			    GsPlugin       *plugin)
+{
+	return gs_store_register_source (plugin_loader->store, gs_plugin_get_name (plugin));
+}
+
+/* Tells the store the data of @plugin changed because that of @cause did,
+ * which is how every view learns about it (ARCHITECTURE.md, 9.5) */
+static void
+gs_plugin_loader_post_source_changed_by (GsPluginLoader  *plugin_loader,
+					 GsPlugin        *plugin,
+					 GsSourceChanged  what,
+					 GsPlugin        *cause)
+{
+	gs_store_post (plugin_loader->store,
+		       gs_msg_new_source_changed_by (gs_plugin_loader_source_of (plugin_loader, plugin),
+						     what,
+						     gs_plugin_loader_source_of (plugin_loader, cause)));
+}
+
 static void
 gs_plugin_loader_post_source_changed (GsPluginLoader  *plugin_loader,
 				      GsPlugin        *plugin,
 				      GsSourceChanged  what)
 {
-	gs_store_post (plugin_loader->store,
-		       gs_msg_new_source_changed (gs_store_register_source (plugin_loader->store, gs_plugin_get_name (plugin)),
-						  what));
+	gs_plugin_loader_post_source_changed_by (plugin_loader, plugin, what, plugin);
 }
 
 static void
@@ -932,8 +949,9 @@ gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 			g_signal_handlers_block_by_func (plugin, gs_plugin_loader_reload_cb, plugin_loader);
 			plugin_class->reload (plugin);
 			g_signal_handlers_unblock_by_func (plugin, gs_plugin_loader_reload_cb, plugin_loader);
-			gs_plugin_loader_post_source_changed (plugin_loader, plugin,
-							      GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
+			gs_plugin_loader_post_source_changed_by (plugin_loader, plugin,
+								 GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL,
+								 in_plugin);
 		}
 	}
 }
@@ -958,7 +976,7 @@ gs_plugin_loader_repository_changed_cb (GsPlugin *plugin,
 	gs_plugin_loader_post_source_changed (plugin_loader, plugin, GS_SOURCE_CHANGED_INSTALL);
 	appstream = gs_plugin_loader_find_plugin (plugin_loader, "appstream");
 	if (appstream != NULL && appstream != plugin)
-		gs_plugin_loader_post_source_changed (plugin_loader, appstream, GS_SOURCE_CHANGED_INSTALL);
+		gs_plugin_loader_post_source_changed_by (plugin_loader, appstream, GS_SOURCE_CHANGED_INSTALL, plugin);
 }
 
 static void

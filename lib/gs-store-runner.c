@@ -31,7 +31,18 @@ struct _GsStoreRunner {
 	GQueue		 background;	/* (owned) (element-type QueryRun), waiting to load */
 	gboolean	 background_running;	/* a background query loads */
 	RunnerRef	*self_ref;	/* (owned), for the callback of a background load */
+	GHashTable	*tails;		/* (owned) guint64 job id → ID of the timeout ending its tail */
 };
+
+/* How long after an operation job ends its plugin may still report the
+ * change the job made, as a reload once its file monitor fires: the
+ * reducer takes a change reported in that time as the job's own. */
+#define OP_TAIL_MS 2000
+
+typedef struct {
+	GsStoreRunner	*runner;	/* (unowned), which removes the timeout when freed */
+	guint64		 job_id;
+} TailData;
 
 /* A load of a watched query's result (ARCHITECTURE.md, 9.5), with what the
  * store knew of the query when the command was reduced. */
@@ -148,6 +159,29 @@ observer_cb (GsApp      *app,
 	}
 }
 
+static gboolean
+tail_ended_cb (gpointer user_data)
+{
+	TailData *data = user_data;
+
+	g_hash_table_remove (data->runner->tails, &data->job_id);
+	gs_store_post (data->runner->store, gs_msg_new_job_tail_ended (data->job_id));
+	return G_SOURCE_REMOVE;
+}
+
+static void
+start_tail (GsStoreRunner *runner,
+	    guint64        job_id)
+{
+	TailData *data = g_new0 (TailData, 1);
+	guint id;
+
+	data->runner = runner;
+	data->job_id = job_id;
+	id = g_timeout_add_full (G_PRIORITY_DEFAULT, OP_TAIL_MS, tail_ended_cb, data, g_free);
+	g_hash_table_replace (runner->tails, g_memdup2 (&job_id, sizeof (job_id)), GUINT_TO_POINTER (id));
+}
+
 static void
 run_job_cb (GObject      *source_object,
 	    GAsyncResult *result,
@@ -174,6 +208,7 @@ run_job_cb (GObject      *source_object,
 			gs_store_post (runner->store, gs_msg_new_job_op_failed (running->job_id, key));
 	}
 	gs_store_post (runner->store, gs_msg_new_job_finished (running->job_id));
+	start_tail (runner, running->job_id);
 	gs_plugin_loader_emit_operation_finished (plugin_loader, running->plugin_job, local_error);
 
 	g_hash_table_remove (runner->running, &running->job_id);
@@ -694,6 +729,7 @@ gs_store_runner_new (GsPluginLoader *plugin_loader,
 	runner->self_ref->runner = runner;
 	runner->running = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free,
 						 (GDestroyNotify) running_job_free);
+	runner->tails = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
 	runner->committed_id = g_signal_connect (store, "committed", G_CALLBACK (committed_cb), runner);
 	runner->network_id = g_signal_connect (plugin_loader, "notify::network-available",
 					       G_CALLBACK (network_available_notify_cb), runner);
@@ -705,10 +741,17 @@ gs_store_runner_new (GsPluginLoader *plugin_loader,
 void
 gs_store_runner_free (GsStoreRunner *runner)
 {
+	GHashTableIter iter;
+	gpointer id;
+
 	g_clear_signal_handler (&runner->committed_id, runner->store);
 	g_clear_signal_handler (&runner->network_id, runner->plugin_loader);
 	g_clear_signal_handler (&runner->metered_id, runner->plugin_loader);
 	g_hash_table_unref (runner->running);
+	g_hash_table_iter_init (&iter, runner->tails);
+	while (g_hash_table_iter_next (&iter, NULL, &id))
+		g_source_remove (GPOINTER_TO_UINT (id));
+	g_hash_table_unref (runner->tails);
 	g_queue_clear_full (&runner->background, (GDestroyNotify) query_run_free);
 	runner->self_ref->runner = NULL;
 	g_rc_box_release (runner->self_ref);

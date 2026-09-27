@@ -34,7 +34,6 @@ sleep 1500
 quit
 
 [expect]
-xfail the Installed and Updates lists, watched in the background, and the alternates load again after the install: 4 list jobs, not 3
 count tiles-replaced:category @back == 0
 count load-start:category @back == 0
 never category.state!=ready @back

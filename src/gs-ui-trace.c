@@ -566,6 +566,8 @@ msg_type_to_string (GsMsgType type)
 		return "job-op-failed";
 	case GS_MSG_JOB_FINISHED:
 		return "job-finished";
+	case GS_MSG_JOB_TAIL_ENDED:
+		return "job-tail-ended";
 	case GS_MSG_ENVIRONMENT:
 		return "environment";
 	case GS_MSG_NEED:
@@ -661,6 +663,8 @@ store_committed_cb (GsStore  *store,
 		case GS_MSG_SOURCE_CHANGED:
 			json_builder_set_member_name (builder, "what");
 			json_builder_add_int_value (builder, msg->source_changed.what);
+			json_builder_set_member_name (builder, "cause");
+			json_builder_add_int_value (builder, msg->source_changed.cause);
 			break;
 		case GS_MSG_INTENT:
 			json_builder_set_member_name (builder, "kind");
@@ -678,6 +682,7 @@ store_committed_cb (GsStore  *store,
 		case GS_MSG_JOB_OP_DONE:
 		case GS_MSG_JOB_OP_FAILED:
 		case GS_MSG_JOB_FINISHED:
+		case GS_MSG_JOB_TAIL_ENDED:
 			json_builder_set_member_name (builder, "job");
 			json_builder_add_int_value (builder, (gint64) msg->job.job_id);
 			if (msg->job.key != NULL) {
