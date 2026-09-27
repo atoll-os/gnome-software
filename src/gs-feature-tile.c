@@ -104,6 +104,7 @@ struct _GsFeatureTile
 	GsApp		*app;
 	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in the store */
 	gulong		 handle_notify_id;
+	gboolean	 following_app;  /* reads the object, not the handle */
 	guint		 refresh_id;
 };
 
@@ -737,19 +738,53 @@ gs_feature_tile_new (GsApp *app)
 			     NULL);
 }
 
+/* Whether the tile reads its app off the object rather than the handle, as
+ * the gs_app_handle_*_or_app() readers do while the store does not know
+ * the app; returns whether that changed. */
+static gboolean
+gs_feature_tile_follow_app (GsFeatureTile *self)
+{
+	gboolean follow = !gs_app_handle_is_known (self->handle);
+
+	if (follow == self->following_app)
+		return FALSE;
+	self->following_app = follow;
+	return TRUE;
+}
+
 /* The name, summary and state come from the handle; progress and actions
  * show nowhere on the tile, so they are filtered to spare a refresh on
- * every install tick. */
+ * every install tick, unless they made the store know the app. */
 static void
 gs_feature_tile_handle_notify_cb (GObject    *object,
 				  GParamSpec *pspec,
 				  gpointer    user_data)
 {
+	GsFeatureTile *self = GS_FEATURE_TILE (user_data);
+
+	if (gs_feature_tile_follow_app (self)) {
+		schedule_refresh (self);
+		return;
+	}
+
 	if (g_strcmp0 (pspec->name, "progress") == 0 ||
 	    g_strcmp0 (pspec->name, "actions") == 0)
 		return;
 
-	schedule_refresh (GS_FEATURE_TILE (user_data));
+	schedule_refresh (self);
+}
+
+/* A tile hears of everything but its icons from the handle once the store
+ * knows the app, and of every change of the object before. */
+static void
+gs_feature_tile_app_notify_cb (GsApp         *app,
+			       GParamSpec    *pspec,
+			       GsFeatureTile *self)
+{
+	if (!self->following_app && g_strcmp0 (pspec->name, "icons-state") != 0)
+		return;
+
+	schedule_refresh (self);
 }
 
 /**
@@ -834,14 +869,14 @@ gs_feature_tile_set_app (GsFeatureTile *self, GsApp *app)
 
 	/* disconnect old app */
 	if (self->app != NULL)
-		g_signal_handlers_disconnect_by_func (self->app, schedule_refresh, self);
+		g_signal_handlers_disconnect_by_func (self->app, gs_feature_tile_app_notify_cb, self);
 
 	g_set_object (&self->app, app);
+	gs_feature_tile_follow_app (self);
 
-	/* a tile with a handle hears of everything else from it */
 	if (self->app != NULL) {
-		g_signal_connect_swapped (app, (self->handle != NULL) ? "notify::icons-state" : "notify",
-					  G_CALLBACK (schedule_refresh), self);
+		g_signal_connect (app, "notify",
+				  G_CALLBACK (gs_feature_tile_app_notify_cb), self);
 		schedule_refresh (self);
 	}
 

@@ -1605,14 +1605,10 @@ gs_details_page_developer_apps_create_tile_cb (gpointer item,
 					       gpointer user_data)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
-	g_autoptr(GsApp) app = gs_store_dup_object (self->store, gs_app_handle_get_key (GS_APP_HANDLE (item)));
-	GtkWidget *tile;
 
 	/* the keys shown are the watched result's, whose objects the store
-	 * keeps; without one the tile is a placeholder */
-	tile = gs_summary_tile_new (app);
-	gs_app_tile_set_store (GS_APP_TILE (tile), self->store);
-	return tile;
+	 * keeps; without one the tile is a placeholder until it has one */
+	return gs_summary_tile_new_for_handle (self->store, GS_APP_HANDLE (item), FALSE);
 }
 
 static void
@@ -2235,6 +2231,36 @@ gs_details_page_refine_slow (GsDetailsPage *self)
 					    self);
 }
 
+/* The cancellable of the repository and firmware operations the page runs
+ * on @app, which still run on a cancellable rather than being cancelled by
+ * job id (6.10). It is kept on the app, not the page, so a page showing
+ * @app again, after showing another one, can still cancel an operation it
+ * started, and knows whether it was cancelled; with @fresh, a cancelled
+ * one is replaced, for a new operation. */
+static GCancellable *
+gs_details_page_get_app_cancellable (GsApp    *app,
+				     gboolean  fresh)
+{
+	GQuark quark = g_quark_from_static_string ("gs-details-page-app-cancellable");
+	GCancellable *cancellable = g_object_get_qdata (G_OBJECT (app), quark);
+
+	if (cancellable != NULL && !(fresh && g_cancellable_is_cancelled (cancellable)))
+		return cancellable;
+
+	cancellable = g_cancellable_new ();
+	g_object_set_qdata_full (G_OBJECT (app), quark, cancellable, g_object_unref);
+	return cancellable;
+}
+
+/* Points self->app_cancellable at the one of self->app, for a new
+ * operation. */
+static void
+gs_details_page_take_app_cancellable (GsDetailsPage *self)
+{
+	g_set_object (&self->app_cancellable,
+		      gs_details_page_get_app_cancellable (self->app, TRUE));
+}
+
 static void
 _set_app (GsDetailsPage *self, GsApp *app)
 {
@@ -2269,11 +2295,10 @@ _set_app (GsDetailsPage *self, GsApp *app)
 		return;
 	}
 
-	/* the page's own, for the repository and firmware operations that
-	 * still run on a cancellable rather than being cancelled by job id
-	 * (6.10); a fresh one is never already cancelled */
-	g_clear_object (&self->app_cancellable);
-	self->app_cancellable = g_cancellable_new ();
+	/* the app's, which an operation started on it before may still run
+	 * on (gs_details_page_get_app_cancellable()) */
+	g_set_object (&self->app_cancellable,
+		      gs_details_page_get_app_cancellable (self->app, FALSE));
 
 	/* the handle, or the object while the store does not know it */
 	gs_details_page_follow_app (self);
@@ -2432,9 +2457,17 @@ gs_details_page_file_to_app_cb (GObject *source,
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
 	g_autoptr(GsPluginJobFileToApp) file_to_app_job = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean ok;
+
+	/* a cancelled load was replaced by a newer one, which this must not
+	 * end nor show as failed */
+	ok = gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &file_to_app_job, &error);
+	if (!ok && (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+		    g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED)))
+		return;
 
 	gs_details_page_end_load (self);
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &file_to_app_job, &error)) {
+	if (!ok) {
 		g_autofree gchar *str = NULL;
 		const char *file_path = g_file_peek_path (gs_plugin_job_file_to_app_get_file (file_to_app_job));
 
@@ -2464,9 +2497,17 @@ gs_details_page_url_to_app_cb (GObject *source,
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
 	g_autoptr(GsPluginJobUrlToApp) url_to_app_job = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean ok;
+
+	/* a cancelled load was replaced by a newer one, which this must not
+	 * end nor show as failed */
+	ok = gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &url_to_app_job, &error);
+	if (!ok && (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+		    g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED)))
+		return;
 
 	gs_details_page_end_load (self);
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &url_to_app_job, &error)) {
+	if (!ok) {
 		g_autofree gchar *str = NULL;
 		const char *url = gs_plugin_job_url_to_app_get_url (url_to_app_job);
 
@@ -2784,8 +2825,7 @@ gs_details_page_get_app (GsDetailsPage *self)
 static void
 gs_details_page_remove_app (GsDetailsPage *self)
 {
-	g_clear_object (&self->app_cancellable);
-	self->app_cancellable = g_cancellable_new ();
+	gs_details_page_take_app_cancellable (self);
 	gs_page_remove_app (GS_PAGE (self), self->app, self->app_cancellable);
 }
 
@@ -2836,8 +2876,7 @@ gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 		break;
 	}
 
-	g_clear_object (&self->app_cancellable);
-	self->app_cancellable = g_cancellable_new ();
+	gs_details_page_take_app_cancellable (self);
 
 	if (gs_details_page_get_app_state (self) == GS_APP_STATE_UPDATABLE_LIVE) {
 		gs_page_update_app (GS_PAGE (self), self->app, self->app_cancellable);
@@ -2851,8 +2890,7 @@ gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 static void
 gs_details_page_app_update_button_cb (GtkWidget *widget, GsDetailsPage *self)
 {
-	g_clear_object (&self->app_cancellable);
-	self->app_cancellable = g_cancellable_new ();
+	gs_details_page_take_app_cancellable (self);
 	gs_page_update_app (GS_PAGE (self), self->app, self->app_cancellable);
 }
 
