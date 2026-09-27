@@ -123,7 +123,10 @@ flatpak bundle:
     # The template parses the output of flatpak-builder, which must not
     # contain debug messages
     G_MESSAGES_DEBUG: ""
-  when: manual
+  # built on every push to this fork's wip/core, on demand elsewhere
+  rules:
+    - if: $CI_COMMIT_BRANCH == "wip/core"
+    - when: manual
   allow_failure: true
   
 # Due to the `only` clause in .publish_nightly, this will only publish on-demand
