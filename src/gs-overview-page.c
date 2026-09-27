@@ -193,11 +193,12 @@ gs_overview_page_new_query (GsOverviewPage *self,
 	case SECTION_DEPLOYMENT_FEATURED:
 		if (self->deployment_featured == NULL)
 			return NULL;
+		/* the tile (GsSummaryTile/GsFeatureTile) shows icon, name and
+		 * summary only, and nothing here filters or sorts by rating
+		 * or category: both just cost every app a refine unread. */
 		return gs_app_query_new ("deployment-featured", self->deployment_featured,
 					 "max-results", N_TILES,
-					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
-								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
 					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
 							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
 					 "license-type", license_type,
@@ -206,9 +207,7 @@ gs_overview_page_new_query (GsOverviewPage *self,
 	case SECTION_CURATED:
 		return gs_app_query_new ("is-curated", GS_APP_QUERY_TRISTATE_TRUE,
 					 "max-results", N_TILES,
-					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
-								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
 					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
 							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
 					 "license-type", license_type,
@@ -217,10 +216,12 @@ gs_overview_page_new_query (GsOverviewPage *self,
 	case SECTION_RECENT:
 		now = g_date_time_new_now_local ();
 		released_since = g_date_time_add_seconds (now, -(60 * 60 * 24 * 30));
+		/* sort/filter here use only release date, the compulsory
+		 * quirk and kind (gs_overview_page_sort_recent_cb/
+		 * filter_recent_cb below); rating is unread. */
 		return gs_app_query_new ("released-since", released_since,
 					 "max-results", N_TILES,
-					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
 					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_KEY_ID |
 							 GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
 							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
@@ -790,10 +791,10 @@ finish_verify_category_op (GetCategoriesData *op_data)
 			if (subcat == NULL)
 				continue;
 
+			/* gathered into gs_summary_tile_new() tiles too (icon,
+			 * name, summary only): rating and category are unread. */
 			query = gs_app_query_new ("category", subcat,
-						  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-									  GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
-									  GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+						  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
 						  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
 								  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
 						  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
