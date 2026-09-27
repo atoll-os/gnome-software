@@ -161,27 +161,38 @@ record_is_update (const GsAppRecord *record)
 
 /* The section of an update by stable facts (ARCHITECTURE.md, 9.1): its
  * kind and whether it is live or offline, as the store's record says
- * rather than the state an operation gives the object */
+ * rather than the state an operation gives the object; while the record
+ * is not an update, the state derived from it and the key's job */
 static GsUpdatesSectionKind
-_get_app_section (GsApp             *app,
+_get_app_section (const GsState     *state,
+		  GRefString        *key,
 		  const GsAppRecord *record)
 {
-	GsAppState state = record_is_update (record) ? record->install->presence :
-						       gs_app_get_state (app);
+	AsComponentKind kind = (record != NULL) ? record->kind : AS_COMPONENT_KIND_UNKNOWN;
+	gboolean needs_reboot = (record != NULL) && gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT);
+	GsAppState app_state;
 
-	if (gs_app_get_kind (app) == AS_COMPONENT_KIND_OPERATING_SYSTEM &&
-	    gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT))
+	if (record_is_update (record)) {
+		app_state = record->install->presence;
+	} else {
+		const GsOpState *op = NULL;
+		const GsJobRecord *job = gs_state_lookup_job_for_key (state, key, &op);
+
+		app_state = gs_compute_state (record, job, op);
+	}
+
+	if (kind == AS_COMPONENT_KIND_OPERATING_SYSTEM && needs_reboot)
 		return GS_UPDATES_SECTION_KIND_OFFLINE;
 
-	if (!gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT) &&
-	    (state == GS_APP_STATE_UPDATABLE_LIVE ||
-	     state == GS_APP_STATE_INSTALLING ||
-	     state == GS_APP_STATE_DOWNLOADING)) {
-		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_FIRMWARE)
+	if (!needs_reboot &&
+	    (app_state == GS_APP_STATE_UPDATABLE_LIVE ||
+	     app_state == GS_APP_STATE_INSTALLING ||
+	     app_state == GS_APP_STATE_DOWNLOADING)) {
+		if (kind == AS_COMPONENT_KIND_FIRMWARE)
 			return GS_UPDATES_SECTION_KIND_ONLINE_FIRMWARE;
 		return GS_UPDATES_SECTION_KIND_ONLINE;
 	}
-	if (gs_app_get_kind (app) == AS_COMPONENT_KIND_FIRMWARE)
+	if (kind == AS_COMPONENT_KIND_FIRMWARE)
 		return GS_UPDATES_SECTION_KIND_OFFLINE_FIRMWARE;
 	return GS_UPDATES_SECTION_KIND_OFFLINE;
 }
@@ -591,7 +602,7 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 		    g_hash_table_lookup_extended (old_sections, rkey, NULL, &old_section))
 			section = GPOINTER_TO_UINT (old_section);
 		else
-			section = _get_app_section (item.app, record);
+			section = _get_app_section (state, rkey, record);
 		g_hash_table_insert (self->sections_by_key, g_ref_string_acquire (rkey), GUINT_TO_POINTER (section));
 		g_array_append_val (sections[section], item);
 	}
