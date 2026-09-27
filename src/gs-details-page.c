@@ -925,6 +925,8 @@ gs_details_page_translation_banner_clicked_cb (GsDetailsPage *self)
 	AdwDialog *dialog;
 
 	dialog = ADW_DIALOG (gs_app_translation_dialog_new (self->app));
+	gs_app_translation_dialog_set_store (GS_APP_TRANSLATION_DIALOG (dialog),
+					     gs_plugin_loader_get_store (self->plugin_loader));
 	adw_dialog_present (dialog, GTK_WIDGET (self));
 }
 
@@ -3045,6 +3047,10 @@ gs_details_page_setup (GsPage *page,
 	self->shell = shell;
 
 	self->plugin_loader = g_object_ref (plugin_loader);
+
+	/* the context bar hands the store on to the dialogs it opens */
+	gs_app_context_bar_set_store (self->context_bar, gs_plugin_loader_get_store (plugin_loader));
+	gs_license_tile_set_store (self->license_tile, gs_plugin_loader_get_store (plugin_loader));
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
 	self->cancellable = g_cancellable_new ();
 	g_cancellable_connect (cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
