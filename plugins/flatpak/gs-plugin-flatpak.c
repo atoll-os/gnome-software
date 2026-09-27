@@ -1470,8 +1470,6 @@ update_apps_thread_cb (GTask        *task,
 			GsApp *app = gs_app_list_index (list_tmp, i);
 			g_autofree gchar *ref = NULL;
 
-			gs_flatpak_refine_cached_app_state (flatpak, app, interactive, cancellable);
-
 			ref = gs_flatpak_app_get_ref_display (app);
 			if (!gs_flatpak_refine_app (flatpak, app,
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_RUNTIME,
@@ -1840,8 +1838,6 @@ uninstall_apps_thread_cb (GTask        *task,
 
 			gs_app_set_size_download (app, GS_SIZE_TYPE_UNKNOWN, 0);
 			gs_app_set_size_installed (app, GS_SIZE_TYPE_UNKNOWN, 0);
-
-			gs_flatpak_refine_cached_app_state (flatpak, app, interactive, cancellable);
 
 			ref = gs_flatpak_app_get_ref_display (app);
 			if (!gs_flatpak_refine_app (flatpak, app,
@@ -2255,8 +2251,6 @@ install_apps_thread_cb (GTask        *task,
 		for (guint i = 0; i < gs_app_list_length (list_tmp); i++) {
 			GsApp *app = gs_app_list_index (list_tmp, i);
 			g_autofree gchar *ref = NULL;
-
-			gs_flatpak_refine_cached_app_state (flatpak, app, interactive, cancellable);
 
 			ref = gs_flatpak_app_get_ref_display (app);
 			if (!gs_flatpak_refine_app (flatpak, app,
