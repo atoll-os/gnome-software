@@ -205,6 +205,27 @@ test_meta_part_only (Fixture       *fx,
 	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
 }
 
+static void
+test_cache_size_only (Fixture       *fx,
+		      gconstpointer  data)
+{
+	GsAppInstall *install;
+	guint64 cache_size = 0;
+
+	/* the same version and presence as the fixture's install, but the
+	 * cache size becomes known: the only field that differs */
+	install = install_new (GS_PROVENANCE_CARRIED, GS_APP_STATE_AVAILABLE, NULL);
+	install->size_cache_data = 42;
+	post_facts (fx, NULL, install);
+	flush (fx);
+
+	g_assert_cmpuint (n_notified (fx, "size-cache-data"), ==, 1);
+	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
+
+	g_object_get (fx->handle, "size-cache-data", &cache_size, NULL);
+	g_assert_cmpuint (cache_size, ==, 42);
+}
+
 typedef struct {
 	Fixture	*fx;
 	guint	 progress_at_state;
@@ -331,6 +352,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/values", Fixture, NULL, fixture_setup, test_values, fixture_teardown);
 	g_test_add ("/app-handle/install-part-only", Fixture, NULL, fixture_setup, test_install_part_only, fixture_teardown);
 	g_test_add ("/app-handle/meta-part-only", Fixture, NULL, fixture_setup, test_meta_part_only, fixture_teardown);
+	g_test_add ("/app-handle/cache-size-only", Fixture, NULL, fixture_setup, test_cache_size_only, fixture_teardown);
 	g_test_add ("/app-handle/job-progress", Fixture, NULL, fixture_setup, test_job_progress, fixture_teardown);
 	g_test_add ("/app-handle/no-record", Fixture, NULL, fixture_setup, test_no_record, fixture_teardown);
 

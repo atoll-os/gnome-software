@@ -120,16 +120,6 @@ show_tile_for_non_applications (GsAppContextBar      *self,
 	return is_application;
 }
 
-/* The store's record of self->app's key, when the store knows it; used to
- * read the fields it carries (ARCHITECTURE.md, 9.4) instead of self->app's
- * own copy. Fields the record does not carry yet stay read from self->app
- * directly (permitted by the narrower Stage 6 goal: read-only is fine). */
-static const GsAppRecord *
-current_record (GsAppContextBar *self)
-{
-	return (self->handle != NULL) ? gs_app_handle_get_record (self->handle) : NULL;
-}
-
 static void
 update_storage_tile (GsAppContextBar *self)
 {
@@ -147,22 +137,13 @@ update_storage_tile (GsAppContextBar *self)
 		GsSizeType size_installed_type, size_user_data_type, size_cache_data_type;
 		g_autofree gchar *size_user_data_str = NULL;
 		g_autofree gchar *size_cache_data_str = NULL;
-		const GsAppRecord *record = current_record (self);
-		const GsAppInstall *install = (record != NULL) ? record->install : NULL;
 
 		/* Prefer the store's record, which is what a commit last derived
 		 * for this key; fall back to the app object directly while the
 		 * store does not know it yet (ARCHITECTURE.md, 9.4). */
-		size_installed_type = gs_app_handle_get_size_or_app (self->handle, self->app, TRUE, &size_installed);
-		if (install != NULL) {
-			size_user_data = install->size_user_data;
-			size_user_data_type = (size_user_data > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
-			size_cache_data = install->size_cache_data;
-			size_cache_data_type = (size_cache_data > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
-		} else {
-			size_user_data_type = gs_app_get_size_user_data (self->app, &size_user_data);
-			size_cache_data_type = gs_app_get_size_cache_data (self->app, &size_cache_data);
-		}
+		size_installed_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_INSTALLED, &size_installed);
+		size_user_data_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_USER_DATA, &size_user_data);
+		size_cache_data_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_CACHE_DATA, &size_cache_data);
 
 		/* Treat `0` sizes as `unknown`, to not show `0 bytes` in the text. */
 		if (size_user_data == 0)
@@ -205,7 +186,7 @@ update_storage_tile (GsAppContextBar *self)
 		guint64 app_download_size_bytes, dependencies_download_size_bytes;
 		GsSizeType app_download_size_type, dependencies_download_size_type;
 
-		app_download_size_type = gs_app_handle_get_size_or_app (self->handle, self->app, FALSE, &app_download_size_bytes);
+		app_download_size_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_DOWNLOAD, &app_download_size_bytes);
 		/* The dependencies size is a recursive computation over the
 		 * runtime and related apps; it is not in the record yet
 		 * (ARCHITECTURE.md, 4.1), so always read it from the app. */

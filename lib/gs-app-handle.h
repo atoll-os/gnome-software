@@ -45,9 +45,27 @@ guint			 gs_app_handle_progress_to_show	(GsAppHandle		*self,
 gboolean		 gs_app_handle_has_quirk_or_app	(GsAppHandle		*self,
 							 GsApp			*app,
 							 GsAppQuirk		 quirk);
+
+/**
+ * GsSizeKind:
+ * @GS_SIZE_KIND_INSTALLED: the installed size
+ * @GS_SIZE_KIND_DOWNLOAD: the download size
+ * @GS_SIZE_KIND_USER_DATA: the user data size
+ * @GS_SIZE_KIND_CACHE_DATA: the cache data size
+ *
+ * Which of the install part's four size fields
+ * gs_app_handle_get_size_or_app() reads.
+ */
+typedef enum {
+	GS_SIZE_KIND_INSTALLED,
+	GS_SIZE_KIND_DOWNLOAD,
+	GS_SIZE_KIND_USER_DATA,
+	GS_SIZE_KIND_CACHE_DATA,
+} GsSizeKind;
+
 GsSizeType		 gs_app_handle_get_size_or_app	(GsAppHandle		*self,
 							 GsApp			*app,
-							 gboolean		 installed,
+							 GsSizeKind		 kind,
 							 guint64		*out_size);
 GsAppPermissions	*gs_app_handle_dup_permissions_or_app
 							(GsAppHandle		*self,

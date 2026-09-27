@@ -38,6 +38,8 @@ typedef enum {
 	PROP_UPDATE_VERSION,
 	PROP_SIZE_INSTALLED,
 	PROP_SIZE_DOWNLOAD,
+	PROP_SIZE_USER_DATA,
+	PROP_SIZE_CACHE_DATA,
 	PROP_STATE,
 	PROP_PROGRESS,
 	PROP_ACTIONS,
@@ -104,11 +106,21 @@ install_version (const GsAppInstall *install,
 
 static guint64
 install_size (const GsAppInstall *install,
-	      gboolean            download)
+	      GsSizeKind          kind)
 {
 	if (install == NULL)
 		return 0;
-	return download ? install->size_download : install->size_installed;
+	switch (kind) {
+	case GS_SIZE_KIND_DOWNLOAD:
+		return install->size_download;
+	case GS_SIZE_KIND_USER_DATA:
+		return install->size_user_data;
+	case GS_SIZE_KIND_CACHE_DATA:
+		return install->size_cache_data;
+	case GS_SIZE_KIND_INSTALLED:
+	default:
+		return install->size_installed;
+	}
 }
 
 static AsComponentKind
@@ -178,10 +190,14 @@ notify_install (GsAppHandle        *self,
 		notify (self, PROP_VERSION);
 	if (g_strcmp0 (install_version (old, TRUE), install_version (new, TRUE)) != 0)
 		notify (self, PROP_UPDATE_VERSION);
-	if (install_size (old, FALSE) != install_size (new, FALSE))
+	if (install_size (old, GS_SIZE_KIND_INSTALLED) != install_size (new, GS_SIZE_KIND_INSTALLED))
 		notify (self, PROP_SIZE_INSTALLED);
-	if (install_size (old, TRUE) != install_size (new, TRUE))
+	if (install_size (old, GS_SIZE_KIND_DOWNLOAD) != install_size (new, GS_SIZE_KIND_DOWNLOAD))
 		notify (self, PROP_SIZE_DOWNLOAD);
+	if (install_size (old, GS_SIZE_KIND_USER_DATA) != install_size (new, GS_SIZE_KIND_USER_DATA))
+		notify (self, PROP_SIZE_USER_DATA);
+	if (install_size (old, GS_SIZE_KIND_CACHE_DATA) != install_size (new, GS_SIZE_KIND_CACHE_DATA))
+		notify (self, PROP_SIZE_CACHE_DATA);
 }
 
 static void
@@ -214,10 +230,16 @@ gs_app_handle_get_property (GObject    *object,
 		g_value_set_string (value, install_version (install_of (self->record), TRUE));
 		break;
 	case PROP_SIZE_INSTALLED:
-		g_value_set_uint64 (value, install_size (install_of (self->record), FALSE));
+		g_value_set_uint64 (value, install_size (install_of (self->record), GS_SIZE_KIND_INSTALLED));
 		break;
 	case PROP_SIZE_DOWNLOAD:
-		g_value_set_uint64 (value, install_size (install_of (self->record), TRUE));
+		g_value_set_uint64 (value, install_size (install_of (self->record), GS_SIZE_KIND_DOWNLOAD));
+		break;
+	case PROP_SIZE_USER_DATA:
+		g_value_set_uint64 (value, install_size (install_of (self->record), GS_SIZE_KIND_USER_DATA));
+		break;
+	case PROP_SIZE_CACHE_DATA:
+		g_value_set_uint64 (value, install_size (install_of (self->record), GS_SIZE_KIND_CACHE_DATA));
 		break;
 	case PROP_STATE:
 		g_value_set_enum (value, self->state);
@@ -308,6 +330,8 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 	obj_props[PROP_UPDATE_VERSION] = string_property ("update-version");
 	obj_props[PROP_SIZE_INSTALLED] = uint64_property ("size-installed");
 	obj_props[PROP_SIZE_DOWNLOAD] = uint64_property ("size-download");
+	obj_props[PROP_SIZE_USER_DATA] = uint64_property ("size-user-data");
+	obj_props[PROP_SIZE_CACHE_DATA] = uint64_property ("size-cache-data");
 
 	/**
 	 * GsAppHandle:state:
@@ -615,30 +639,39 @@ gs_app_handle_has_quirk_or_app (GsAppHandle *self,
  * gs_app_handle_get_size_or_app:
  * @self: (nullable): the #GsAppHandle of @app
  * @app: a #GsApp
- * @installed: %TRUE for the installed size, %FALSE for the download size
+ * @kind: which of the install part's four size fields to read
  * @out_size: (out): the size in bytes
  *
- * The install part's `size_installed` or `size_download` field, preferring
- * the store's record once it has an install part, and @app's own otherwise
- * (ARCHITECTURE.md, 9.4) — including while the record exists but has no
- * install part yet (`install == NULL` until something reports presence).
+ * One of the install part's size fields, preferring the store's record once
+ * it has an install part, and @app's own otherwise (ARCHITECTURE.md, 9.4) —
+ * including while the record exists but has no install part yet
+ * (`install == NULL` until something reports presence).
  *
  * Returns: a #GsSizeType
  */
 GsSizeType
 gs_app_handle_get_size_or_app (GsAppHandle *self,
 			       GsApp       *app,
-			       gboolean     installed,
+			       GsSizeKind   kind,
 			       guint64     *out_size)
 {
 	const GsAppInstall *install = install_of ((self != NULL) ? self->record : NULL);
 
 	if (install != NULL) {
-		*out_size = installed ? install->size_installed : install->size_download;
+		*out_size = install_size (install, kind);
 		return (*out_size > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
 	}
-	return installed ? gs_app_get_size_installed (app, out_size)
-			 : gs_app_get_size_download (app, out_size);
+	switch (kind) {
+	case GS_SIZE_KIND_DOWNLOAD:
+		return gs_app_get_size_download (app, out_size);
+	case GS_SIZE_KIND_USER_DATA:
+		return gs_app_get_size_user_data (app, out_size);
+	case GS_SIZE_KIND_CACHE_DATA:
+		return gs_app_get_size_cache_data (app, out_size);
+	case GS_SIZE_KIND_INSTALLED:
+	default:
+		return gs_app_get_size_installed (app, out_size);
+	}
 }
 
 /**

@@ -109,16 +109,6 @@ add_size_row (GtkListBox   *list_box,
 	gtk_list_box_append (list_box, GTK_WIDGET (row));
 }
 
-/* The store's record of self->app's key, when the store knows it; used to
- * read the fields it carries (ARCHITECTURE.md, 9.4) instead of self->app's
- * own copy. Fields the record does not carry yet stay read from self->app
- * directly (permitted by the narrower Stage 6 goal: read-only is fine). */
-static const GsAppRecord *
-current_record (GsStorageContextDialog *self)
-{
-	return (self->handle != NULL) ? gs_app_handle_get_record (self->handle) : NULL;
-}
-
 static void
 update_sizes_list (GsStorageContextDialog *self)
 {
@@ -138,8 +128,6 @@ update_sizes_list (GsStorageContextDialog *self)
 	if (gs_app_is_installed (self->app)) {
 		guint64 size_installed_bytes, size_user_data_bytes, size_cache_data_bytes;
 		GsSizeType size_installed_type, size_user_data_type, size_cache_data_type;
-		const GsAppRecord *record = current_record (self);
-		const GsAppInstall *install = (record != NULL) ? record->install : NULL;
 
 		/* Don’t list the size of the dependencies as that space likely
 		 * won’t be reclaimed unless many other apps are removed.
@@ -147,16 +135,9 @@ update_sizes_list (GsStorageContextDialog *self)
 		 * Prefer the store's record, which is what a commit last
 		 * derived for this key; fall back to the app object directly
 		 * while the store does not know it yet (ARCHITECTURE.md, 9.4). */
-		size_installed_type = gs_app_handle_get_size_or_app (self->handle, self->app, TRUE, &size_installed_bytes);
-		if (install != NULL) {
-			size_user_data_bytes = install->size_user_data;
-			size_user_data_type = (size_user_data_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
-			size_cache_data_bytes = install->size_cache_data;
-			size_cache_data_type = (size_cache_data_bytes > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
-		} else {
-			size_user_data_type = gs_app_get_size_user_data (self->app, &size_user_data_bytes);
-			size_cache_data_type = gs_app_get_size_cache_data (self->app, &size_cache_data_bytes);
-		}
+		size_installed_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_INSTALLED, &size_installed_bytes);
+		size_user_data_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_USER_DATA, &size_user_data_bytes);
+		size_cache_data_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_CACHE_DATA, &size_cache_data_bytes);
 
 		title = _("Installed Size");
 		title_size_bytes = size_installed_bytes;
@@ -187,7 +168,7 @@ update_sizes_list (GsStorageContextDialog *self)
 		guint64 size_download_bytes, size_download_dependencies_bytes;
 		GsSizeType size_download_type, size_download_dependencies_type;
 
-		size_download_type = gs_app_handle_get_size_or_app (self->handle, self->app, FALSE, &size_download_bytes);
+		size_download_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_DOWNLOAD, &size_download_bytes);
 		/* The dependencies size is a recursive computation over the
 		 * runtime and related apps; it is not in the record yet
 		 * (ARCHITECTURE.md, 4.1), so always read it from the app. */
@@ -229,12 +210,15 @@ update_sizes_list (GsStorageContextDialog *self)
 	gtk_widget_set_visible (GTK_WIDGET (self->manage_storage_label), cache_row_added);
 }
 
-/* The store's handle notifies "size-installed", "size-download" and "state"
- * (ARCHITECTURE.md, 9.3); the cache and user data sizes have no handle
- * property yet, so a change of those alone is not seen until another one
- * notifies. "state" is kept because update_sizes_list() branches on
- * gs_app_is_installed(); progress and actions are filtered, since neither
- * is read here and both change many times a second during an install. */
+/* The store's handle notifies "size-installed", "size-download",
+ * "size-cache-data", "size-user-data" and "state" (ARCHITECTURE.md, 9.3),
+ * which is every field this dialog watched app-side notify for except the
+ * dependencies sizes — those are a recursive computation with no property
+ * of their own on the app object either, so this is not a narrowing of what
+ * used to be caught. "state" is kept because update_sizes_list() branches
+ * on gs_app_is_installed(); progress and actions are filtered, since
+ * neither is read here and both change many times a second during an
+ * install. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
