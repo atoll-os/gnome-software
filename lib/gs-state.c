@@ -678,7 +678,7 @@ gs_state_collect_job_keys (const GsState *state,
 		for (guint i = 0; i < job->keys->len; i++) {
 			GRefString *k = g_ptr_array_index (job->keys, i);
 
-			if (gs_state_lookup_job_for_key (state, k, NULL) != NULL)
+			if (gs_state_lookup_job_for_key (state, k, NULL) == job)
 				g_hash_table_add (out_keys, k);
 		}
 	}
