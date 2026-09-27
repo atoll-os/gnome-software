@@ -28,6 +28,9 @@ struct _GsPageClass
 						 GsPluginLoader	*plugin_loader,
 						 GCancellable	*cancellable,
 						 GError		**error);
+	/* Called on every page when the 'show-only-free-apps' or
+	 * 'show-only-verified-apps' filters change; optional. */
+	void		(*query_filters_changed)(GsPage		 *page);
 };
 
 GsPage		*gs_page_new				(void);

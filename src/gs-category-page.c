@@ -42,7 +42,6 @@ struct _GsCategoryPage
 	GsPluginLoader	*plugin_loader;
 	GsStore		*store;  /* (owned) (nullable) until setup */
 	GsShell		*shell;  /* (unowned) (nullable), owns the page */
-	GSettings	*settings;  /* (owned) (nullable) until setup */
 	GsCategory	*category;
 	GsCategory	*subcategory;
 
@@ -695,13 +694,10 @@ store_committed_cb (GsStore        *store,
 /* The filters are part of the queries: the page shows the result sets of
  * the new ones, and keeps its tiles until they have keys */
 static void
-settings_changed_cb (GSettings      *settings,
-		     const gchar    *key,
-		     GsCategoryPage *self)
+gs_category_page_query_filters_changed (GsPage *page)
 {
-	if (!g_str_equal (key, "show-only-free-apps") &&
-	    !g_str_equal (key, "show-only-verified-apps"))
-		return;
+	GsCategoryPage *self = GS_CATEGORY_PAGE (page);
+
 	if (update_queries (self))
 		gs_category_page_refresh (self);
 }
@@ -915,9 +911,6 @@ gs_category_page_dispose (GObject *object)
 		unwatch_queries (self);
 		g_clear_signal_handler (&self->committed_id, self->store);
 	}
-	if (self->settings != NULL)
-		g_signal_handlers_disconnect_by_func (self->settings, settings_changed_cb, self);
-
 	g_clear_object (&self->category);
 	g_clear_object (&self->subcategory);
 	g_clear_object (&self->main_query);
@@ -926,7 +919,6 @@ gs_category_page_dispose (GObject *object)
 	g_clear_pointer (&self->featured_key, g_free);
 	g_clear_pointer (&self->shown_main_keys, g_ptr_array_unref);
 	g_clear_pointer (&self->shown_featured_keys, g_ptr_array_unref);
-	g_clear_object (&self->settings);
 
 	G_OBJECT_CLASS (gs_category_page_parent_class)->dispose (object);
 }
@@ -961,9 +953,6 @@ gs_category_page_setup (GsPage *page,
 	self->shell = shell;
 	self->committed_id = g_signal_connect (self->store, "committed",
 					       G_CALLBACK (store_committed_cb), self);
-	self->settings = g_settings_new ("org.gnome.software");
-	g_signal_connect (self->settings, "changed",
-			  G_CALLBACK (settings_changed_cb), self);
 
 	return TRUE;
 }
@@ -984,6 +973,7 @@ gs_category_page_class_init (GsCategoryPageClass *klass)
 	page_class->switch_to = gs_category_page_switch_to;
 	page_class->switch_from = gs_category_page_switch_from;
 	page_class->setup = gs_category_page_setup;
+	page_class->query_filters_changed = gs_category_page_query_filters_changed;
 
 	/**
 	 * GsCategoryPage:category: (nullable)
