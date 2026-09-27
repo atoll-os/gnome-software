@@ -470,6 +470,7 @@ replace_keys (GPtrArray **shown,
 static void
 gs_category_page_refresh (GsCategoryPage *self)
 {
+	const GsState *state = gs_store_get_state (self->store);
 	const GsResultSet *main_result;
 	const GsResultSet *featured_result = NULL;
 	GPtrArray *featured_keys = NULL;
