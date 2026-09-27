@@ -2484,81 +2484,38 @@ meta_was_sent (GsStore                    *store,
 	       gs_store_has_meta_from (store, key, app, gens->meta, have & GS_APP_RECORD_FIELDS);
 }
 
-/* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
- * one FACTS message per source, stamped with the generations the job was
- * dispatched with, and the result set of a list the store keeps. */
+/* Posts @apps to the store (ARCHITECTURE.md, 7.1): one FACTS message per
+ * source, stamped with the generations @gens the apps were read at, and,
+ * with a @query, the result set they are, truncated from @truncated_peak
+ * matches unless 0. A @keys_only result notes the objects and posts no
+ * facts (11.1). */
 static void
-post_job_facts (GsPluginLoader *plugin_loader,
-		GsPluginJob    *plugin_job,
-		GArray         *gens)
+post_facts (GsPluginLoader             *plugin_loader,
+	    GPtrArray                  *apps,
+	    GsPluginRefineRequireFlags  have,
+	    GsProvenance                provenance,
+	    GArray                     *gens,
+	    const gchar                *query,
+	    gboolean                    installed,
+	    gboolean                    keys_only,
+	    guint                       truncated_peak)
 {
 	GsStore *store = plugin_loader->store;
-	GsAppList *list = NULL;
-	GsProvenance provenance = GS_PROVENANCE_CARRIED;
-	GsPluginRefineRequireFlags have = 0;  /* what the job asked the plugins for */
-	g_autofree gchar *query = NULL;
-	gboolean installed = FALSE;
-	gboolean keys_only;
 	g_autoptr(GHashTable) facts_by_source = NULL;
 	g_autoptr(GPtrArray) keys = NULL;
 	GHashTableIter iter;
 	gpointer source, facts;
-
-	/* its apps reach the store another way, or not at all (11.1) */
-	if (gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_NOTHING)
-		return;
-
-	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
-		g_autoptr(GsAppQuery) app_query = NULL;
-
-		list = gs_plugin_job_list_apps_get_result_list (GS_PLUGIN_JOB_LIST_APPS (plugin_job));
-		query = store_query_for_job (plugin_job, &installed);
-		g_object_get (plugin_job, "query", &app_query, NULL);
-		if (app_query != NULL)
-			have = gs_app_query_get_refine_require_flags (app_query);
-	} else if (GS_IS_PLUGIN_JOB_REFINE (plugin_job)) {
-		GsPluginRefineFlags job_flags = 0;
-
-		list = gs_plugin_job_refine_get_result_list (GS_PLUGIN_JOB_REFINE (plugin_job));
-		g_object_get (plugin_job, "job-flags", &job_flags, "require-flags", &have, NULL);
-		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE)
-			provenance = GS_PROVENANCE_LOOKUP;
-	} else if (GS_IS_PLUGIN_JOB_FILE_TO_APP (plugin_job)) {
-		list = gs_plugin_job_file_to_app_get_result_list (GS_PLUGIN_JOB_FILE_TO_APP (plugin_job));
-	} else if (GS_IS_PLUGIN_JOB_URL_TO_APP (plugin_job)) {
-		list = gs_plugin_job_url_to_app_get_result_list (GS_PLUGIN_JOB_URL_TO_APP (plugin_job));
-	} else if (GS_IS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job)) {
-		list = gs_plugin_job_list_distro_upgrades_get_result_list (GS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job));
-	} else if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
-		   GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job) ||
-		   GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job)) {
-		/* the operation jobs refine their apps with a state lookup at
-		 * their end; the operation observer comes with stage 3 */
-		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
-			list = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
-		else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job))
-			list = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
-		else
-			list = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
-		provenance = GS_PROVENANCE_LOOKUP;
-	}
-	if (list == NULL) {
-		/* every dispatched list of a kept query ends with one message */
-		if (query != NULL)
-			gs_store_post (store, gs_msg_new_result_failed (query));
-		return;
-	}
+	GsGens result_gens;
+	GsMsg *msg;
 
 	facts_by_source = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
 						 (GDestroyNotify) g_ptr_array_unref);
 	if (query != NULL)
 		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
-	/* a prefetch posts the keys and notes their objects, without facts (11.1) */
-	keys_only = keys != NULL &&
-		    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY;
+	keys_only = keys_only && keys != NULL;
 
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
+	for (guint i = 0; i < apps->len; i++) {
+		GsApp *app = g_ptr_array_index (apps, i);
 		g_autoptr(GsPlugin) plugin = NULL;
 		GsSourceId app_source;
 		GPtrArray *source_facts;
@@ -2605,22 +2562,125 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		gs_store_post (store, gs_msg_new_facts (GPOINTER_TO_UINT (source), &source_gens, facts));
 	}
 
-	if (keys != NULL) {
-		/* a list spans sources: its generations are the sums of theirs,
-		 * which increase whenever any of them changes */
-		GsGens result_gens = { gs_gens_array_sum_meta (gens), gs_gens_array_sum_install (gens) };
-		GsMsg *msg;
+	if (keys == NULL)
+		return;
 
-		if (gs_app_list_has_flag (list, GS_APP_LIST_FLAG_IS_TRUNCATED))
-			msg = gs_msg_new_result_truncated (0, &result_gens, query,
-							   g_steal_pointer (&keys), installed,
-							   gs_app_list_get_size_peak (list));
+	/* a list spans sources: its generations are the sums of theirs,
+	 * which increase whenever any of them changes */
+	result_gens.meta = gs_gens_array_sum_meta (gens);
+	result_gens.install = gs_gens_array_sum_install (gens);
+	if (truncated_peak > 0)
+		msg = gs_msg_new_result_truncated (0, &result_gens, query,
+						   g_steal_pointer (&keys), installed,
+						   truncated_peak);
+	else
+		msg = gs_msg_new_result (0, &result_gens, query,
+					 g_steal_pointer (&keys), installed);
+	msg->result.keys_only = keys_only;
+	gs_store_post (store, msg);
+}
+
+/**
+ * gs_plugin_loader_post_list_facts:
+ * @plugin_loader: a #GsPluginLoader
+ * @apps: (element-type GsApp): the apps of the result, in order
+ * @query: the key of the result set they are
+ * @installed: whether the query lists installed apps
+ * @truncated_peak: how many apps matched, if @apps is truncated; else 0
+ * @have: what the apps were refined with
+ * @gens: (element-type GsGens): the generations the apps were read at
+ *
+ * Posts @apps to the store exactly as a finished list job of @query
+ * which read them would: their facts, carried, and the result set.
+ */
+void
+gs_plugin_loader_post_list_facts (GsPluginLoader             *plugin_loader,
+				  GPtrArray                  *apps,
+				  const gchar                *query,
+				  gboolean                    installed,
+				  guint                       truncated_peak,
+				  GsPluginRefineRequireFlags  have,
+				  GArray                     *gens)
+{
+	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
+	g_return_if_fail (query != NULL);
+
+	post_facts (plugin_loader, apps, have, GS_PROVENANCE_CARRIED, gens,
+		    query, installed, FALSE, truncated_peak);
+}
+
+/* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
+ * one FACTS message per source, stamped with the generations the job was
+ * dispatched with, and the result set of a list the store keeps. */
+static void
+post_job_facts (GsPluginLoader *plugin_loader,
+		GsPluginJob    *plugin_job,
+		GArray         *gens)
+{
+	GsAppList *list = NULL;
+	GsProvenance provenance = GS_PROVENANCE_CARRIED;
+	GsPluginRefineRequireFlags have = 0;  /* what the job asked the plugins for */
+	g_autofree gchar *query = NULL;
+	gboolean installed = FALSE;
+	g_autoptr(GPtrArray) apps = NULL;
+	guint truncated_peak = 0;
+
+	/* its apps reach the store another way, or not at all (11.1) */
+	if (gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_NOTHING)
+		return;
+
+	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
+		g_autoptr(GsAppQuery) app_query = NULL;
+
+		list = gs_plugin_job_list_apps_get_result_list (GS_PLUGIN_JOB_LIST_APPS (plugin_job));
+		query = store_query_for_job (plugin_job, &installed);
+		g_object_get (plugin_job, "query", &app_query, NULL);
+		if (app_query != NULL)
+			have = gs_app_query_get_refine_require_flags (app_query);
+	} else if (GS_IS_PLUGIN_JOB_REFINE (plugin_job)) {
+		GsPluginRefineFlags job_flags = 0;
+
+		list = gs_plugin_job_refine_get_result_list (GS_PLUGIN_JOB_REFINE (plugin_job));
+		g_object_get (plugin_job, "job-flags", &job_flags, "require-flags", &have, NULL);
+		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE)
+			provenance = GS_PROVENANCE_LOOKUP;
+	} else if (GS_IS_PLUGIN_JOB_FILE_TO_APP (plugin_job)) {
+		list = gs_plugin_job_file_to_app_get_result_list (GS_PLUGIN_JOB_FILE_TO_APP (plugin_job));
+	} else if (GS_IS_PLUGIN_JOB_URL_TO_APP (plugin_job)) {
+		list = gs_plugin_job_url_to_app_get_result_list (GS_PLUGIN_JOB_URL_TO_APP (plugin_job));
+	} else if (GS_IS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job)) {
+		list = gs_plugin_job_list_distro_upgrades_get_result_list (GS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job));
+	} else if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
+		   GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job) ||
+		   GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job)) {
+		/* the operation jobs refine their apps with a state lookup at
+		 * their end; the operation observer comes with stage 3 */
+		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
+			list = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
+		else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job))
+			list = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
 		else
-			msg = gs_msg_new_result (0, &result_gens, query,
-						 g_steal_pointer (&keys), installed);
-		msg->result.keys_only = keys_only;
-		gs_store_post (store, msg);
+			list = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
+		provenance = GS_PROVENANCE_LOOKUP;
 	}
+	if (list == NULL) {
+		/* every dispatched list of a kept query ends with one message */
+		if (query != NULL)
+			gs_store_post (plugin_loader->store, gs_msg_new_result_failed (query));
+		return;
+	}
+
+	/* the list keeps its apps while they are posted */
+	apps = g_ptr_array_sized_new (gs_app_list_length (list));
+	for (guint i = 0; i < gs_app_list_length (list); i++)
+		g_ptr_array_add (apps, gs_app_list_index (list, i));
+	if (gs_app_list_has_flag (list, GS_APP_LIST_FLAG_IS_TRUNCATED))
+		truncated_peak = MAX (gs_app_list_get_size_peak (list), 1);
+
+	/* a prefetch posts the keys and notes their objects, without facts (11.1) */
+	post_facts (plugin_loader, apps, have, provenance, gens, query, installed,
+		    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY,
+		    truncated_peak);
 }
 
 static void

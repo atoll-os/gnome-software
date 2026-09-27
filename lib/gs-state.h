@@ -60,7 +60,8 @@ typedef struct {
 	guint		 n_loading;	/* list jobs dispatched and not ended */
 	guint64		 last_used;	/* when a load or a view last used it, to prune */
 	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views showing it, per priority */
-	gboolean	 requested;	/* a GS_COMMAND_RUN_QUERY whose job did not start yet */
+	gboolean	 requested;	/* a GS_COMMAND_RUN_QUERY whose job did not start yet,
+					 * or a GS_COMMAND_PROMOTE_QUERY */
 	GsQueryPriority	 requested_priority;	/* the priority it was asked for with */
 	gboolean	 rerun;		/* a source changed while it loaded */
 } GsResultSet;
@@ -97,6 +98,7 @@ typedef enum {
 	GS_COMMAND_REFINE,		/* refine the key for a view's need */
 	GS_COMMAND_RUN_QUERY,		/* load the result of a watched query */
 	GS_COMMAND_RUN_LOAD,		/* load a view's watched load */
+	GS_COMMAND_PROMOTE_QUERY,	/* post the records of a keys-only result from its objects */
 } GsCommandType;
 
 typedef struct {
@@ -107,8 +109,9 @@ typedef struct {
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
-	gchar		*query;		/* (nullable), GS_COMMAND_RUN_QUERY: the query's key */
-	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY */
+	gchar		*query;		/* (nullable), GS_COMMAND_RUN_QUERY and
+					 * GS_COMMAND_PROMOTE_QUERY: the query's key */
+	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY and GS_COMMAND_PROMOTE_QUERY */
 	gchar		*load;		/* (nullable), GS_COMMAND_RUN_LOAD: the load's key */
 } GsCommand;
 

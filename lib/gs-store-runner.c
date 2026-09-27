@@ -431,6 +431,61 @@ run_query (GsStoreRunner   *runner,
 	dispatch_query (runner, run, TRUE, NULL, NULL);
 }
 
+/* Posts the records of a result whose load posted its keys only, from the
+ * objects that load noted (ARCHITECTURE.md, 11.1), exactly as a finished
+ * list job of its query would have: they were refined with the query's
+ * flags, and nothing changed since, so listing them again would read the
+ * same. A result which is not current any more, or one of whose objects
+ * the store dropped, is loaded again instead. */
+static void
+promote_query (GsStoreRunner   *runner,
+	       const GsCommand *command)
+{
+	const GsResultSet *current = gs_state_lookup_result (gs_store_get_state (runner->store), command->query);
+	g_autoptr(GsResultSet) result = NULL;
+	g_autoptr(GsAppQuery) query = NULL;
+	g_autoptr(GArray) gens = NULL;
+	g_autoptr(GPtrArray) apps = NULL;
+	GsPluginListAppsFlags flags;
+	GsAppListSortFunc presort_func;
+	gpointer presort_data;
+
+	if (current == NULL || !current->keys_only) {
+		run_query (runner, command);
+		return;
+	}
+	/* posting commits: keep what the state held */
+	result = gs_result_set_ref ((GsResultSet *) current);
+
+	query = gs_store_dup_query_spec (runner->store, command->query, &flags,
+					 &presort_func, &presort_data);
+	gens = gs_store_dup_gens (runner->store);
+	if (query == NULL ||
+	    gs_gens_array_sum_meta (gens) != result->gens.meta ||
+	    gs_gens_array_sum_install (gens) != result->gens.install) {
+		run_query (runner, command);
+		return;
+	}
+
+	apps = g_ptr_array_new_full (result->keys->len, g_object_unref);
+	for (guint i = 0; i < result->keys->len; i++) {
+		GsApp *app = gs_store_dup_object (runner->store, g_ptr_array_index (result->keys, i));
+
+		if (app == NULL) {
+			run_query (runner, command);
+			return;
+		}
+		g_ptr_array_add (apps, app);
+	}
+
+	gs_store_post (runner->store, gs_msg_new_result_started (command->query, result->installed));
+	gs_plugin_loader_post_list_facts (runner->plugin_loader, apps, command->query,
+					  result->installed,
+					  result->truncated ? MAX (result->size_peak, 1) : 0,
+					  gs_app_query_get_refine_require_flags (query),
+					  gens);
+}
+
 static gchar *
 offline_queue_path (void)
 {
@@ -701,6 +756,9 @@ committed_cb (GsStore  *store,
 			break;
 		case GS_COMMAND_RUN_QUERY:
 			run_query (runner, command);
+			break;
+		case GS_COMMAND_PROMOTE_QUERY:
+			promote_query (runner, command);
 			break;
 		default:
 			break;

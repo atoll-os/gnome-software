@@ -1858,6 +1858,35 @@ patch_add_run_query (GsPatch     *patch,
 	result->rerun = FALSE;
 }
 
+/* Asks for the records of @result, an unpublished copy the patch will
+ * hold, whose last load posted its keys only: the runner posts them from
+ * the objects that load noted, as the load would have, or loads it again.
+ * It is busy meanwhile, so it is promoted once, and it is not asked for
+ * again at a higher priority, as a promote does not wait in a queue. */
+static void
+patch_add_promote_query (GsPatch     *patch,
+			 GsResultSet *result)
+{
+	GsCommand *command = g_new0 (GsCommand, 1);
+
+	command->type = GS_COMMAND_PROMOTE_QUERY;
+	command->query = g_strdup (result->query);
+	command->query_priority = result_get_priority (result);
+	g_ptr_array_add (patch->commands, command);
+	result->requested = TRUE;
+	result->requested_priority = GS_QUERY_PRIORITY_LAST - 1;
+	result->rerun = FALSE;
+}
+
+/* Whether a view shows @result, which is current, from keys only, so that
+ * it asks for its records */
+static gboolean
+result_wants_promote (const GsResultSet *result)
+{
+	return result->keys_only && !result_is_busy (result) &&
+	       result_get_priority (result) > GS_QUERY_PRIORITY_BACKGROUND;
+}
+
 /* A load of @result ended: when a source changed while it ran, a watched
  * result which is still stale is loaded once more. A burst of changes
  * during a load so costs one more load, not one per change (9.5).
@@ -1879,6 +1908,9 @@ result_load_ended (const GsState *state,
 	    gs_result_set_get_n_watchers (result) > 0 &&
 	    result_is_stale_at (result, &sums))
 		patch_add_run_query (patch, result);
+	/* a prefetch which ended while a view already showed it */
+	else if (loaded && result_wants_promote (result))
+		patch_add_promote_query (patch, result);
 	result->rerun = FALSE;
 }
 
@@ -2047,11 +2079,10 @@ reduce_watch (const GsState *state,
 	else if (result->requested && result->n_loading == 0 &&
 		 msg->watch.priority > result->requested_priority)
 		patch_add_run_query (patch, result);
-	/* a prefetch posted no records, which a view shows: shown, it is
-	 * loaded again with them */
-	else if (result->keys_only && !result_is_busy (result) &&
-		 msg->watch.priority > GS_QUERY_PRIORITY_BACKGROUND)
-		patch_add_run_query (patch, result);
+	/* a prefetch posted no records, which a view shows: shown, they
+	 * are posted from the objects it noted */
+	else if (result_wants_promote (result))
+		patch_add_promote_query (patch, result);
 	patch_set_result (patch, state, result);
 }
 
