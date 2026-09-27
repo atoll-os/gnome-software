@@ -1041,6 +1041,62 @@ gs_app_provided_items_func (void)
 	g_assert_null (gs_app_get_provided_for_kind (app, AS_PROVIDED_KIND_BINARY));
 }
 
+static void
+count_notify_cb (GObject    *object,
+		 GParamSpec *pspec,
+		 gpointer    user_data)
+{
+	GPtrArray *names = user_data;
+
+	g_ptr_array_add (names, (gpointer) g_param_spec_get_name (pspec));
+}
+
+static void
+drain_default_context (void)
+{
+	while (g_main_context_iteration (NULL, FALSE));
+}
+
+/* The setters queue a notification only for an app something listens to,
+ * and one idle per app however many properties change before it runs. */
+static void
+gs_app_queue_notify_func (void)
+{
+	g_autoptr(GsApp) app = gs_app_new ("a.desktop");
+	g_autoptr(GPtrArray) names = g_ptr_array_new ();
+	gulong id;
+
+	drain_default_context ();
+
+	/* nothing listens: nothing is queued */
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "A");
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+	g_assert_false (g_main_context_pending (NULL));
+
+	/* a detailed listener: only its property queues, once */
+	id = g_signal_connect (app, "notify::name", G_CALLBACK (count_notify_cb), names);
+	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, "Summary");
+	g_assert_false (g_main_context_pending (NULL));
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "B");
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "C");
+	drain_default_context ();
+	g_assert_cmpuint (names->len, ==, 1);
+	g_assert_cmpstr (g_ptr_array_index (names, 0), ==, "name");
+	g_signal_handler_disconnect (app, id);
+	g_ptr_array_set_size (names, 0);
+
+	/* a plain listener: every property, in the order first queued */
+	id = g_signal_connect (app, "notify", G_CALLBACK (count_notify_cb), names);
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "D");
+	gs_app_set_progress (app, 50);
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "E");
+	drain_default_context ();
+	g_assert_cmpuint (names->len, ==, 2);
+	g_assert_cmpstr (g_ptr_array_index (names, 0), ==, "name");
+	g_assert_cmpstr (g_ptr_array_index (names, 1), ==, "progress");
+	g_signal_handler_disconnect (app, id);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1058,6 +1114,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app", gs_app_func);
 	g_test_add_func ("/gnome-software/lib/app/progress-clamping", gs_app_progress_clamping_func);
 	g_test_add_func ("/gnome-software/lib/app/state-recover", gs_app_state_recover_func);
+	g_test_add_func ("/gnome-software/lib/app/queue-notify", gs_app_queue_notify_func);
 	g_test_add_func ("/gnome-software/lib/app{addons}", gs_app_addons_func);
 	g_test_add_func ("/gnome-software/lib/app{unique-id}", gs_app_unique_id_func);
 	g_test_add_func ("/gnome-software/lib/app/list{pending-dedupe}", gs_app_list_pending_dedupe_func);
