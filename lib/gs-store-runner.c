@@ -399,10 +399,13 @@ pop_foreground_query (GsStoreRunner *runner,
 }
 
 /* Starts the next prefetch, one at a time, once the foreground settled
- * (gs_state_foreground_busy()): the plugins run their list and refine jobs
- * on one worker thread each, in the order they got them, so a prefetch
- * started earlier would hold up the lists on screen. The runner looks
- * again after every commit. */
+ * (gs_state_foreground_busy()). The Flatpak and AppStream plugins run a
+ * prefetch in their background lane, so it no longer holds up a list on
+ * screen which comes after it; but it still takes the CPU and the disk from
+ * the first load of what is on screen (refining a category's apps is most
+ * of the startup's work), and the plugins without lanes, and PackageKit's
+ * daemon, still run their jobs one after the other. The runner looks again
+ * after every commit. */
 static void
 run_next_background_query (GsStoreRunner *runner)
 {

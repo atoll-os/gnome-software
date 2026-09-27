@@ -608,7 +608,7 @@ gs_installed_page_switch_to (GsPage *page)
  *
  * Keeps the installed apps loaded, and current, while the page is not
  * shown; called once the overview was shown, so this list does not hold
- * the plugins up before it.
+ * up the overview's category counts, which load one at a time with it.
  */
 void
 gs_installed_page_keep_live (GsInstalledPage *self)
@@ -662,8 +662,8 @@ gs_installed_page_setup (GsPage *page,
 	/* watched for the page's whole lifetime, at BACKGROUND priority: the
 	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5). It is
 	 * watched from gs_installed_page_keep_live(), once the overview was
-	 * shown, as the plugins run one list at a time and this one is not
-	 * shown; switch_to() raises it to FOCUS while shown */
+	 * shown, as the store loads the background lists one at a time and
+	 * this one is not shown; switch_to() raises it to FOCUS while shown */
 	query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
 				  "refine-require-flags", gs_installed_page_get_refine_require_flags (self),
 				  "filter-func", filter_app_kinds_cb,

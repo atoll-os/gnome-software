@@ -36,6 +36,13 @@
  * any of the input AppStream catalog files change. This typically happens when
  * repository metadata is updated or an app is installed or removed.
  *
+ * The worker thread has two lanes (gs_worker_thread_new_with_lanes()): the
+ * interactive jobs run in one and the others, such as a prefetch, in the
+ * other, so a job the user waits for never waits for a background one. The
+ * jobs of both read the silo, and the table of its installed apps built with
+ * it, while they hold the silo wrapper, which rebuilds them only once no job
+ * holds it.
+ *
  * Methods:     | AddCategory
  * Refines:     | [source]->[name,summary,pixbuf,id,kind]
  */
@@ -738,7 +745,7 @@ gs_plugin_appstream_setup_async (GsPlugin            *plugin,
 	g_task_set_source_tag (task, gs_plugin_appstream_setup_async);
 
 	/* Start up a worker thread to process all the plugin’s function calls. */
-	self->worker = gs_worker_thread_new ("gs-plugin-appstream");
+	self->worker = gs_worker_thread_new_with_lanes ("gs-plugin-appstream");
 	notify_cpu_priority_cb (G_OBJECT (self), NULL, NULL);
 
 	/* Queue a job to check the silo, which will cause it to be loaded. */

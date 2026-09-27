@@ -1034,8 +1034,9 @@ change_mode_idle (gpointer user_data)
 
 	/* The overview is shown: the Updates and Installed pages keep their
 	 * lists loaded from now on, and the store loads them again when their
-	 * sources change (ARCHITECTURE.md, 9.5). Not before, as the plugins
-	 * run one list at a time, and the overview's come first. */
+	 * sources change (ARCHITECTURE.md, 9.5). Not before: the store loads
+	 * the background lists one at a time, and the overview's category
+	 * counts come first. */
 	gs_updates_page_keep_live (GS_UPDATES_PAGE (shell->pages[GS_SHELL_MODE_UPDATES]));
 	gs_installed_page_keep_live (GS_INSTALLED_PAGE (shell->pages[GS_SHELL_MODE_INSTALLED]));
 

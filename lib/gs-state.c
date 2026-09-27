@@ -384,8 +384,9 @@ gs_result_set_is_foreground (const GsResultSet *result)
  * Whether what is on screen still waits for something: a result a view
  * shows (gs_result_set_is_foreground()), or a watched load, waits for its
  * first load. The runner holds the prefetch meanwhile
- * (%GS_QUERY_PRIORITY_BACKGROUND), whose jobs would otherwise queue ahead
- * of the foreground's on the plugins' worker threads. What failed, or
+ * (%GS_QUERY_PRIORITY_BACKGROUND), whose jobs would otherwise take the CPU
+ * and the disk from the foreground's, and queue ahead of them in the
+ * plugins which run their jobs one at a time. What failed, or
  * loaded before and loads again, shows what it has and does not wait, so
  * nothing holds the prefetch for longer than a first load takes.
  *

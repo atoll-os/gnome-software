@@ -23,6 +23,13 @@
  * apps. These are operations which might take a long time to complete, and we
  * don’t want them blocking other flatpak plugin operations in the meantime,
  * such as listing apps. The other worker thread is for all other operations.
+ * It has two lanes (gs_worker_thread_new_with_lanes()): the interactive jobs
+ * run in one and the others, such as a prefetch or the list of updates, in
+ * the other, so a list or refine the user waits for never waits for a
+ * background one. The lanes share what the long running worker already
+ * shares with them: the #GsFlatpak installations, which keep a separate
+ * #FlatpakInstallation per interactivity and lock their caches, the silo
+ * wrapper, which lets several threads read the silo, and the plugin cache.
  */
 
 #include <config.h>
@@ -307,7 +314,7 @@ gs_plugin_flatpak_setup_async (GsPlugin            *plugin,
 	g_assert (self->installations == NULL || self->installations->len == 0);
 
 	/* Start up two worker threads to process all the plugin’s function calls. */
-	self->worker = gs_worker_thread_new ("gs-plugin-flatpak");
+	self->worker = gs_worker_thread_new_with_lanes ("gs-plugin-flatpak");
 	self->long_running_worker = gs_worker_thread_new ("gs-plugin-flatpak-long");
 
 	notify_cpu_priority_cb (G_OBJECT (self), NULL, NULL);
