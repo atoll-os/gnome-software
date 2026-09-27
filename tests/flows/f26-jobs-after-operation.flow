@@ -28,7 +28,7 @@ sleep 7000
 quit
 
 [expect]
-xfail the Installed and Updates lists, watched in the background, and the alternates load again after the install: 3 list jobs, not 2
+xfail the details page refreshes for the metadata part of the plugin's reload after the install: 8 refines, not 3
 count job-added:GsPluginJobInstallApps @op == 1
 count job-added:GsPluginJobListApps @op <= 2
 count job-added:GsPluginJobRefine @op <= 3
