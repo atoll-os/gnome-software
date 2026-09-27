@@ -5359,6 +5359,16 @@ gs_app_has_quirk (GsApp *app, GsAppQuirk quirk)
 	return (priv->quirk & quirk) > 0;
 }
 
+/* The whole quirk bitmask, as gs_app_snapshot_facts() copies it */
+GsAppQuirk
+gs_app_get_quirks (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_return_val_if_fail (GS_IS_APP (app), GS_APP_QUIRK_NONE);
+
+	return priv->quirk;
+}
+
 /**
  * gs_app_add_quirk:
  * @app: a #GsApp

@@ -41,6 +41,7 @@ void		 gs_app_set_operation_observer	(GsApp			*app,
 						 GsOperationObserverFunc func,
 						 gpointer		 user_data,
 						 GDestroyNotify		 user_data_free);
+GsAppQuirk	 gs_app_get_quirks		(GsApp		*app);
 GsAppFacts	*gs_app_snapshot_facts		(GsApp		*app,
 						 GsPluginRefineRequireFlags have,
 						 const GsGens	*gens,
