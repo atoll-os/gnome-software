@@ -114,6 +114,47 @@ test_live_queries (void)
 	assert_key (for_update, GS_QUERY_FOR_UPDATE);
 }
 
+static gint
+other_sort_cb (GsApp *app1, GsApp *app2, gpointer user_data)
+{
+	return 1;
+}
+
+/* Outside the live results, queries which filter, sort or deduplicate
+ * differently list different apps, so they have different keys */
+static void
+test_funcs (void)
+{
+	const gchar *keywords[] = { "gimp", NULL };
+	g_autoptr(GsAppQuery) plain = gs_app_query_new ("keywords", keywords, "max-results", 3, NULL);
+	g_autoptr(GsAppQuery) sorted = gs_app_query_new ("keywords", keywords, "max-results", 3,
+							 "sort-func", sort_cb, NULL);
+	g_autoptr(GsAppQuery) sorted_again = gs_app_query_new ("keywords", keywords, "max-results", 3,
+							       "sort-func", sort_cb, NULL);
+	g_autoptr(GsAppQuery) sorted_other = gs_app_query_new ("keywords", keywords, "max-results", 3,
+							       "sort-func", other_sort_cb, NULL);
+	g_autoptr(GsAppQuery) filtered = gs_app_query_new ("keywords", keywords, "max-results", 3,
+							   "filter-func", filter_cb, NULL);
+	g_autoptr(GsAppQuery) deduped = gs_app_query_new ("keywords", keywords, "max-results", 3,
+							  "dedupe-flags", GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT, NULL);
+	g_autoptr(GsAppQuery) refined = gs_app_query_new ("keywords", keywords, "max-results", 3,
+							  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON, NULL);
+	g_autofree gchar *key_plain = key_at (plain);
+	g_autofree gchar *key_sorted = key_at (sorted);
+	g_autofree gchar *key_sorted_again = key_at (sorted_again);
+	g_autofree gchar *key_sorted_other = key_at (sorted_other);
+	g_autofree gchar *key_filtered = key_at (filtered);
+	g_autofree gchar *key_deduped = key_at (deduped);
+	g_autofree gchar *key_refined = key_at (refined);
+
+	g_assert_cmpstr (key_sorted, ==, key_sorted_again);
+	g_assert_cmpstr (key_sorted, !=, key_plain);
+	g_assert_cmpstr (key_sorted, !=, key_sorted_other);
+	g_assert_cmpstr (key_filtered, !=, key_plain);
+	g_assert_cmpstr (key_deduped, !=, key_plain);
+	g_assert_cmpstr (key_refined, ==, key_plain);
+}
+
 /* The properties are in a fixed order, whatever order they were set in */
 static void
 test_order (void)
@@ -157,6 +198,7 @@ main (int argc, char **argv)
 
 	g_test_add_func ("/app-query-key/table", test_table);
 	g_test_add_func ("/app-query-key/live-queries", test_live_queries);
+	g_test_add_func ("/app-query-key/funcs", test_funcs);
 	g_test_add_func ("/app-query-key/order", test_order);
 	g_test_add_func ("/app-query-key/released-since-days", test_released_since_days);
 

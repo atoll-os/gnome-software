@@ -52,6 +52,7 @@
 #include "gs-app-query.h"
 #include "gs-enums.h"
 #include "gs-plugin-types.h"
+#include "gs-state.h"
 #include "gs-utils.h"
 
 #define GS_TYPE_COMPONENT_KIND_ARRAY (gs_component_kind_array_get_type ())
@@ -1669,6 +1670,19 @@ key_append_uint (GString     *key,
 	g_string_append_printf (key, "%u", value);
 }
 
+/* A function and its user data, by address: the key names a result set of
+ * this process only, so the addresses tell the functions apart */
+static void
+key_append_func (GString     *key,
+		 const gchar *name,
+		 guintptr     func,
+		 gpointer     user_data)
+{
+	key_append_name (key, name);
+	g_string_append_printf (key, "%" G_GINTPTR_MODIFIER "x,%" G_GINTPTR_MODIFIER "x",
+				func, (guintptr) user_data);
+}
+
 static void
 key_append_tristate (GString            *key,
 		     const gchar        *name,
@@ -1751,6 +1765,23 @@ gs_app_query_dup_key_at (GsAppQuery *self,
 	if (self->max_results != 0)
 		key_append_uint (key, "max-results", self->max_results);
 
+	/* the store keeps the two live result sets from the install state
+	 * alone, whatever a job filtered, sorted or deduplicated (9.1), so
+	 * those are not part of their keys */
+	if (g_str_equal (key->str, GS_QUERY_INSTALLED) ||
+	    g_str_equal (key->str, GS_QUERY_FOR_UPDATE))
+		return g_string_free (g_steal_pointer (&key), FALSE);
+
+	/* otherwise they change which apps a job lists, and in which order,
+	 * which the result set keeps; the refine flags only change which
+	 * fields are read, which the store tracks per record */
+	if (self->filter_func != NULL)
+		key_append_func (key, "filter", (guintptr) self->filter_func, self->filter_user_data);
+	if (self->sort_func != NULL)
+		key_append_func (key, "sort", (guintptr) self->sort_func, self->sort_user_data);
+	if (self->dedupe_flags != GS_APP_LIST_FILTER_FLAG_NONE)
+		key_append_uint (key, "dedupe", self->dedupe_flags);
+
 	return g_string_free (g_steal_pointer (&key), FALSE);
 }
 
@@ -1764,8 +1795,13 @@ gs_app_query_dup_key_at (GsAppQuery *self,
  * list the same apps.
  *
  * #GsAppQuery:released-since is counted in whole days before now. The
- * refine and dedupe flags and the sort and filter functions are not part
- * of the key, so queries which differ only in them share a result set.
+ * sort and filter functions, with their user data, and the dedupe flags
+ * are part of the key, as they change which apps are listed and in which
+ * order; the functions by address, so a key is only valid in this process.
+ * They are not part of the keys of the two live result sets,
+ * %GS_QUERY_INSTALLED and %GS_QUERY_FOR_UPDATE, whose membership the store
+ * keeps from the install state alone. The refine flags are never part of
+ * the key: they choose the fields read, not the apps.
  *
  * Returns: (transfer full): the key of the query
  */
