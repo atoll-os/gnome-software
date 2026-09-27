@@ -24,6 +24,11 @@ G_BEGIN_DECLS
  * which changed the key's record or job, inside one freeze/thaw pair, so a
  * state change and its progress arrive together. Handles live on the main
  * thread only; widgets never write to one.
+ *
+ * A key changes when the plugins learn more about an app, such as its
+ * origin. When the store sees an object it holds under one key come back
+ * under another, the handle of the old key notifies #GsAppHandle:moved-to,
+ * and the widget takes the handle of the new key (gs_store_bind_handle()).
  */
 
 #define GS_TYPE_APP_HANDLE (gs_app_handle_get_type ())
@@ -31,6 +36,7 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (GsAppHandle, gs_app_handle, GS, APP_HANDLE, GObject)
 
 GRefString		*gs_app_handle_get_key		(GsAppHandle		*self);
+GRefString		*gs_app_handle_get_moved_to	(GsAppHandle		*self);
 const GsAppRecord	*gs_app_handle_get_record	(GsAppHandle		*self);
 GsAppState		 gs_app_handle_get_state	(GsAppHandle		*self);
 guint			 gs_app_handle_get_progress	(GsAppHandle		*self);
@@ -105,5 +111,7 @@ void			 gs_app_handle_update		(GsAppHandle		*self,
 							 const GsAppRecord	*record,
 							 const GsJobRecord	*job,
 							 const GsOpState	*op);
+void			 gs_app_handle_set_moved_to	(GsAppHandle		*self,
+							 GRefString		*moved_to);
 
 G_END_DECLS

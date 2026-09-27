@@ -310,6 +310,100 @@ test_objects_pruned (void)
 	assert_object (store, shown_key);
 }
 
+static void
+moved_to_cb (GObject    *object,
+	     GParamSpec *pspec,
+	     gpointer    user_data)
+{
+	guint *n_moved = user_data;
+
+	if (g_strcmp0 (pspec->name, "moved-to") == 0)
+		(*n_moved)++;
+}
+
+/* A refine which gives an object the store holds its origin moves it to
+ * another key: the handle of the old key says so, binding the app again
+ * gives the handle of the new key, which knows the app, and so does
+ * binding a copy of the app which missed the move. The move is forgotten
+ * with the object of the old key. */
+static void
+test_key_moved (void)
+{
+	g_autoptr(GsStore) store = gs_store_new ();
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App0");
+	g_autoptr(GsApp) copy = gs_app_new ("org.example.App0");
+	g_autoptr(GRefString) old_key = NULL;
+	g_autoptr(GRefString) copy_key = NULL;
+	g_autoptr(GRefString) new_key = NULL;
+	g_autoptr(GsAppHandle) handle = NULL;
+	g_autoptr(GsAppHandle) copy_handle = NULL;
+	GPtrArray *facts;
+	GsAppFacts *app_facts;
+	gulong notify_id = 0;
+	gulong copy_notify_id = 0;
+	guint n_moved = 0;
+	GsGens gens = { 0, 0 };
+
+	/* an app without its origin yet, as a list may return it */
+	set_up_flathub_app (app);
+	gs_app_set_origin (app, NULL);
+	set_up_flathub_app (copy);
+	gs_app_set_origin (copy, NULL);
+	old_key = gs_app_key_for_app (app);
+	copy_key = gs_app_key_for_app (copy);
+	g_assert_true (old_key == copy_key);
+
+	gs_store_note_object (store, old_key, app);
+	commit_result (store, "keywords=first", old_key, NULL);
+	g_assert_true (gs_store_bind_handle (store, app, &handle, &notify_id,
+					     G_CALLBACK (moved_to_cb), &n_moved));
+	g_assert_true (gs_app_handle_get_key (handle) == old_key);
+	g_assert_null (gs_app_handle_get_moved_to (handle));
+
+	/* a refine gives it its origin, and the loader posts its facts */
+	gs_app_set_origin (app, "flathub");
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+	new_key = gs_app_key_for_app (app);
+	g_assert_true (new_key != old_key);
+	app_facts = gs_app_snapshot_facts (app, 0, &gens, GS_PROVENANCE_CARRIED, TRUE);
+	g_assert_nonnull (app_facts);
+	gs_store_note_facts (store, app, app_facts);
+	facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+	g_ptr_array_add (facts, app_facts);
+	gs_store_post (store, gs_msg_new_facts (0, &gens, facts));
+	gs_store_flush (store);
+
+	/* the handle of the old key says where the app went */
+	g_assert_cmpuint (n_moved, ==, 1);
+	g_assert_true (gs_app_handle_get_moved_to (handle) == new_key);
+	g_assert_true (gs_state_resolve_key (gs_store_get_state (store), old_key) == new_key);
+
+	/* the widget binds the app again, and reads the new key's record */
+	g_assert_true (gs_store_bind_handle (store, app, &handle, &notify_id,
+					     G_CALLBACK (moved_to_cb), &n_moved));
+	g_assert_true (gs_app_handle_get_key (handle) == new_key);
+	g_assert_nonnull (gs_app_handle_get_record (handle));
+	g_assert_null (gs_app_handle_get_moved_to (handle));
+	g_assert_false (gs_store_bind_handle (store, app, &handle, &notify_id,
+					      G_CALLBACK (moved_to_cb), &n_moved));
+
+	/* a copy which never had its origin follows the move */
+	g_assert_true (gs_store_bind_handle (store, copy, &copy_handle, &copy_notify_id,
+					     G_CALLBACK (moved_to_cb), &n_moved));
+	g_assert_true (copy_handle == handle);
+
+	/* once nothing names the old key, its move is forgotten: the flush
+	 * which drops its object posts that, the next reduces it */
+	commit_result (store, "keywords=first", NULL, NULL);
+	assert_no_object (store, old_key);
+	gs_store_flush (store);
+	g_assert_null (gs_state_lookup_forward (gs_store_get_state (store), old_key));
+	assert_object (store, new_key);
+
+	g_clear_signal_handler (&notify_id, handle);
+	g_clear_signal_handler (&copy_notify_id, copy_handle);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -324,6 +418,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/store/reduced-in-order", test_reduced_in_order);
 	g_test_add_func ("/store/meta-sent-once", test_meta_sent_once);
 	g_test_add_func ("/store/objects-pruned", test_objects_pruned);
+	g_test_add_func ("/store/key-moved", test_key_moved);
 
 	return g_test_run ();
 }

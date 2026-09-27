@@ -378,6 +378,32 @@ gs_msg_new_load (GsLoadOp         op,
 	return msg;
 }
 
+/**
+ * gs_msg_new_key_moved:
+ * @from: the key an object the store holds had
+ * @to: (nullable): the key the object has now, or %NULL to forget the move
+ *   of @from, once the store dropped the object of @from
+ *
+ * The store noted an object under @to it holds under @from: the plugins
+ * learnt more about the app, such as its origin, and its key changed. The
+ * handle of @from follows it (ARCHITECTURE.md, 9.3).
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_key_moved (GRefString *from,
+		      GRefString *to)
+{
+	GsMsg *msg;
+
+	g_return_val_if_fail (from != NULL, NULL);
+
+	msg = msg_new (GS_MSG_KEY_MOVED, 0, NULL);
+	msg->moved.from = g_ref_string_acquire (from);
+	msg->moved.to = (to != NULL) ? g_ref_string_acquire (to) : NULL;
+	return msg;
+}
+
 GsMsg *
 gs_msg_ref (GsMsg *msg)
 {
@@ -423,6 +449,10 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_LOAD:
 		g_free (msg->load.key);
 		g_clear_pointer (&msg->load.subject, g_ref_string_release);
+		break;
+	case GS_MSG_KEY_MOVED:
+		g_clear_pointer (&msg->moved.from, g_ref_string_release);
+		g_clear_pointer (&msg->moved.to, g_ref_string_release);
 		break;
 	case GS_MSG_SOURCE_CHANGED:
 	case GS_MSG_ENVIRONMENT:

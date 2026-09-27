@@ -578,6 +578,8 @@ msg_type_to_string (GsMsgType type)
 		return "unwatch";
 	case GS_MSG_LOAD:
 		return "load";
+	case GS_MSG_KEY_MOVED:
+		return "key-moved";
 	default:
 		return "unknown";
 	}
@@ -726,6 +728,14 @@ store_committed_cb (GsStore  *store,
 			json_builder_add_boolean_value (builder, msg->watch.installed);
 			json_builder_set_member_name (builder, "priority");
 			json_builder_add_int_value (builder, msg->watch.priority);
+			break;
+		case GS_MSG_KEY_MOVED:
+			json_builder_set_member_name (builder, "key");
+			json_builder_add_string_value (builder, msg->moved.from);
+			if (msg->moved.to != NULL) {
+				json_builder_set_member_name (builder, "to");
+				json_builder_add_string_value (builder, msg->moved.to);
+			}
 			break;
 		default:
 			break;

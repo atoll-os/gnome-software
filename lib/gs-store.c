@@ -131,6 +131,11 @@ struct _GsStore {
 	GHashTable		*sources;	/* (owned) utf8 name → GsSourceId */
 	GArray			*gens;		/* (owned) (element-type GsGens), as of the last commit */
 	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
+	GHashTable		*object_keys;	/* (owned) GsApp → (owned) GRefString, the key each
+						 * object was last noted under, while the entry of
+						 * that key holds it (note_object_locked()) */
+	GHashTable		*moved;		/* (owned) (element-type GRefString) keys a move
+						 * was posted from and not forgotten since */
 	guint64			 n_drains;	/* inboxes drained by gs_store_flush() */
 
 	GHashTable		*result_keys;	/* (owned) utf8 query → (owned) GPtrArray, the keys
@@ -233,6 +238,8 @@ gs_store_finalize (GObject *object)
 	g_hash_table_unref (self->sources);
 	g_array_unref (self->gens);
 	g_hash_table_unref (self->objects);
+	g_hash_table_unref (self->object_keys);
+	g_hash_table_unref (self->moved);
 	gs_patch_free (self->patch);
 	gs_state_free (self->state);
 	g_hash_table_unref (self->loads);
@@ -277,6 +284,10 @@ gs_store_init (GsStore *self)
 	self->objects = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release,
 					       (GDestroyNotify) object_entry_free);
+	self->object_keys = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
+						   (GDestroyNotify) g_ref_string_release);
+	self->moved = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					     (GDestroyNotify) g_ref_string_release, NULL);
 	self->result_keys = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
 						   (GDestroyNotify) g_ptr_array_unref);
 	self->result_refs = g_hash_table_new_full (g_direct_hash, g_direct_equal,
@@ -411,6 +422,19 @@ update_handles (GsStore     *self,
 		job = gs_state_lookup_job_for_key (self->state, key, &op);
 		gs_app_handle_update (handle, gs_state_lookup_record (self->state, key), job, op);
 	}
+
+	/* after the records: a widget following a move takes the handle of
+	 * the new key, which is up to date then */
+	for (guint i = 0; i < changes->moved->len; i++) {
+		GRefString *key = g_ptr_array_index (changes->moved, i);
+		HandleEntry *entry = g_hash_table_lookup (self->handles, key);
+		g_autoptr(GsAppHandle) handle = NULL;
+
+		if (entry == NULL)
+			continue;
+		handle = g_object_ref (entry->handle);
+		gs_app_handle_set_moved_to (handle, gs_state_lookup_forward (self->state, key));
+	}
 }
 
 /* Drops the specs of the queries no view watches any more, once the state
@@ -503,6 +527,17 @@ update_result_refs (GsStore     *self,
 	}
 }
 
+/* Forgets that @app was last noted under @key, if it was: the entry of
+ * @key no longer holds it. Called with the store's lock held. */
+static void
+forget_object_key_locked (GsStore    *self,
+			  GsApp      *app,
+			  GRefString *key)
+{
+	if (g_hash_table_lookup (self->object_keys, app) == key)
+		g_hash_table_remove (self->object_keys, app);
+}
+
 static void
 add_job_keys_cb (gpointer key,
 		 gpointer value,
@@ -529,11 +564,15 @@ prune_objects (GsStore *self)
 {
 	g_autoptr(GHashTable) job_keys = NULL;
 	g_autoptr(GPtrArray) dropped = NULL;
+	g_autoptr(GPtrArray) forgotten = NULL;
 	GHashTableIter iter;
 	gpointer key;
 
 	if (g_hash_table_size (self->unreferenced) == 0)
 		return;
+
+	/* the keys whose move to forget, posted after the lock */
+	forgotten = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 
 	/* freed after the lock: the last reference to an app goes with them */
 	dropped = g_ptr_array_new_with_free_func ((GDestroyNotify) object_entry_free);
@@ -561,11 +600,19 @@ prune_objects (GsStore *self)
 
 			g_hash_table_steal_extended (self->objects, key, &table_key, NULL);
 			g_ref_string_release (table_key);
+			if (entry->last != NULL)
+				forget_object_key_locked (self, entry->last, key);
 			g_ptr_array_add (dropped, entry);
 		}
+		/* nothing reads the move of the key any more */
+		if (g_hash_table_remove (self->moved, key))
+			g_ptr_array_add (forgotten, g_ref_string_acquire (key));
 		g_hash_table_iter_remove (&iter);
 	}
 	g_mutex_unlock (&self->mutex);
+
+	for (guint i = 0; i < forgotten->len; i++)
+		gs_store_post (self, gs_msg_new_key_moved (g_ptr_array_index (forgotten, i), NULL));
 }
 
 /* Starts the loads of views' watched loads @commands ask for; a load whose
@@ -659,8 +706,9 @@ gs_store_flush (GsStore *self)
  * Gets the handle of @key (ARCHITECTURE.md, 9.3), creating it if there is
  * none alive. Every caller gets the same handle while one is alive. A handle
  * of a key the store has no record of yet has no record and the state
- * %GS_APP_STATE_UNKNOWN; it updates when the record arrives. Main thread
- * only.
+ * %GS_APP_STATE_UNKNOWN; it updates when the record arrives. The handle
+ * of a key whose object moved says where to (#GsAppHandle:moved-to), but
+ * stays the handle of @key. Main thread only.
  *
  * Returns: (transfer full): the handle of @key
  */
@@ -685,6 +733,7 @@ gs_store_get_handle (GsStore    *self,
 	entry->store = self;
 	entry->key = g_ref_string_acquire (key);
 	entry->handle = gs_app_handle_new (key, gs_state_lookup_record (self->state, key), job, op);
+	gs_app_handle_set_moved_to (entry->handle, gs_state_lookup_forward (self->state, key));
 	g_hash_table_insert (self->handles, entry->key, entry);
 	g_object_weak_ref (G_OBJECT (entry->handle), handle_gone_cb, entry);
 	return entry->handle;
@@ -896,6 +945,13 @@ gs_store_handle_item_func (GRefString *key,
 	return G_OBJECT (gs_store_get_handle (GS_STORE (store), key));
 }
 
+static gboolean point_handle (GsStore      *self,
+			      GRefString   *key,
+			      GsAppHandle **handle,
+			      gulong       *notify_id,
+			      GCallback     notify_cb,
+			      gpointer      user_data);
+
 /**
  * gs_store_bind_handle:
  * @self: (nullable): a #GsStore
@@ -907,7 +963,10 @@ gs_store_handle_item_func (GRefString *key,
  *
  * Points a widget's handle at the key of @app (ARCHITECTURE.md, 9.3); the
  * key can change while the plugins learn more about the app, such as its
- * origin. Without a store or an app, the widget has no handle.
+ * origin. The store follows the moves it saw from that key, so a copy of
+ * the app which missed them shows the app where it is now; a widget calls
+ * this again when its handle notifies #GsAppHandle:moved-to. Without a
+ * store or an app, the widget has no handle.
  *
  * Returns: whether the handle changed
  */
@@ -920,9 +979,51 @@ gs_store_bind_handle (GsStore      *self,
 		      gpointer      user_data)
 {
 	g_autoptr(GRefString) key = NULL;
+	GRefString *resolved = NULL;
 
 	if (self != NULL && app != NULL)
 		key = gs_app_key_for_app (app);
+	if (key != NULL)
+		resolved = gs_state_resolve_key (self->state, key);
+	return point_handle (self, resolved, handle, notify_id, notify_cb, user_data);
+}
+
+/**
+ * gs_store_follow_handle:
+ * @self: a #GsStore
+ * @handle: (inout) (transfer full): the widget's handle
+ * @notify_id: (inout): the widget's handler of @handle's #GObject::notify
+ * @notify_cb: the handler to connect
+ * @user_data: its data
+ *
+ * As gs_store_bind_handle(), for a widget with a handle but no app yet:
+ * points the handle at the key the object of its key moved to, if it did.
+ *
+ * Returns: whether the handle changed
+ */
+gboolean
+gs_store_follow_handle (GsStore      *self,
+			GsAppHandle **handle,
+			gulong       *notify_id,
+			GCallback     notify_cb,
+			gpointer      user_data)
+{
+	g_return_val_if_fail (GS_IS_STORE (self), FALSE);
+	g_return_val_if_fail (GS_IS_APP_HANDLE (*handle), FALSE);
+
+	return point_handle (self, gs_state_resolve_key (self->state, gs_app_handle_get_key (*handle)),
+			     handle, notify_id, notify_cb, user_data);
+}
+
+/* Points *@handle at @key, or at none; returns whether it changed. */
+static gboolean
+point_handle (GsStore      *self,
+	      GRefString   *key,
+	      GsAppHandle **handle,
+	      gulong       *notify_id,
+	      GCallback     notify_cb,
+	      gpointer      user_data)
+{
 	if (*handle != NULL && key != NULL && gs_app_handle_get_key (*handle) == key)
 		return FALSE;
 	if (*handle == NULL && key == NULL)
@@ -949,14 +1050,22 @@ gs_store_bind_handle (GsStore      *self,
  * Records @app as the object to run the next job for @key on, and, in a
  * build with the UI trace, counts it among the objects seen for @key. The
  * store keeps it while a result set, a handle or a job names @key, so post
- * what names @key right after (prune_objects()). Safe from any thread.
+ * what names @key right after (prune_objects()).
+ *
+ * If the store holds @app under another key, the app moved: the plugins
+ * learnt more about it, such as its origin. The store posts the move
+ * (%GS_MSG_KEY_MOVED), and the handle of the old key follows it. Safe from
+ * any thread.
  */
 static ObjectEntry *
-note_object_locked (GsStore    *self,
-		    GRefString *key,
-		    GsApp      *app)
+note_object_locked (GsStore     *self,
+		    GRefString  *key,
+		    GsApp       *app,
+		    gboolean     may_move,
+		    GRefString **out_moved_from)
 {
 	ObjectEntry *entry = g_hash_table_lookup (self->objects, key);
+	GRefString *old_key;
 
 	if (entry == NULL) {
 		entry = g_new0 (ObjectEntry, 1);
@@ -966,6 +1075,8 @@ note_object_locked (GsStore    *self,
 		g_hash_table_insert (self->objects, g_ref_string_acquire (key), entry);
 	}
 	if (entry->last != app) {
+		if (entry->last != NULL)
+			forget_object_key_locked (self, entry->last, key);
 		g_set_object (&entry->last, app);
 		entry->has_meta = FALSE;
 	}
@@ -973,6 +1084,16 @@ note_object_locked (GsStore    *self,
 #ifdef ENABLE_UI_TRACE
 	object_entry_add_seen (entry, app);
 #endif
+
+	/* the entry of @key holds @app now, so the table may name @key for it */
+	old_key = g_hash_table_lookup (self->object_keys, app);
+	if (old_key == key)
+		return entry;
+	if (old_key != NULL && may_move) {
+		g_hash_table_add (self->moved, g_ref_string_acquire (old_key));
+		*out_moved_from = g_ref_string_acquire (old_key);
+	}
+	g_hash_table_insert (self->object_keys, app, g_ref_string_acquire (key));
 	return entry;
 }
 
@@ -981,13 +1102,24 @@ gs_store_note_object (GsStore    *self,
 		      GRefString *key,
 		      GsApp      *app)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GRefString) moved_from = NULL;
+	gboolean may_move;
 
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
 
-	locker = g_mutex_locker_new (&self->mutex);
-	note_object_locked (self, key, app);
+	/* only the key the app has is one it moved to: a caller may note it
+	 * under a key it had when the caller looked, as the offline queue
+	 * does. Read before taking the store's lock, so no app is read
+	 * under it. */
+	may_move = g_strcmp0 (gs_app_get_unique_id (app), key) == 0;
+
+	g_mutex_lock (&self->mutex);
+	note_object_locked (self, key, app, may_move, &moved_from);
+	g_mutex_unlock (&self->mutex);
+
+	if (moved_from != NULL)
+		gs_store_post (self, gs_msg_new_key_moved (moved_from, key));
 }
 
 /**
@@ -1004,26 +1136,33 @@ gs_store_note_facts (GsStore          *self,
 		     GsApp            *app,
 		     const GsAppFacts *facts)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GRefString) moved_from = NULL;
 	ObjectEntry *entry;
 
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
 	g_return_if_fail (facts != NULL);
 
-	locker = g_mutex_locker_new (&self->mutex);
-	entry = note_object_locked (self, facts->key, app);
-	if (facts->meta == NULL)
-		return;
-	if (!entry->has_meta || entry->meta_gen != facts->meta->gen) {
-		entry->has_meta = TRUE;
-		entry->meta_gen = facts->meta->gen;
-		entry->meta_have = 0;
+	g_mutex_lock (&self->mutex);
+	/* the facts' key was snapshotted from @app: it is the one @app has */
+	entry = note_object_locked (self, facts->key, app, TRUE, &moved_from);
+	if (facts->meta != NULL) {
+		if (!entry->has_meta || entry->meta_gen != facts->meta->gen) {
+			entry->has_meta = TRUE;
+			entry->meta_gen = facts->meta->gen;
+			entry->meta_have = 0;
+		}
+		entry->meta_have |= facts->have;
+		entry->meta_quirk = facts->meta->quirk;
+		entry->meta_release_date = facts->meta->release_date;
+		entry->meta_special_kind = facts->meta->special_kind;
 	}
-	entry->meta_have |= facts->have;
-	entry->meta_quirk = facts->meta->quirk;
-	entry->meta_release_date = facts->meta->release_date;
-	entry->meta_special_kind = facts->meta->special_kind;
+	g_mutex_unlock (&self->mutex);
+
+	/* before the facts, so the move and the record of the new key
+	 * usually land in the same commit */
+	if (moved_from != NULL)
+		gs_store_post (self, gs_msg_new_key_moved (moved_from, facts->key));
 }
 
 /**

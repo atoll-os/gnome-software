@@ -42,6 +42,7 @@ typedef enum {
 	GS_MSG_WATCH,		/* a view shows the result of a query */
 	GS_MSG_UNWATCH,		/* it does not any more */
 	GS_MSG_LOAD,		/* about a view's watched load (GsLoadOp) */
+	GS_MSG_KEY_MOVED,	/* an object the store holds moved to another key */
 } GsMsgType;
 
 /* How urgently a view needs something (ARCHITECTURE.md, 6.6). */
@@ -141,6 +142,12 @@ typedef struct {
 			gboolean flag;		/* GS_LOAD_OP_INVALIDATE: load it even unwatched;
 						 * GS_LOAD_OP_END: whether it loaded */
 		} load;
+		struct {
+			GRefString *from;	/* (owned), the key the object had */
+			GRefString *to;		/* (owned) (nullable), the key it has now, or
+						 * %NULL when the store dropped the object of
+						 * @from, to forget the move */
+		} moved;
 	};
 } GsMsg;
 
@@ -199,6 +206,8 @@ GsMsg	*gs_msg_new_load		(GsLoadOp	 op,
 					 GsSourceChanged deps,
 					 GRefString	*subject,
 					 gboolean	 flag);
+GsMsg	*gs_msg_new_key_moved		(GRefString	*from,
+					 GRefString	*to);
 GsMsg	*gs_msg_ref			(GsMsg		*msg);
 void	 gs_msg_unref			(GsMsg		*msg);
 

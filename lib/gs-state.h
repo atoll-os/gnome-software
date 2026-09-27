@@ -15,8 +15,9 @@ G_BEGIN_DECLS
 
 /*
  * The store's state (ARCHITECTURE.md, section 6): one record per key, the
- * result set of each query, the generations of each source, the job table
- * and the refines in flight for the needs of views (6.6).
+ * result set of each query, the generations of each source, the job table,
+ * the refines in flight for the needs of views (6.6) and the keys whose
+ * object moved to another key (9.3).
  *
  * gs_reduce() is pure: it reads the state and a message and writes a patch.
  * Later messages of the same batch read through the patch, so a batch
@@ -125,6 +126,8 @@ typedef struct {
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
 	GPtrArray	*loads;		/* (element-type utf8), watched loads replaced or removed */
+	GPtrArray	*moved;		/* (element-type GRefString), keys whose forward was added,
+					 * replaced or forgotten (gs_state_lookup_forward()) */
 } GsChangeset;
 
 gboolean		 gs_changeset_has_query	(const GsChangeset	*changes,
@@ -148,6 +151,10 @@ gboolean		 gs_result_set_is_foreground	(const GsResultSet	*result);
 GsState			*gs_state_new		(void);
 void			 gs_state_free		(GsState		*state);
 const GsAppRecord	*gs_state_lookup_record	(const GsState		*state,
+						 GRefString		*key);
+GRefString		*gs_state_lookup_forward	(const GsState		*state,
+							 GRefString		*key);
+GRefString		*gs_state_resolve_key	(const GsState		*state,
 						 GRefString		*key);
 const GsResultSet	*gs_state_lookup_result	(const GsState		*state,
 						 const gchar		*query);
