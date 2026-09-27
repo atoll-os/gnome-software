@@ -1084,6 +1084,12 @@ handle_notify_cb (GObject    *obj,
 {
 	GsAgeRatingContextDialog *self = GS_AGE_RATING_CONTEXT_DIALOG (user_data);
 
+	/* the store saw the app move to another key: follow it, then
+	 * refresh from the new key's record */
+	if (g_strcmp0 (pspec->name, "moved-to") == 0)
+		gs_store_bind_handle (self->store, self->app, &self->handle, &self->handle_notify_id,
+				      G_CALLBACK (handle_notify_cb), self);
+
 	if (g_strcmp0 (pspec->name, "progress") == 0 ||
 	    g_strcmp0 (pspec->name, "state") == 0 ||
 	    g_strcmp0 (pspec->name, "actions") == 0)
