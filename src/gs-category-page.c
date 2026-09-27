@@ -637,18 +637,39 @@ build_queries (GsCategoryPage  *self,
 						  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
 						  NULL);
 
+	*out_main = gs_category_page_new_main_query (GS_PAGE (self), subcategory);
+}
+
+/**
+ * gs_category_page_new_main_query:
+ * @page: a page, whose query filters apply
+ * @subcategory: the subcategory shown
+ *
+ * The query of the apps the category page shows for @subcategory, other
+ * than the featured ones. The overview counts a category's apps with the
+ * result set of this query, so the category is listed once.
+ *
+ * Returns: (transfer full): a new #GsAppQuery
+ */
+GsAppQuery *
+gs_category_page_new_main_query (GsPage     *page,
+				 GsCategory *subcategory)
+{
+	g_return_val_if_fail (GS_IS_PAGE (page), NULL);
+	g_return_val_if_fail (GS_IS_CATEGORY (subcategory), NULL);
+
 	/* the apps are shown as GsSummaryTile/GsFeatureTile (icon, name,
 	 * summary only) or a bare record over a handle, neither of which
 	 * reads a rating or a kudos anywhere on this page: RATING (ODRS)
 	 * and KUDOS just cost every app in the category a refine for
 	 * nothing shown. */
-	*out_main = gs_app_query_new ("category", subcategory,
-				      "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-				      "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-						      GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-				      "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-				      "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-				      NULL);
+	return gs_app_query_new ("category", subcategory,
+				 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+				 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+						 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+				 "license-type", gs_page_get_query_license_type (page),
+				 "developer-verified-type", gs_page_get_query_developer_verified_type (page),
+				 NULL);
 }
 
 /* The page watches the queries of its category while it is shown, so the

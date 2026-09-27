@@ -1039,7 +1039,9 @@ change_mode_idle (gpointer user_data)
 	gs_updates_page_keep_live (GS_UPDATES_PAGE (shell->pages[GS_SHELL_MODE_UPDATES]));
 	gs_installed_page_keep_live (GS_INSTALLED_PAGE (shell->pages[GS_SHELL_MODE_INSTALLED]));
 
-	/* The overview is shown, so load the categories for when they are opened */
+	/* The overview is shown, so load the categories for when they are
+	 * opened. The overview already prefetched the main query of each
+	 * category it counts; this adds the featured ones and the rest. */
 	gs_category_page_prefetch (GS_CATEGORY_PAGE (shell->pages[GS_SHELL_MODE_CATEGORY]));
 
 	/* Switch only when still on the loading page, otherwise the page

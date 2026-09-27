@@ -18,6 +18,7 @@
 #include "gs-app-list-private.h"
 #include "gs-plugin-job-private.h"
 #include "gs-featured-carousel.h"
+#include "gs-category-page.h"
 #include "gs-category-tile.h"
 #include "gs-common.h"
 #include "gs-query-view.h"
@@ -64,6 +65,9 @@ struct _GsOverviewPage
 	gboolean		 shows_all_apps;
 	gboolean		 featured_overwritten;
 	GHashTable		*category_hash;		/* id : GsCategory */
+	GPtrArray		*categories;		/* (element-type CategoryEntry), the tiles shown */
+	guint			 categories_serial;	/* increases when the categories are shown again */
+	gboolean		 gathers_apps;		/* the categories' apps are gathered into the page */
 	GsFedoraThirdParty	*third_party;
 	gboolean		 third_party_needs_question;
 	gchar		       **deployment_featured;
@@ -106,8 +110,12 @@ third_party_response_cb (AdwAlertDialog *dialog,
 
 /* The categories are not a result set: they are the page's watched load,
  * which the store asks for again when the metadata changed since it was
- * loaded (ARCHITECTURE.md, 9.5) */
+ * loaded (ARCHITECTURE.md, 9.5). How many apps each holds is counted
+ * afterwards, from the result sets the category page shows. */
 #define CATEGORIES_LOAD "overview-categories"
+
+static void count_categories (GsOverviewPage    *self,
+			      const GsChangeset *changes);
 
 static void
 app_activated_cb (GsOverviewPage *self, GsAppTile *tile)
@@ -436,7 +444,8 @@ refresh_section (GsOverviewPage *self,
 
 /* Whether a section, or the categories, wait for their first load; a later
  * load of the categories, as after a metadata change during the first one,
- * refreshes what the page shows */
+ * refreshes what the page shows. The counts of the categories' apps are
+ * not waited for (count_categories()). */
 static gboolean
 gs_overview_page_is_loading (GsOverviewPage *self)
 {
@@ -522,6 +531,9 @@ gs_overview_page_store_committed_cb (GsStore        *store,
 				     GsCommit       *commit,
 				     GsOverviewPage *self)
 {
+	/* a category's apps are counted */
+	count_categories (self, commit->changes);
+
 	/* a load of the categories started or ended; the sections' views
 	 * say when their results changed */
 	if (gs_changeset_has_load (commit->changes, CATEGORIES_LOAD))
@@ -596,7 +608,8 @@ gs_overview_page_query_filters_changed (GsPage *page)
 
 /* The categories are shown; the store loads them again when the metadata
  * or the filters changed while they loaded, and the page is refreshed
- * once it committed the end */
+ * once it committed the end. Their apps are counted after that, and do
+ * not hold up the page. */
 static void
 gs_overview_page_categories_done (GsOverviewPage *self)
 {
@@ -609,33 +622,43 @@ typedef struct {
 	GsOverviewPage *self; /* (owned) */
 	GsAppList *list; /* (owned) */
 	gint n_pending;
+	guint serial;	/* the categories' serial the apps are gathered for */
+	gboolean ends_load;	/* whether the gathered apps end the categories' load */
 } GatherAppsData;
 
 static void
 decrement_gather_apps (GatherAppsData *data)
 {
+	GsOverviewPage *self = data->self;
+
 	if (!g_atomic_int_dec_and_test (&data->n_pending))
 		return;
 
 	g_debug ("%s: gathered %u apps", G_STRFUNC, gs_app_list_length (data->list));
 
-	gtk_widget_set_visible (data->self->heading_all_apps, gs_app_list_length (data->list) > 0);
-	gtk_widget_set_visible (data->self->box_all_apps, gs_app_list_length (data->list) > 0);
+	/* the categories were loaded again meanwhile: they show their own */
+	if (data->serial == self->categories_serial) {
+		gtk_widget_set_visible (self->heading_all_apps, gs_app_list_length (data->list) > 0);
+		gtk_widget_set_visible (self->box_all_apps, gs_app_list_length (data->list) > 0);
 
-	gs_app_list_sort (data->list, gs_utils_app_sort_name, NULL);
+		gs_app_list_sort (data->list, gs_utils_app_sort_name, NULL);
 
-	for (guint i = 0; i < gs_app_list_length (data->list); i++) {
-		GsApp *app = gs_app_list_index (data->list, i);
-		GtkWidget *tile;
+		for (guint i = 0; i < gs_app_list_length (data->list); i++) {
+			GsApp *app = gs_app_list_index (data->list, i);
+			GtkWidget *tile;
 
-		tile = gs_summary_tile_new (app);
-		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (data->self->plugin_loader));
-		gtk_flow_box_insert (GTK_FLOW_BOX (data->self->box_all_apps), tile, -1);
+			tile = gs_summary_tile_new (app);
+			gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
+			gtk_flow_box_insert (GTK_FLOW_BOX (self->box_all_apps), tile, -1);
+		}
+
+		self->shows_all_apps = gs_app_list_length (data->list) > 0;
 	}
 
-	data->self->shows_all_apps = gs_app_list_length (data->list) > 0;
-
-	gs_overview_page_categories_done (data->self);
+	if (data->ends_load)
+		gs_overview_page_categories_done (self);
+	else if (self->store != NULL)
+		gs_overview_page_refresh (self);
 
 	g_clear_object (&data->self);
 	g_clear_object (&data->list);
@@ -674,36 +697,228 @@ category_activated_cb (GsOverviewPage *self, GsCategoryTile *tile)
 	gs_shell_show_category (self->shell, category);
 }
 
+/* A category the page shows a tile for. Its size is what the categories'
+ * load claims, until the apps of the result set of its category page's
+ * main query are counted: the tile shows meanwhile, and hides if it
+ * counts none. */
 typedef struct {
-	GsOverviewPage *page;  /* (unowned) */
-	GsPluginJobListCategories *job;  /* (owned) */
-	guint n_pending_ops;
-} GetCategoriesData;
+	GsCategory	*category;	/* (owned) */
+	GtkWidget	*tile;		/* (unowned), in one of the flow boxes */
+	guint		 size;		/* the size the load claimed */
+	gchar		*query;		/* (nullable) (owned), the key of the result set counted */
+	gboolean	 counted;	/* whether @count is known */
+	guint		 count;
+} CategoryEntry;
 
 static void
-get_categories_data_free (GetCategoriesData *data)
+category_entry_free (CategoryEntry *entry)
 {
-	g_clear_object (&data->job);
-	g_free (data);
+	g_clear_object (&entry->category);
+	g_free (entry->query);
+	g_free (entry);
 }
 
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (GetCategoriesData, get_categories_data_free)
+/* Shows the tile of every category with apps, as counted, or as claimed
+ * while they are not counted yet, and the category flow box only with
+ * enough apps (see below). Returns how many apps the categories with
+ * icons hold, and whether each is counted. */
+static guint
+show_category_tiles (GsOverviewPage *self,
+		     gboolean       *out_counted)
+{
+	guint n_apps = 0;
+	gboolean counted = TRUE;
+	gboolean shows_any = FALSE;
+	gboolean shows_iconless = FALSE;
+
+	for (guint i = 0; i < self->categories->len; i++) {
+		CategoryEntry *entry = g_ptr_array_index (self->categories, i);
+		guint size = entry->counted ? entry->count : entry->size;
+
+		gtk_widget_set_visible (entry->tile, size > 0);
+		if (!entry->counted)
+			counted = FALSE;
+		if (size == 0)
+			continue;
+		shows_any = TRUE;
+		if (gs_category_get_icon_name (entry->category) != NULL)
+			n_apps += size;
+		else
+			shows_iconless = TRUE;
+	}
+
+	/* Show the heading for the iconless categories iff there are any. */
+	gtk_widget_set_visible (self->iconless_categories_heading, shows_iconless);
+
+	self->shows_categories = shows_any;
+
+	/* If there are too few apps available, show them all on the overview
+	 * page rather than showing the category buttons. Effectively, this
+	 * hides the category pages entirely, as with too few apps these pages
+	 * will be too empty to look nice. Until every category is counted,
+	 * the claimed sizes say there are enough.
+	 * See https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2053 */
+	gtk_widget_set_visible (self->flowbox_categories, !counted || n_apps >= MIN_CATEGORIES_APPS);
+
+	*out_counted = counted;
+	return n_apps;
+}
+
+/* Gathers the apps of every category with an icon into the page, as
+ * there are too few for the category pages; @ends_load when the
+ * categories' load waits for them */
+static void
+gather_apps (GsOverviewPage *self,
+	     gboolean        ends_load)
+{
+	GsPluginListAppsFlags flags = GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE;
+	GatherAppsData *gather_apps_data = g_new0 (GatherAppsData, 1);
+
+	self->gathers_apps = TRUE;
+
+	gather_apps_data->n_pending = 1;
+	gather_apps_data->self = g_object_ref (self);
+	gather_apps_data->list = gs_app_list_new ();
+	gather_apps_data->serial = self->categories_serial;
+	gather_apps_data->ends_load = ends_load;
+
+	for (guint i = 0; i < self->categories->len; i++) {
+		CategoryEntry *entry = g_ptr_array_index (self->categories, i);
+		g_autoptr(GsPluginJob) plugin_job = NULL;
+		g_autoptr(GsAppQuery) query = NULL;
+		GsCategory *subcat;
+
+		if ((entry->counted ? entry->count : entry->size) == 0 ||
+		    gs_category_get_icon_name (entry->category) == NULL)
+			continue;
+
+		subcat = gs_category_find_child (entry->category, "all");
+		if (subcat == NULL)
+			continue;
+
+		/* gathered into gs_summary_tile_new() tiles too (icon,
+		 * name, summary only): rating and category are unread. */
+		query = gs_app_query_new ("category", subcat,
+					  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+							  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
+					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
+					  NULL);
+
+		plugin_job = gs_plugin_job_list_apps_new (query, flags);
+
+		g_atomic_int_inc (&gather_apps_data->n_pending);
+
+		gs_plugin_loader_job_process_async (self->plugin_loader,
+						    plugin_job,
+						    self->cancellable,
+						    gs_overview_page_gather_apps_cb,
+						    gather_apps_data);
+	}
+
+	decrement_gather_apps (gather_apps_data);
+}
+
+/* Counts the apps of the categories whose result sets @changes replaced
+ * and are loaded: the tiles of those without apps hide, and once every
+ * category is counted, too few apps are gathered into the page */
+static void
+count_categories (GsOverviewPage    *self,
+		  const GsChangeset *changes)
+{
+	const GsState *state;
+	gboolean changed = FALSE;
+	gboolean counted;
+	guint n_apps;
+
+	if (self->categories == NULL || self->store == NULL)
+		return;
+	state = gs_store_get_state (self->store);
+	for (guint i = 0; i < self->categories->len; i++) {
+		CategoryEntry *entry = g_ptr_array_index (self->categories, i);
+		const GsResultSet *result;
+
+		if (entry->counted || entry->query == NULL ||
+		    !gs_changeset_has_query (changes, entry->query))
+			continue;
+		result = gs_state_lookup_result (state, entry->query);
+		if (result == NULL)
+			continue;
+
+		switch (gs_result_set_get_status (result)) {
+		case GS_RESULT_STATUS_READY:
+			if (!result->loaded)
+				continue;
+			entry->count = result->keys->len;
+			break;
+		case GS_RESULT_STATUS_FAILED:
+			/* not counted: the tile shows what was claimed */
+			entry->count = entry->size;
+			break;
+		case GS_RESULT_STATUS_LOADING:
+		case GS_RESULT_STATUS_REFRESHING:
+		default:
+			continue;
+		}
+		g_debug ("overview page counted category '%s' size:%u~>%u",
+			 gs_category_get_id (entry->category), entry->size, entry->count);
+		entry->counted = TRUE;
+		changed = TRUE;
+	}
+	if (!changed)
+		return;
+
+	n_apps = show_category_tiles (self, &counted);
+	g_debug ("overview page counted %u category apps", n_apps);
+	if (counted && !self->gathers_apps &&
+	    n_apps < MIN_CATEGORIES_APPS && n_apps > 0) {
+		gather_apps (self, FALSE);
+		return;
+	}
+	gs_overview_page_refresh (self);
+}
+
+/* Counts the apps of each category with the result set of its category
+ * page's main query, which the category page shows when it is opened:
+ * so each category is listed once. They are prefetched, one at a time
+ * once the foreground settled, and the store keeps only their keys
+ * (ARCHITECTURE.md, 11.1); a result set with current keys is counted at
+ * the commit of the watch. */
+static void
+prefetch_category_counts (GsOverviewPage *self)
+{
+	for (guint i = 0; i < self->categories->len; i++) {
+		CategoryEntry *entry = g_ptr_array_index (self->categories, i);
+		GsCategory *all_subcat = gs_category_find_child (entry->category, "all");
+		g_autoptr(GsAppQuery) query = NULL;
+
+		if (all_subcat == NULL)
+			continue;
+
+		query = gs_category_page_new_main_query (GS_PAGE (self), all_subcat);
+		entry->query = gs_store_watch_query (self->store, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+						     NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND);
+		gs_store_unwatch_query (self->store, entry->query, GS_QUERY_PRIORITY_BACKGROUND);
+		entry->counted = FALSE;
+	}
+}
 
 static guint
 update_categories_sections (GsOverviewPage *self,
 			    GPtrArray *list) /* (element-type GsCategory) */
 {
-	GsCategory *cat;
-	GtkFlowBox *flowbox;
-	GtkWidget *tile;
-	guint added_cnt = 0;
-	guint found_apps_cnt = 0;
+	gboolean counted;
 
 	if (g_cancellable_is_cancelled (self->cancellable))
-		return found_apps_cnt;
+		return 0;
 
+	/* the entries own the categories the tiles show */
+	self->categories_serial++;
+	self->gathers_apps = FALSE;
 	gs_widget_remove_all (self->flowbox_categories, (GsRemoveFunc) gtk_flow_box_remove);
 	gs_widget_remove_all (self->flowbox_iconless_categories, (GsRemoveFunc) gtk_flow_box_remove);
+	g_ptr_array_set_size (self->categories, 0);
 
 	gtk_widget_set_visible (self->heading_all_apps, FALSE);
 	gtk_widget_set_visible (self->box_all_apps, FALSE);
@@ -715,20 +930,29 @@ update_categories_sections (GsOverviewPage *self,
 	 * Categories without icons are listed in a separate flowbox at the
 	 * bottom of the page. Typically they are addons. */
 	for (guint i = 0; list != NULL && i < list->len; i++) {
-		cat = GS_CATEGORY (g_ptr_array_index (list, i));
+		GsCategory *cat = GS_CATEGORY (g_ptr_array_index (list, i));
+		CategoryEntry *entry;
+		GtkFlowBox *flowbox;
+
 		if (gs_category_get_size (cat) == 0)
 			continue;
-		tile = gs_category_tile_new (cat);
+
+		entry = g_new0 (CategoryEntry, 1);
+		entry->category = g_object_ref (cat);
+		entry->tile = gs_category_tile_new (cat);
+		entry->size = gs_category_get_size (cat);
+		/* counted as claimed, unless its apps are counted */
+		entry->counted = TRUE;
+		entry->count = entry->size;
+		g_ptr_array_add (self->categories, entry);
 
 		if (gs_category_get_icon_name (cat) != NULL) {
-			found_apps_cnt += gs_category_get_size (cat);
-			g_debug ("overview page found category '%s' which claims %u apps", gs_category_get_name (cat), gs_category_get_size (cat));
+			g_debug ("overview page found category '%s' which claims %u apps", gs_category_get_name (cat), entry->size);
 			flowbox = GTK_FLOW_BOX (self->flowbox_categories);
 		} else
 			flowbox = GTK_FLOW_BOX (self->flowbox_iconless_categories);
 
-		gtk_flow_box_insert (flowbox, tile, -1);
-		added_cnt++;
+		gtk_flow_box_insert (flowbox, entry->tile, -1);
 
 		/* we save these for the 'More...' buttons */
 		g_hash_table_insert (self->category_hash,
@@ -736,135 +960,7 @@ update_categories_sections (GsOverviewPage *self,
 				     g_object_ref (cat));
 	}
 
-	/* Show the heading for the iconless categories iff there are any. */
-	gtk_widget_set_visible (self->iconless_categories_heading,
-				gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (self->flowbox_iconless_categories), 0) != NULL);
-
-	self->shows_categories = added_cnt > 0;
-
-	/* If there are too few apps available, show them all on the overview
-	 * page rather than showing the category buttons. Effectively, this
-	 * hides the category pages entirely, as with too few apps these pages
-	 * will be too empty to look nice.
-	 * See https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2053 */
-	gtk_widget_set_visible (self->flowbox_categories, found_apps_cnt >= MIN_CATEGORIES_APPS);
-
-	return found_apps_cnt;
-}
-
-static void
-finish_verify_category_op (GetCategoriesData *op_data)
-{
-	g_autoptr(GetCategoriesData) data = g_steal_pointer (&op_data);
-	GsOverviewPage *self = GS_OVERVIEW_PAGE (data->page);
-	guint i, found_apps_cnt;
-	GPtrArray *list; /* (element-type GsCategory) */
-
-	data->n_pending_ops--;
-	if (data->n_pending_ops > 0) {
-		/* to not be freed */
-		g_steal_pointer (&data);
-		return;
-	}
-
-	list = gs_plugin_job_list_categories_get_result_list (data->job);
-	found_apps_cnt = update_categories_sections (self, list);
-
-	g_debug ("overview page found %u category apps", found_apps_cnt);
-	if (found_apps_cnt < MIN_CATEGORIES_APPS && found_apps_cnt > 0) {
-		GsPluginListAppsFlags flags = GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE;
-		GatherAppsData *gather_apps_data = g_new0 (GatherAppsData, 1);
-
-		gather_apps_data->n_pending = 1;
-		gather_apps_data->self = g_object_ref (self);
-		gather_apps_data->list = gs_app_list_new ();
-
-		for (i = 0; list != NULL && i < list->len; i++) {
-			g_autoptr(GsPluginJob) plugin_job = NULL;
-			g_autoptr(GsAppQuery) query = NULL;
-			GsCategory *cat, *subcat;
-
-			cat = GS_CATEGORY (g_ptr_array_index (list, i));
-			if (gs_category_get_size (cat) == 0 ||
-			    gs_category_get_icon_name (cat) == NULL)
-				continue;
-
-			subcat = gs_category_find_child (cat, "all");
-			if (subcat == NULL)
-				continue;
-
-			/* gathered into gs_summary_tile_new() tiles too (icon,
-			 * name, summary only): rating and category are unread. */
-			query = gs_app_query_new ("category", subcat,
-						  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-						  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-								  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-						  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-						  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-						  NULL);
-
-			plugin_job = gs_plugin_job_list_apps_new (query, flags);
-
-			g_atomic_int_inc (&gather_apps_data->n_pending);
-
-			gs_plugin_loader_job_process_async (self->plugin_loader,
-							    plugin_job,
-							    self->cancellable,
-							    gs_overview_page_gather_apps_cb,
-							    gather_apps_data);
-		}
-
-		decrement_gather_apps (gather_apps_data);
-
-		/* the gathered apps end the load */
-		return;
-	}
-
-	gs_overview_page_categories_done (self);
-}
-
-typedef struct {
-	GsOverviewPage *page;  /* (unowned) */
-	GetCategoriesData *op_data; /* (unowned) */
-	GsCategory *category;  /* (owned) */
-} VerifyCategoryData;
-
-static void
-verify_category_data_free (VerifyCategoryData *data)
-{
-	g_clear_object (&data->category);
-	g_free (data);
-}
-
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (VerifyCategoryData, verify_category_data_free)
-
-static void
-gs_overview_page_verify_category_cb (GObject *source_object,
-                                     GAsyncResult *res,
-                                     gpointer user_data)
-{
-	g_autoptr(VerifyCategoryData) data = user_data;
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	g_autoptr(GError) local_error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &local_error)) {
-		if (!g_error_matches (local_error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			g_warning ("failed to get apps for category: %s", local_error->message);
-		g_debug ("Failed to get category content '%s' for overview page: %s", gs_category_get_id (data->category), local_error->message);
-	} else {
-		GsCategory *all_subcat = gs_category_find_child (data->category, "all");
-		GsAppList *list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
-		guint size = gs_app_list_length (list);
-		g_debug ("overview page verify category '%s' size:%u~>%u subcat:'%s' size:%u~>%u",
-			gs_category_get_id (data->category), gs_category_get_size (data->category), size,
-			gs_category_get_id (all_subcat), gs_category_get_size (all_subcat), size);
-		gs_category_set_size (data->category, size);
-		gs_category_set_size (all_subcat, size);
-	}
-
-	finish_verify_category_op (data->op_data);
+	return show_category_tiles (self, &counted);
 }
 
 static void
@@ -872,80 +968,39 @@ gs_overview_page_get_categories_list_cb (GObject *source_object,
 					 GAsyncResult *res,
 					 gpointer user_data)
 {
-	g_autoptr(GetCategoriesData) data = g_steal_pointer (&user_data);
-	GsOverviewPage *self = GS_OVERVIEW_PAGE (data->page);
+	g_autoptr(GsOverviewPage) self = GS_OVERVIEW_PAGE (user_data);
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
+	g_autoptr(GsPluginJobListCategories) list_categories_job = NULL;
 	g_autoptr(GError) error = NULL;
+	GPtrArray *list = NULL; /* (element-type GsCategory) */
+	guint found_apps_cnt;
 
-	g_assert (data->n_pending_ops == 0);
-
-	data->n_pending_ops++;
-
-	/* The apps can be mentioned in the appstream data, but no plugin may provide actual app,
-	   thus try to get the content as the Categories page and fine tune the numbers appropriately. */
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error)) {
+	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_categories_job, &error)) {
 		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
 		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			g_warning ("failed to get categories: %s", error->message);
 	} else {
-		g_autoptr(GPtrArray) verify_categories = NULL; /* (element-type GsCategory) */
-		GPtrArray *list = NULL; /* (element-type GsCategory) */
-		guint found_apps_cnt;
-
-		list = gs_plugin_job_list_categories_get_result_list (data->job);
-		found_apps_cnt = update_categories_sections (self, list);
-
-		if (found_apps_cnt >= MIN_CATEGORIES_APPS) {
-			verify_categories = g_ptr_array_new_full (list != NULL ? list->len : 0, g_object_unref);
-			for (guint i = 0; list != NULL && i < list->len; i++) {
-				GsCategory *category = g_ptr_array_index (list, i);
-				if (gs_category_get_size (category) > 0 &&
-				    gs_category_find_child (category, "all") != NULL) {
-					g_ptr_array_add (verify_categories, g_object_ref (category));
-				}
-			}
-		}
-
-		if (verify_categories != NULL && verify_categories->len > 0 && !g_cancellable_is_cancelled (self->cancellable)) {
-			for (guint i = 0; i < verify_categories->len; i++) {
-				GsCategory *category = g_ptr_array_index (verify_categories, i);
-				GsCategory *all_subcat = gs_category_find_child (category, "all");
-				g_autoptr(GsAppQuery) query = NULL;
-				g_autoptr(GsPluginJob) plugin_job = NULL;
-				VerifyCategoryData *ver_data;
-
-				g_assert (all_subcat != NULL);
-
-				data->n_pending_ops++;
-
-				ver_data = g_new0 (VerifyCategoryData, 1);
-				ver_data->page = self;
-				ver_data->op_data = data;
-				ver_data->category = g_object_ref (category);
-
-				query = gs_app_query_new ("category", all_subcat,
-							  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID,
-							  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-							  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-							  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-							  NULL);
-				plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
-				/* only counted: the store keeps no record of each app
-				 * of every category (ARCHITECTURE.md, 11.1) */
-				gs_plugin_job_set_store_posting (plugin_job, GS_PLUGIN_JOB_STORE_POST_NOTHING);
-				gs_plugin_loader_job_process_async (plugin_loader,
-								    plugin_job,
-								    self->cancellable,
-								    gs_overview_page_verify_category_cb,
-								    ver_data);
-			}
-
-			finish_verify_category_op (g_steal_pointer (&data));
-			return;
-		}
+		list = gs_plugin_job_list_categories_get_result_list (list_categories_job);
 	}
+	/* disposed meanwhile */
+	if (self->store == NULL)
+		return;
 
-	finish_verify_category_op (g_steal_pointer (&data));
+	found_apps_cnt = update_categories_sections (self, list);
+	g_debug ("overview page found %u category apps", found_apps_cnt);
+
+	/* The apps can be mentioned in the appstream data, but no plugin may
+	 * provide actual app, thus the apps of each category are counted
+	 * as the category page lists them; the tiles show meanwhile. Too
+	 * few apps are gathered into the page instead, which ends the load. */
+	if (found_apps_cnt < MIN_CATEGORIES_APPS && found_apps_cnt > 0) {
+		gather_apps (self, TRUE);
+		return;
+	}
+	if (found_apps_cnt >= MIN_CATEGORIES_APPS && self->store != NULL)
+		prefetch_category_counts (self);
+
+	gs_overview_page_categories_done (self);
 }
 
 static void
@@ -1210,17 +1265,11 @@ gs_overview_page_load_categories_cb (GsStore     *store,
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	GsPluginRefineCategoriesFlags flags = GS_PLUGIN_REFINE_CATEGORIES_FLAGS_INTERACTIVE |
 	                                      GS_PLUGIN_REFINE_CATEGORIES_FLAGS_SIZE;
-	g_autoptr(GetCategoriesData) data = NULL;
 
 	plugin_job = gs_plugin_job_list_categories_new (flags);
-
-	data = g_new0 (GetCategoriesData, 1);
-	data->page = self;
-	data->job = g_object_ref (GS_PLUGIN_JOB_LIST_CATEGORIES (plugin_job));
-
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 					    self->cancellable, gs_overview_page_get_categories_list_cb,
-					    g_steal_pointer (&data));
+					    g_object_ref (self));
 }
 
 /**
@@ -1345,6 +1394,7 @@ gs_overview_page_setup (GsPage *page,
 	self->cancellable = g_object_ref (cancellable);
 	self->category_hash = g_hash_table_new_full (g_str_hash, g_str_equal,
 						     g_free, (GDestroyNotify) g_object_unref);
+	self->categories = g_ptr_array_new_with_free_func ((GDestroyNotify) category_entry_free);
 
 	/* create message dialog if not already dismissed in initial-setup */
 	g_signal_connect (self, "map",
@@ -1442,6 +1492,7 @@ gs_overview_page_dispose (GObject *object)
 	g_clear_object (&self->cancellable);
 	g_clear_object (&self->third_party);
 	g_clear_pointer (&self->category_hash, g_hash_table_unref);
+	g_clear_pointer (&self->categories, g_ptr_array_unref);
 	g_clear_pointer (&self->deployment_featured, g_strfreev);
 	if (self->dialog_third_party)
 		adw_dialog_force_close (self->dialog_third_party);
