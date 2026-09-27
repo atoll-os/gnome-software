@@ -94,7 +94,12 @@ static void gs_details_page_refresh_all (GsDetailsPage *self);
 static void gs_details_page_refresh_progress (GsDetailsPage *self);
 static void gs_details_page_refresh_buttons (GsDetailsPage *self);
 static void gs_details_page_update_handle (GsDetailsPage *self);
-static void gs_details_page_maybe_refresh (GsDetailsPage *self);
+static void gs_details_page_update_load_watch (GsDetailsPage *self);
+
+/* The app shown, as the page's watched load (ARCHITECTURE.md, 9.5): what
+ * an operation on it, or new metadata, changes and neither the store nor
+ * the app's own notifications bring (gs_details_page_update_load_watch()) */
+#define DETAILS_LOAD "details-app"
 static void gs_details_page_app_refine_cb (GObject *source, GAsyncResult *res, gpointer user_data);
 static void gs_details_page_refine_slow (GsDetailsPage *self);
 static gboolean gs_details_page_app_is_busy (GsDetailsPage *self);
@@ -142,14 +147,11 @@ struct _GsDetailsPage
 	 * (ARCHITECTURE.md, 8.4 and 9.3) */
 	GsAppHandle		*handle;  /* (owned) (nullable) */
 	gulong			 handle_notify_id;
-	/* an operation on self->app finished, or the metadata of a source
-	 * changed; the app is fetched again once the handle is settled */
-	gboolean		 refresh_pending;
 	/* the refine of the first stage runs */
 	gboolean		 loading;
-	/* the sum of the metadata generations of the sources when the app
-	 * was last fetched */
-	guint32			 meta_sum;
+	/* whether the page watches DETAILS_LOAD, and for which app */
+	gboolean		 load_watched;
+	GRefString		*load_subject;  /* (owned) (nullable) */
 
 	/* the alternates and the other apps of the developer, as queries the
 	 * store keeps loaded while the page shows them (ARCHITECTURE.md, 9.1) */
@@ -367,6 +369,9 @@ gs_details_page_set_state (GsDetailsPage *self,
 
 	/* the page title will have changed */
 	g_object_notify (G_OBJECT (self), "title");
+
+	/* only a page which shows the app loads it again */
+	gs_details_page_update_load_watch (self);
 }
 
 /* The state the header shows: derived by the store (ARCHITECTURE.md, 8.4) */
@@ -530,9 +535,10 @@ gs_details_page_switch_to (GsPage *page)
 	}
 
 	/* the alternates and other developer apps are loaded again if they are
-	 * not current */
+	 * not current, and so is the app */
 	watched_query_resume (self, &self->alternates);
 	watched_query_resume (self, &self->developer_apps);
+	gs_details_page_update_load_watch (self);
 
 	/* not set, perhaps file-to-app */
 	if (self->app == NULL) {
@@ -552,9 +558,13 @@ gs_details_page_switch_from (GsPage *page)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (page);
 
-	/* a hidden page does not keep its queries loaded */
+	/* a hidden page does not keep its queries loaded, nor the app */
 	watched_query_pause (self, &self->alternates);
 	watched_query_pause (self, &self->developer_apps);
+	if (self->load_watched) {
+		gs_store_unwatch_load (self->store, DETAILS_LOAD);
+		self->load_watched = FALSE;
+	}
 }
 
 /* Hides the developer's apps; they are shown again from the next result */
@@ -860,7 +870,7 @@ handle_notify_cb (GObject    *object,
 	gs_details_page_refresh_buttons (self);
 
 	/* an uninstall is settled once the lookup after it landed */
-	gs_details_page_maybe_refresh (self);
+	gs_details_page_update_load_watch (self);
 }
 
 /* Takes the store's handle for the key of self->app; the key can change
@@ -873,6 +883,9 @@ gs_details_page_update_handle (GsDetailsPage *self)
 				  &self->handle, &self->handle_notify_id,
 				  G_CALLBACK (handle_notify_cb), self))
 		g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
+
+	/* the operations on the new key are the ones which change the app */
+	gs_details_page_update_load_watch (self);
 }
 
 static void
@@ -2280,6 +2293,15 @@ gs_details_page_filter_origin (GsApp *app,
 	       gs_app_get_origin (app) != NULL;
 }
 
+/* A load of the app the page started, or the store asked for, ended */
+static void
+gs_details_page_end_load (GsDetailsPage *self)
+{
+	if (self->store == NULL)
+		return;
+	gs_store_end_load (self->store, DETAILS_LOAD, TRUE);
+}
+
 /* show the UI and do operations that should not block page load */
 static void
 gs_details_page_load_stage2 (GsDetailsPage *self,
@@ -2356,6 +2378,7 @@ gs_details_page_load_stage1_cb (GObject *source,
 		}
 	}
 	self->loading = FALSE;
+	gs_details_page_end_load (self);
 
 	if (gs_app_get_kind (self->app) == AS_COMPONENT_KIND_UNKNOWN ||
 	    gs_app_get_state (self->app) == GS_APP_STATE_UNKNOWN) {
@@ -2385,11 +2408,10 @@ gs_details_page_load_stage1_cb (GObject *source,
 		return;
 	}
 
-	/* do 2nd stage refine */
+	/* do 2nd stage refine; the store loads the app again once the page
+	 * watches it, if something changed while this load ran */
 	gs_details_page_load_stage2 (self, TRUE);
-
-	/* a change which arrived while this load ran */
-	gs_details_page_maybe_refresh (self);
+	gs_details_page_update_load_watch (self);
 }
 
 static void
@@ -2402,6 +2424,7 @@ gs_details_page_file_to_app_cb (GObject *source,
 	g_autoptr(GsPluginJobFileToApp) file_to_app_job = NULL;
 	g_autoptr(GError) error = NULL;
 
+	gs_details_page_end_load (self);
 	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &file_to_app_job, &error)) {
 		g_autofree gchar *str = NULL;
 		const char *file_path = g_file_peek_path (gs_plugin_job_file_to_app_get_file (file_to_app_job));
@@ -2433,6 +2456,7 @@ gs_details_page_url_to_app_cb (GObject *source,
 	g_autoptr(GsPluginJobUrlToApp) url_to_app_job = NULL;
 	g_autoptr(GError) error = NULL;
 
+	gs_details_page_end_load (self);
 	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &url_to_app_job, &error)) {
 		g_autofree gchar *str = NULL;
 		const char *url = gs_plugin_job_url_to_app_get_url (url_to_app_job);
@@ -2454,17 +2478,6 @@ gs_details_page_url_to_app_cb (GObject *source,
 	}
 }
 
-/* The sum of the metadata generations of every source; it increases when
- * a plugin says its data changed */
-static guint32
-gs_details_page_get_meta_sum (GsDetailsPage *self)
-{
-	GsGens sums;
-
-	gs_state_sum_gens (gs_store_get_state (self->store), &sums);
-	return sums.meta;
-}
-
 /* Cancels the jobs which load the app shown so far, so that their results
  * are not applied to the app loaded next */
 static void
@@ -2473,9 +2486,8 @@ gs_details_page_cancel_loading (GsDetailsPage *self)
 	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
 
 	/* what is loaded next reads the metadata as it is now */
-	self->refresh_pending = FALSE;
 	self->loading = FALSE;
-	self->meta_sum = gs_details_page_get_meta_sum (self);
+	gs_store_begin_load (self->store, DETAILS_LOAD);
 	g_cancellable_cancel (self->cancellable);
 	g_cancellable_cancel (self->slow_refine_cancellable);
 	g_set_object (&self->cancellable, cancellable);
@@ -2542,6 +2554,7 @@ gs_details_page_load_stage1 (GsDetailsPage *self,
 
 	gs_details_page_cancel_loading (self);
 	self->loading = TRUE;
+	gs_details_page_update_load_watch (self);
 
 	/* get extra details about the app */
 	plugin_job = gs_plugin_job_refine_new_for_app (self->app, GS_PLUGIN_REFINE_FLAGS_INTERACTIVE,
@@ -2572,76 +2585,81 @@ gs_details_page_app_is_busy (GsDetailsPage *self)
 	       gs_details_page_app_has_pending_action (self);
 }
 
-/* Fetches again what an operation on the app, or new metadata, changes and
- * neither the store nor the app's own notifications bring: its description,
- * version and history, its sizes and permissions, whether it can be
- * reviewed. The header and the addons follow the handle and the app
- * already, and the alternates and the developer's apps are the store's
- * results. This waits until the store settled the operation, as the state
- * of an uninstalled app is only known once the lookup after it landed, and
- * until the load which runs ended, so a burst of changes costs one more
- * load, not one per change. */
-static void
-gs_details_page_maybe_refresh (GsDetailsPage *self)
+/* Whether the page may fetch the app again now: it shows it, no load of
+ * it runs, and the store settled the operations on it, as the state of an
+ * uninstalled app is only known once the lookup after it landed */
+static gboolean
+gs_details_page_can_reload (GsDetailsPage *self)
 {
-	if (!self->refresh_pending)
+	return self->app != NULL &&
+	       !self->loading &&
+	       gs_details_page_get_state (self) == GS_DETAILS_PAGE_STATE_READY &&
+	       gs_shell_get_mode (self->shell) == GS_SHELL_MODE_DETAILS &&
+	       !gs_details_page_app_is_busy (self);
+}
+
+/* The page fetches again what an operation on the app, or new metadata,
+ * changes and neither the store nor the app's own notifications bring:
+ * its description, version and history, its sizes and permissions,
+ * whether it can be reviewed. The header and the addons follow the handle
+ * and the app already, and the alternates and the developer's apps are the
+ * store's results. It watches DETAILS_LOAD while it could fetch it, with
+ * the app's key as the subject whose operations make it stale; the store
+ * asks for the load when it is stale then, once the load which runs ended,
+ * so a burst of changes costs one more load, not one per change. */
+static void
+gs_details_page_update_load_watch (GsDetailsPage *self)
+{
+	GRefString *subject;
+
+	if (self->store == NULL)
 		return;
-	if (self->app == NULL ||
-	    self->loading ||
-	    gs_details_page_get_state (self) != GS_DETAILS_PAGE_STATE_READY ||
-	    gs_shell_get_mode (self->shell) != GS_SHELL_MODE_DETAILS ||
-	    gs_details_page_app_is_busy (self))
+
+	if (!gs_details_page_can_reload (self)) {
+		if (!self->load_watched)
+			return;
+		gs_store_unwatch_load (self->store, DETAILS_LOAD);
+		self->load_watched = FALSE;
 		return;
+	}
+
+	subject = (self->handle != NULL) ? gs_app_handle_get_key (self->handle) : NULL;
+	if (self->load_watched && subject == self->load_subject)
+		return;
+	gs_store_watch_load (self->store, DETAILS_LOAD, subject);
+	self->load_watched = TRUE;
+	g_clear_pointer (&self->load_subject, g_ref_string_release);
+	if (subject != NULL)
+		self->load_subject = g_ref_string_acquire (subject);
+}
+
+/* The store asks for a load of the app (DETAILS_LOAD) */
+static void
+gs_details_page_load_cb (GsStore     *store,
+			 const gchar *key,
+			 gpointer     user_data)
+{
+	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
+
+	/* asked for before the page stopped watching it: declined, after
+	 * the unwatch, so the store asks again once the page watches it */
+	if (!gs_details_page_can_reload (self)) {
+		gs_details_page_update_load_watch (self);
+		gs_store_end_load (store, key, FALSE);
+		return;
+	}
 
 	gs_details_page_load_stage1 (self, TRUE);
 }
 
-static void
-gs_details_page_operation_finished_cb (GsPluginLoader *plugin_loader,
-				       GsPluginJob    *plugin_job,
-				       const GError   *error,
-				       gpointer        user_data)
-{
-	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
-	GsAppList *apps;
-	GRefString *key;
-
-	if (error != NULL || self->handle == NULL)
-		return;
-
-	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
-		apps = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
-	else if (GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job))
-		apps = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
-	else if (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job))
-		apps = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
-	else
-		return;
-
-	/* by key, so that an operation on an addon, which updates its own
-	 * row, or on another object of the app are told apart */
-	key = gs_app_handle_get_key (self->handle);
-	for (guint i = 0; i < gs_app_list_length (apps); i++) {
-		g_autoptr(GRefString) app_key = gs_app_key_for_app (gs_app_list_index (apps, i));
-
-		if (app_key == key) {
-			self->refresh_pending = TRUE;
-			gs_details_page_maybe_refresh (self);
-			return;
-		}
-	}
-}
-
 /* The store committed: the page shows the alternates and the developer's
- * apps it loaded, and fetches the app again when a source's metadata
- * changed, which the plugin loader's reload used to tell it 5 s later. */
+ * apps it loaded, and watches the app again once the operations on it
+ * settled. */
 static void
 gs_details_page_store_committed_cb (GsStore       *store,
 				    GsCommit      *commit,
 				    GsDetailsPage *self)
 {
-	guint32 meta_sum;
-
 	if (!gs_page_is_active (GS_PAGE (self)) || self->app == NULL)
 		return;
 
@@ -2650,14 +2668,7 @@ gs_details_page_store_committed_cb (GsStore       *store,
 	if (gs_changeset_has_query (commit->changes, self->developer_apps.key))
 		gs_details_page_refresh_developer_apps (self);
 
-	if (commit->changes->sources->len == 0)
-		return;
-	meta_sum = gs_details_page_get_meta_sum (self);
-	if (meta_sum <= self->meta_sum)
-		return;
-	self->meta_sum = meta_sum;
-	self->refresh_pending = TRUE;
-	gs_details_page_maybe_refresh (self);
+	gs_details_page_update_load_watch (self);
 }
 
 static void
@@ -3065,6 +3076,8 @@ gs_details_page_setup (GsPage *page,
 	self->store_committed_id = g_signal_connect (self->store, "committed",
 						     G_CALLBACK (gs_details_page_store_committed_cb),
 						     self);
+	gs_store_add_load (self->store, DETAILS_LOAD, GS_SOURCE_CHANGED_META,
+			   gs_details_page_load_cb, self);
 
 	g_signal_connect_object (self->shell, "notify::allocation-width",
 				 G_CALLBACK (gs_details_page_shell_allocation_width_cb),
@@ -3073,9 +3086,6 @@ gs_details_page_setup (GsPage *page,
 	/* hide some UI when offline */
 	g_signal_connect_object (self->plugin_loader, "notify::network-available",
 				 G_CALLBACK (gs_details_page_network_available_notify_cb),
-				 self, 0);
-	g_signal_connect_object (self->plugin_loader, "operation-finished",
-				 G_CALLBACK (gs_details_page_operation_finished_cb),
 				 self, 0);
 	return TRUE;
 }
@@ -3162,7 +3172,9 @@ gs_details_page_dispose (GObject *object)
 		watched_query_set (self, &self->alternates, NULL);
 		watched_query_set (self, &self->developer_apps, NULL);
 		g_clear_signal_handler (&self->store_committed_id, self->store);
+		gs_store_remove_load (self->store, DETAILS_LOAD);
 	}
+	g_clear_pointer (&self->load_subject, g_ref_string_release);
 	if (self->developer_apps_model != NULL)
 		gtk_flow_box_bind_model (GTK_FLOW_BOX (self->box_developer_apps), NULL, NULL, NULL, NULL);
 	g_clear_object (&self->developer_apps_model);
