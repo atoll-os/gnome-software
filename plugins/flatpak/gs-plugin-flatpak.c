@@ -2860,9 +2860,6 @@ list_apps_thread_cb (GTask        *task,
 		}
 	}
 
-	if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE)
-		gs_plugin_cache_lookup_by_state (GS_PLUGIN (self), list, GS_APP_STATE_INSTALLING);
-
 	g_task_return_pointer (task, g_steal_pointer (&list), g_object_unref);
 }
 

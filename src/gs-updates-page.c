@@ -468,6 +468,34 @@ section_item_compare (gconstpointer a,
 	return gs_utils_app_sort_kind (i1->app, i2->app);
 }
 
+typedef struct {
+	const GsState	*state;
+	GHashTable	*wanted;	/* (element-type GRefString) */
+} CollectUpdateJobsData;
+
+/* An app being updated stays shown even once a fresh is-for-update query
+ * no longer names it (6.5): a plugin's own list used to force this with a
+ * cache lookup by transient state, which only Flatpak did and only for
+ * its own objects. The job table is what actually knows a job is running,
+ * for every plugin. */
+static void
+collect_update_job_keys_cb (gpointer key,
+			    gpointer value,
+			    gpointer user_data)
+{
+	const GsJobRecord *job = value;
+	CollectUpdateJobsData *data = user_data;
+
+	if (job->kind != GS_JOB_KIND_UPDATE)
+		return;
+	for (guint i = 0; i < job->keys->len; i++) {
+		GRefString *k = g_ptr_array_index (job->keys, i);
+
+		if (gs_state_lookup_job_for_key (data->state, k, NULL) != NULL)
+			g_hash_table_add (data->wanted, k);
+	}
+}
+
 /* What the page shows while a load of the updates runs, runs again, failed
  * or ended (ARCHITECTURE.md, 9.5): the spinner for a first load, and for
  * the load after a check for updates, which the user waits for; any other
@@ -527,16 +555,27 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	GArray *sections[GS_UPDATES_SECTION_KIND_LAST];
 	GsUpdatesPageState next_state;
 	g_autoptr(GHashTable) old_sections = g_steal_pointer (&self->sections_by_key);
+	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
+	CollectUpdateJobsData job_data = { state, wanted };
+	GHashTableIter iter;
+	gpointer key;
 
 	self->sections_by_key = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						       (GDestroyNotify) g_ref_string_release, NULL);
 	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
 		sections[i] = g_array_new (FALSE, FALSE, sizeof (SectionItem));
 
-	for (guint i = 0; result != NULL && i < result->keys->len; i++) {
-		GRefString *key = g_ptr_array_index (result->keys, i);
-		SectionItem item = { key, gs_store_dup_object (self->store, key) };
-		const GsAppRecord *record = gs_state_lookup_record (state, key);
+	for (guint i = 0; result != NULL && i < result->keys->len; i++)
+		g_hash_table_add (wanted, g_ptr_array_index (result->keys, i));
+	/* a running update stays shown even if it fell out of the query
+	 * (6.5) */
+	gs_state_foreach_job (state, collect_update_job_keys_cb, &job_data);
+
+	g_hash_table_iter_init (&iter, wanted);
+	while (g_hash_table_iter_next (&iter, &key, NULL)) {
+		GRefString *rkey = key;
+		SectionItem item = { rkey, gs_store_dup_object (self->store, rkey) };
+		const GsAppRecord *record = gs_state_lookup_record (state, rkey);
 		gpointer old_section = NULL;
 		GsUpdatesSectionKind section;
 
@@ -546,11 +585,11 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 		/* an update stays in its section until it leaves the list,
 		 * whatever state its record goes through meanwhile */
 		if (!record_is_update (record) && old_sections != NULL &&
-		    g_hash_table_lookup_extended (old_sections, key, NULL, &old_section))
+		    g_hash_table_lookup_extended (old_sections, rkey, NULL, &old_section))
 			section = GPOINTER_TO_UINT (old_section);
 		else
 			section = _get_app_section (item.app, record);
-		g_hash_table_insert (self->sections_by_key, g_ref_string_acquire (key), GUINT_TO_POINTER (section));
+		g_hash_table_insert (self->sections_by_key, g_ref_string_acquire (rkey), GUINT_TO_POINTER (section));
 		g_array_append_val (sections[section], item);
 	}
 

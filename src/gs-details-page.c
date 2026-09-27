@@ -2078,7 +2078,11 @@ _set_app (GsDetailsPage *self, GsApp *app)
 		return;
 	}
 
-	g_set_object (&self->app_cancellable, gs_app_get_cancellable (app));
+	/* the page's own, for the repository and firmware operations that
+	 * still run on a cancellable rather than being cancelled by job id
+	 * (6.10); a fresh one is never already cancelled */
+	g_clear_object (&self->app_cancellable);
+	self->app_cancellable = g_cancellable_new ();
 
 	g_signal_connect_object (self->app, "notify::state",
 				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
@@ -2547,7 +2551,8 @@ gs_details_page_get_app (GsDetailsPage *self)
 static void
 gs_details_page_remove_app (GsDetailsPage *self)
 {
-	g_set_object (&self->app_cancellable, gs_app_get_cancellable (self->app));
+	g_clear_object (&self->app_cancellable);
+	self->app_cancellable = g_cancellable_new ();
 	gs_page_remove_app (GS_PAGE (self), self->app, self->app_cancellable);
 }
 
@@ -2598,7 +2603,8 @@ gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 		break;
 	}
 
-	g_set_object (&self->app_cancellable, gs_app_get_cancellable (self->app));
+	g_clear_object (&self->app_cancellable);
+	self->app_cancellable = g_cancellable_new ();
 
 	if (gs_details_page_get_app_state (self) == GS_APP_STATE_UPDATABLE_LIVE) {
 		gs_page_update_app (GS_PAGE (self), self->app, self->app_cancellable);
@@ -2612,7 +2618,8 @@ gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 static void
 gs_details_page_app_update_button_cb (GtkWidget *widget, GsDetailsPage *self)
 {
-	g_set_object (&self->app_cancellable, gs_app_get_cancellable (self->app));
+	g_clear_object (&self->app_cancellable);
+	self->app_cancellable = g_cancellable_new ();
 	gs_page_update_app (GS_PAGE (self), self->app, self->app_cancellable);
 }
 
@@ -2622,9 +2629,10 @@ gs_details_page_addon_install_cb (GsAppAddonRow *row,
 {
 	GsApp *addon;
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
+	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
 
 	addon = gs_app_addon_row_get_addon (row);
-	gs_page_install_app (GS_PAGE (self), addon, GS_SHELL_INTERACTION_FULL, gs_app_get_cancellable (addon));
+	gs_page_install_app (GS_PAGE (self), addon, GS_SHELL_INTERACTION_FULL, cancellable);
 }
 
 static void
@@ -2632,9 +2640,10 @@ gs_details_page_addon_remove_cb (GsAppAddonRow *row, gpointer user_data)
 {
 	GsApp *addon;
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
+	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
 
 	addon = gs_app_addon_row_get_addon (row);
-	gs_page_remove_app (GS_PAGE (self), addon, gs_app_get_cancellable (addon));
+	gs_page_remove_app (GS_PAGE (self), addon, cancellable);
 }
 
 static void

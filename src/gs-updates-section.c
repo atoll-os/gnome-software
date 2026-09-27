@@ -101,6 +101,8 @@ static void
 _app_row_button_clicked_cb (GsAppRow *app_row, GsUpdatesSection *self)
 {
 	GsApp *app = gs_app_row_get_app (app_row);
+	g_autoptr(GCancellable) cancellable = NULL;
+
 	if (gs_app_row_get_state (app_row) != GS_APP_STATE_UPDATABLE_LIVE)
 		return;
 	if (gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT) &&
@@ -108,7 +110,10 @@ _app_row_button_clicked_cb (GsAppRow *app_row, GsUpdatesSection *self)
 		gs_updates_section_run_download (self, app);
 		return;
 	}
-	gs_page_update_app (GS_PAGE (self->page), app, gs_app_get_cancellable (app));
+	/* this one app's own, not the section's Update All cancellable
+	 * (6.10): it must not cancel the rest of the section's updates */
+	cancellable = g_cancellable_new ();
+	gs_page_update_app (GS_PAGE (self->page), app, cancellable);
 }
 
 static void gs_updates_section_app_state_changed_cb (GsAppList        *list,
