@@ -229,15 +229,12 @@ update_sizes_list (GsStorageContextDialog *self)
 	gtk_widget_set_visible (GTK_WIDGET (self->manage_storage_label), cache_row_added);
 }
 
-/* The store's handle notifies its "state", "size-installed",
- * "size-download", "size-cache-data" and "size-user-data" properties
- * (ARCHITECTURE.md, 9.3), which is every field this dialog watched app-side
- * notify for except the dependencies sizes — those are a recursive
- * computation with no property of their own on the app object either, so
- * this is not a narrowing of what used to be caught. "state" is kept because
- * update_sizes_list() branches on gs_app_is_installed(); progress and
- * actions are filtered, since neither is read here and both change many
- * times a second during an install. */
+/* The store's handle notifies "size-installed", "size-download" and "state"
+ * (ARCHITECTURE.md, 9.3); the cache and user data sizes have no handle
+ * property yet, so a change of those alone is not seen until another one
+ * notifies. "state" is kept because update_sizes_list() branches on
+ * gs_app_is_installed(); progress and actions are filtered, since neither
+ * is read here and both change many times a second during an install. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
