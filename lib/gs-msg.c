@@ -139,9 +139,27 @@ GsMsg *
 gs_msg_new_source_changed (GsSourceId      source,
 			   GsSourceChanged what)
 {
+	return gs_msg_new_source_changed_by (source, what, source);
+}
+
+/**
+ * gs_msg_new_source_changed_by:
+ * @source: the source which changed
+ * @what: what changed
+ * @cause: the source whose change made @source change, as a plugin's reload
+ *   makes the plugins it reaches drop what they read
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_source_changed_by (GsSourceId      source,
+			      GsSourceChanged what,
+			      GsSourceId      cause)
+{
 	GsMsg *msg = msg_new (GS_MSG_SOURCE_CHANGED, source, NULL);
 
 	msg->source_changed.what = what;
+	msg->source_changed.cause = cause;
 	return msg;
 }
 

@@ -88,6 +88,8 @@ typedef struct {
 		} result;
 		struct {
 			GsSourceChanged what;
+			GsSourceId cause;	/* the source whose change this one follows,
+						 * or the source itself */
 		} source_changed;
 		struct {
 			GsIntentKind kind;
@@ -139,6 +141,9 @@ GsMsg	*gs_msg_new_result_started	(const gchar	*query,
 GsMsg	*gs_msg_new_result_failed	(const gchar	*query);
 GsMsg	*gs_msg_new_source_changed	(GsSourceId	 source,
 					 GsSourceChanged what);
+GsMsg	*gs_msg_new_source_changed_by	(GsSourceId	 source,
+					 GsSourceChanged what,
+					 GsSourceId	 cause);
 GsMsg	*gs_msg_new_intent		(GsIntentKind	 kind,
 					 GPtrArray	*keys,
 					 guint64	 job_id);

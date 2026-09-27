@@ -170,7 +170,8 @@ msg_from_json (JsonObject *obj)
 		return gs_msg_new_unwatch (json_object_get_string_member (obj, "query"),
 					   json_object_get_int_member (obj, "priority"));
 	if (g_strcmp0 (type, "source-changed") == 0)
-		return gs_msg_new_source_changed (source, json_object_get_int_member (obj, "what"));
+		return gs_msg_new_source_changed_by (source, json_object_get_int_member (obj, "what"),
+						     json_object_get_int_member_with_default (obj, "cause", source));
 
 	return NULL;
 }

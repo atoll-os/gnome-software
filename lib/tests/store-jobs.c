@@ -391,6 +391,125 @@ test_lookup_keeps_results_live (Fixture *fx, gconstpointer data)
 	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 1));
 }
 
+static guint
+n_runs (Fixture *fx, const gchar *query)
+{
+	guint n = 0;
+
+	for (guint i = 0; i < fx->commands->len; i++) {
+		const GsCommand *command = g_ptr_array_index (fx->commands, i);
+
+		if (command->type == GS_COMMAND_RUN_QUERY && g_str_equal (command->query, query))
+			n++;
+	}
+	return n;
+}
+
+#define OTHER_QUERY "keywords=example"
+
+/* A load of @query starts and returns @keys (transfer full), read at the
+ * current generations */
+static void
+load (Fixture *fx, const gchar *query, gboolean installed, GPtrArray *keys)
+{
+	g_autoptr(GArray) all = gs_state_dup_gens (fx->state);
+	GsGens gens = { gs_gens_array_sum_meta (all), gs_gens_array_sum_install (all) };
+
+	post (fx, gs_msg_new_result_started (query, installed));
+	post (fx, gs_msg_new_result (SOURCE, &gens, query, keys, installed));
+	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, query), fx->state));
+}
+
+static void
+watch_loaded (Fixture *fx, const gchar *query, gboolean installed, GPtrArray *keys)
+{
+	post (fx, gs_msg_new_watch (query, installed, GS_QUERY_PRIORITY_BACKGROUND));
+	load (fx, query, installed, keys);
+}
+
+/* The source's reload after an install the store observed changes nothing
+ * the live results do not have: they are not loaded again, the other
+ * watched results are */
+static void
+test_own_change_keeps_live_results (Fixture *fx, gconstpointer data)
+{
+	guint64 job;
+
+	watch_loaded (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	watch_loaded (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+	watch_loaded (fx, OTHER_QUERY, FALSE, keys (2, 1, 2));
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
+
+	/* a plugin's reload carries metadata and installation */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
+	g_assert_cmpuint (n_runs (fx, OTHER_QUERY), ==, 1);
+	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
+	g_assert_false (gs_result_set_is_stale (gs_state_lookup_result (fx->state, GS_QUERY_FOR_UPDATE), fx->state));
+
+	/* so does a plugin the reload reaches, and a burst of them */
+	post (fx, gs_msg_new_source_changed_by (SOURCE + 1, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL, SOURCE));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
+
+	/* a change of the metadata alone is no operation's */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_true (gs_result_set_is_stale (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
+}
+
+/* A change of the installation while no operation runs, as another program
+ * installing an app, loads the live results again; so does one of another
+ * source than the operation's, and one while an operation only waits */
+static void
+test_other_change_loads_live_results (Fixture *fx, gconstpointer data)
+{
+	guint64 job;
+
+	watch_loaded (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	watch_loaded (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	/* an install which the plugin has not started */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	/* a source which runs no operation, while another one does */
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_source_changed (SOURCE + 1, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	/* the job ended and was settled: the next change is not its own */
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	post (fx, gs_msg_new_job_finished (job));
+	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 0);
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+}
+
 static void
 test_offline_queue (Fixture *fx, gconstpointer data)
 {
@@ -463,6 +582,8 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/offline-queue", test_offline_queue);
 	ADD ("/store-jobs/live-results", test_live_results);
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
+	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
+	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);
 #undef ADD
 	g_test_add_func ("/store-jobs/parse-offline-queue", test_parse_offline_queue);
 

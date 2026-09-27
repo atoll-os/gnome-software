@@ -661,6 +661,8 @@ store_committed_cb (GsStore  *store,
 		case GS_MSG_SOURCE_CHANGED:
 			json_builder_set_member_name (builder, "what");
 			json_builder_add_int_value (builder, msg->source_changed.what);
+			json_builder_set_member_name (builder, "cause");
+			json_builder_add_int_value (builder, msg->source_changed.cause);
 			break;
 		case GS_MSG_INTENT:
 			json_builder_set_member_name (builder, "kind");

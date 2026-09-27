@@ -1868,19 +1868,96 @@ update_live_results (const GsState     *state,
 				  updatable, TRUE);
 }
 
+typedef struct {
+	GsSourceId	 source;
+	gboolean	 found;
+} FindOperationData;
+
+static void
+find_operation_cb (const GsJobRecord *job,
+		   gpointer           user_data)
+{
+	FindOperationData *data = user_data;
+	GHashTableIter iter;
+	gpointer op;
+
+	if (data->found || job->source != data->source)
+		return;
+	g_hash_table_iter_init (&iter, job->ops);
+	while (g_hash_table_iter_next (&iter, NULL, &op)) {
+		GsOpStatus status = ((GsOpState *) op)->status;
+
+		if (status == GS_OP_RUNNING || status == GS_OP_DONE ||
+		    status == GS_OP_DONE_AWAITING_FACTS) {
+			data->found = TRUE;
+			return;
+		}
+	}
+}
+
+/* Whether @source runs an operation of the application, or ran one whose
+ * job is not settled yet: one which started, not one which waits */
+static gboolean
+source_has_operation (const GsState *state,
+		      const GsPatch *patch,
+		      GsSourceId     source)
+{
+	FindOperationData data = { source, FALSE };
+
+	patch_foreach_job (patch, state, find_operation_cb, &data);
+	return data.found;
+}
+
+/* Keeps the live result of @query current across a change of the
+ * installation which an operation of the application made: the operation
+ * already applied it (update_live_results()), so a load would read the
+ * same keys. A result which was not current before the change, at @before,
+ * stays stale. */
+static void
+keep_live_result_current (const GsState *state,
+			  GsPatch       *patch,
+			  const gchar   *query,
+			  const GsGens  *before)
+{
+	const GsResultSet *old = patch_lookup_result (patch, state, query);
+	GsResultSet *result;
+
+	if (old == NULL || result_is_stale_at (old, before))
+		return;
+	result = result_set_copy (old);
+	patch_sum_gens (patch, state, &result->gens);
+	g_hash_table_replace (patch->results, g_strdup (result->query), result);
+}
+
+/* A change of the installation which a source reports while it runs an
+ * operation of the application is taken as the operation's own, which the
+ * reducer applied to the live results when the operation reported its end
+ * (JOB_OP_DONE, or the lookup at DONE_AWAITING_FACTS): they are not loaded
+ * again for it. The metadata part of such a change, as a plugin's reload
+ * carries both, is taken with it. A change of metadata alone, and any
+ * change while no operation runs, as another program installing an app,
+ * loads them again; the other watched results are loaded again either way. */
 static void
 reduce_source_changed (const GsState *state,
 		       const GsMsg   *msg,
 		       GsPatch       *patch)
 {
 	GsGens *gens = g_new0 (GsGens, 1);
+	GsGens before;
+	gboolean own = (msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL) &&
+		       source_has_operation (state, patch, msg->source_changed.cause);
 
+	patch_sum_gens (patch, state, &before);
 	gs_patch_get_gens (patch, state, msg->source, gens);
 	if (msg->source_changed.what & GS_SOURCE_CHANGED_META)
 		gens->meta++;
 	if (msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL)
 		gens->install++;
 	g_hash_table_replace (patch->gens, GUINT_TO_POINTER (msg->source), gens);
+	if (own) {
+		keep_live_result_current (state, patch, GS_QUERY_INSTALLED, &before);
+		keep_live_result_current (state, patch, GS_QUERY_FOR_UPDATE, &before);
+	}
 	rerun_watched_results (state, patch);
 }
 
