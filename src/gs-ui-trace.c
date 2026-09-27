@@ -184,7 +184,6 @@ typedef struct {
 	JsonNode	*state;
 	GsShell		*shell;  /* (unowned) */
 	GsPluginLoader	*plugin_loader;
-	guint		 watch_id;
 	GHashTable	*jobs;  /* (element-type GsPluginJob) */
 	guint		 n_ops;
 	gboolean	 confirm_once;
@@ -515,9 +514,9 @@ write_job_event (const gchar *event,
 }
 
 static void
-job_added_cb (GsJobManager *job_manager,
-              GsPluginJob  *job,
-              gpointer      user_data)
+job_added_cb (GsPluginLoader *plugin_loader,
+              GsPluginJob    *job,
+              gpointer        user_data)
 {
 	if (!g_hash_table_add (trace->jobs, g_object_ref (job)))
 		return;
@@ -527,9 +526,9 @@ job_added_cb (GsJobManager *job_manager,
 }
 
 static void
-job_removed_cb (GsJobManager *job_manager,
-                GsPluginJob  *job,
-                gpointer      user_data)
+job_removed_cb (GsPluginLoader *plugin_loader,
+                GsPluginJob    *job,
+                gpointer        user_data)
 {
 	/* a job added before the trace started */
 	if (!g_hash_table_contains (trace->jobs, job))
@@ -1428,10 +1427,10 @@ gs_ui_trace_start (GsShell        *shell,
 
 	gs_ui_trace_event ("network-monitor", G_OBJECT_TYPE_NAME (g_network_monitor_get_default ()));
 
-	trace->watch_id = gs_job_manager_add_watch (gs_plugin_loader_get_job_manager (plugin_loader),
-						    NULL, G_TYPE_INVALID,
-						    job_added_cb, job_removed_cb,
-						    NULL, NULL);
+	g_signal_connect (plugin_loader, "job-added",
+			  G_CALLBACK (job_added_cb), NULL);
+	g_signal_connect (plugin_loader, "job-removed",
+			  G_CALLBACK (job_removed_cb), NULL);
 	g_signal_connect (plugin_loader, "reload",
 			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "reload");
 	g_signal_connect (plugin_loader, "updates-changed",
