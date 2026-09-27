@@ -1,0 +1,30 @@
+# F29: open a category once the startup prefetch has loaded it. The
+# prefetch kept the keys of its apps and their objects, not their records;
+# the page shows every app from the records the store posts from those
+# objects, without listing the category again.
+
+mark start
+sleep 500
+wait jobs=0 30
+sleep 1000
+wait jobs=0 30
+
+mark open
+category play
+wait category.state=ready 20
+wait jobs=0
+sleep 500
+quit
+
+[expect]
+count load-start:category @open == 1
+count tiles-replaced:category @open == 1
+eventually category.tiles=300 @open
+eventually category.first=org.flows.Tile001 @open
+never category.duplicates!=0
+count job-added:GsPluginJobListApps @open == 0
+
+[catalog]
+category_ms=300
+generate=300
+generate_categories=Game;ActionGame

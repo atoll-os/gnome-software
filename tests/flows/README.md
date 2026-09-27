@@ -221,6 +221,7 @@ The flows
 | F26b the same with the real Flatpak plugin | the burst of changes the installation's monitor reports running the shown queries once per change, once the loader's 5 s delay is gone |
 | F27 a repository disabled | an app of a disabled repository shown as available until its page is loaded again |
 | F28 extras kept across an install | the extras page searching again and making its rows again after an install from one of them |
+| F29 category after its prefetch | the category listed again when it opens, to get the records of the apps the prefetch kept only the keys of; the sections chosen before the records are there |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
