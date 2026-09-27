@@ -16,6 +16,7 @@
 #include "gs-language.h"
 #include "gs-shell.h"
 #include "gs-common.h"
+#include "gs-query-view.h"
 #include "gs-store.h"
 #include "gs-utils.h"
 #include "gs-vendor.h"
@@ -40,7 +41,7 @@ typedef struct {
 	gchar		*url_not_found;
 	GsExtrasPage	*self;
 
-	gchar		*query_key;	/* (owned) (nullable): the watched query's key
+	GsQueryView	*view;		/* (owned) (nullable): the watched query
 					 * (ARCHITECTURE.md, 3.2), for a provides-based search */
 	GPtrArray	*shown_keys;	/* (owned) (nullable): the keys of the result
 					 * the page last showed */
@@ -77,7 +78,6 @@ struct _GsExtrasPage
 
 	GsPluginLoader		 *plugin_loader;
 	GsStore			 *store;
-	gulong			  committed_id;
 	GCancellable		 *search_cancellable;
 	GsShell			 *shell;
 	GsExtrasPageState	  state;
@@ -121,7 +121,10 @@ search_data_free (SearchData *search_data)
 	g_free (search_data->search_filename);
 	g_free (search_data->package_filename);
 	g_free (search_data->url_not_found);
-	g_free (search_data->query_key);
+	if (search_data->view != NULL)
+		g_signal_handlers_disconnect_matched (search_data->view, G_SIGNAL_MATCH_DATA,
+						      0, 0, NULL, NULL, search_data);
+	g_clear_object (&search_data->view);
 	g_clear_pointer (&search_data->shown_keys, g_ptr_array_unref);
 	g_clear_object (&search_data->resolved_app);
 	g_clear_object (&search_data->missing_app);
@@ -722,6 +725,24 @@ gs_extras_page_get_search_require_flags (void)
 	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING;
 }
 
+/* A result replaced without new keys, as a watch or the start of a load
+ * changed it, shows what it showed; only the failure of its first load
+ * changes what the page shows without new keys */
+static void
+gs_extras_page_view_changed_cb (GsQueryView *view,
+				SearchData  *search_data)
+{
+	const GsResultSet *result = gs_query_view_get_result (view);
+
+	if (search_data->self == NULL || search_data->self->array_search_data == NULL)
+		return;
+	if (result != NULL &&
+	    result->keys == search_data->shown_keys &&
+	    (gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED) == search_data->shown_failed)
+		return;
+	gs_extras_page_refresh (search_data->self);
+}
+
 /* Watches @search_data's query, once (ARCHITECTURE.md, 3.2): the store's
  * result set is what the refresh reads from then on, and the runner
  * dispatches and re-dispatches the list job on its own. */
@@ -732,7 +753,7 @@ gs_extras_page_ensure_watch (GsExtrasPage *self,
 	g_autoptr(GsAppQuery) query = NULL;
 	GsPluginRefineRequireFlags require_flags = gs_extras_page_get_search_require_flags ();
 
-	if (search_data->query_key != NULL || search_data->package_filename != NULL)
+	if (search_data->view != NULL || search_data->package_filename != NULL)
 		return;
 
 	if (search_data->search_filename != NULL) {
@@ -755,15 +776,16 @@ gs_extras_page_ensure_watch (GsExtrasPage *self,
 	}
 
 	g_debug ("extras: watching query for '%s'", search_data->title);
-	search_data->query_key = gs_store_watch_query (self->store, query,
-						       GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-						       NULL, NULL,
-						       GS_QUERY_PRIORITY_FOCUS);
+	search_data->view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_FOCUS);
+	g_signal_connect (search_data->view, "changed",
+			  G_CALLBACK (gs_extras_page_view_changed_cb), search_data);
+	gs_query_view_set_query (search_data->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	gs_query_view_set_active (search_data->view, TRUE);
 }
 
 /* Adds what @search_data's watched query shows to @wanted: its apps, or
  * the placeholder when it found none; and remembers the result shown, for
- * gs_extras_page_store_committed_cb() */
+ * gs_extras_page_view_changed_cb() */
 static void
 gs_extras_page_add_query_result (GsExtrasPage  *self,
 				 const GsState *state,
@@ -772,13 +794,14 @@ gs_extras_page_add_query_result (GsExtrasPage  *self,
 				 gboolean      *any_loading,
 				 gboolean      *any_failed)
 {
-	const GsResultSet *result = (search_data->query_key != NULL) ?
-		gs_state_lookup_result (state, search_data->query_key) : NULL;
+	const GsResultSet *result = (search_data->view != NULL) ?
+		gs_query_view_get_result (search_data->view) : NULL;
 
 	g_clear_pointer (&search_data->shown_keys, g_ptr_array_unref);
 	if (result != NULL)
 		search_data->shown_keys = g_ptr_array_ref (result->keys);
-	search_data->shown_failed = gs_state_get_result_status (state, search_data->query_key) == GS_RESULT_STATUS_FAILED;
+	search_data->shown_failed = search_data->view != NULL &&
+				    gs_query_view_get_status (search_data->view) == GS_RESULT_STATUS_FAILED;
 
 	if (result == NULL || !result->loaded) {
 		if (search_data->shown_failed)
@@ -898,34 +921,6 @@ gs_extras_page_refresh (GsExtrasPage *self)
 }
 
 static void
-gs_extras_page_store_committed_cb (GsStore  *store,
-				   GsCommit *commit,
-				   GsExtrasPage *self)
-{
-	gboolean relevant = FALSE;
-
-	if (self->array_search_data == NULL)
-		return;
-
-	/* a result replaced without new keys, as a watch or the start of a
-	 * load changed it, shows what it showed; only the failure of its
-	 * first load changes what the page shows without new keys */
-	for (guint i = 0; !relevant && i < self->array_search_data->len; i++) {
-		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
-		const GsResultSet *result;
-
-		if (!gs_changeset_has_query (commit->changes, search_data->query_key))
-			continue;
-		result = gs_state_lookup_result (gs_store_get_state (store), search_data->query_key);
-		relevant = result == NULL ||
-			   result->keys != search_data->shown_keys ||
-			   (gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED) != search_data->shown_failed;
-	}
-	if (relevant)
-		gs_extras_page_refresh (self);
-}
-
-static void
 gs_extras_page_unwatch_all (GsExtrasPage *self)
 {
 	if (self->array_search_data == NULL)
@@ -934,9 +929,10 @@ gs_extras_page_unwatch_all (GsExtrasPage *self)
 	for (guint i = 0; i < self->array_search_data->len; i++) {
 		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
 
-		if (search_data->query_key != NULL) {
-			gs_store_unwatch_query (self->store, search_data->query_key, GS_QUERY_PRIORITY_FOCUS);
-			g_clear_pointer (&search_data->query_key, g_free);
+		if (search_data->view != NULL) {
+			g_signal_handlers_disconnect_by_func (search_data->view,
+							      gs_extras_page_view_changed_cb, search_data);
+			g_clear_object (&search_data->view);
 			g_clear_pointer (&search_data->shown_keys, g_ptr_array_unref);
 		}
 	}
@@ -1445,8 +1441,6 @@ gs_extras_page_setup (GsPage *page,
 
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
-	self->committed_id = g_signal_connect (self->store, "committed",
-					       G_CALLBACK (gs_extras_page_store_committed_cb), self);
 
 	g_signal_connect (self->list_box_results, "row-activated",
 			  G_CALLBACK (row_activated_cb), self);
@@ -1529,10 +1523,6 @@ gs_extras_page_dispose (GObject *object)
 	g_clear_object (&self->search_cancellable);
 
 	gs_extras_page_unwatch_all (self);
-	if (self->committed_id != 0 && self->store != NULL) {
-		g_signal_handler_disconnect (self->store, self->committed_id);
-		self->committed_id = 0;
-	}
 	g_clear_pointer (&self->entries, g_hash_table_unref);
 	g_clear_object (&self->store);
 
