@@ -16,6 +16,7 @@
 #include "gs-language.h"
 #include "gs-shell.h"
 #include "gs-common.h"
+#include "gs-store.h"
 #include "gs-utils.h"
 #include "gs-vendor.h"
 #include "gs-ui-trace.h"
@@ -38,13 +39,42 @@ typedef struct {
 	gchar		*package_filename;
 	gchar		*url_not_found;
 	GsExtrasPage	*self;
+
+	gchar		*query_key;	/* (owned) (nullable): the watched query's key
+					 * (ARCHITECTURE.md, 3.2), for a provides-based search */
+	GsApp		*resolved_app;	/* (owned) (nullable): the file_to_app result, real
+					 * app or the placeholder */
+	GsApp		*missing_app;	/* (owned) (nullable): the page-local "not found"
+					 * placeholder, made once, lazily */
+	gboolean	 file_failed;	/* the file_to_app job itself failed */
 } SearchData;
+
+/* What the page shows for one entry of its combined list: a row bound to a
+ * real key of a watched result (ARCHITECTURE.md, 9.3), or to a page-local
+ * placeholder keyed by the SearchData which has no result (9.5's rule that
+ * placeholders are not app state stays: they are never a store key). */
+typedef struct {
+	GRefString	*ref_key;	/* (owned) (nullable): the store's key, of a real row */
+	GsApp		*app;		/* (owned): the object the row currently shows */
+	GtkWidget	*row;		/* (owned) */
+} Entry;
+
+/* One search_data's contribution to the combined list, for the refresh's
+ * diff against the entries already shown. */
+typedef struct {
+	GsApp		*app;		/* (owned) */
+	gboolean	 is_store_key;	/* the hashtable key is the store's GRefString,
+					 * not a SearchData pointer */
+	const gchar	*missing_title;	/* (nullable) (unowned): set for a placeholder */
+} WantedItem;
 
 struct _GsExtrasPage
 {
 	GsPage			  parent_instance;
 
 	GsPluginLoader		 *plugin_loader;
+	GsStore			 *store;
+	gulong			  committed_id;
 	GCancellable		 *search_cancellable;
 	GsShell			 *shell;
 	GsExtrasPageState	  state;
@@ -52,10 +82,11 @@ struct _GsExtrasPage
 	GtkSizeGroup		 *sizegroup_button_label;
 	GtkSizeGroup		 *sizegroup_button_image;
 	GPtrArray		 *array_search_data;
+	GHashTable		 *entries;	/* (owned) gpointer (a GRefString or a
+						 * SearchData) → (owned) Entry */
 	GsExtrasPageMode	  mode;
 	GsLanguage		 *language;
 	GsVendor		 *vendor;
-	guint			  pending_search_cnt;
 	gchar			 *caller_app_name;
 	gchar			 *install_resources_ident;
 
@@ -74,6 +105,9 @@ typedef enum {
 	PROP_TITLE,
 } GsExtrasPageProperty;
 
+static void gs_extras_page_refresh (GsExtrasPage *self);
+static void gs_extras_page_app_notify_state_cb (GsApp *app, GParamSpec *param, GsExtrasPage *self);
+
 static void
 search_data_free (SearchData *search_data)
 {
@@ -84,7 +118,43 @@ search_data_free (SearchData *search_data)
 	g_free (search_data->search_filename);
 	g_free (search_data->package_filename);
 	g_free (search_data->url_not_found);
+	g_free (search_data->query_key);
+	g_clear_object (&search_data->resolved_app);
+	g_clear_object (&search_data->missing_app);
 	g_slice_free (SearchData, search_data);
+}
+
+static void
+entry_free (Entry *entry)
+{
+	if (entry->ref_key != NULL)
+		g_ref_string_release (entry->ref_key);
+	g_clear_object (&entry->app);
+	g_clear_object (&entry->row);
+	g_free (entry);
+}
+
+static void
+wanted_item_free (WantedItem *item)
+{
+	g_object_unref (item->app);
+	g_free (item);
+}
+
+/* @app: (transfer full) */
+static void
+wanted_add (GHashTable  *wanted,
+	   gpointer     key,
+	   GsApp       *app,
+	   gboolean     is_store_key,
+	   const gchar *missing_title)
+{
+	WantedItem *item = g_new0 (WantedItem, 1);
+
+	item->app = app;
+	item->is_store_key = is_store_key;
+	item->missing_title = missing_title;
+	g_hash_table_insert (wanted, key, item);
 }
 
 static GsExtrasPageMode
@@ -251,12 +321,24 @@ gs_extras_page_set_state (GsExtrasPage *self,
 	gs_extras_page_maybe_emit_installed_resources_done (self);
 }
 
-static gboolean
-gs_extras_page_can_install_app (GsApp *app)
+/* A generic failure: the store's result set does not carry the error text
+ * (ARCHITECTURE.md, 9.5 keeps only a `failed` bit), so unlike the old
+ * per-callback message this cannot quote the plugin's own words. */
+static void
+gs_extras_page_show_failed (GsExtrasPage *self)
 {
-	return gs_app_get_state (app) == GS_APP_STATE_AVAILABLE ||
-	       gs_app_get_state (app) == GS_APP_STATE_AVAILABLE_LOCAL ||
-	      (gs_app_get_state (app) == GS_APP_STATE_UNAVAILABLE && gs_app_get_url_missing (app) == NULL);
+	adw_status_page_set_description (self->failed_page,
+	                                 _("Failed to find any search results."));
+	gs_extras_page_set_state (self, GS_EXTRAS_PAGE_STATE_FAILED);
+}
+
+static gboolean
+gs_extras_page_can_install_app (GsApp      *app,
+                                GsAppState  state)
+{
+	return state == GS_APP_STATE_AVAILABLE ||
+	       state == GS_APP_STATE_AVAILABLE_LOCAL ||
+	      (state == GS_APP_STATE_UNAVAILABLE && gs_app_get_url_missing (app) == NULL);
 }
 
 static void
@@ -264,14 +346,14 @@ app_row_button_clicked_cb (GsAppRow *app_row,
                            GsExtrasPage *self)
 {
 	GsApp *app = gs_app_row_get_app (app_row);
-	/* act on what the row shows */
+	/* act on what the row shows: the store's derived state (9.3) */
 	GsAppState state = gs_app_row_get_state (app_row);
 
 	if (state == GS_APP_STATE_UNAVAILABLE &&
 	    gs_app_get_url_missing (app) != NULL) {
 		gs_shell_show_uri (self->shell,
 	                           gs_app_get_url_missing (app));
-	} else if (gs_extras_page_can_install_app (app)) {
+	} else if (gs_extras_page_can_install_app (app, state)) {
 		gs_page_install_app (GS_PAGE (self), app, GS_SHELL_INTERACTION_FULL,
 				     self->search_cancellable);
 	} else if (state == GS_APP_STATE_INSTALLED) {
@@ -279,6 +361,38 @@ app_row_button_clicked_cb (GsAppRow *app_row,
 	} else {
 		g_critical ("extras: app in unexpected state %u", state);
 	}
+}
+
+/* Recomputes the "Install All" button's visibility and sensitivity from the
+ * rows currently shown, reading each row's handle-derived state (9.3)
+ * rather than the object's own, which can lag behind an operation's
+ * precedence (5.3, 8.4). */
+static void
+gs_extras_page_update_install_all (GsExtrasPage *self)
+{
+	guint n_can_install = 0;
+	guint n_codecs = 0;
+
+	for (GtkWidget *child = gtk_widget_get_first_child (self->list_box_results);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		GsApp *app;
+		GsAppState state;
+
+		if (!GS_IS_APP_ROW (child))
+			continue;
+
+		app = gs_app_row_get_app (GS_APP_ROW (child));
+		state = gs_app_row_get_state (GS_APP_ROW (child));
+		if (gs_extras_page_can_install_app (app, state))
+			n_can_install++;
+		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_CODEC)
+			n_codecs++;
+	}
+
+	gtk_widget_set_sensitive (self->button_install_all, TRUE);
+	/* let install in bulk only codecs */
+	gtk_widget_set_visible (self->button_install_all, n_can_install > 1 && n_can_install == n_codecs);
 }
 
 static void
@@ -289,114 +403,58 @@ gs_extras_page_button_install_all_cb (GtkWidget *button,
 	     child != NULL;
 	     child = gtk_widget_get_next_sibling (child)) {
 		GsApp *app;
+		GsAppState state;
 
-		/* Might be a separator from list_header_func(). */
 		if (!GS_IS_APP_ROW (child))
 			continue;
 
 		app = gs_app_row_get_app (GS_APP_ROW (child));
-
-		if (gs_extras_page_can_install_app (app)) {
+		state = gs_app_row_get_state (GS_APP_ROW (child));
+		if (gs_extras_page_can_install_app (app, state)) {
 			gs_page_install_app (GS_PAGE (self), app, GS_SHELL_INTERACTION_FULL,
 					     self->search_cancellable);
 		}
 	}
 }
 
+/* Reads the store's derived state (9.3), not the object's own: an
+ * operation's transient state is on the job table, and a row's button must
+ * disable the moment ANY row starts one, not only its own. */
 static void
 gs_extras_page_app_notify_state_cb (GsApp *app,
 				    GParamSpec *param,
 				    GsExtrasPage *self)
 {
-	GtkWidget *child;
 	guint n_can_install = 0;
+	gboolean any_busy = FALSE;
 
 	/* No need to insensitive the button, when it's not visible */
 	if (!gtk_widget_get_visible (self->button_install_all))
 		return;
 
-	if (gs_app_get_state (app) == GS_APP_STATE_INSTALLING ||
-	    gs_app_get_state (app) == GS_APP_STATE_REMOVING ||
-	    gs_app_get_state (app) == GS_APP_STATE_DOWNLOADING) {
-		gtk_widget_set_sensitive (self->button_install_all, FALSE);
-		return;
-	}
-
-	for (child = gtk_widget_get_first_child (self->list_box_results);
+	for (GtkWidget *child = gtk_widget_get_first_child (self->list_box_results);
 	     child != NULL;
 	     child = gtk_widget_get_next_sibling (child)) {
-		GsApp *existing_app;
+		GsAppState state;
 
-		/* Might be a separator from list_header_func(). */
 		if (!GS_IS_APP_ROW (child))
 			continue;
 
-		existing_app = gs_app_row_get_app (GS_APP_ROW (child));
-		if (gs_extras_page_can_install_app (existing_app)) {
+		state = gs_app_row_get_state (GS_APP_ROW (child));
+		if (state == GS_APP_STATE_INSTALLING ||
+		    state == GS_APP_STATE_REMOVING ||
+		    state == GS_APP_STATE_DOWNLOADING) {
+			any_busy = TRUE;
+			break;
+		}
+		if (gs_extras_page_can_install_app (gs_app_row_get_app (GS_APP_ROW (child)), state)) {
 			n_can_install++;
 			if (n_can_install > 1)
 				break;
 		}
 	}
 
-	gtk_widget_set_sensitive (self->button_install_all, n_can_install > 1);
-}
-
-static void
-gs_extras_page_add_app (GsExtrasPage *self, GsApp *app, SearchData *search_data)
-{
-	GtkWidget *app_row, *child;
-	guint n_can_install = 0;
-	guint n_codecs = 0;
-
-	/* Don't add same app twice */
-	for (child = gtk_widget_get_first_child (self->list_box_results);
-	     child != NULL;
-	     child = gtk_widget_get_next_sibling (child)) {
-		GsApp *existing_app;
-
-		/* Might be a separator from list_header_func(). */
-		if (!GS_IS_APP_ROW (child))
-			continue;
-
-		existing_app = gs_app_row_get_app (GS_APP_ROW (child));
-		if (app == existing_app) {
-			g_signal_handlers_disconnect_by_func (existing_app, G_CALLBACK (gs_extras_page_app_notify_state_cb), self);
-			gtk_list_box_remove (GTK_LIST_BOX (self->list_box_results), child);
-		} else {
-			if (gs_extras_page_can_install_app (existing_app))
-				n_can_install++;
-			if (gs_app_get_kind (existing_app) == AS_COMPONENT_KIND_CODEC)
-				n_codecs++;
-		}
-	}
-
-	if (gs_extras_page_can_install_app (app))
-		n_can_install++;
-	if (gs_app_get_kind (app) == AS_COMPONENT_KIND_CODEC)
-		n_codecs++;
-
-	app_row = gs_app_row_new (app);
-	gs_app_row_set_store (GS_APP_ROW (app_row), gs_plugin_loader_get_store (self->plugin_loader));
-	gs_app_row_set_colorful (GS_APP_ROW (app_row), TRUE);
-	gs_app_row_set_show_buttons (GS_APP_ROW (app_row), TRUE);
-
-	g_object_set_data_full (G_OBJECT (app_row), "missing-title", g_strdup (search_data->title), g_free);
-
-	g_signal_connect (app_row, "button-clicked",
-	                  G_CALLBACK (app_row_button_clicked_cb),
-	                  self);
-	g_signal_connect_object (app, "notify::state", G_CALLBACK (gs_extras_page_app_notify_state_cb), self, 0);
-
-	gtk_list_box_append (GTK_LIST_BOX (self->list_box_results), app_row);
-	gs_app_row_set_size_groups (GS_APP_ROW (app_row),
-				    self->sizegroup_name,
-				    self->sizegroup_button_label,
-				    self->sizegroup_button_image);
-
-	gtk_widget_set_sensitive (self->button_install_all, TRUE);
-	/* let install in bulk only codecs */
-	gtk_widget_set_visible (self->button_install_all, n_can_install > 1 && n_can_install == n_codecs);
+	gtk_widget_set_sensitive (self->button_install_all, !any_busy && n_can_install > 1);
 }
 
 static GsApp *
@@ -621,56 +679,242 @@ show_search_results (GsExtrasPage *self)
 	}
 }
 
-static void
-search_files_cb (GObject *source_object,
-                 GAsyncResult *res,
-                 gpointer user_data)
+static GtkWidget *
+gs_extras_page_create_row (GsExtrasPage *self,
+                          GsApp        *app,
+                          const gchar  *missing_title)
 {
-	SearchData *search_data = (SearchData *) user_data;
-	GsExtrasPage *self = search_data->self;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
-	guint i;
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	g_autoptr(GError) error = NULL;
+	GtkWidget *app_row = gs_app_row_new (app);
 
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
-		g_autofree gchar *str = NULL;
-		if (g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
-		    g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-			g_debug ("extras: search files cancelled");
-			return;
-		}
-		g_warning ("failed to find any search results: %s", error->message);
-		str = g_strdup_printf (_("Failed to find any search results: %s"), error->message);
-		adw_status_page_set_description (self->failed_page, str);
-		gs_extras_page_set_state (self, GS_EXTRAS_PAGE_STATE_FAILED);
+	gs_app_row_set_store (GS_APP_ROW (app_row), self->store);
+	gs_app_row_set_colorful (GS_APP_ROW (app_row), TRUE);
+	gs_app_row_set_show_buttons (GS_APP_ROW (app_row), TRUE);
+
+	if (missing_title != NULL)
+		g_object_set_data_full (G_OBJECT (app_row), "missing-title", g_strdup (missing_title), g_free);
+
+	g_signal_connect (app_row, "button-clicked",
+	                  G_CALLBACK (app_row_button_clicked_cb),
+	                  self);
+
+	gs_app_row_set_size_groups (GS_APP_ROW (app_row),
+				    self->sizegroup_name,
+				    self->sizegroup_button_label,
+				    self->sizegroup_button_image);
+
+	return app_row;
+}
+
+static GsPluginRefineRequireFlags
+gs_extras_page_get_search_require_flags (void)
+{
+	return GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
+	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
+	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_HISTORY |
+	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_HOSTNAME |
+	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION |
+	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION |
+	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE |
+	       GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING;
+}
+
+/* Watches @search_data's query, once (ARCHITECTURE.md, 3.2): the store's
+ * result set is what the refresh reads from then on, and the runner
+ * dispatches and re-dispatches the list job on its own. */
+static void
+gs_extras_page_ensure_watch (GsExtrasPage *self,
+                            SearchData   *search_data)
+{
+	g_autoptr(GsAppQuery) query = NULL;
+	GsPluginRefineRequireFlags require_flags = gs_extras_page_get_search_require_flags ();
+
+	if (search_data->query_key != NULL || search_data->package_filename != NULL)
 		return;
+
+	if (search_data->search_filename != NULL) {
+		const gchar *provides_files[2] = { search_data->search_filename, NULL };
+
+		query = gs_app_query_new ("provides-files", provides_files,
+					  "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
+					  "refine-require-flags", require_flags,
+					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
+					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
+					  NULL);
+	} else {
+		query = gs_app_query_new ("provides-tag", search_data->search,
+					  "provides-type", search_data->search_provides_type,
+					  "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
+					  "refine-require-flags", require_flags,
+					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
+					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
+					  NULL);
 	}
 
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
+	g_debug ("extras: watching query for '%s'", search_data->title);
+	search_data->query_key = gs_store_watch_query (self->store, query,
+						       GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+						       NULL, NULL,
+						       GS_QUERY_PRIORITY_FOCUS);
+}
 
-	/* add missing item */
-	if (gs_app_list_length (list) == 0) {
-		g_autoptr(GsApp) app = NULL;
-		g_debug ("extras: no search result for %s, showing as missing",
-			 search_data->title);
-		app = create_missing_app (search_data);
-		gs_app_list_add (list, app);
+/* Shows the store's combined result of every search_data (ARCHITECTURE.md,
+ * 9.5): each one's watched query, or its one-shot file_to_app result, is
+ * diffed against the rows already shown so an app which stays keeps its
+ * row (9.2) — which is also what lets it keep showing while its own state
+ * changes through the row's handle (9.3), with no reload at all. */
+static void
+gs_extras_page_refresh (GsExtrasPage *self)
+{
+	const GsState *state;
+	g_autoptr(GHashTable) wanted = NULL;
+	gboolean any_loading = FALSE;
+	gboolean any_failed = FALSE;
+	GHashTableIter iter;
+	gpointer key, value;
+
+	if (self->array_search_data == NULL)
+		return;
+
+	state = gs_store_get_state (self->store);
+	wanted = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, (GDestroyNotify) wanted_item_free);
+
+	for (guint i = 0; i < self->array_search_data->len; i++) {
+		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
+
+		if (search_data->package_filename != NULL) {
+			if (search_data->file_failed) {
+				any_failed = TRUE;
+				continue;
+			}
+			if (search_data->resolved_app == NULL) {
+				any_loading = TRUE;
+				continue;
+			}
+			wanted_add (wanted, search_data, g_object_ref (search_data->resolved_app), FALSE,
+				   (search_data->resolved_app == search_data->missing_app) ? search_data->title : NULL);
+			continue;
+		}
+
+		{
+			const GsResultSet *result = (search_data->query_key != NULL) ?
+				gs_state_lookup_result (state, search_data->query_key) : NULL;
+			gboolean ever_loaded = result != NULL && result->loaded;
+
+			if (!ever_loaded) {
+				if (result != NULL && gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED)
+					any_failed = TRUE;
+				else
+					any_loading = TRUE;
+				continue;
+			}
+
+			if (result->keys->len == 0) {
+				if (search_data->missing_app == NULL)
+					search_data->missing_app = create_missing_app (search_data);
+				wanted_add (wanted, search_data, g_object_ref (search_data->missing_app), FALSE,
+					   search_data->title);
+			} else {
+				for (guint j = 0; j < result->keys->len; j++) {
+					GRefString *rkey = g_ptr_array_index (result->keys, j);
+					GsApp *app = gs_store_dup_object (self->store, rkey);
+
+					if (app == NULL)
+						continue;
+					wanted_add (wanted, rkey, app, TRUE, NULL);
+				}
+			}
+		}
 	}
 
-	for (i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
+	/* rows no longer wanted leave; ARCHITECTURE.md 9.2's keyed diff is
+	 * trivial here (add/remove only, GtkListBox does its own sorting) */
+	g_hash_table_iter_init (&iter, self->entries);
+	while (g_hash_table_iter_next (&iter, &key, &value)) {
+		Entry *entry = value;
 
-		g_debug ("%s\n\n", gs_app_to_string (app));
-		gs_extras_page_add_app (self, app, search_data);
+		if (g_hash_table_contains (wanted, key))
+			continue;
+		g_signal_handlers_disconnect_by_func (entry->app, G_CALLBACK (gs_extras_page_app_notify_state_cb), self);
+		gtk_list_box_remove (GTK_LIST_BOX (self->list_box_results), entry->row);
+		g_hash_table_iter_remove (&iter);
 	}
 
-	self->pending_search_cnt--;
+	/* new keys get a row; a key whose object instance changed (rare: a
+	 * plugin returning a new one after an operation) keeps its row */
+	g_hash_table_iter_init (&iter, wanted);
+	while (g_hash_table_iter_next (&iter, &key, &value)) {
+		WantedItem *item = value;
+		Entry *entry = g_hash_table_lookup (self->entries, key);
 
-	/* have all searches finished? */
-	if (self->pending_search_cnt == 0)
+		if (entry == NULL) {
+			entry = g_new0 (Entry, 1);
+			if (item->is_store_key)
+				entry->ref_key = g_ref_string_acquire (key);
+			entry->app = g_object_ref (item->app);
+			entry->row = g_object_ref_sink (gs_extras_page_create_row (self, entry->app, item->missing_title));
+			gtk_list_box_append (GTK_LIST_BOX (self->list_box_results), entry->row);
+			g_signal_connect_object (entry->app, "notify::state",
+						 G_CALLBACK (gs_extras_page_app_notify_state_cb), self, 0);
+			g_hash_table_insert (self->entries, key, entry);
+		} else if (entry->app != item->app) {
+			g_signal_handlers_disconnect_by_func (entry->app, G_CALLBACK (gs_extras_page_app_notify_state_cb), self);
+			g_set_object (&entry->app, item->app);
+			gs_app_row_set_app (GS_APP_ROW (entry->row), entry->app);
+			g_signal_connect_object (entry->app, "notify::state",
+						 G_CALLBACK (gs_extras_page_app_notify_state_cb), self, 0);
+		}
+	}
+
+	if (any_failed)
+		gs_extras_page_show_failed (self);
+	else if (any_loading)
+		gs_extras_page_set_state (self, GS_EXTRAS_PAGE_STATE_LOADING);
+	else
 		show_search_results (self);
+
+	gs_extras_page_update_install_all (self);
+}
+
+static void
+gs_extras_page_store_committed_cb (GsStore  *store,
+				   GsCommit *commit,
+				   GsExtrasPage *self)
+{
+	gboolean relevant = FALSE;
+
+	if (self->array_search_data == NULL)
+		return;
+
+	for (guint i = 0; !relevant && i < self->array_search_data->len; i++) {
+		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
+
+		if (search_data->query_key == NULL)
+			continue;
+		for (guint j = 0; j < commit->changes->queries->len; j++) {
+			if (g_str_equal (g_ptr_array_index (commit->changes->queries, j), search_data->query_key)) {
+				relevant = TRUE;
+				break;
+			}
+		}
+	}
+	if (relevant)
+		gs_extras_page_refresh (self);
+}
+
+static void
+gs_extras_page_unwatch_all (GsExtrasPage *self)
+{
+	if (self->array_search_data == NULL)
+		return;
+
+	for (guint i = 0; i < self->array_search_data->len; i++) {
+		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
+
+		if (search_data->query_key != NULL) {
+			gs_store_unwatch_query (self->store, search_data->query_key, GS_QUERY_PRIORITY_FOCUS);
+			g_clear_pointer (&search_data->query_key, g_free);
+		}
+	}
 }
 
 static void
@@ -682,7 +926,6 @@ file_to_app_cb (GObject *source_object,
 	GsExtrasPage *self = search_data->self;
 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
 	g_autoptr(GError) error = NULL;
-	g_autoptr(GsApp) app = NULL;
 	g_autoptr(GsPluginJobFileToApp) file_to_app_job = NULL;
 
 	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &file_to_app_job, &error)) {
@@ -695,198 +938,68 @@ file_to_app_cb (GObject *source_object,
 				     GS_PLUGIN_ERROR,
 				     GS_PLUGIN_ERROR_FAILED)) {
 			g_debug ("extras: no search result for %s, showing as missing", search_data->title);
-			app = create_missing_app (search_data);
+			if (search_data->missing_app == NULL)
+				search_data->missing_app = create_missing_app (search_data);
+			search_data->resolved_app = g_object_ref (search_data->missing_app);
 		} else {
-			g_autofree gchar *str = NULL;
-
 			g_warning ("failed to find any search results: %s", error->message);
-			str = g_strdup_printf (_("Failed to find any search results: %s"), error->message);
-			adw_status_page_set_description (self->failed_page, str);
-			gs_extras_page_set_state (self, GS_EXTRAS_PAGE_STATE_FAILED);
-			return;
+			search_data->file_failed = TRUE;
 		}
 	} else {
-		app = g_object_ref (gs_app_list_index (gs_plugin_job_file_to_app_get_result_list (file_to_app_job), 0));
+		search_data->resolved_app = g_object_ref (gs_app_list_index (gs_plugin_job_file_to_app_get_result_list (file_to_app_job), 0));
 	}
 
-	g_debug ("%s\n\n", gs_app_to_string (app));
-	gs_extras_page_add_app (self, app, search_data);
-
-	self->pending_search_cnt--;
-
-	/* have all searches finished? */
-	if (self->pending_search_cnt == 0)
-		show_search_results (self);
-}
-
-static void
-get_search_what_provides_cb (GObject *source_object,
-                             GAsyncResult *res,
-                             gpointer user_data)
-{
-	SearchData *search_data = (SearchData *) user_data;
-	GsExtrasPage *self = search_data->self;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
-	guint i;
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	g_autoptr(GError) error = NULL;
-
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
-		g_autofree gchar *str = NULL;
-		if (g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
-		    g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-			g_debug ("extras: search what provides cancelled");
-			return;
-		}
-		g_warning ("failed to find any search results: %s", error->message);
-		str = g_strdup_printf (_("Failed to find any search results: %s"), error->message);
-		adw_status_page_set_description (self->failed_page, str);
-		gs_extras_page_set_state (self, GS_EXTRAS_PAGE_STATE_FAILED);
-		return;
-	}
-
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
-
-	/* add missing item */
-	if (gs_app_list_length (list) == 0) {
-		g_autoptr(GsApp) app = NULL;
-		g_debug ("extras: no search result for %s, showing as missing",
-			 search_data->title);
-		app = create_missing_app (search_data);
-		gs_app_list_add (list, app);
-	}
-
-	for (i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
-
-		g_debug ("%s\n\n", gs_app_to_string (app));
-		gs_extras_page_add_app (self, app, search_data);
-	}
-
-	self->pending_search_cnt--;
-
-	/* have all searches finished? */
-	if (self->pending_search_cnt == 0)
-		show_search_results (self);
+	gs_extras_page_refresh (self);
 }
 
 static void
 gs_extras_page_load (GsExtrasPage *self, GPtrArray *array_search_data)
 {
 	GtkWidget *child;
-	guint i;
 
-	/* cancel any pending searches */
+	/* cancel any pending file_to_app searches */
 	g_cancellable_cancel (self->search_cancellable);
 	g_clear_object (&self->search_cancellable);
 	self->search_cancellable = g_cancellable_new ();
 
 	gtk_widget_set_visible (self->button_install_all, FALSE);
 
-	if (array_search_data != NULL) {
-		if (self->array_search_data != NULL)
-			g_ptr_array_unref (self->array_search_data);
-		self->array_search_data = g_ptr_array_ref (array_search_data);
-	}
+	gs_extras_page_unwatch_all (self);
+	if (self->array_search_data != NULL)
+		g_ptr_array_unref (self->array_search_data);
+	self->array_search_data = g_ptr_array_ref (array_search_data);
 
-	self->pending_search_cnt = 0;
-
-	/* remove old entries */
-	while ((child = gtk_widget_get_first_child (self->list_box_results)) != NULL) {
-		if (GS_IS_APP_ROW (child)) {
-			GsApp *app = gs_app_row_get_app (GS_APP_ROW (child));
-			g_signal_handlers_disconnect_by_func (app, G_CALLBACK (gs_extras_page_app_notify_state_cb), self);
-		}
-
+	/* remove the previous search's rows */
+	g_hash_table_remove_all (self->entries);
+	while ((child = gtk_widget_get_first_child (self->list_box_results)) != NULL)
 		gtk_list_box_remove (GTK_LIST_BOX (self->list_box_results), child);
-	}
-
-	/* set state as loading */
-	self->state = GS_EXTRAS_PAGE_STATE_LOADING;
 
 	/* start new searches, separate one for each codec */
-	for (i = 0; i < self->array_search_data->len; i++) {
-		GsPluginRefineRequireFlags require_flags;
-		SearchData *search_data;
+	for (guint i = 0; i < self->array_search_data->len; i++) {
+		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
 
-		require_flags = GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-		                GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
-		                GS_PLUGIN_REFINE_REQUIRE_FLAGS_HISTORY |
-		                GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_HOSTNAME |
-		                GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION |
-		                GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION |
-		                GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE |
-		                GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING;
-
-		search_data = g_ptr_array_index (self->array_search_data, i);
-		if (search_data->search_filename != NULL) {
-			g_autoptr(GsPluginJob) plugin_job = NULL;
-			g_autoptr(GsAppQuery) query = NULL;
-			const gchar *provides_files[2] = { search_data->search_filename, NULL };
-
-			query = gs_app_query_new ("provides-files", provides_files,
-						  "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
-						  "refine-require-flags", require_flags,
-						  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-						  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-						  NULL);
-
-			plugin_job = gs_plugin_job_list_apps_new (query,
-								  GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
-
-			g_debug ("searching filename: '%s'", search_data->search_filename);
-			gs_plugin_loader_job_process_async (self->plugin_loader,
-							    plugin_job,
-							    self->search_cancellable,
-							    search_files_cb,
-							    search_data);
-		} else if (search_data->package_filename != NULL) {
+		if (search_data->package_filename != NULL) {
 			g_autoptr (GFile) file = NULL;
 			g_autoptr(GsPluginJob) plugin_job = NULL;
+
 			file = g_file_new_for_path (search_data->package_filename);
 			plugin_job = gs_plugin_job_file_to_app_new (file, GS_PLUGIN_FILE_TO_APP_FLAGS_INTERACTIVE,
-								    require_flags);
+								    gs_extras_page_get_search_require_flags ());
 			g_debug ("resolving filename to app: '%s'", search_data->package_filename);
 			gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 							    self->search_cancellable,
 							    file_to_app_cb,
 							    search_data);
 		} else {
-			g_autoptr(GsPluginJob) plugin_job = NULL;
-			g_autoptr(GsAppQuery) query = NULL;
-
-			query = gs_app_query_new ("provides-tag", search_data->search,
-						  "provides-type", search_data->search_provides_type,
-						  "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
-						  "refine-require-flags", require_flags,
-						  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-						  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-						  NULL);
-
-			plugin_job = gs_plugin_job_list_apps_new (query,
-								  GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
-
-			g_debug ("searching what provides: '%s'", search_data->search);
-			gs_plugin_loader_job_process_async (self->plugin_loader,
-							    plugin_job,
-							    self->search_cancellable,
-							    get_search_what_provides_cb,
-							    search_data);
+			g_debug ("searching what provides: '%s'", search_data->title);
+			gs_extras_page_ensure_watch (self, search_data);
 		}
-		self->pending_search_cnt++;
 	}
+
+	gs_extras_page_refresh (self);
 
 	/* the page title will have changed */
 	g_object_notify (G_OBJECT (self), "title");
-}
-
-static void
-gs_extras_page_reload (GsPage *page)
-{
-	GsExtrasPage *self = GS_EXTRAS_PAGE (page);
-	if (self->array_search_data != NULL)
-		gs_extras_page_load (self, NULL);
 }
 
 static void
@@ -1306,6 +1419,9 @@ gs_extras_page_setup (GsPage *page,
 	self->shell = shell;
 
 	self->plugin_loader = g_object_ref (plugin_loader);
+	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
+	self->committed_id = g_signal_connect (self->store, "committed",
+					       G_CALLBACK (gs_extras_page_store_committed_cb), self);
 
 	g_signal_connect (self->list_box_results, "row-activated",
 			  G_CALLBACK (row_activated_cb), self);
@@ -1387,6 +1503,14 @@ gs_extras_page_dispose (GObject *object)
 	g_cancellable_cancel (self->search_cancellable);
 	g_clear_object (&self->search_cancellable);
 
+	gs_extras_page_unwatch_all (self);
+	if (self->committed_id != 0 && self->store != NULL) {
+		g_signal_handler_disconnect (self->store, self->committed_id);
+		self->committed_id = 0;
+	}
+	g_clear_pointer (&self->entries, g_hash_table_unref);
+	g_clear_object (&self->store);
+
 	g_clear_object (&self->sizegroup_name);
 	g_clear_object (&self->sizegroup_button_label);
 	g_clear_object (&self->sizegroup_button_image);
@@ -1413,6 +1537,7 @@ gs_extras_page_init (GsExtrasPage *self)
 	self->sizegroup_button_label = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
 	self->sizegroup_button_image = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
 	self->vendor = gs_vendor_new ();
+	self->entries = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, (GDestroyNotify) entry_free);
 
 	/* map ISO639 to language names */
 	self->language = gs_language_new ();
@@ -1433,7 +1558,6 @@ gs_extras_page_class_init (GsExtrasPageClass *klass)
 	object_class->dispose = gs_extras_page_dispose;
 
 	page_class->switch_to = gs_extras_page_switch_to;
-	page_class->reload = gs_extras_page_reload;
 	page_class->setup = gs_extras_page_setup;
 
 	g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");

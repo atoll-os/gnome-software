@@ -2,10 +2,6 @@
 # D-Bus; the extras page lists the two apps which do. Installing one from
 # its row keeps the rows, shows the app installed, and never shows the
 # spinner.
-#
-# Expected to fail until Stage 5 (commit 5.10, the extras page on the
-# store's result models): the reload after the install removes every row
-# and searches again (gs_extras_page_load()).
 
 mark open
 extras install-mime-types text/x-flow
@@ -20,7 +16,6 @@ sleep 6000
 quit
 
 [expect]
-xfail the page searches again and makes its rows again (Stage 5, 5.10)
 eventually extras.ids=org.flows.ViewerOne,org.flows.ViewerTwo @open
 rows-kept extras @install
 never extras.stack=spinner @install
