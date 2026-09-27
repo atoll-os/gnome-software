@@ -2428,9 +2428,17 @@ gs_details_page_file_to_app_cb (GObject *source,
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
 	g_autoptr(GsPluginJobFileToApp) file_to_app_job = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean ok;
+
+	/* a cancelled load was replaced by a newer one, which this must not
+	 * end nor show as failed */
+	ok = gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &file_to_app_job, &error);
+	if (!ok && (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+		    g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED)))
+		return;
 
 	gs_details_page_end_load (self);
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &file_to_app_job, &error)) {
+	if (!ok) {
 		g_autofree gchar *str = NULL;
 		const char *file_path = g_file_peek_path (gs_plugin_job_file_to_app_get_file (file_to_app_job));
 
@@ -2460,9 +2468,17 @@ gs_details_page_url_to_app_cb (GObject *source,
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
 	g_autoptr(GsPluginJobUrlToApp) url_to_app_job = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean ok;
+
+	/* a cancelled load was replaced by a newer one, which this must not
+	 * end nor show as failed */
+	ok = gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &url_to_app_job, &error);
+	if (!ok && (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+		    g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED)))
+		return;
 
 	gs_details_page_end_load (self);
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &url_to_app_job, &error)) {
+	if (!ok) {
 		g_autofree gchar *str = NULL;
 		const char *url = gs_plugin_job_url_to_app_get_url (url_to_app_job);
 
