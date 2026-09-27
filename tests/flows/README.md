@@ -280,12 +280,17 @@ already applied it to them. F24 passes with that. Still failing:
 - F23 counts 3 list jobs (search, installed, updates) against 1: its
   change comes from no operation, as another program installing an app
   would, and after such a change both lists load again by design.
-- F26 and F26b stay within their list-job bound of 2 (F26b not always,
-  see below) but not their refine bound of 3: the plugin's reload carries
-  metadata, so the details page refreshes (5.7), 8 refines in F26.
-- F26b: Flatpak reloads again after each load of the alternates while
-  its file monitor still fires after the install, 2 to 4 times, and the
-  alternates and the details page load again each time.
+- F26 stays within its list-job bound of 2 but not its refine bound of
+  3: the dummy plugin's reload carries metadata, so the details page
+  refreshes (5.7), 8 refines.
+
+F26b passes since "flatpak: Report a change of the installation once":
+Flatpak reloaded again after each load of the alternates while its file
+monitor still fired after the install, 2 to 4 times, and the alternates
+and the details page loaded again each time (4 list jobs, 20 refines, 25
+jobs in all). The plugin now handles a change once, by the stamp of the
+installation's `.changed` file, and one its own operation made and
+refreshed its caches for is not reported again.
 
 The frame budget
 ----------------
