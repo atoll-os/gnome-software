@@ -643,9 +643,11 @@ gs_app_handle_has_quirk_or_app (GsAppHandle *self,
  * @out_size: (out): the size in bytes
  *
  * One of the install part's size fields, preferring the store's record once
- * it has an install part, and @app's own otherwise (ARCHITECTURE.md, 9.4) —
- * including while the record exists but has no install part yet
- * (`install == NULL` until something reports presence).
+ * it has a size in its install part, and @app's own otherwise
+ * (ARCHITECTURE.md, 9.4) — including while the record exists but has no
+ * install part yet (`install == NULL` until something reports presence).
+ * The record holds only valid, non-zero sizes (0 is unknown), so a size
+ * which is known to be 0, or unknowable, comes from @app.
  *
  * Returns: a #GsSizeType
  */
@@ -656,10 +658,11 @@ gs_app_handle_get_size_or_app (GsAppHandle *self,
 			       guint64     *out_size)
 {
 	const GsAppInstall *install = install_of ((self != NULL) ? self->record : NULL);
+	guint64 size = install_size (install, kind);
 
-	if (install != NULL) {
-		*out_size = install_size (install, kind);
-		return (*out_size > 0) ? GS_SIZE_TYPE_VALID : GS_SIZE_TYPE_UNKNOWN;
+	if (size > 0) {
+		*out_size = size;
+		return GS_SIZE_TYPE_VALID;
 	}
 	switch (kind) {
 	case GS_SIZE_KIND_DOWNLOAD:
