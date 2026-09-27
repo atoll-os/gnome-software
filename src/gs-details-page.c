@@ -162,6 +162,9 @@ struct _GsDetailsPage
 	gboolean		 alternates_shown;
 	GPtrArray		*alternates_keys;  /* (owned) (nullable), the keys shown */
 	GsResultModel		*developer_apps_model;  /* (owned) */
+	/* (owned) (nullable), the keys of the developer's apps result the
+	 * model was last made from, for the app and handle it had then */
+	GPtrArray		*developer_apps_keys;
 
 	GtkWidget		*application_details_icon;
 	GtkWidget		*application_details_summary;
@@ -554,6 +557,15 @@ gs_details_page_switch_from (GsPage *page)
 	watched_query_pause (self, &self->developer_apps);
 }
 
+/* Hides the developer's apps; they are shown again from the next result */
+static void
+gs_details_page_clear_developer_apps (GsDetailsPage *self)
+{
+	g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
+	gs_result_model_set_keys (self->developer_apps_model, NULL, 0);
+	gtk_widget_set_visible (self->box_developer_apps, FALSE);
+}
+
 /* Stops showing the alternates and the developer's apps of the app shown
  * so far, as another one is loaded */
 static void
@@ -563,8 +575,7 @@ gs_details_page_drop_queries (GsDetailsPage *self)
 	watched_query_set (self, &self->developer_apps, NULL);
 	g_clear_pointer (&self->alternates_keys, g_ptr_array_unref);
 	g_clear_pointer (&self->last_developer_name, g_free);
-	gs_result_model_set_keys (self->developer_apps_model, NULL, 0);
-	gtk_widget_set_visible (self->box_developer_apps, FALSE);
+	gs_details_page_clear_developer_apps (self);
 }
 
 static void
@@ -857,22 +868,11 @@ handle_notify_cb (GObject    *object,
 static void
 gs_details_page_update_handle (GsDetailsPage *self)
 {
-	GsStore *store = gs_plugin_loader_get_store (self->plugin_loader);
-	g_autoptr(GRefString) key = (self->app != NULL) ? gs_app_key_for_app (self->app) : NULL;
-
-	if (self->handle != NULL && key != NULL && gs_app_handle_get_key (self->handle) == key)
-		return;
-
-	if (self->handle != NULL) {
-		g_clear_signal_handler (&self->handle_notify_id, self->handle);
-		g_clear_object (&self->handle);
-	}
-	if (key == NULL)
-		return;
-
-	self->handle = gs_store_get_handle (store, key);
-	self->handle_notify_id = g_signal_connect (self->handle, "notify",
-						   G_CALLBACK (handle_notify_cb), self);
+	/* the developer's apps are shown without the app's own key */
+	if (gs_store_bind_handle (gs_plugin_loader_get_store (self->plugin_loader), self->app,
+				  &self->handle, &self->handle_notify_id,
+				  G_CALLBACK (handle_notify_cb), self))
+		g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
 }
 
 static void
@@ -1544,6 +1544,12 @@ gs_details_page_refresh_developer_apps (GsDetailsPage *self)
 	if (result == NULL || self->app == NULL)
 		return;
 
+	/* the result was replaced without new keys, as a watch changed it */
+	if (result->keys == self->developer_apps_keys)
+		return;
+	g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
+	self->developer_apps_keys = g_ptr_array_ref (result->keys);
+
 	own_key = (self->handle != NULL) ? gs_app_handle_get_key (self->handle) : NULL;
 	keys = g_ptr_array_new ();
 	for (guint i = 0; i < result->keys->len && keys->len < N_DEVELOPER_APPS; i++) {
@@ -1560,15 +1566,6 @@ gs_details_page_refresh_developer_apps (GsDetailsPage *self)
 
 	gs_result_model_set_keys (self->developer_apps_model, (GRefString **) keys->pdata, keys->len);
 	gtk_widget_set_visible (self->box_developer_apps, keys->len > 0);
-}
-
-static GObject *
-gs_details_page_developer_apps_item_cb (GRefString *key,
-					gpointer    user_data)
-{
-	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
-
-	return G_OBJECT (gs_store_get_handle (self->store, key));
 }
 
 static GtkWidget *
@@ -1725,10 +1722,8 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 			key = gs_app_query_dup_key (query);
 			if (self->developer_apps.query != NULL)
 				old_key = gs_app_query_dup_key (self->developer_apps.query);
-			if (g_strcmp0 (key, old_key) != 0) {
-				gs_result_model_set_keys (self->developer_apps_model, NULL, 0);
-				gtk_widget_set_visible (self->box_developer_apps, FALSE);
-			}
+			if (g_strcmp0 (key, old_key) != 0)
+				gs_details_page_clear_developer_apps (self);
 
 			g_debug ("searching other apps for: '%s'", names[0]);
 			watched_query_set (self, &self->developer_apps, query);
@@ -1737,8 +1732,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	} else if (tmp == NULL) {
 		g_clear_pointer (&self->last_developer_name, g_free);
 		watched_query_set (self, &self->developer_apps, NULL);
-		gs_result_model_set_keys (self->developer_apps_model, NULL, 0);
-		gtk_widget_set_visible (self->box_developer_apps, FALSE);
+		gs_details_page_clear_developer_apps (self);
 	}
 
 	gtk_widget_set_visible (GTK_WIDGET (self->developer_name_label), tmp != NULL);
@@ -2224,8 +2218,9 @@ _set_app (GsDetailsPage *self, GsApp *app)
 						      self);
 	}
 
-	/* save app */
+	/* save app; the developer's apps are shown without it */
 	g_set_object (&self->app, app);
+	g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
 	gs_details_page_update_handle (self);
 
 	gs_app_context_bar_set_app (self->context_bar, app);
@@ -2464,9 +2459,10 @@ gs_details_page_url_to_app_cb (GObject *source,
 static guint32
 gs_details_page_get_meta_sum (GsDetailsPage *self)
 {
-	g_autoptr(GArray) gens = gs_state_dup_gens (gs_store_get_state (self->store));
+	GsGens sums;
 
-	return gs_gens_array_sum_meta (gens);
+	gs_state_sum_gens (gs_store_get_state (self->store), &sums);
+	return sums.meta;
 }
 
 /* Cancels the jobs which load the app shown so far, so that their results
@@ -2649,14 +2645,10 @@ gs_details_page_store_committed_cb (GsStore       *store,
 	if (!gs_page_is_active (GS_PAGE (self)) || self->app == NULL)
 		return;
 
-	for (guint i = 0; i < commit->changes->queries->len; i++) {
-		const gchar *query = g_ptr_array_index (commit->changes->queries, i);
-
-		if (g_strcmp0 (query, self->alternates.key) == 0)
-			gs_details_page_refresh_alternates (self);
-		else if (g_strcmp0 (query, self->developer_apps.key) == 0)
-			gs_details_page_refresh_developer_apps (self);
-	}
+	if (gs_changeset_has_query (commit->changes, self->alternates.key))
+		gs_details_page_refresh_alternates (self);
+	if (gs_changeset_has_query (commit->changes, self->developer_apps.key))
+		gs_details_page_refresh_developer_apps (self);
 
 	if (commit->changes->sources->len == 0)
 		return;
@@ -3064,8 +3056,8 @@ gs_details_page_setup (GsPage *page,
 	g_cancellable_connect (cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
 
 	self->developer_apps_model = gs_result_model_new (GS_TYPE_APP_HANDLE,
-							  gs_details_page_developer_apps_item_cb,
-							  self, NULL);
+							  gs_store_handle_item_func,
+							  self->store, NULL);
 	gtk_flow_box_bind_model (GTK_FLOW_BOX (self->box_developer_apps),
 				 G_LIST_MODEL (self->developer_apps_model),
 				 gs_details_page_developer_apps_create_tile_cb,
@@ -3178,6 +3170,7 @@ gs_details_page_dispose (GObject *object)
 	g_clear_object (&self->store);
 
 	_set_app (self, NULL);
+	g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
 
 	g_clear_pointer (&self->packaging_format_preference, g_strfreev);
 	g_clear_object (&self->origin_css_provider);
