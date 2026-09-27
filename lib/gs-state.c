@@ -364,6 +364,59 @@ gs_state_load_is_running (const GsState *state,
 }
 
 /**
+ * gs_result_set_is_foreground:
+ * @result: a result set
+ *
+ * Returns: whether a view shows @result, at %GS_QUERY_PRIORITY_VISIBLE or
+ *   above, rather than only prefetching it
+ */
+gboolean
+gs_result_set_is_foreground (const GsResultSet *result)
+{
+	return result->n_watchers[GS_QUERY_PRIORITY_VISIBLE] > 0 ||
+	       result->n_watchers[GS_QUERY_PRIORITY_FOCUS] > 0;
+}
+
+/**
+ * gs_state_foreground_busy:
+ * @state: the state
+ *
+ * Whether what is on screen still waits for something: a result a view
+ * shows (gs_result_set_is_foreground()), or a watched load, waits for its
+ * first load. The runner holds the prefetch meanwhile
+ * (%GS_QUERY_PRIORITY_BACKGROUND), whose jobs would otherwise queue ahead
+ * of the foreground's on the plugins' worker threads. What failed, or
+ * loaded before and loads again, shows what it has and does not wait, so
+ * nothing holds the prefetch for longer than a first load takes.
+ *
+ * Returns: whether the foreground loads
+ */
+gboolean
+gs_state_foreground_busy (const GsState *state)
+{
+	GHashTableIter iter;
+	gpointer value;
+
+	g_hash_table_iter_init (&iter, state->loads);
+	while (g_hash_table_iter_next (&iter, NULL, &value)) {
+		const GsLoad *load = value;
+
+		if (load->watched && load->running && !load->loaded)
+			return TRUE;
+	}
+
+	g_hash_table_iter_init (&iter, state->results);
+	while (g_hash_table_iter_next (&iter, NULL, &value)) {
+		const GsResultSet *result = value;
+
+		if (gs_result_set_is_foreground (result) &&
+		    gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/**
  * gs_state_get_result_status:
  * @state: the state
  * @query: (nullable): a query's key

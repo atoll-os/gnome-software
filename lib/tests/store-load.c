@@ -366,6 +366,35 @@ test_remove (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (fx->n_runs, ==, 0);
 }
 
+/* A watched load's first load is the foreground, for which the runner
+ * holds the prefetch; a load which ended, loads again, or runs unwatched,
+ * is not */
+static void
+test_foreground_busy (Fixture *fx, gconstpointer data)
+{
+	commit (fx, watch (GS_SOURCE_CHANGED_META), NULL);
+	g_assert_cmpuint (fx->n_runs, ==, 1);
+	g_assert_true (gs_state_foreground_busy (fx->state));
+	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
+	g_assert_false (gs_state_foreground_busy (fx->state));
+
+	/* loaded again after a change: the view shows the last load meanwhile */
+	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
+	g_assert_cmpuint (fx->n_runs, ==, 1);
+	g_assert_true (gs_state_load_is_running (fx->state, LOAD));
+	g_assert_false (gs_state_foreground_busy (fx->state));
+	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
+
+	/* invalidated to load while unwatched */
+	commit (fx, load_op (GS_LOAD_OP_UNWATCH, FALSE), NULL);
+	commit (fx, load_op (GS_LOAD_OP_INVALIDATE, TRUE), NULL);
+	g_assert_cmpuint (fx->n_runs, ==, 1);
+	g_assert_true (gs_state_load_is_running (fx->state, LOAD));
+	g_assert_false (gs_state_foreground_busy (fx->state));
+	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
+	g_assert_false (gs_state_foreground_busy (fx->state));
+}
+
 static void
 count_load_cb (GsStore     *store,
 	       const gchar *key,
@@ -412,6 +441,58 @@ test_store_runs (void)
 	g_main_context_release (NULL);
 }
 
+typedef struct {
+	guint n_loads;		/* the loads started */
+	guint n_loads_at_commit;	/* @n_loads when the last commit was emitted */
+} OrderData;
+
+static void
+order_load_cb (GsStore     *store,
+	       const gchar *key,
+	       gpointer     user_data)
+{
+	OrderData *data = user_data;
+
+	data->n_loads++;
+}
+
+static void
+order_committed_cb (GsStore  *store,
+		    GsCommit *commit,
+		    gpointer  user_data)
+{
+	OrderData *data = user_data;
+
+	data->n_loads_at_commit = data->n_loads;
+}
+
+/* The store starts the watched loads of a commit before it emits
+ * GsStore::committed, whose handlers dispatch the list jobs: a view's
+ * load so gets to the plugins first */
+static void
+test_store_loads_before_committed (void)
+{
+	g_autoptr(GsStore) store = gs_store_new ();
+	OrderData data = { 0, 0 };
+
+	/* the store is main thread only */
+	g_assert_true (g_main_context_acquire (NULL));
+
+	g_signal_connect (store, "committed", G_CALLBACK (order_committed_cb), &data);
+	gs_store_add_load (store, LOAD, GS_SOURCE_CHANGED_META, order_load_cb, &data);
+	gs_store_watch_load (store, LOAD, NULL);
+	gs_store_flush (store);
+	g_assert_cmpuint (data.n_loads, ==, 1);
+	g_assert_cmpuint (data.n_loads_at_commit, ==, 1);
+
+	gs_store_end_load (store, LOAD, TRUE);
+	gs_store_remove_load (store, LOAD);
+	gs_store_flush (store);
+	g_signal_handlers_disconnect_by_data (store, &data);
+
+	g_main_context_release (NULL);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -428,8 +509,10 @@ main (int argc, char **argv)
 	ADD ("declined", test_declined);
 	ADD ("subject", test_subject);
 	ADD ("remove", test_remove);
+	ADD ("foreground-busy", test_foreground_busy);
 #undef ADD
 	g_test_add_func ("/store-load/store-runs", test_store_runs);
+	g_test_add_func ("/store-load/store-loads-before-committed", test_store_loads_before_committed);
 
 	return g_test_run ();
 }

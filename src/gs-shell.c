@@ -2376,8 +2376,10 @@ gs_shell_is_running (GsShell *self)
 
 /* The store's commits are tied to the frame clock (ARCHITECTURE.md, 6.4):
  * the tick runs in the update phase, before layout and paint, so everything
- * reduced in a frame is drawn in it. Without a mapped window, the store
- * flushes at once. */
+ * reduced in a frame is drawn in it. Without a mapped window, or while the
+ * loading page is shown, on which nothing reads the store, the store
+ * flushes at once: at startup the loads a commit asks for so start without
+ * waiting for a frame each. */
 static gboolean
 gs_shell_store_tick_cb (GtkWidget     *widget,
 			GdkFrameClock *frame_clock,
@@ -2396,7 +2398,8 @@ gs_shell_store_schedule_cb (GsStore  *store,
 {
 	GsShell *shell = GS_SHELL (user_data);
 
-	if (!gtk_widget_get_mapped (GTK_WIDGET (shell))) {
+	if (!gtk_widget_get_mapped (GTK_WIDGET (shell)) ||
+	    gs_shell_get_mode (shell) == GS_SHELL_MODE_LOADING) {
 		gs_store_flush (store);
 		return;
 	}

@@ -143,6 +143,7 @@ gboolean		 gs_result_set_is_current	(const GsResultSet	*result,
 gboolean		 gs_result_set_is_stale	(const GsResultSet	*result,
 						 const GsState		*state);
 guint			 gs_result_set_get_n_watchers	(const GsResultSet	*result);
+gboolean		 gs_result_set_is_foreground	(const GsResultSet	*result);
 
 GsState			*gs_state_new		(void);
 void			 gs_state_free		(GsState		*state);
@@ -156,6 +157,7 @@ const GsLoad		*gs_state_lookup_load	(const GsState		*state,
 						 const gchar		*key);
 gboolean		 gs_state_load_is_running	(const GsState		*state,
 							 const gchar		*key);
+gboolean		 gs_state_foreground_busy	(const GsState		*state);
 void			 gs_state_sum_gens	(const GsState		*state,
 						 GsGens			*out_sum);
 void			 gs_state_get_gens	(const GsState		*state,

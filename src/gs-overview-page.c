@@ -433,13 +433,15 @@ refresh_section (GsOverviewPage *self,
 	}
 }
 
-/* Whether a section waits for its first load, or the categories for a load */
+/* Whether a section, or the categories, wait for their first load; a later
+ * load of the categories, as after a metadata change during the first one,
+ * refreshes what the page shows */
 static gboolean
 gs_overview_page_is_loading (GsOverviewPage *self)
 {
 	const GsLoad *categories = gs_state_lookup_load (gs_store_get_state (self->store), CATEGORIES_LOAD);
 
-	if (categories == NULL || !categories->loaded || categories->running)
+	if (categories == NULL || !categories->loaded)
 		return TRUE;
 	for (guint i = 0; i < SECTION_LAST; i++) {
 		if (gs_query_view_get_key (self->views[i]) != NULL &&
