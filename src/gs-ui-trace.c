@@ -576,6 +576,8 @@ msg_type_to_string (GsMsgType type)
 		return "watch";
 	case GS_MSG_UNWATCH:
 		return "unwatch";
+	case GS_MSG_LOAD:
+		return "load";
 	default:
 		return "unknown";
 	}

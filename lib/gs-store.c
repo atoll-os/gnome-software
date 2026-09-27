@@ -82,6 +82,14 @@ query_spec_free (QuerySpec *spec)
 	g_free (spec);
 }
 
+/* How to load a view's watched load (gs_store_add_load()): it holds a
+ * function, so it is not in the state. */
+typedef struct {
+	GsSourceChanged	 deps;
+	GsStoreLoadFunc	 func;
+	gpointer	 user_data;
+} LoadEntry;
+
 /* A live handle: the table of handles holds these, not the handles, and a
  * handle's weak reference removes its entry when the last widget drops it. */
 typedef struct {
@@ -117,6 +125,8 @@ struct _GsStore {
 	GsStoreScheduleFunc	 schedule_func;
 	gpointer		 schedule_data;
 	GDestroyNotify		 schedule_data_free;
+
+	GHashTable		*loads;		/* (owned) utf8 key → (owned) LoadEntry, main thread only */
 };
 
 enum {
@@ -194,6 +204,7 @@ gs_store_finalize (GObject *object)
 	g_hash_table_unref (self->objects);
 	gs_patch_free (self->patch);
 	gs_state_free (self->state);
+	g_hash_table_unref (self->loads);
 	g_mutex_clear (&self->mutex);
 
 	G_OBJECT_CLASS (gs_store_parent_class)->finalize (object);
@@ -245,6 +256,8 @@ gs_store_init (GsStore *self)
 	g_source_set_priority (self->inbox_source, G_PRIORITY_DEFAULT);
 	g_source_set_ready_time (self->inbox_source, -1);
 	g_source_attach (self->inbox_source, g_main_context_default ());
+
+	self->loads = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
 }
 
 /**
@@ -383,6 +396,28 @@ drop_unwatched_specs (GsStore *self)
 	}
 }
 
+/* Starts the loads of views' watched loads @commands ask for; a load whose
+ * view is gone ends at once. */
+static void
+run_loads (GsStore   *self,
+	   GPtrArray *commands)
+{
+	for (guint i = 0; i < commands->len; i++) {
+		const GsCommand *command = g_ptr_array_index (commands, i);
+		const LoadEntry *entry;
+
+		if (command->type != GS_COMMAND_RUN_LOAD)
+			continue;
+		/* a load before it may have removed it */
+		entry = g_hash_table_lookup (self->loads, command->load);
+		if (entry == NULL) {
+			gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_END, command->load, 0, NULL, FALSE));
+			continue;
+		}
+		entry->func (self, command->load, entry->user_data);
+	}
+}
+
 /**
  * gs_store_flush:
  * @self: a #GsStore
@@ -426,6 +461,7 @@ gs_store_flush (GsStore *self)
 	commit.changes = changes;
 	commit.commands = gs_patch_get_commands (self->patch);
 	g_signal_emit (self, signals[SIGNAL_COMMITTED], 0, &commit);
+	run_loads (self, commit.commands);
 
 	/* the commands have been handed out */
 	g_ptr_array_set_size (gs_patch_get_commands (self->patch), 0);
@@ -925,4 +961,175 @@ gs_store_count_objects (GsStore           *self,
 	count_object (entry->last, record, &n, out_differ);
 #endif
 	return n;
+}
+
+/**
+ * gs_store_add_load:
+ * @self: a #GsStore
+ * @key: a key for the load, unique among the views alive
+ * @deps: the generations of the sources what it loads reads
+ * @func: (scope forever): starts a load
+ * @user_data: data for @func, which must stay alive until
+ *   gs_store_remove_load()
+ *
+ * Adds a view's watched load (#GsLoad): something the view loads itself
+ * which is not the result of a list-apps query. The store calls @func
+ * while the view watches it (gs_store_watch_load()) and it is stale: it
+ * never loaded, a generation of @deps passed the one its last load started
+ * at, or it was invalidated. One load runs at a time; a change during it
+ * loads it once more after it ended, however many changes there were.
+ * The view keeps what it loaded, and ends every load @func started with
+ * gs_store_end_load(). Main thread only.
+ */
+void
+gs_store_add_load (GsStore          *self,
+		   const gchar      *key,
+		   GsSourceChanged   deps,
+		   GsStoreLoadFunc   func,
+		   gpointer          user_data)
+{
+	LoadEntry *entry;
+
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_return_if_fail (func != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	entry = g_new0 (LoadEntry, 1);
+	entry->deps = deps;
+	entry->func = func;
+	entry->user_data = user_data;
+	g_hash_table_replace (self->loads, g_strdup (key), entry);
+}
+
+/**
+ * gs_store_remove_load:
+ * @self: a #GsStore
+ * @key: a key gs_store_add_load() added
+ *
+ * Removes a view's watched load: the store calls its function no more,
+ * and forgets when it loaded it. Main thread only.
+ */
+void
+gs_store_remove_load (GsStore     *self,
+		      const gchar *key)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	g_hash_table_remove (self->loads, key);
+	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_REMOVE, key, 0, NULL, FALSE));
+}
+
+/**
+ * gs_store_watch_load:
+ * @self: a #GsStore
+ * @key: a key gs_store_add_load() added
+ * @subject: (nullable): an app whose operations change what the load
+ *   reads, as the app a page shows
+ *
+ * The view shows the load: the store starts it whenever it is stale and
+ * none runs, until gs_store_unwatch_load(). A load has one view, so a
+ * second call only replaces @subject. Main thread only.
+ */
+void
+gs_store_watch_load (GsStore     *self,
+		     const gchar *key,
+		     GRefString  *subject)
+{
+	const LoadEntry *entry;
+
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	entry = g_hash_table_lookup (self->loads, key);
+	g_return_if_fail (entry != NULL);
+	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_WATCH, key, entry->deps, subject, FALSE));
+}
+
+/**
+ * gs_store_unwatch_load:
+ * @self: a #GsStore
+ * @key: a key gs_store_add_load() added
+ *
+ * The view does not show the load any more, or cannot load it now: the
+ * store starts no load of it until it is watched again, and then only if
+ * it is stale by then. A load which runs goes on. Main thread only.
+ */
+void
+gs_store_unwatch_load (GsStore     *self,
+		       const gchar *key)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_UNWATCH, key, 0, NULL, FALSE));
+}
+
+/**
+ * gs_store_invalidate_load:
+ * @self: a #GsStore
+ * @key: a key gs_store_add_load() added
+ * @unwatched: whether to load it even if the view does not watch it
+ *
+ * What the load reads changed otherwise than by a generation, as the
+ * filters the view applies: it is stale, and loaded again now, or once
+ * the load which runs ended. Main thread only.
+ */
+void
+gs_store_invalidate_load (GsStore     *self,
+			  const gchar *key,
+			  gboolean     unwatched)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_INVALIDATE, key, 0, NULL, unwatched));
+}
+
+/**
+ * gs_store_begin_load:
+ * @self: a #GsStore
+ * @key: a key gs_store_add_load() added
+ *
+ * The view starts a load itself, as for another app it shows: it reads
+ * what the sources hold now, and runs until gs_store_end_load(). The
+ * view drops the load it started before, if one runs. Main thread only.
+ */
+void
+gs_store_begin_load (GsStore     *self,
+		     const gchar *key)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_BEGIN, key, 0, NULL, FALSE));
+}
+
+/**
+ * gs_store_end_load:
+ * @self: a #GsStore
+ * @key: a key gs_store_add_load() added
+ * @loaded: whether the load read what it loads, even if that failed; not
+ *   if the view declined a load the store started, which it unwatches first
+ *
+ * The load which runs ended. The store starts another if the load is
+ * watched and stale: a change arrived while it ran, or it was declined.
+ * Main thread only.
+ */
+void
+gs_store_end_load (GsStore     *self,
+		   const gchar *key,
+		   gboolean     loaded)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_END, key, 0, NULL, loaded));
 }

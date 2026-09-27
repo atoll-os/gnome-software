@@ -349,6 +349,35 @@ gs_msg_new_unwatch (const gchar     *query,
 	return msg;
 }
 
+/**
+ * gs_msg_new_load:
+ * @op: what happened to the load
+ * @key: the load's key
+ * @deps: for %GS_LOAD_OP_WATCH, the generations the load reads
+ * @subject: (nullable): for %GS_LOAD_OP_WATCH, an app whose operations
+ *   change what the load reads
+ * @flag: for %GS_LOAD_OP_INVALIDATE, whether to load it even if no view
+ *   watches it; for %GS_LOAD_OP_END, whether it loaded, or was declined
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_load (GsLoadOp         op,
+		 const gchar     *key,
+		 GsSourceChanged  deps,
+		 GRefString      *subject,
+		 gboolean         flag)
+{
+	GsMsg *msg = msg_new (GS_MSG_LOAD, 0, NULL);
+
+	msg->load.key = g_strdup (key);
+	msg->load.op = op;
+	msg->load.deps = deps;
+	msg->load.subject = (subject != NULL) ? g_ref_string_acquire (subject) : NULL;
+	msg->load.flag = flag;
+	return msg;
+}
+
 GsMsg *
 gs_msg_ref (GsMsg *msg)
 {
@@ -390,6 +419,10 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_WATCH:
 	case GS_MSG_UNWATCH:
 		g_free (msg->watch.query);
+		break;
+	case GS_MSG_LOAD:
+		g_free (msg->load.key);
+		g_clear_pointer (&msg->load.subject, g_ref_string_release);
 		break;
 	case GS_MSG_SOURCE_CHANGED:
 	case GS_MSG_ENVIRONMENT:

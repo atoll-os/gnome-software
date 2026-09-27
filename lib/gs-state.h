@@ -64,6 +64,30 @@ typedef struct {
 	gboolean	 rerun;		/* a source changed while it loaded */
 } GsResultSet;
 
+/* A view's watched load (ARCHITECTURE.md, 9.5): something a view loads
+ * itself which is not the result of a list-apps query, such as the
+ * overview's categories or the distro upgrades. The view says what it
+ * reads, and the store says when to load it: while a view watches it and
+ * it is stale, one load at a time, so that a burst of changes during a
+ * load costs one more load. The view does the loading and keeps what it
+ * loaded; the state keeps only when it was loaded. */
+typedef struct {
+	gchar		*key;
+	GsSourceChanged	 deps;		/* the generations it reads */
+	GRefString	*subject;	/* (nullable), an app whose operations change what it reads */
+	gboolean	 watched;	/* a view shows it */
+	gboolean	 loaded;	/* a load ended */
+	GsGens		 gens;		/* the sums of the generations the last ended load
+					 * started at */
+	guint		 serial;	/* increases when what it reads changed otherwise:
+					 * invalidated, or an operation on @subject ended */
+	guint		 loaded_serial;	/* @serial when the last ended load started */
+	gboolean	 running;	/* a load was asked for, or begun, and did not end */
+	gboolean	 forced;	/* invalidated to load even if unwatched */
+	GsGens		 started_gens;	/* @gens and @serial when the last load started */
+	guint		 started_serial;
+} GsLoad;
+
 typedef enum {
 	GS_COMMAND_LOOKUP_STATE,	/* refine the key with a state lookup */
 	GS_COMMAND_RUN_JOB,		/* run the operation job */
@@ -71,6 +95,7 @@ typedef enum {
 	GS_COMMAND_PERSIST_OFFLINE_QUEUE,	/* write the jobs waiting for the network */
 	GS_COMMAND_REFINE,		/* refine the key for a view's need */
 	GS_COMMAND_RUN_QUERY,		/* load the result of a watched query */
+	GS_COMMAND_RUN_LOAD,		/* load a view's watched load */
 } GsCommandType;
 
 typedef struct {
@@ -83,6 +108,7 @@ typedef struct {
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
 	gchar		*query;		/* (nullable), GS_COMMAND_RUN_QUERY: the query's key */
 	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY */
+	gchar		*load;		/* (nullable), GS_COMMAND_RUN_LOAD: the load's key */
 } GsCommand;
 
 typedef struct _GsState GsState;
@@ -94,10 +120,16 @@ typedef struct {
 	GPtrArray	*queries;	/* (element-type utf8), result sets replaced */
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
+	GPtrArray	*loads;		/* (element-type utf8), watched loads replaced or removed */
 } GsChangeset;
 
 gboolean		 gs_changeset_has_query	(const GsChangeset	*changes,
 						 const gchar		*query);
+gboolean		 gs_changeset_has_load	(const GsChangeset	*changes,
+						 const gchar		*key);
+
+gboolean		 gs_load_is_stale	(const GsLoad		*load,
+						 const GsState		*state);
 
 GsResultSet		*gs_result_set_ref	(GsResultSet		*result);
 void			 gs_result_set_unref	(GsResultSet		*result);
@@ -116,6 +148,10 @@ const GsResultSet	*gs_state_lookup_result	(const GsState		*state,
 						 const gchar		*query);
 GsResultStatus		 gs_state_get_result_status	(const GsState		*state,
 							 const gchar		*query);
+const GsLoad		*gs_state_lookup_load	(const GsState		*state,
+						 const gchar		*key);
+gboolean		 gs_state_load_is_running	(const GsState		*state,
+							 const gchar		*key);
 void			 gs_state_sum_gens	(const GsState		*state,
 						 GsGens			*out_sum);
 void			 gs_state_get_gens	(const GsState		*state,
