@@ -37,7 +37,9 @@
  * such as a long list or refine; with two it does not. The two lanes run
  * their tasks at the same time, so whatever the tasks share must be
  * thread-safe. gs_worker_thread_is_in_worker_context() is true in either
- * lane.
+ * lane. A task which changes an object the other lane's tasks may change
+ * too, in steps which only hold together if nothing else changes it in
+ * between, claims it first (gs_worker_thread_claim()).
  *
  * The worker thread will continue executing tasks until
  * gs_worker_thread_shutdown_async() is called. This must be called before the
@@ -80,6 +82,22 @@ struct _GsWorkerThread
 	/* the lane of the tasks below %G_PRIORITY_DEFAULT; set at construction
 	 * and kept until dispose */
 	GsWorkerThread		*background;  /* (owned) (nullable) */
+
+	/* the objects claimed by the tasks of either lane */
+	GMutex			 claims_mutex;
+	GCond			 claims_cond;
+	GHashTable		*claims;  /* (owned) (mutex claims_mutex) (element-type gpointer Claim) */
+};
+
+/* An object claimed by a thread, @depth times */
+typedef struct {
+	GThread		*owner;  /* (unowned) */
+	guint		 depth;
+} Claim;
+
+struct _GsWorkerThreadClaim {
+	GsWorkerThread	*worker;  /* (unowned), outlives its tasks */
+	gpointer	 object;  /* (unowned), referenced by the claimant */
 };
 
 typedef enum {
@@ -170,6 +188,9 @@ gs_worker_thread_finalize (GObject *object)
 	g_mutex_clear (&self->queue_mutex);
 	g_mutex_clear (&self->tid_mutex);
 	g_cond_clear (&self->tid_cond);
+	g_hash_table_unref (self->claims);
+	g_mutex_clear (&self->claims_mutex);
+	g_cond_clear (&self->claims_cond);
 
 	G_OBJECT_CLASS (gs_worker_thread_parent_class)->finalize (object);
 }
@@ -277,6 +298,9 @@ gs_worker_thread_init (GsWorkerThread *self)
 	g_queue_init (&self->queue);
 	g_mutex_init (&self->tid_mutex);
 	g_cond_init (&self->tid_cond);
+	g_mutex_init (&self->claims_mutex);
+	g_cond_init (&self->claims_cond);
+	self->claims = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_free);
 }
 
 /**
@@ -501,6 +525,89 @@ gs_worker_thread_is_in_worker_context (GsWorkerThread *self)
 
 	return self->background != NULL &&
 	       gs_worker_thread_is_in_worker_context (self->background);
+}
+
+/**
+ * gs_worker_thread_claim:
+ * @self: a #GsWorkerThread
+ * @object: (not nullable): the object to claim, referenced by the caller
+ *   until the claim is released
+ *
+ * Claims @object for the calling task, waiting until no task of the other
+ * lane has it claimed: with lanes, two tasks may otherwise change the same
+ * object at once, such as two refines of one app, which check what the app
+ * has and then add to it. A task may claim an object it has claimed
+ * already.
+ *
+ * To never deadlock, a task claims one object at a time, and holds no lock
+ * the other lane may wait for while it claims one.
+ *
+ * Returns: (transfer full): the claim, to release with
+ *   gs_worker_thread_claim_release()
+ * Since: 52
+ */
+GsWorkerThreadClaim *
+gs_worker_thread_claim (GsWorkerThread *self,
+                        gpointer        object)
+{
+	GThread *thread = g_thread_self ();
+	GsWorkerThreadClaim *handle;
+	Claim *claim;
+
+	g_return_val_if_fail (GS_IS_WORKER_THREAD (self), NULL);
+	g_return_val_if_fail (object != NULL, NULL);
+
+	g_mutex_lock (&self->claims_mutex);
+	claim = g_hash_table_lookup (self->claims, object);
+	while (claim != NULL && claim->owner != thread) {
+		g_cond_wait (&self->claims_cond, &self->claims_mutex);
+		claim = g_hash_table_lookup (self->claims, object);
+	}
+	if (claim == NULL) {
+		claim = g_new0 (Claim, 1);
+		claim->owner = thread;
+		g_hash_table_insert (self->claims, object, claim);
+	}
+	claim->depth++;
+	g_mutex_unlock (&self->claims_mutex);
+
+	handle = g_new0 (GsWorkerThreadClaim, 1);
+	handle->worker = self;
+	handle->object = object;
+	return handle;
+}
+
+/**
+ * gs_worker_thread_claim_release:
+ * @claim: (transfer full): a claim from gs_worker_thread_claim()
+ *
+ * Releases @claim, on the thread which made it.
+ *
+ * Since: 52
+ */
+void
+gs_worker_thread_claim_release (GsWorkerThreadClaim *claim)
+{
+	GsWorkerThread *self;
+	Claim *entry;
+
+	g_return_if_fail (claim != NULL);
+
+	self = claim->worker;
+	g_mutex_lock (&self->claims_mutex);
+	entry = g_hash_table_lookup (self->claims, claim->object);
+	if (entry == NULL || entry->owner != g_thread_self ()) {
+		g_mutex_unlock (&self->claims_mutex);
+		g_free (claim);
+		g_return_if_reached ();
+	}
+	entry->depth--;
+	if (entry->depth == 0) {
+		g_hash_table_remove (self->claims, claim->object);
+		g_cond_broadcast (&self->claims_cond);
+	}
+	g_mutex_unlock (&self->claims_mutex);
+	g_free (claim);
 }
 
 static void shutdown_cb (GTask        *task,

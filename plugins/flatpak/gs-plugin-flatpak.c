@@ -795,6 +795,11 @@ refine_thread_cb (GTask        *task,
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);
+		g_autoptr(GsWorkerThreadClaim) claim = NULL;
+
+		/* a refine in the other lane may have the same app: refining
+		 * checks what the app has, then adds to it */
+		claim = gs_worker_thread_claim (self->worker, app);
 		if (!refine_app (self, app, require_flags, interactive, lookup_state, event_callback, event_user_data, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;

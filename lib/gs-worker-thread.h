@@ -20,6 +20,8 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsWorkerThread, gs_worker_thread, GS, WORKER_THREAD, GObject)
 
+typedef struct _GsWorkerThreadClaim GsWorkerThreadClaim;
+
 GsWorkerThread	*gs_worker_thread_new			(const gchar *name);
 GsWorkerThread	*gs_worker_thread_new_with_lanes	(const gchar *name);
 
@@ -34,6 +36,10 @@ void		 gs_worker_thread_queue			(GsWorkerThread  *self,
 
 gboolean	 gs_worker_thread_is_in_worker_context	(GsWorkerThread *self);
 
+GsWorkerThreadClaim *gs_worker_thread_claim		(GsWorkerThread *self,
+							 gpointer        object);
+void		 gs_worker_thread_claim_release		(GsWorkerThreadClaim *claim);
+
 void		 gs_worker_thread_shutdown_async	(GsWorkerThread      *self,
 							 GCancellable        *cancellable,
 							 GAsyncReadyCallback  callback,
@@ -42,5 +48,7 @@ void		 gs_worker_thread_shutdown_async	(GsWorkerThread      *self,
 gboolean	 gs_worker_thread_shutdown_finish	(GsWorkerThread  *self,
 							 GAsyncResult    *result,
 							 GError         **error);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsWorkerThreadClaim, gs_worker_thread_claim_release)
 
 G_END_DECLS
