@@ -129,13 +129,30 @@ gs_app_tile_follow_app (GsAppTile *self)
 	return TRUE;
 }
 
+static void gs_app_tile_show_app (GsAppTile *self,
+				  GsApp     *app,
+				  gboolean   update_handle);
+
 /* gs_app_tile_get_state() is the only thing a tile reads off the handle;
  * progress and actions are filtered to spare a refresh for a property
- * change nothing here shows, unless they made the store know the app. */
+ * change nothing here shows, unless they made the store know the app.
+ *
+ * A tile bound to a key the store had no object for takes the object once
+ * the store has one. */
 static void
 gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_data)
 {
 	GsAppTile *self = GS_APP_TILE (user_data);
+	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
+
+	if (priv->app == NULL) {
+		g_autoptr(GsApp) app = gs_store_dup_object (priv->store,
+							     gs_app_handle_get_key (GS_APP_HANDLE (object)));
+
+		if (app != NULL)
+			gs_app_tile_show_app (self, app, FALSE);
+		return;
+	}
 
 	if (gs_app_tile_follow_app (self)) {
 		gs_app_tile_schedule_refresh (self);
@@ -218,7 +235,10 @@ gs_app_tile_get_key (GsAppTile *self)
 
 	g_return_val_if_fail (GS_IS_APP_TILE (self), NULL);
 
-	return (priv->handle != NULL) ? gs_app_handle_get_key (priv->handle) : NULL;
+	/* a tile still waiting for the store's object is a placeholder */
+	if (priv->app == NULL || priv->handle == NULL)
+		return NULL;
+	return gs_app_handle_get_key (priv->handle);
 }
 
 /**
@@ -325,8 +345,8 @@ gs_app_tile_set_app (GsAppTile *self, GsApp *app)
  * Sets the tile's store, handle and app at once, as
  * gs_app_tile_set_store() and gs_app_tile_set_app() would, but takes
  * @handle rather than looking up the handle of @app's key again, and
- * refreshes the tile once. Without @app the tile shows as loading, and
- * has no handle, as with gs_app_tile_set_app().
+ * refreshes the tile once. Without @app the tile shows as loading until
+ * @store has an object for the key of @handle.
  */
 void
 gs_app_tile_bind_handle (GsAppTile   *self,
@@ -342,12 +362,12 @@ gs_app_tile_bind_handle (GsAppTile   *self,
 	g_return_if_fail (!app || GS_IS_APP (app));
 	g_return_if_fail (priv->store == NULL && priv->app == NULL && priv->handle == NULL);
 
+	/* without an object, the handle is kept to hear of the store getting
+	 * one; the tile is a placeholder until then */
 	priv->store = g_object_ref (store);
-	if (app != NULL) {
-		priv->handle = g_object_ref (handle);
-		priv->handle_notify_id = g_signal_connect (handle, "notify",
-							   G_CALLBACK (gs_app_tile_handle_notify_cb), self);
-	}
+	priv->handle = g_object_ref (handle);
+	priv->handle_notify_id = g_signal_connect (handle, "notify",
+						   G_CALLBACK (gs_app_tile_handle_notify_cb), self);
 	gs_app_tile_show_app (self, app, FALSE);
 }
 

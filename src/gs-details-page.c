@@ -1605,14 +1605,10 @@ gs_details_page_developer_apps_create_tile_cb (gpointer item,
 					       gpointer user_data)
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
-	g_autoptr(GsApp) app = gs_store_dup_object (self->store, gs_app_handle_get_key (GS_APP_HANDLE (item)));
-	GtkWidget *tile;
 
 	/* the keys shown are the watched result's, whose objects the store
-	 * keeps; without one the tile is a placeholder */
-	tile = gs_summary_tile_new (app);
-	gs_app_tile_set_store (GS_APP_TILE (tile), self->store);
-	return tile;
+	 * keeps; without one the tile is a placeholder until it has one */
+	return gs_summary_tile_new_for_handle (self->store, GS_APP_HANDLE (item), FALSE);
 }
 
 static void
