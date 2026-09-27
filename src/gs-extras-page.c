@@ -42,6 +42,9 @@ typedef struct {
 
 	gchar		*query_key;	/* (owned) (nullable): the watched query's key
 					 * (ARCHITECTURE.md, 3.2), for a provides-based search */
+	GPtrArray	*shown_keys;	/* (owned) (nullable): the keys of the result
+					 * the page last showed */
+	gboolean	 shown_failed;	/* whether that result's last load failed */
 	GsApp		*resolved_app;	/* (owned) (nullable): the file_to_app result, real
 					 * app or the placeholder */
 	GsApp		*missing_app;	/* (owned) (nullable): the page-local "not found"
@@ -119,6 +122,7 @@ search_data_free (SearchData *search_data)
 	g_free (search_data->package_filename);
 	g_free (search_data->url_not_found);
 	g_free (search_data->query_key);
+	g_clear_pointer (&search_data->shown_keys, g_ptr_array_unref);
 	g_clear_object (&search_data->resolved_app);
 	g_clear_object (&search_data->missing_app);
 	g_slice_free (SearchData, search_data);
@@ -757,6 +761,51 @@ gs_extras_page_ensure_watch (GsExtrasPage *self,
 						       GS_QUERY_PRIORITY_FOCUS);
 }
 
+/* Adds what @search_data's watched query shows to @wanted: its apps, or
+ * the placeholder when it found none; and remembers the result shown, for
+ * gs_extras_page_store_committed_cb() */
+static void
+gs_extras_page_add_query_result (GsExtrasPage  *self,
+				 const GsState *state,
+				 SearchData    *search_data,
+				 GHashTable    *wanted,
+				 gboolean      *any_loading,
+				 gboolean      *any_failed)
+{
+	const GsResultSet *result = (search_data->query_key != NULL) ?
+		gs_state_lookup_result (state, search_data->query_key) : NULL;
+
+	g_clear_pointer (&search_data->shown_keys, g_ptr_array_unref);
+	if (result != NULL)
+		search_data->shown_keys = g_ptr_array_ref (result->keys);
+	search_data->shown_failed = gs_state_get_result_status (state, search_data->query_key) == GS_RESULT_STATUS_FAILED;
+
+	if (result == NULL || !result->loaded) {
+		if (search_data->shown_failed)
+			*any_failed = TRUE;
+		else
+			*any_loading = TRUE;
+		return;
+	}
+
+	if (result->keys->len == 0) {
+		if (search_data->missing_app == NULL)
+			search_data->missing_app = create_missing_app (search_data);
+		wanted_add (wanted, search_data, g_object_ref (search_data->missing_app), FALSE,
+			   search_data->title);
+		return;
+	}
+
+	for (guint i = 0; i < result->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (result->keys, i);
+		GsApp *app = gs_store_dup_object (self->store, key);
+
+		if (app == NULL)
+			continue;
+		wanted_add (wanted, key, app, TRUE, NULL);
+	}
+}
+
 /* Shows the store's combined result of every search_data (ARCHITECTURE.md,
  * 9.5): each one's watched query, or its one-shot file_to_app result, is
  * diffed against the rows already shown so an app which stays keeps its
@@ -795,35 +844,8 @@ gs_extras_page_refresh (GsExtrasPage *self)
 			continue;
 		}
 
-		{
-			const GsResultSet *result = (search_data->query_key != NULL) ?
-				gs_state_lookup_result (state, search_data->query_key) : NULL;
-			gboolean ever_loaded = result != NULL && result->loaded;
-
-			if (!ever_loaded) {
-				if (result != NULL && gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED)
-					any_failed = TRUE;
-				else
-					any_loading = TRUE;
-				continue;
-			}
-
-			if (result->keys->len == 0) {
-				if (search_data->missing_app == NULL)
-					search_data->missing_app = create_missing_app (search_data);
-				wanted_add (wanted, search_data, g_object_ref (search_data->missing_app), FALSE,
-					   search_data->title);
-			} else {
-				for (guint j = 0; j < result->keys->len; j++) {
-					GRefString *rkey = g_ptr_array_index (result->keys, j);
-					GsApp *app = gs_store_dup_object (self->store, rkey);
-
-					if (app == NULL)
-						continue;
-					wanted_add (wanted, rkey, app, TRUE, NULL);
-				}
-			}
-		}
+		gs_extras_page_add_query_result (self, state, search_data, wanted,
+						 &any_loading, &any_failed);
 	}
 
 	/* rows no longer wanted leave; ARCHITECTURE.md 9.2's keyed diff is
@@ -885,17 +907,19 @@ gs_extras_page_store_committed_cb (GsStore  *store,
 	if (self->array_search_data == NULL)
 		return;
 
+	/* a result replaced without new keys, as a watch or the start of a
+	 * load changed it, shows what it showed; only the failure of its
+	 * first load changes what the page shows without new keys */
 	for (guint i = 0; !relevant && i < self->array_search_data->len; i++) {
 		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
+		const GsResultSet *result;
 
-		if (search_data->query_key == NULL)
+		if (!gs_changeset_has_query (commit->changes, search_data->query_key))
 			continue;
-		for (guint j = 0; j < commit->changes->queries->len; j++) {
-			if (g_str_equal (g_ptr_array_index (commit->changes->queries, j), search_data->query_key)) {
-				relevant = TRUE;
-				break;
-			}
-		}
+		result = gs_state_lookup_result (gs_store_get_state (store), search_data->query_key);
+		relevant = result == NULL ||
+			   result->keys != search_data->shown_keys ||
+			   (gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED) != search_data->shown_failed;
 	}
 	if (relevant)
 		gs_extras_page_refresh (self);
@@ -913,6 +937,7 @@ gs_extras_page_unwatch_all (GsExtrasPage *self)
 		if (search_data->query_key != NULL) {
 			gs_store_unwatch_query (self->store, search_data->query_key, GS_QUERY_PRIORITY_FOCUS);
 			g_clear_pointer (&search_data->query_key, g_free);
+			g_clear_pointer (&search_data->shown_keys, g_ptr_array_unref);
 		}
 	}
 }
