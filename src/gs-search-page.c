@@ -460,8 +460,9 @@ gs_search_page_create_row_cb (gpointer item,
 
 	app = gs_store_dup_object (self->store, gs_app_handle_get_key (GS_APP_HANDLE (item)));
 	if (app == NULL) {
-		/* not reached: the store keeps the object of every key it
-		 * was sent */
+		/* the store keeps the object of every key a result set
+		 * names; a hidden page's model can still show the keys of
+		 * a result set pruned while unwatched, until it loads again */
 		GtkWidget *row = gtk_list_box_row_new ();
 
 		gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), FALSE);
