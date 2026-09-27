@@ -17,6 +17,7 @@ libgnomesoftware_tests = {
   'result-model': {},
   'store': {},
   'store-jobs': {},
+  'store-load': {},
   'store-need': {},
   'store-reduce': {},
   'store-watch': {},

@@ -35,6 +35,13 @@ G_DECLARE_FINAL_TYPE (GsStore, gs_store, GS, STORE, GObject)
 typedef void (*GsStoreScheduleFunc)	(GsStore	*store,
 					 gpointer	 user_data);
 
+/* Starts a load of a view's watched load (gs_store_add_load()); called on
+ * the main thread after the commit which asked for it. The view ends it
+ * with gs_store_end_load(). */
+typedef void (*GsStoreLoadFunc)	(GsStore	*store,
+				 const gchar	*key,
+				 gpointer	 user_data);
+
 /* What a commit did; passed to GsStore::committed. */
 typedef struct {
 	GPtrArray	*msgs;		/* (element-type GsMsg), in the order reduced */
@@ -74,6 +81,26 @@ GsAppQuery	*gs_store_dup_query_spec	(GsStore		*self,
 						 GsPluginListAppsFlags	*out_flags,
 						 GsAppListSortFunc	*out_presort_func,
 						 gpointer		*out_presort_data);
+void		 gs_store_add_load		(GsStore		*self,
+						 const gchar		*key,
+						 GsSourceChanged	 deps,
+						 GsStoreLoadFunc	 func,
+						 gpointer		 user_data);
+void		 gs_store_remove_load		(GsStore		*self,
+						 const gchar		*key);
+void		 gs_store_watch_load		(GsStore		*self,
+						 const gchar		*key,
+						 GRefString		*subject);
+void		 gs_store_unwatch_load		(GsStore		*self,
+						 const gchar		*key);
+void		 gs_store_invalidate_load	(GsStore		*self,
+						 const gchar		*key,
+						 gboolean		 unwatched);
+void		 gs_store_begin_load		(GsStore		*self,
+						 const gchar		*key);
+void		 gs_store_end_load		(GsStore		*self,
+						 const gchar		*key,
+						 gboolean		 loaded);
 GArray		*gs_store_dup_gens		(GsStore		*self);
 GObject		*gs_store_handle_item_func	(GRefString		*key,
 						 gpointer		 store);

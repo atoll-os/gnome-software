@@ -41,6 +41,7 @@ typedef enum {
 	GS_MSG_NEED,		/* a view needs fields or the state of an app */
 	GS_MSG_WATCH,		/* a view shows the result of a query */
 	GS_MSG_UNWATCH,		/* it does not any more */
+	GS_MSG_LOAD,		/* about a view's watched load (GsLoadOp) */
 } GsMsgType;
 
 /* How urgently a view needs something (ARCHITECTURE.md, 6.6). */
@@ -70,6 +71,16 @@ typedef enum {
 	GS_SOURCE_CHANGED_META		= 1 << 0,
 	GS_SOURCE_CHANGED_INSTALL	= 1 << 1,
 } GsSourceChanged;
+
+/* What a %GS_MSG_LOAD says of a view's watched load (GsLoad in gs-state.h) */
+typedef enum {
+	GS_LOAD_OP_WATCH,	/* the view shows it: it is loaded while it is stale */
+	GS_LOAD_OP_UNWATCH,	/* it does not any more */
+	GS_LOAD_OP_INVALIDATE,	/* what it reads changed otherwise than by a generation */
+	GS_LOAD_OP_BEGIN,	/* the view started a load itself */
+	GS_LOAD_OP_END,		/* the load which ran ended */
+	GS_LOAD_OP_REMOVE,	/* the view is gone */
+} GsLoadOp;
 
 typedef struct {
 	gatomicrefcount	 ref_count;
@@ -120,6 +131,15 @@ typedef struct {
 			gboolean installed;	/* whether the query lists installed apps */
 			GsQueryPriority priority;
 		} watch;
+		struct {
+			gchar *key;		/* (owned), the load's key */
+			GsLoadOp op;
+			GsSourceChanged deps;	/* GS_LOAD_OP_WATCH: the generations it reads */
+			GRefString *subject;	/* (owned) (nullable), GS_LOAD_OP_WATCH: an app
+						 * whose operations change what it reads */
+			gboolean flag;		/* GS_LOAD_OP_INVALIDATE: load it even unwatched;
+						 * GS_LOAD_OP_END: whether it loaded */
+		} load;
 	};
 } GsMsg;
 
@@ -173,6 +193,11 @@ GsMsg	*gs_msg_new_watch		(const gchar	*query,
 					 GsQueryPriority priority);
 GsMsg	*gs_msg_new_unwatch		(const gchar	*query,
 					 GsQueryPriority priority);
+GsMsg	*gs_msg_new_load		(GsLoadOp	 op,
+					 const gchar	*key,
+					 GsSourceChanged deps,
+					 GRefString	*subject,
+					 gboolean	 flag);
 GsMsg	*gs_msg_ref			(GsMsg		*msg);
 void	 gs_msg_unref			(GsMsg		*msg);
 
