@@ -401,9 +401,13 @@ refresh_section (GsOverviewPage *self,
 	g_clear_pointer (&self->shown_keys[section], g_ptr_array_unref);
 	self->shown_keys[section] = g_ptr_array_ref (result->keys);
 
-	if (section == SECTION_RECENT)
+	/* the keys are borrowed from the result, as keep_shown_order()'s
+	 * are: a copy would keep the result's free function, and release
+	 * keys it never took */
+	if (section == SECTION_RECENT) {
 		keys = g_ptr_array_copy (result->keys, NULL, NULL);
-	else
+		g_ptr_array_set_free_func (keys, NULL);
+	} else
 		keys = keep_shown_order (self->models[section], result->keys);
 
 	switch (section) {
