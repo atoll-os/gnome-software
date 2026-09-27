@@ -42,7 +42,6 @@ struct _GsSearchPage
 	gchar			*shown;		/* (nullable), the key of the result set shown */
 	gboolean		 watching;	/* whether @shown is watched */
 	gulong			 committed_id;
-	GSettings		*settings;	/* (owned) (nullable) until setup */
 
 	GsResultModel		*model;		/* the keys of @shown */
 	GPtrArray		*walked_keys;	/* (owned) (nullable), the keys whose rows were
@@ -536,10 +535,10 @@ gs_search_page_create_row_cb (gpointer item,
  * new one. A hidden page watches the query of the new filters when it is
  * shown again (gs_search_page_switch_to()). */
 static void
-gs_search_page_filters_changed_cb (GSettings    *settings,
-				   const gchar  *key,
-				   GsSearchPage *self)
+gs_search_page_query_filters_changed (GsPage *page)
 {
+	GsSearchPage *self = GS_SEARCH_PAGE (page);
+
 	if (self->value != NULL && self->watching)
 		gs_search_page_load (self);
 }
@@ -578,11 +577,6 @@ gs_search_page_setup (GsPage *page,
 	self->committed_id = g_signal_connect (self->store, "committed",
 					       G_CALLBACK (gs_search_page_store_committed_cb),
 					       self);
-	self->settings = g_settings_new ("org.gnome.software");
-	g_signal_connect_object (self->settings, "changed::show-only-free-apps",
-				 G_CALLBACK (gs_search_page_filters_changed_cb), self, 0);
-	g_signal_connect_object (self->settings, "changed::show-only-verified-apps",
-				 G_CALLBACK (gs_search_page_filters_changed_cb), self, 0);
 
 	/* setup search */
 	g_signal_connect (self->list_box_search, "row-activated",
@@ -642,7 +636,6 @@ gs_search_page_dispose (GObject *object)
 	g_clear_object (&self->model);
 	g_clear_pointer (&self->walked_keys, g_ptr_array_unref);
 	g_clear_object (&self->more);
-	g_clear_object (&self->settings);
 	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
@@ -677,6 +670,7 @@ gs_search_page_class_init (GsSearchPageClass *klass)
 	page_class->switch_to = gs_search_page_switch_to;
 	page_class->switch_from = gs_search_page_switch_from;
 	page_class->setup = gs_search_page_setup;
+	page_class->query_filters_changed = gs_search_page_query_filters_changed;
 
 	g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");
 

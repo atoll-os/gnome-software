@@ -977,6 +977,17 @@ gs_page_scroll_up (GsPage *page)
 		gtk_adjustment_set_value (adj, gtk_adjustment_get_lower (adj));
 }
 
+/* Dispatches GsShell's "query-filters-changed" signal to the page's own
+ * vfunc, if it implements one. */
+static void
+gs_page_shell_query_filters_changed_cb (GsShell *shell,
+					GsPage  *page)
+{
+	GsPageClass *klass = GS_PAGE_GET_CLASS (page);
+	if (klass->query_filters_changed != NULL)
+		klass->query_filters_changed (page);
+}
+
 gboolean
 gs_page_setup (GsPage *page,
                GsShell *shell,
@@ -994,6 +1005,10 @@ gs_page_setup (GsPage *page,
 
 	priv->plugin_loader = g_object_ref (plugin_loader);
 	priv->shell = shell;
+
+	g_signal_connect_object (shell, "query-filters-changed",
+				 G_CALLBACK (gs_page_shell_query_filters_changed_cb),
+				 page, 0);
 
 	return klass->setup (page, shell, plugin_loader, cancellable, error);
 }

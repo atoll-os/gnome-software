@@ -70,6 +70,8 @@ struct _GsShell
 	GSettings		*settings;
 	guint			 store_tick_id;
 	gulong			 settings_changed_download_updates_id;
+	gulong			 settings_changed_query_filters_free_id;
+	gulong			 settings_changed_query_filters_verified_id;
 
 	GCancellable		*cancellable;
 
@@ -138,6 +140,7 @@ typedef enum {
 
 enum {
 	SIGNAL_LOADED,
+	SIGNAL_QUERY_FILTERS_CHANGED,
 	SIGNAL_LAST
 };
 
@@ -422,6 +425,18 @@ gs_shell_download_updates_changed_cb (GSettings   *settings,
 	GsShell *shell = user_data;
 
 	gs_shell_refresh_auto_updates_ui (shell);
+}
+
+/* Notifies every page, through the "query-filters-changed" signal, that
+ * 'show-only-free-apps' or 'show-only-verified-apps' changed. */
+static void
+gs_shell_query_filters_changed_cb (GSettings   *settings,
+				   const gchar *key,
+				   gpointer     user_data)
+{
+	GsShell *shell = user_data;
+
+	g_signal_emit (shell, signals[SIGNAL_QUERY_FILTERS_CHANGED], 0);
 }
 
 static void
@@ -2428,6 +2443,12 @@ gs_shell_setup (GsShell *shell, GsPluginLoader *plugin_loader, GCancellable *can
 	shell->settings_changed_download_updates_id =
 		g_signal_connect (shell->settings, "changed::download-updates",
 				  (GCallback) gs_shell_download_updates_changed_cb, shell);
+	shell->settings_changed_query_filters_free_id =
+		g_signal_connect (shell->settings, "changed::show-only-free-apps",
+				  (GCallback) gs_shell_query_filters_changed_cb, shell);
+	shell->settings_changed_query_filters_verified_id =
+		g_signal_connect (shell->settings, "changed::show-only-verified-apps",
+				  (GCallback) gs_shell_query_filters_changed_cb, shell);
 
 	odrs_provider = gs_plugin_loader_get_odrs_provider (shell->plugin_loader);
 	gs_details_page_set_odrs_provider (GS_DETAILS_PAGE (shell->pages[GS_SHELL_MODE_DETAILS]), odrs_provider);
@@ -2825,6 +2846,8 @@ gs_shell_dispose (GObject *object)
 	g_clear_object (&shell->page);
 
 	g_clear_signal_handler (&shell->settings_changed_download_updates_id, shell->settings);
+	g_clear_signal_handler (&shell->settings_changed_query_filters_free_id, shell->settings);
+	g_clear_signal_handler (&shell->settings_changed_query_filters_verified_id, shell->settings);
 	g_clear_object (&shell->settings);
 
 	g_clear_handle_id (&shell->save_window_state_id, g_source_remove);
@@ -3001,6 +3024,20 @@ gs_shell_class_init (GsShellClass *klass)
 
 	signals [SIGNAL_LOADED] =
 		g_signal_new ("loaded",
+			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
+			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
+			      G_TYPE_NONE, 0);
+
+	/**
+	 * GsShell::query-filters-changed:
+	 *
+	 * Emitted when the 'show-only-free-apps' or 'show-only-verified-apps'
+	 * GSettings keys change. Pages listen for this through
+	 * #GsPageClass.query_filters_changed rather than watching the keys
+	 * themselves.
+	 */
+	signals [SIGNAL_QUERY_FILTERS_CHANGED] =
+		g_signal_new ("query-filters-changed",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
 			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
 			      G_TYPE_NONE, 0);

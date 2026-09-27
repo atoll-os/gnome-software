@@ -65,7 +65,6 @@ struct _GsOverviewPage
 	gboolean		 shows_categories;
 	gboolean		 shows_all_apps;
 	gboolean		 featured_overwritten;
-	GSettings		*settings;	/* (owned) (nullable) until setup */
 	GHashTable		*category_hash;		/* id : GsCategory */
 	GsFedoraThirdParty	*third_party;
 	gboolean		 third_party_needs_question;
@@ -613,10 +612,10 @@ gs_overview_page_watch (GsOverviewPage *self)
  * the new ones, and keep their tiles until those have keys. A hidden page
  * watches the new queries when it is shown again. */
 static void
-gs_overview_page_filters_changed_cb (GSettings      *settings,
-				     const gchar    *key,
-				     GsOverviewPage *self)
+gs_overview_page_query_filters_changed (GsPage *page)
 {
+	GsOverviewPage *self = GS_OVERVIEW_PAGE (page);
+
 	if (!self->watching)
 		return;
 	gs_overview_page_watch (self);
@@ -1365,11 +1364,6 @@ gs_overview_page_setup (GsPage *page,
 						       g_object_ref (self->store), g_object_unref);
 	g_signal_connect_object (self->store, "committed",
 				 G_CALLBACK (gs_overview_page_store_committed_cb), self, 0);
-	self->settings = g_settings_new ("org.gnome.software");
-	g_signal_connect_object (self->settings, "changed::show-only-free-apps",
-				 G_CALLBACK (gs_overview_page_filters_changed_cb), self, 0);
-	g_signal_connect_object (self->settings, "changed::show-only-verified-apps",
-				 G_CALLBACK (gs_overview_page_filters_changed_cb), self, 0);
 	self->third_party = gs_fedora_third_party_new (plugin_loader);
 	self->cancellable = g_object_ref (cancellable);
 	self->category_hash = g_hash_table_new_full (g_str_hash, g_str_equal,
@@ -1465,7 +1459,6 @@ gs_overview_page_dispose (GObject *object)
 	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
-	g_clear_object (&self->settings);
 	g_clear_object (&self->third_party);
 	g_clear_pointer (&self->category_hash, g_hash_table_unref);
 	g_clear_pointer (&self->deployment_featured, g_strfreev);
@@ -1489,6 +1482,7 @@ gs_overview_page_class_init (GsOverviewPageClass *klass)
 	page_class->switch_to = gs_overview_page_switch_to;
 	page_class->switch_from = gs_overview_page_switch_from;
 	page_class->setup = gs_overview_page_setup;
+	page_class->query_filters_changed = gs_overview_page_query_filters_changed;
 
 	g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");
 	g_object_class_override_property (object_class, PROP_TITLE, "title");
