@@ -407,6 +407,10 @@ gs_ui_trace_add_app_row (JsonBuilder *builder,
 	json_builder_set_member_name (builder, "row");
 	json_builder_add_string_value (builder, row_ptr);
 	gs_ui_trace_add_app (builder, "app", gs_app_row_get_app (GS_APP_ROW (row)));
+	/* the state the row shows, which the store derives, next to the
+	 * object's own in app.state */
+	json_builder_set_member_name (builder, "state");
+	json_builder_add_string_value (builder, gs_app_state_to_string (gs_app_row_get_state (GS_APP_ROW (row))));
 	json_builder_set_member_name (builder, "visible");
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (row) && gtk_widget_get_child_visible (row));
 	json_builder_set_member_name (builder, "button");
