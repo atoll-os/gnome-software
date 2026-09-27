@@ -619,7 +619,9 @@ gs_app_handle_get_icons (GsAppHandle *self)
  * @quirk: the quirk to test for
  *
  * Whether @quirk is set, preferring the record's quirk bitmask once the
- * store knows the key, and @app's own otherwise (ARCHITECTURE.md, 9.4).
+ * store has read the key's metadata, and @app's own otherwise
+ * (ARCHITECTURE.md, 9.4): a record only install facts reached knows no
+ * quirks.
  *
  * Returns: %TRUE if @quirk is set
  */
@@ -630,7 +632,7 @@ gs_app_handle_has_quirk_or_app (GsAppHandle *self,
 {
 	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
 
-	if (meta != NULL)
+	if (meta != NULL && !meta->unread)
 		return (meta->quirk & quirk) != 0;
 	return gs_app_has_quirk (app, quirk);
 }
@@ -682,8 +684,9 @@ gs_app_handle_get_size_or_app (GsAppHandle *self,
  * @self: (nullable): the #GsAppHandle of @app
  * @app: a #GsApp
  *
- * The record's permissions, once the store knows the key, or @app's own
- * otherwise (ARCHITECTURE.md, 9.4).
+ * The record's permissions, once the store has them, or @app's own
+ * otherwise (ARCHITECTURE.md, 9.4). The record keeps only sealed
+ * permissions, so a record without any does not say the app has none.
  *
  * Returns: (transfer full) (nullable): the permissions
  */
@@ -693,8 +696,8 @@ gs_app_handle_dup_permissions_or_app (GsAppHandle *self,
 {
 	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
 
-	if (meta != NULL)
-		return (meta->permissions != NULL) ? g_object_ref (meta->permissions) : NULL;
+	if (meta != NULL && meta->permissions != NULL)
+		return g_object_ref (meta->permissions);
 	return gs_app_dup_permissions (app);
 }
 

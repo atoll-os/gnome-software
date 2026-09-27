@@ -76,6 +76,8 @@ typedef struct {
 	GRefString		*id;		/* (nullable), the component ID, interned */
 	guint64			 release_date;	/* seconds since the epoch, 0 if unknown */
 	GsAppSpecialKind	 special_kind;
+	gboolean		 unread;	/* the empty part of a record no metadata reached yet,
+						 * which knows nothing, not even the quirks */
 } GsAppMeta;
 
 typedef struct {

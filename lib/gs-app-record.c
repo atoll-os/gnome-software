@@ -191,7 +191,10 @@ meta_merge_into (const GsAppMeta *old,
 		 const GsAppMeta *c,
 		 GsAppMeta       *m)
 {
-	gboolean changed = c->gen > old->gen;
+	gboolean changed = c->gen > old->gen || (old->unread && !c->unread);
+
+	if (m != NULL)
+		m->unread = old->unread && c->unread;
 
 #define MERGE_QUALITY(field, strictly) \
 	if (quality_replaces (c->field, c->field##_quality, old->field##_quality, strictly) && \
@@ -393,8 +396,10 @@ gs_app_record_merge (const GsAppRecord *old,
 		meta = meta_merge (old != NULL ? old->meta : NULL, facts->meta);
 	else if (old != NULL)
 		meta = gs_app_meta_ref (old->meta);
-	else
+	else {
 		meta = gs_app_meta_new (current->meta);
+		meta->unread = TRUE;
+	}
 
 	/* install */
 	install = (old != NULL) ? old->install : NULL;
