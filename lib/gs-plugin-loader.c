@@ -2522,7 +2522,9 @@ collect_alternates (GPtrArray   *apps,
 
 		if (group == NULL || group->len < 2)
 			continue;
+		/* borrowed: the copy must not unref what the group owns */
 		sorted = g_ptr_array_copy (group, NULL, NULL);
+		g_ptr_array_set_free_func (sorted, NULL);
 		/* stable: ties keep the order the job met them in */
 		g_ptr_array_sort (sorted, compare_priority_cb);
 		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
