@@ -41,6 +41,11 @@
  *    app's object in the plugin cache is looked up too, if it is not the
  *    job's object; without it, only the job's object changes state.
  *
+ * branch_when_installed=<branch> gives an installed app a branch, which it
+ * has none of while it is only available, so that an install gives the app
+ * another unique ID, as a package or an app from the AppStream data gets
+ * its full one once it is installed.
+ *
  * generate=<n> adds n available apps, org.flows.Tile001 and on, in the
  * desktop categories of generate_categories, for flows which need many
  * apps, such as a category page.
@@ -111,6 +116,7 @@ struct _GsPluginDummyCatalog {
 	gboolean		 fail_next_update;
 	gboolean		 fail_list_updates;
 	gchar			*refresh_makes_updatable;  /* (nullable) */
+	gchar			*branch_when_installed;  /* (nullable) */
 };
 
 G_DEFINE_TYPE (GsPluginDummyCatalog, gs_plugin_dummy_catalog, GS_TYPE_PLUGIN)
@@ -151,6 +157,7 @@ gs_plugin_dummy_catalog_dispose (GObject *object)
 	g_clear_pointer (&self->entries, g_hash_table_unref);
 	g_clear_object (&self->fake_actions);
 	g_clear_pointer (&self->refresh_makes_updatable, g_free);
+	g_clear_pointer (&self->branch_when_installed, g_free);
 	g_queue_clear_full (&self->waiting_ops, g_object_unref);
 
 	G_OBJECT_CLASS (gs_plugin_dummy_catalog_parent_class)->dispose (object);
@@ -311,6 +318,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 	uninstall_progress = g_key_file_get_string (key_file, "catalog", "uninstall_progress", NULL);
 	self->uninstall_progress = (uninstall_progress != NULL) ? g_strcmp0 (uninstall_progress, "none") != 0 : !flatpak;
 	self->refresh_makes_updatable = g_key_file_get_string (key_file, "catalog", "refresh_makes_updatable", NULL);
+	self->branch_when_installed = g_key_file_get_string (key_file, "catalog", "branch_when_installed", NULL);
 
 	groups = g_key_file_get_groups (key_file, NULL);
 	for (guint i = 0; groups[i] != NULL; i++) {
@@ -380,6 +388,19 @@ lookup_entry (GsPluginDummyCatalog *self,
 	return g_hash_table_lookup (self->entries, gs_app_get_id (app));
 }
 
+/* Gives @app the branch of an installed app (branch_when_installed), or
+ * none while it is only available */
+static void
+set_branch (GsPluginDummyCatalog *self,
+            GsApp                *app,
+            CatalogEntry         *entry)
+{
+	if (self->branch_when_installed == NULL)
+		return;
+	gs_app_set_branch (app, entry->state != CATALOG_STATE_AVAILABLE ?
+			   self->branch_when_installed : NULL);
+}
+
 /* Returns the plugin's object for the app, creating it when the cache has
  * none, as the Flatpak plugin does */
 static GsApp *
@@ -421,6 +442,7 @@ get_app (GsPluginDummyCatalog *self,
 	if (entry->state == CATALOG_STATE_UPDATABLE)
 		gs_app_set_update_details_text (app, "Fixes from the flow tests.");
 	gs_app_set_state (app, catalog_entry_get_app_state (entry));
+	set_branch (self, app, entry);
 
 	gs_plugin_cache_add (plugin, entry->id, app);
 	return g_steal_pointer (&app);
@@ -1000,12 +1022,14 @@ operation_app_done (Operation *op,
 	gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
 	if (!self->state_at_job_end)
 		gs_app_set_state (app, catalog_entry_get_app_state (entry));
+	set_branch (self, app, entry);
 
 	if (self->refresh_cached_after_op) {
 		g_autoptr(GsApp) cached = gs_plugin_cache_lookup (GS_PLUGIN (self), entry->id);
 		if (cached != NULL && cached != app) {
 			gs_app_set_state (cached, GS_APP_STATE_UNKNOWN);
 			gs_app_set_state (cached, catalog_entry_get_app_state (entry));
+			set_branch (self, cached, entry);
 		}
 	}
 }
