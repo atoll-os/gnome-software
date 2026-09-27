@@ -1,0 +1,62 @@
+# F32: uninstall an app and watch it being uninstalled. The operation takes
+# 2 s, with no progress, as libflatpak reports none for an uninstall, and
+# the job goes on for 1.5 s after it (pruning, refresh). The details page
+# says "Uninstalling…" and the app stays in the Installed page's list of
+# apps being installed or removed for all of it, and the app becomes
+# available, with Install, only once the uninstall is done: never at the
+# click, as if it were already gone.
+
+auto-confirm on
+mode installed
+wait installed.stack=view
+wait jobs=0
+
+mark open
+details org.flows.Watched
+wait details.buttons=open,trash
+wait jobs=0
+
+mark remove
+click details.remove
+wait details.buttons=install 15
+wait jobs=0 15
+sleep 500
+
+mark open-listed
+details org.flows.Listed
+wait details.buttons=open,trash
+wait jobs=0
+
+mark remove-listed
+click details.remove
+mode installed
+wait installed.stack=view
+wait ops=0 15
+wait jobs=0 15
+sleep 1000
+checkpoint
+quit
+
+[expect]
+sequence details.app.state @remove installed removing available
+sequence details.buttons @remove open,trash( cancel)+ install
+eventually details.progress.status~Uninstalling @remove
+time details.app.state=available @remove >= 1800
+eventually installed.sections.progress.rows.0.state=removing @remove-listed
+never installed.sections.progress.rows.0.state=available @remove-listed
+count toast == 0
+
+[catalog]
+profile=flatpak
+uninstall_progress=none
+uninstall_ms=2000
+job_tail_ms=1500
+state_at=op-done
+
+[app org.flows.Watched]
+name=Watched
+state=installed
+
+[app org.flows.Listed]
+name=Listed
+state=installed
