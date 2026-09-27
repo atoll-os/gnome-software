@@ -932,6 +932,19 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle *self);	/* derived */
   were committed with (01-F5).
 - Handles live on the main thread only and are never passed to a worker.
   Widgets never write to a handle; a button dispatches an intent.
+- A key changes when a refine fills in the origin, branch, bundle kind or
+  scope, and a `GsApp` notifies none of those. The store keeps which key
+  it last noted each object under; when an object it holds comes back
+  under another key it posts `KEY_MOVED (old, new)`. The reducer keeps
+  `old → new` as a forward (the key moved to last forwards nowhere, which
+  keeps the forwards free of cycles), and the commit's changeset lists
+  `old`, so its handle notifies `moved-to`. The handle keeps its key; the
+  widget binds again, and `gs_store_bind_handle()` resolves the chain of
+  forwards, so a copy of the app which missed the move lands on the new
+  key too. A forward is forgotten (`KEY_MOVED (old, NULL)`) when the store
+  drops the object of `old`. Widgets therefore listen to the handle for a
+  new key, not to every notify of the `GsApp`; while the store does not
+  know the app they listen to the few object properties they show.
 
 ### 9.4 Binding
 
@@ -1508,3 +1521,4 @@ refine still visibly waits. About +800 lines, 5 days.
 | `JOB_FINISHED (job, result)` | loader | job leaves the table; lookups for keys that reported no result |
 | `ICON_READY (key)` | icon downloader | the handle notifies `icon` |
 | `ENVIRONMENT (change)` | network monitor, GSettings, app info monitor | environment; derived values recompute |
+| `KEY_MOVED (old, new or none)` | store, noting an object it holds under another key; store, dropping the object of `old` | forward `old → new`, none from `new`; or forget it; the handle of `old` notifies `moved-to` (9.3) |
