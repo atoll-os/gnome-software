@@ -433,7 +433,7 @@ refresh_section (GsOverviewPage *self,
 static gboolean
 gs_overview_page_is_loading (GsOverviewPage *self)
 {
-	const GsLoad *categories = gs_state_lookup_load (state, CATEGORIES_LOAD);
+	const GsLoad *categories = gs_state_lookup_load (gs_store_get_state (self->store), CATEGORIES_LOAD);
 
 	if (categories == NULL || !categories->loaded || categories->running)
 		return TRUE;
