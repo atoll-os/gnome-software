@@ -756,44 +756,74 @@ gs_extras_page_view_changed_cb (GsQueryView *view,
 	gs_extras_page_refresh (search_data->self);
 }
 
+/* The query of @search_data, with the page's filters of now */
+static GsAppQuery *
+gs_extras_page_new_query (GsExtrasPage *self,
+			  SearchData   *search_data)
+{
+	GsPluginRefineRequireFlags require_flags = gs_extras_page_get_search_require_flags ();
+
+	if (search_data->search_filename != NULL) {
+		const gchar *provides_files[2] = { search_data->search_filename, NULL };
+
+		return gs_app_query_new ("provides-files", provides_files,
+					 "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
+					 "refine-require-flags", require_flags,
+					 "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
+					 "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
+					 NULL);
+	}
+
+	return gs_app_query_new ("provides-tag", search_data->search,
+				 "provides-type", search_data->search_provides_type,
+				 "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
+				 "refine-require-flags", require_flags,
+				 "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
+				 "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
+				 NULL);
+}
+
 /* Watches @search_data's query, once (ARCHITECTURE.md, 3.2): the store's
  * result set is what the refresh reads from then on, and the runner
- * dispatches and re-dispatches the list job on its own. */
+ * dispatches and re-dispatches the list job on its own. The query is
+ * watched only while the page is shown; the shell searches before it
+ * switches to the page, which then watches it (gs_extras_page_switch_to()). */
 static void
 gs_extras_page_ensure_watch (GsExtrasPage *self,
                             SearchData   *search_data)
 {
 	g_autoptr(GsAppQuery) query = NULL;
-	GsPluginRefineRequireFlags require_flags = gs_extras_page_get_search_require_flags ();
 
 	if (search_data->view != NULL || search_data->package_filename != NULL)
 		return;
 
-	if (search_data->search_filename != NULL) {
-		const gchar *provides_files[2] = { search_data->search_filename, NULL };
-
-		query = gs_app_query_new ("provides-files", provides_files,
-					  "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
-					  "refine-require-flags", require_flags,
-					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-					  NULL);
-	} else {
-		query = gs_app_query_new ("provides-tag", search_data->search,
-					  "provides-type", search_data->search_provides_type,
-					  "refine-flags", GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES,
-					  "refine-require-flags", require_flags,
-					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-					  NULL);
-	}
+	query = gs_extras_page_new_query (self, search_data);
 
 	g_debug ("extras: watching query for '%s'", search_data->title);
 	search_data->view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_FOCUS);
 	g_signal_connect (search_data->view, "changed",
 			  G_CALLBACK (gs_extras_page_view_changed_cb), search_data);
 	gs_query_view_set_query (search_data->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
-	gs_query_view_set_active (search_data->view, TRUE);
+	gs_query_view_set_active (search_data->view, gs_page_is_active (GS_PAGE (self)));
+}
+
+/* Watches the queries of every search_data while the page is shown, and
+ * stops watching them when it is left, so they are not kept at
+ * %GS_QUERY_PRIORITY_FOCUS for the rest of the session; an unwatched
+ * result keeps its keys, which the views show again at once */
+static void
+gs_extras_page_set_watching (GsExtrasPage *self,
+			     gboolean      watching)
+{
+	if (self->array_search_data == NULL)
+		return;
+
+	for (guint i = 0; i < self->array_search_data->len; i++) {
+		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
+
+		if (search_data->view != NULL)
+			gs_query_view_set_active (search_data->view, watching);
+	}
 }
 
 /* Adds what @search_data's watched query shows to @wanted: its apps, or
@@ -1358,7 +1388,43 @@ gs_extras_page_switch_to (GsPage *page)
 		return;
 	}
 
+	gs_extras_page_set_watching (self, TRUE);
 	gs_extras_page_update_ui_state (self);
+}
+
+static void
+gs_extras_page_switch_from (GsPage *page)
+{
+	GsExtrasPage *self = GS_EXTRAS_PAGE (page);
+
+	gs_extras_page_set_watching (self, FALSE);
+}
+
+/* The filters are part of the queries: each search watches the query of
+ * the new filters, and the page shows its result once it is there */
+static void
+gs_extras_page_query_filters_changed (GsPage *page)
+{
+	GsExtrasPage *self = GS_EXTRAS_PAGE (page);
+	gboolean changed = FALSE;
+
+	if (self->array_search_data == NULL)
+		return;
+
+	for (guint i = 0; i < self->array_search_data->len; i++) {
+		SearchData *search_data = g_ptr_array_index (self->array_search_data, i);
+		g_autoptr(GsAppQuery) query = NULL;
+
+		if (search_data->view == NULL)
+			continue;
+
+		query = gs_extras_page_new_query (self, search_data);
+		if (gs_query_view_set_query (search_data->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL))
+			changed = TRUE;
+	}
+
+	if (changed)
+		gs_extras_page_refresh (self);
 }
 
 static void
@@ -1591,6 +1657,8 @@ gs_extras_page_class_init (GsExtrasPageClass *klass)
 	object_class->dispose = gs_extras_page_dispose;
 
 	page_class->switch_to = gs_extras_page_switch_to;
+	page_class->switch_from = gs_extras_page_switch_from;
+	page_class->query_filters_changed = gs_extras_page_query_filters_changed;
 	page_class->setup = gs_extras_page_setup;
 
 	g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");

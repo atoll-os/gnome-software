@@ -293,7 +293,6 @@ gs_search_page_load (GsSearchPage *self)
 						  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
 				  "max-results", self->max_results,
 				  "sort-func", gs_search_page_sort_cb,
-				  "sort-user-data", self,
 				  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
 				  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
 				  NULL);
@@ -304,7 +303,7 @@ gs_search_page_load (GsSearchPage *self)
 	 * watcher, and a result loaded before is in the model at once. A
 	 * hidden page's view watches it once it is active again. */
 	if (gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED,
-				     gs_search_page_presort_cb, self))
+				     gs_search_page_presort_cb, NULL))
 		GS_UI_TRACE_EVENT ("load-start", "search");
 	gs_query_view_set_active (self->view, TRUE);
 

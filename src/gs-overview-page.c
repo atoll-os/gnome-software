@@ -163,17 +163,16 @@ gs_overview_page_filter_recent_cb (GsApp    *app,
 		gs_app_get_kind (app) == AS_COMPONENT_KIND_DESKTOP_APP);
 }
 
+/* @user_data is the scale factor the query was made for, as the filter runs
+ * in the list job, which can outlive the page and runs off the main thread */
 static gboolean
 filter_hi_res_icon (GsApp *app, gpointer user_data)
 {
 	g_autoptr(GIcon) icon = NULL;
-	GtkWidget *overview_page = GTK_WIDGET (user_data);
+	guint scale = GPOINTER_TO_UINT (user_data);
 
 	/* This is the minimum icon size needed by `GsFeatureTile`. */
-	icon = gs_app_get_icon_for_size (app,
-					 128,
-					 gtk_widget_get_scale_factor (overview_page),
-					 NULL);
+	icon = gs_app_get_icon_for_size (app, 128, scale, NULL);
 
 	/* Returning TRUE means to keep the app in the list */
 	return (icon != NULL);
@@ -197,7 +196,7 @@ gs_overview_page_new_query (GsOverviewPage *self,
 					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
 							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
 					 "filter-func", filter_hi_res_icon,
-					 "filter-user-data", self,
+					 "filter-user-data", GUINT_TO_POINTER (MAX (gtk_widget_get_scale_factor (GTK_WIDGET (self)), 1)),
 					 "license-type", license_type,
 					 "developer-verified-type", verified_type,
 					 NULL);
