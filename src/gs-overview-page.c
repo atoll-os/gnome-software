@@ -20,6 +20,7 @@
 #include "gs-featured-carousel.h"
 #include "gs-category-tile.h"
 #include "gs-common.h"
+#include "gs-query-view.h"
 #include "gs-result-model.h"
 #include "gs-store.h"
 #include "gs-summary-tile.h"
@@ -53,8 +54,8 @@ struct _GsOverviewPage
 	GsStore			*store;
 	GCancellable		*cancellable;
 	GsShell			*shell;
-	gchar			*keys[SECTION_LAST];	/* (nullable), the queries shown */
-	gboolean		 watching;	/* whether @keys are watched: while shown, and for the first load */
+	GsQueryView		*views[SECTION_LAST];	/* (nullable) until setup, the queries shown;
+							 * active while shown, and for the first load */
 	GsResultModel		*models[SECTION_LAST];	/* the keys each section shows */
 	gboolean		 bound[SECTION_LAST];	/* whether the section's flow box shows its model */
 	GPtrArray		*shown_keys[SECTION_LAST];	/* (nullable), the keys of the result shown last */
@@ -384,15 +385,14 @@ show_tiles (GsOverviewPage *self,
  * section stays as it is */
 static void
 refresh_section (GsOverviewPage *self,
-		 const GsState  *state,
 		 Section         section)
 {
 	const GsResultSet *result;
 	g_autoptr(GPtrArray) keys = NULL;
 
-	if (self->keys[section] == NULL)
+	if (gs_query_view_get_key (self->views[section]) == NULL)
 		return;
-	result = gs_state_lookup_result (state, self->keys[section]);
+	result = gs_query_view_get_result (self->views[section]);
 	if (result == NULL || gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
 		return;
 	/* a result's keys are never modified: the same array, the same keys */
@@ -431,18 +431,13 @@ refresh_section (GsOverviewPage *self,
 
 /* Whether a section or the categories wait for their first load */
 static gboolean
-gs_overview_page_is_loading (GsOverviewPage *self,
-			     const GsState  *state)
+gs_overview_page_is_loading (GsOverviewPage *self)
 {
 	if (self->loading_categories)
 		return TRUE;
 	for (guint i = 0; i < SECTION_LAST; i++) {
-		const GsResultSet *result;
-
-		if (self->keys[i] == NULL)
-			continue;
-		result = gs_state_lookup_result (state, self->keys[i]);
-		if (result == NULL || gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
+		if (gs_query_view_get_key (self->views[i]) != NULL &&
+		    gs_query_view_get_status (self->views[i]) == GS_RESULT_STATUS_LOADING)
 			return TRUE;
 	}
 	return FALSE;
@@ -460,19 +455,25 @@ gs_overview_page_shows_apps (GsOverviewPage *self)
 	return FALSE;
 }
 
+/* Whether the sections' queries are watched: while the page is shown, and
+ * for the first load; the views are active or not together */
+static gboolean
+gs_overview_page_is_watching (GsOverviewPage *self)
+{
+	return self->views[SECTION_FEATURED] != NULL &&
+	       gs_query_view_get_active (self->views[SECTION_FEATURED]);
+}
+
 /* Stops watching the sections' queries: the store keeps their results, and
  * loads them again, if a source changed meanwhile, once the page watches
  * them again */
 static void
 gs_overview_page_unwatch (GsOverviewPage *self)
 {
-	if (!self->watching)
+	if (!gs_overview_page_is_watching (self))
 		return;
-	for (guint i = 0; i < SECTION_LAST; i++) {
-		if (self->keys[i] != NULL)
-			gs_store_unwatch_query (self->store, self->keys[i], GS_QUERY_PRIORITY_VISIBLE);
-	}
-	self->watching = FALSE;
+	for (guint i = 0; i < SECTION_LAST; i++)
+		gs_query_view_set_active (self->views[i], FALSE);
 }
 
 /* Shows what the store has for the page (ARCHITECTURE.md, 9.5). Once
@@ -481,13 +482,12 @@ gs_overview_page_unwatch (GsOverviewPage *self)
 static void
 gs_overview_page_refresh (GsOverviewPage *self)
 {
-	const GsState *state = gs_store_get_state (self->store);
 	gboolean empty;
 
 	for (guint i = 0; i < SECTION_LAST; i++)
-		refresh_section (self, state, i);
+		refresh_section (self, i);
 
-	if (gs_overview_page_is_loading (self, state)) {
+	if (gs_overview_page_is_loading (self)) {
 		self->settled = FALSE;
 		return;
 	}
@@ -536,21 +536,23 @@ gs_overview_page_update_categories (GsOverviewPage *self)
 	request_categories_load (self);
 }
 
+/* The categories are loaded again when a source changed; the sections'
+ * views say when their results changed */
 static void
 gs_overview_page_store_committed_cb (GsStore        *store,
 				     GsCommit       *commit,
 				     GsOverviewPage *self)
 {
 	/* while hidden, the page loads them when it is shown again */
-	if (commit->changes->sources->len > 0 && self->watching)
+	if (commit->changes->sources->len > 0 && gs_overview_page_is_watching (self))
 		gs_overview_page_update_categories (self);
+}
 
-	for (guint i = 0; i < SECTION_LAST; i++) {
-		if (gs_changeset_has_query (commit->changes, self->keys[i])) {
-			gs_overview_page_refresh (self);
-			return;
-		}
-	}
+static void
+gs_overview_page_view_changed_cb (GsQueryView    *view,
+				  GsOverviewPage *self)
+{
+	gs_overview_page_refresh (self);
 }
 
 /* Watches the query of each section. The store loads them, and loads them
@@ -560,42 +562,28 @@ gs_overview_page_store_committed_cb (GsStore        *store,
 static void
 gs_overview_page_watch (GsOverviewPage *self)
 {
-	const GsState *state;
 	gboolean changed = FALSE;
 	gboolean placeholders = FALSE;
 
+	/* a view watches a new key before it unwatches the old one, so a
+	 * result watched again keeps a watcher */
 	for (guint i = 0; i < SECTION_LAST; i++) {
 		g_autoptr(GsAppQuery) query = gs_overview_page_new_query (self, i);
-		g_autofree gchar *key = (query != NULL) ? gs_app_query_dup_key (query) : NULL;
-		gchar *new_key = NULL;
-		gboolean same = g_strcmp0 (key, self->keys[i]) == 0;
 
-		if (same && self->watching)
-			continue;
-		/* the new key is watched before the old one is unwatched, so a
-		 * result watched again keeps a watcher */
-		if (query != NULL)
-			new_key = gs_store_watch_query (self->store, query,
-							GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED,
-							NULL, NULL,
-							GS_QUERY_PRIORITY_VISIBLE);
-		if (self->watching && self->keys[i] != NULL)
-			gs_store_unwatch_query (self->store, self->keys[i], GS_QUERY_PRIORITY_VISIBLE);
-		g_free (self->keys[i]);
-		self->keys[i] = new_key;
-		if (!same)
+		if (gs_query_view_set_query (self->views[i], query,
+					     GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED,
+					     NULL, NULL))
 			changed = TRUE;
+		gs_query_view_set_active (self->views[i], TRUE);
 	}
-	self->watching = TRUE;
 
 	if (changed) {
-		state = gs_store_get_state (self->store);
 		for (guint i = 0; i < SECTION_LAST; i++) {
 			const GsResultSet *result;
 
-			if (self->keys[i] == NULL)
+			if (gs_query_view_get_key (self->views[i]) == NULL)
 				continue;
-			result = gs_state_lookup_result (state, self->keys[i]);
+			result = gs_query_view_get_result (self->views[i]);
 			if (result == NULL || !result->loaded)
 				placeholders = TRUE;
 		}
@@ -617,7 +605,7 @@ gs_overview_page_filters_changed_cb (GSettings      *settings,
 				     const gchar    *key,
 				     GsOverviewPage *self)
 {
-	if (!self->watching)
+	if (!gs_overview_page_is_watching (self))
 		return;
 	gs_overview_page_watch (self);
 }
@@ -1285,8 +1273,8 @@ gs_overview_page_switch_to (GsPage *page)
 
 	gs_grab_focus_when_mapped (self->scrolledwindow_overview);
 
-	first = self->keys[SECTION_FEATURED] == NULL;
-	if (!self->watching) {
+	first = gs_query_view_get_key (self->views[SECTION_FEATURED]) == NULL;
+	if (!gs_overview_page_is_watching (self)) {
 		/* the store loads the sections again if a source changed
 		 * while the page was hidden, keeping their keys meanwhile;
 		 * the page loads the categories again itself */
@@ -1365,6 +1353,13 @@ gs_overview_page_setup (GsPage *page,
 						       g_object_ref (self->store), g_object_unref);
 	g_signal_connect_object (self->store, "committed",
 				 G_CALLBACK (gs_overview_page_store_committed_cb), self, 0);
+	/* after the committed handler, so the categories are asked for
+	 * before the sections are shown, as they count as loading */
+	for (i = 0; i < SECTION_LAST; i++) {
+		self->views[i] = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_VISIBLE);
+		g_signal_connect (self->views[i], "changed",
+				  G_CALLBACK (gs_overview_page_view_changed_cb), self);
+	}
 	self->settings = g_settings_new ("org.gnome.software");
 	g_signal_connect_object (self->settings, "changed::show-only-free-apps",
 				 G_CALLBACK (gs_overview_page_filters_changed_cb), self, 0);
@@ -1456,9 +1451,11 @@ gs_overview_page_dispose (GObject *object)
 {
 	GsOverviewPage *self = GS_OVERVIEW_PAGE (object);
 
-	gs_overview_page_unwatch (self);
 	for (guint i = 0; i < SECTION_LAST; i++) {
-		g_clear_pointer (&self->keys[i], g_free);
+		if (self->views[i] != NULL)
+			g_signal_handlers_disconnect_by_func (self->views[i],
+							      gs_overview_page_view_changed_cb, self);
+		g_clear_object (&self->views[i]);
 		g_clear_pointer (&self->shown_keys[i], g_ptr_array_unref);
 		g_clear_object (&self->models[i]);
 	}
