@@ -12,6 +12,7 @@ libgnomesoftware_tests = {
   'appstream-search': {},
   'css': {},
   'key-diff': {},
+  'query-view': {},
   'remote-icon': {},
   'result-model': {},
   'store': {},
