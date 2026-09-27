@@ -78,7 +78,7 @@ Steps:
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
-| `fake updates-changed\|reload` | emit the plugin loader signal |
+| `fake updates-changed\|reload` | the dummy plugin says its list of updates, or its data, changed (`gs_plugin_updates_changed()`, `gs_plugin_reload()`), as a real plugin does; the trace records the plugin's signal as the event `updates-changed` or `reload` |
 | `fake source-changed` | the dummy plugin says its data changed (`gs_plugin_reload()`), as a real plugin does: the store gets `SOURCE_CHANGED` at once, the pages the loader's `reload` 5 s later. In Stage 5 (5.9), when the loader signal goes, `fake reload` becomes this |
 | `fake repository <name> off\|on` | disable or enable a repository of the dummy catalogue: its available apps become unavailable, or available again, when their state is looked up; the plugin reports the repository changed and asks for a reload |
 | `fake network off\|on` | take the network away or give it back |
