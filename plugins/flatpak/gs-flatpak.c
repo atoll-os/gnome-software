@@ -44,6 +44,7 @@
 #include "gs-flatpak-transaction.h"
 #include "gs-flatpak-utils.h"
 #include "gs-profiler.h"
+#include "gs-worker-thread.h"
 
 struct _GsFlatpak {
 	GObject			 parent_instance;
@@ -74,6 +75,17 @@ struct _GsFlatpak {
 	gint			 requires_full_rescan; /* (atomic) */
 	gint			 busy; /* (atomic) */
 	gint			 changed_while_busy;  /* (atomic) */
+	/* stamps of the installation (gs_flatpak_dup_changed_stamp()) */
+	GMutex			 stamps_mutex;
+	gchar			*stamp_cached; /* (owned) (nullable); stamps_mutex; what the caches reflect */
+	gchar			*silo_stamp; /* (owned) (nullable); stamps_mutex; the installation the silo was built from */
+	gchar			*silo_remotes; /* (owned) (nullable); stamps_mutex; the remotes it was built from */
+	GMutex			 silo_worker_mutex;
+	GsWorkerThread		*silo_worker; /* (owned) (nullable); silo_worker_mutex; where the silo is rebuilt */
+	gint			 silo_rebuild_queued; /* (atomic) */
+	gint			 silo_rebuild_report; /* (atomic) reload the plugin after the rebuild */
+	gchar			*stamp_reported; /* (owned) (nullable); main thread; the last change reported */
+	gchar			*remotes_reported; /* (owned) (nullable); main thread; the remotes then */
 };
 
 G_DEFINE_TYPE (GsFlatpak, gs_flatpak, G_TYPE_OBJECT)
@@ -617,10 +629,11 @@ gs_flatpak_drop_remote_refs (GsFlatpak *self)
 }
 
 /* Returns what the remotes are like, which changes when a remote is added,
- * removed or changed, or its metadata is downloaded, as then the refs listed
- * from it may have changed. */
+ * removed or changed, or, with @with_metadata, its metadata is downloaded,
+ * as then the refs listed from it may have changed. */
 static gchar *
-gs_flatpak_dup_remotes_state (GsFlatpak *self)
+gs_flatpak_dup_remotes_state_full (GsFlatpak *self,
+				   gboolean   with_metadata)
 {
 	g_autoptr(GPtrArray) xremotes = NULL;
 	g_autoptr(GString) state = g_string_new (NULL);
@@ -638,9 +651,10 @@ gs_flatpak_dup_remotes_state (GsFlatpak *self)
 		guint64 mtime = 0;
 		guint32 mtime_usec = 0;
 
-		info = g_file_query_info (timestamp,
-					  G_FILE_ATTRIBUTE_TIME_MODIFIED "," G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC,
-					  G_FILE_QUERY_INFO_NONE, NULL, NULL);
+		if (with_metadata)
+			info = g_file_query_info (timestamp,
+						  G_FILE_ATTRIBUTE_TIME_MODIFIED "," G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC,
+						  G_FILE_QUERY_INFO_NONE, NULL, NULL);
 		if (info != NULL) {
 			mtime = g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED);
 			mtime_usec = g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC);
@@ -655,6 +669,12 @@ gs_flatpak_dup_remotes_state (GsFlatpak *self)
 	}
 
 	return g_string_free (g_steal_pointer (&state), FALSE);
+}
+
+static gchar *
+gs_flatpak_dup_remotes_state (GsFlatpak *self)
+{
+	return gs_flatpak_dup_remotes_state_full (self, TRUE);
 }
 
 /* Drops the refs listed from the remotes if a remote changed since they were
@@ -679,6 +699,87 @@ gs_flatpak_drop_remote_refs_if_changed (GsFlatpak *self)
 	gs_flatpak_drop_remote_refs (self);
 }
 
+/* Returns a stamp of the installation's `.changed` file, which libflatpak
+ * touches whenever it installs, updates or removes a ref or changes a
+ * remote, and which the file monitor of the installation watches; %NULL if
+ * it cannot be read. A burst of events of the monitor for one change finds
+ * the same stamp. */
+static gchar *
+gs_flatpak_dup_changed_stamp (GsFlatpak *self)
+{
+	g_autoptr(GFile) path = flatpak_installation_get_path (self->installation_noninteractive);
+	g_autoptr(GFile) changed = g_file_get_child (path, ".changed");
+	g_autoptr(GFileInfo) info = NULL;
+
+	info = g_file_query_info (changed,
+				  G_FILE_ATTRIBUTE_UNIX_INODE ","
+				  G_FILE_ATTRIBUTE_TIME_MODIFIED ","
+				  G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC,
+				  G_FILE_QUERY_INFO_NONE, NULL, NULL);
+	if (info == NULL)
+		return NULL;
+
+	return g_strdup_printf ("%" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT ".%06u",
+				g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_UNIX_INODE),
+				g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED),
+				g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC));
+}
+
+/* The caches are dropped, so they reflect the installation at least as it
+ * is now: a change reported later with the same stamp is known to them. */
+static void
+gs_flatpak_note_caches_dropped (GsFlatpak *self)
+{
+	g_autofree gchar *stamp = gs_flatpak_dup_changed_stamp (self);
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->stamps_mutex);
+
+	g_free (self->stamp_cached);
+	self->stamp_cached = g_steal_pointer (&stamp);
+}
+
+/* Returns whether the caches reflect the installation as @stamp says it is */
+static gboolean
+gs_flatpak_caches_reflect (GsFlatpak   *self,
+			   const gchar *stamp)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->stamps_mutex);
+
+	return stamp != NULL && g_strcmp0 (stamp, self->stamp_cached) == 0;
+}
+
+static void gs_flatpak_invalidate_silo (GsFlatpak *self);
+static void gs_flatpak_request_silo_rebuild (GsFlatpak *self,
+					     gboolean   report);
+
+/* Rebuilds the silo if what it is built from changed since it was built,
+ * as rebuilding the silo of a large remote takes a second or more. A
+ * change of the remotes or of their metadata invalidates it, so that the
+ * next query reads the new apps; a change of the installed apps alone, which
+ * the silo only merges the desktop files of, rebuilds it in the background,
+ * and the queries read the silo in use meanwhile. */
+static void
+gs_flatpak_invalidate_silo_if_changed (GsFlatpak *self)
+{
+	g_autofree gchar *stamp = gs_flatpak_dup_changed_stamp (self);
+	g_autofree gchar *remotes_state = gs_flatpak_dup_remotes_state (self);
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->stamps_mutex);
+	gboolean same_remotes = (remotes_state != NULL && g_strcmp0 (remotes_state, self->silo_remotes) == 0);
+	gboolean same_stamp = (stamp != NULL && g_strcmp0 (stamp, self->silo_stamp) == 0);
+
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	if (!same_remotes) {
+		gs_flatpak_invalidate_silo (self);
+		return;
+	}
+	if (!same_stamp) {
+		g_debug ("%s: the installed apps changed, so the silo is rebuilt in the background", gs_flatpak_get_id (self));
+		gs_flatpak_request_silo_rebuild (self, FALSE);
+		return;
+	}
+	g_debug ("%s: the installation and the remotes did not change, so the silo is kept", gs_flatpak_get_id (self));
+}
+
 static void
 gs_flatpak_invalidate_silo (GsFlatpak *self)
 {
@@ -688,8 +789,9 @@ gs_flatpak_invalidate_silo (GsFlatpak *self)
 	gs_flatpak_drop_remote_refs_if_changed (self);
 }
 
+/* Drops what is read from the installation, but not the silo */
 static void
-gs_flatpak_internal_data_changed (GsFlatpak *self)
+gs_flatpak_drop_caches (GsFlatpak *self)
 {
 	g_autoptr(GMutexLocker) locker = NULL;
 
@@ -708,9 +810,81 @@ gs_flatpak_internal_data_changed (GsFlatpak *self)
 	g_hash_table_remove_all (self->broken_remotes);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
-	gs_flatpak_invalidate_silo (self);
+	gs_flatpak_note_caches_dropped (self);
 
 	g_atomic_int_set (&self->requires_full_rescan, TRUE);
+}
+
+static void
+gs_flatpak_internal_data_changed (GsFlatpak *self)
+{
+	gs_flatpak_invalidate_silo (self);
+	gs_flatpak_drop_caches (self);
+}
+
+/* Run in the background lane of the plugin's worker */
+static void
+gs_flatpak_rebuild_silo_thread_cb (GTask        *task,
+				   gpointer      source_object,
+				   gpointer      task_data,
+				   GCancellable *cancellable)
+{
+	GsFlatpak *self = GS_FLATPAK (source_object);
+	g_autoptr(GError) local_error = NULL;
+	gboolean replaced = FALSE;
+
+	/* a change from now on queues one more rebuild */
+	g_atomic_int_set (&self->silo_rebuild_queued, FALSE);
+
+	if (!gs_silo_wrapper_rebuild (self->silo_wrapper, FALSE, &replaced, cancellable, &local_error)) {
+		/* the next query builds it and reports the error */
+		g_debug ("%s: failed to rebuild the silo: %s", gs_flatpak_get_id (self), local_error->message);
+		gs_silo_wrapper_invalidate (self->silo_wrapper);
+	} else if (replaced) {
+		g_debug ("%s: the rebuilt silo is in use", gs_flatpak_get_id (self));
+	}
+
+	if (g_atomic_int_compare_and_exchange (&self->silo_rebuild_report, TRUE, FALSE)) {
+		gs_plugin_cache_invalidate (self->plugin);
+		gs_plugin_reload (self->plugin);
+	}
+
+	g_task_return_boolean (task, TRUE);
+}
+
+/* Marks the silo stale and rebuilds it in the background, once for any
+ * number of requests made before the rebuild starts: the queries read the
+ * silo in use meanwhile. With @report, the plugin reloads after it. */
+static void
+gs_flatpak_request_silo_rebuild (GsFlatpak *self,
+				 gboolean   report)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GTask) task = NULL;
+
+	if (report)
+		g_atomic_int_set (&self->silo_rebuild_report, TRUE);
+	gs_silo_wrapper_mark_stale (self->silo_wrapper);
+
+	locker = g_mutex_locker_new (&self->silo_worker_mutex);
+
+	/* no worker, or it is shutting down: the next query rebuilds it */
+	if (self->silo_worker == NULL) {
+		gs_silo_wrapper_invalidate (self->silo_wrapper);
+		if (g_atomic_int_compare_and_exchange (&self->silo_rebuild_report, TRUE, FALSE)) {
+			gs_plugin_cache_invalidate (self->plugin);
+			gs_plugin_reload (self->plugin);
+		}
+		return;
+	}
+
+	if (!g_atomic_int_compare_and_exchange (&self->silo_rebuild_queued, FALSE, TRUE))
+		return;
+
+	task = g_task_new (self, NULL, NULL, NULL);
+	g_task_set_source_tag (task, gs_flatpak_request_silo_rebuild);
+	gs_worker_thread_queue (self->silo_worker, G_PRIORITY_LOW,
+				gs_flatpak_rebuild_silo_thread_cb, g_steal_pointer (&task));
 }
 
 static void
@@ -900,13 +1074,59 @@ gs_flatpak_fetch_remote_ref (GsFlatpak            *self,
 	return g_steal_pointer (&remote_ref);
 }
 
+/* Reports a change of the installation, once per change: the file monitor
+ * fires several times for one, and goes on firing after the busy period of
+ * the operation which made it ended.
+ *
+ * A change which the caches already reflect was made by an operation of
+ * this plugin, which refreshed them after it, and whose job reported the
+ * new state of its apps to the store (ARCHITECTURE.md): nothing is dropped
+ * and loaded again for it, unless the operation changed the remotes, as
+ * installing a .flatpakref adds one, and with them the metadata. Runs in
+ * the main thread. */
 static gboolean
 gs_flatpak_claim_changed_idle_cb (gpointer user_data)
 {
 	GsFlatpak *self = user_data;
+	g_autofree gchar *stamp = gs_flatpak_dup_changed_stamp (self);
+	g_autofree gchar *remotes_state = NULL;
+	gboolean remotes_changed;
 
-	gs_flatpak_internal_data_changed (self);
-	gs_plugin_cache_invalidate (self->plugin);
+	if (stamp != NULL && g_strcmp0 (stamp, self->stamp_reported) == 0) {
+		g_debug ("%s: the change %s is known already", gs_flatpak_get_id (self), stamp);
+		return G_SOURCE_REMOVE;
+	}
+	g_free (self->stamp_reported);
+	self->stamp_reported = g_strdup (stamp);
+
+	remotes_state = gs_flatpak_dup_remotes_state_full (self, FALSE);
+	remotes_changed = (remotes_state == NULL || g_strcmp0 (remotes_state, self->remotes_reported) != 0);
+	g_free (self->remotes_reported);
+	self->remotes_reported = g_steal_pointer (&remotes_state);
+
+	/* another program changed the remotes: the next query reads them */
+	if (!gs_flatpak_caches_reflect (self, stamp) && remotes_changed) {
+		gs_flatpak_internal_data_changed (self);
+		gs_plugin_cache_invalidate (self->plugin);
+		gs_plugin_reload (self->plugin);
+		return G_SOURCE_REMOVE;
+	}
+
+	/* another program installed, updated or removed apps: their state is
+	 * read again at once, and the plugin reloads once the silo, which
+	 * merges their desktop files, was rebuilt in the background */
+	if (!gs_flatpak_caches_reflect (self, stamp)) {
+		gs_flatpak_drop_caches (self);
+		gs_flatpak_request_silo_rebuild (self, TRUE);
+		return G_SOURCE_REMOVE;
+	}
+
+	if (!remotes_changed) {
+		g_debug ("%s: the caches reflect the change %s already", gs_flatpak_get_id (self), stamp);
+		return G_SOURCE_REMOVE;
+	}
+
+	g_debug ("%s: the caches reflect the change %s, which changed the remotes", gs_flatpak_get_id (self), stamp);
 	gs_plugin_reload (self->plugin);
 
 	return G_SOURCE_REMOVE;
@@ -925,6 +1145,7 @@ gs_plugin_flatpak_changed_cb (GFileMonitor *monitor,
 	 * the flag, so set it first and claim it here if the period is over:
 	 * gs_flatpak_set_busy() claims it otherwise, and only one of them
 	 * wins the exchange. */
+	g_debug ("%s: the installation changed (event %u)", gs_flatpak_get_id (self), (guint) event_type);
 	g_atomic_int_set (&self->changed_while_busy, TRUE);
 	if (gs_flatpak_get_busy (self))
 		return;
@@ -1319,6 +1540,26 @@ gs_flatpak_build_silo (GsSiloWrapper *wrapper,
 	g_autoptr(GPtrArray) desktop_paths = NULL;
 	g_autoptr(XbBuilder) builder = NULL;
 	g_autoptr(XbSilo) silo = NULL;
+	g_autofree gchar *silo_stamp = NULL;
+	g_autofree gchar *silo_remotes = NULL;
+	g_autoptr(GMutexLocker) locker = NULL;
+	gboolean rebuild;
+
+	/* recorded first: a change while building makes them differ */
+	silo_stamp = gs_flatpak_dup_changed_stamp (self);
+	silo_remotes = gs_flatpak_dup_remotes_state (self);
+	locker = g_mutex_locker_new (&self->stamps_mutex);
+	rebuild = (self->silo_remotes != NULL);
+	g_free (self->silo_stamp);
+	self->silo_stamp = g_steal_pointer (&silo_stamp);
+	g_free (self->silo_remotes);
+	self->silo_remotes = g_steal_pointer (&silo_remotes);
+	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	/* for the flow tests: rebuilding the silo of Flathub takes a second
+	 * or more; the first build is not delayed */
+	if (rebuild)
+		gs_flatpak_test_delay ("GS_TEST_FLATPAK_SILO_REBUILD_MS");
 
 	builder = xb_builder_new ();
 
@@ -1459,6 +1700,11 @@ gs_flatpak_setup (GsFlatpak *self, GCancellable *cancellable, GError **error)
 
 	/* what the remotes are like before their refs are first listed */
 	self->remotes_state = gs_flatpak_dup_remotes_state (self);
+
+	/* the installation as the caches, not filled yet, will first read it */
+	self->stamp_reported = gs_flatpak_dup_changed_stamp (self);
+	self->remotes_reported = gs_flatpak_dup_remotes_state_full (self, FALSE);
+	gs_flatpak_note_caches_dropped (self);
 
 	/* success */
 	return TRUE;
@@ -1660,7 +1906,9 @@ gs_flatpak_refresh_appstream (GsFlatpak              *self,
 	/* the summaries of the remotes were downloaded with the metadata */
 	gs_flatpak_drop_remote_refs_if_changed (self);
 
-	/* ensure the AppStream silo is up to date */
+	/* ensure the AppStream silo is up to date, also when the first
+	 * metadata of a remote was downloaded */
+	gs_flatpak_invalidate_silo_if_changed (self);
 	silo_handle = gs_flatpak_acquire_silo_wrapper (self, interactive, cancellable, error);
 	if (silo_handle == NULL) {
 		gs_flatpak_internal_data_changed (self);
@@ -2410,11 +2658,10 @@ gs_flatpak_refresh (GsFlatpak *self,
 	g_mutex_lock (&self->installed_refs_mutex);
 	gs_flatpak_drop_installed_refs_locked (self);
 	g_mutex_unlock (&self->installed_refs_mutex);
+	gs_flatpak_note_caches_dropped (self);
 
-	/* manually do this in case we created the first appstream file */
-	gs_flatpak_invalidate_silo (self);
-
-	/* update AppStream metadata */
+	/* update AppStream metadata; this rebuilds the silo if the metadata
+	 * or the installation changed */
 	if (!gs_flatpak_refresh_appstream (self, cache_age_secs, interactive, event_callback, event_user_data, cancellable, error))
 		return FALSE;
 
@@ -5245,6 +5492,14 @@ gs_flatpak_finalize (GObject *object)
 	g_mutex_clear (&self->remote_refs_mutex);
 	g_cond_clear (&self->remote_refs_cond);
 	g_free (self->remotes_state);
+	g_mutex_clear (&self->stamps_mutex);
+	g_free (self->stamp_cached);
+	g_free (self->silo_stamp);
+	g_free (self->silo_remotes);
+	g_mutex_clear (&self->silo_worker_mutex);
+	g_clear_object (&self->silo_worker);
+	g_free (self->stamp_reported);
+	g_free (self->remotes_reported);
 
 	G_OBJECT_CLASS (gs_flatpak_parent_class)->finalize (object);
 }
@@ -5274,6 +5529,8 @@ gs_flatpak_init (GsFlatpak *self)
 	self->remote_refs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, remote_refs_free);
 	g_mutex_init (&self->remote_refs_mutex);
 	g_cond_init (&self->remote_refs_cond);
+	g_mutex_init (&self->stamps_mutex);
+	g_mutex_init (&self->silo_worker_mutex);
 }
 
 GsFlatpak *
@@ -5325,6 +5582,21 @@ gs_flatpak_get_busy (GsFlatpak *self)
 {
 	g_return_val_if_fail (GS_IS_FLATPAK (self), FALSE);
 	return g_atomic_int_get (&self->busy) > 0;
+}
+
+/* Sets the worker whose background lane rebuilds the silo after a change of
+ * the installed apps, while the queries read the silo in use; %NULL before
+ * it shuts down. Without one, the next query rebuilds it and waits for it. */
+void
+gs_flatpak_set_silo_worker (GsFlatpak      *self,
+			    GsWorkerThread *worker)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+
+	g_return_if_fail (GS_IS_FLATPAK (self));
+
+	locker = g_mutex_locker_new (&self->silo_worker_mutex);
+	g_set_object (&self->silo_worker, worker);
 }
 
 /* Drops the cached installed refs, so that the next lookup lists them again.

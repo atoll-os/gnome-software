@@ -49,6 +49,12 @@ gboolean	gs_silo_wrapper_acquire		(GsSiloWrapper *self,
 						 GError **error);
 void		gs_silo_wrapper_release		(GsSiloWrapper *self);
 void		gs_silo_wrapper_invalidate	(GsSiloWrapper *self);
+void		gs_silo_wrapper_mark_stale	(GsSiloWrapper *self);
+gboolean	gs_silo_wrapper_rebuild		(GsSiloWrapper *self,
+						 gboolean interactive,
+						 gboolean *out_replaced,
+						 GCancellable *cancellable,
+						 GError **error);
 XbSilo *	gs_silo_wrapper_get_silo	(GsSiloWrapper *self);
 AsComponentScope
 		gs_silo_wrapper_get_scope	(GsSiloWrapper *self);

@@ -1,12 +1,16 @@
 # F26b: F26 with the real Flatpak plugin. Every page with a list visited
 # once, then an install on the details page. The install makes the
-# installation's file monitor fire, and the plugin reports its changes in a
-# burst; without the plugin loader's 5 s delay (Stage 5 removes it), each
-# shown query may run once more for it, not once per change.
+# installation's file monitor fire several times, also after the job
+# ended; the plugin takes the change as its own operation's, which it
+# refreshed its caches for, so nothing is loaded again for it but the
+# details page's app, once (the store's own reload of the operation's
+# subject).
 #
-# Expected to fail until Stage 5 (commit 5.9). The base (wip/stage4) runs,
-# @op: 6 list jobs, 10 refines, 19 jobs in all. The bounds are what the
-# plan sets for Stage 5, and 5.9 must not merge unless this passes.
+# The base (wip/stage4) runs, @op: 6 list jobs, 10 refines, 19 jobs in
+# all. Before "flatpak: Report a change of the installation once", Flatpak
+# reloaded again after each load of the alternates while its monitor
+# fired, 2 to 4 times: 4 list jobs, 20 refines, 25 jobs in all. With it: no
+# list job, 3 refines, 4 jobs in all.
 
 mode installed
 wait installed.stack=view 20
@@ -26,7 +30,6 @@ sleep 7000
 quit
 
 [expect]
-xfail Flatpak reloads again after each load of the alternates while its file monitor fires, 2 to 4 times, and the alternates and the details page load again each time: 2 to 4 list jobs, 8 to 20 refines
 count job-added:GsPluginJobInstallApps @op == 1
 count job-added:GsPluginJobListApps @op <= 2
 count job-added:GsPluginJobRefine @op <= 3

@@ -1,0 +1,39 @@
+# F31: install an app with the real Flatpak plugin, then open its details
+# page again at once. The install changes the installed apps, whose desktop
+# files the silo merges, so the silo is built again; that takes 3 s here
+# (a second or more for Flathub). The page must not wait for it: the
+# queries read the silo in use while the new one is built in the
+# background, and the state of the app comes from the installed refs,
+# not from the silo. Before "flatpak: Rebuild the silo in the background
+# after the installed apps changed", the refresh at the end of the install
+# rebuilt it while every query waited: the page shown after 3 s.
+
+auto-confirm on
+mark open
+details org.test.Chiron
+wait details.stack=ready
+wait jobs=0 30
+
+mark install
+click details.install
+wait details.app.state=installed 15
+
+back
+wait mode!=details 5
+mark reopen
+details org.test.Chiron
+wait details.stack=ready 30
+wait jobs=0 30
+sleep 4000
+checkpoint
+quit
+
+[expect]
+time mode=details&details.stack=ready @reopen < 1000
+eventually details.app.state=installed @reopen
+never details.app.state=available @reopen
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+silo_rebuild_ms=3000

@@ -187,8 +187,9 @@ application starts), `metadata_delay_ms` (added to each fetch of an app's
 metadata from the remote, as for its permissions), `list_delay_ms` (added
 to each listing of the refs of the remote, as for Flathub) and
 `install_tail_ms` (the install job goes on after the transaction, as
-flatpak prunes the repository and runs the triggers). The delays only
-exist in a build with the UI trace.
+flatpak prunes the repository and runs the triggers) and `silo_rebuild_ms`
+(added to each build of the silo but the first, as for Flathub). The
+delays only exist in a build with the UI trace.
 
 The flows
 ---------
@@ -226,6 +227,7 @@ The flows
 | F29 category after its prefetch | the category listed again when it opens, to get the records of the apps the prefetch kept only the keys of; the sections chosen before the records are there |
 | F30 origin button across installs | the origin button (the Source dropdown) greyed out, or hidden, and shown again each time the details page loads its app again after an operation; the page switching to another instance of the app on such a load |
 | F30b the same with the real Flatpak plugin | the same, while the installation's file monitor fires after the install |
+| F31 details during a rebuild of the silo | the details page opened after an install waiting for the silo to be built again for the installed app (real Flatpak) |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -287,12 +289,17 @@ already applied it to them. F24 passes with that. Still failing:
 - F23 counts 3 list jobs (search, installed, updates) against 1: its
   change comes from no operation, as another program installing an app
   would, and after such a change both lists load again by design.
-- F26 and F26b stay within their list-job bound of 2 (F26b not always,
-  see below) but not their refine bound of 3: the plugin's reload carries
-  metadata, so the details page refreshes (5.7), 8 refines in F26.
-- F26b: Flatpak reloads again after each load of the alternates while
-  its file monitor still fires after the install, 2 to 4 times, and the
-  alternates and the details page load again each time.
+- F26 stays within its list-job bound of 2 but not its refine bound of
+  3: the dummy plugin's reload carries metadata, so the details page
+  refreshes (5.7), 8 refines.
+
+F26b passes since "flatpak: Report a change of the installation once":
+Flatpak reloaded again after each load of the alternates while its file
+monitor still fired after the install, 2 to 4 times, and the alternates
+and the details page loaded again each time (4 list jobs, 20 refines, 25
+jobs in all). The plugin now handles a change once, by the stamp of the
+installation's `.changed` file, and one its own operation made and
+refreshed its caches for is not reported again.
 
 The frame budget
 ----------------
