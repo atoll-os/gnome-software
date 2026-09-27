@@ -869,9 +869,11 @@ get_os_name (void)
 static guint32
 get_meta_gen (GsReposDialog *dialog)
 {
-	g_autoptr(GArray) gens = gs_store_dup_gens (gs_plugin_loader_get_store (dialog->plugin_loader));
+	GsGens gens;
 
-	return gs_gens_array_sum_meta (gens);
+	gs_state_sum_gens (gs_store_get_state (gs_plugin_loader_get_store (dialog->plugin_loader)), &gens);
+
+	return gens.meta;
 }
 
 /* A plugin's data changed, which is what a repository added, removed,

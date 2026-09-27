@@ -137,6 +137,9 @@ guint			 gs_state_get_n_jobs	(const GsState		*state);
 void			 gs_state_foreach_job	(const GsState		*state,
 						 GHFunc			 func,
 						 gpointer		 user_data);
+void			 gs_state_collect_job_keys	(const GsState	*state,
+							 guint		 job_kinds,	/* bits 1 << GsJobKind */
+							 GHashTable	*out_keys);
 void			 gs_state_foreach_record	(const GsState		*state,
 						 GHFunc			 func,
 						 gpointer		 user_data);

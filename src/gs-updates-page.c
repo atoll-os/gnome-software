@@ -53,14 +53,13 @@ struct _GsUpdatesPage
 	gulong			 committed_id;
 	GsAppQuery		*query;		/* (owned), the updates: watched at
 						 * BACKGROUND since setup, at FOCUS
-						 * while shown (ARCHITECTURE.md, 9.5) */
-	gchar			*query_key;	/* (owned) */
+						 * while shown (ARCHITECTURE.md, 9.5);
+						 * its result set is always keyed GS_QUERY_FOR_UPDATE */
 	gboolean		 watching_focus;
 	gboolean		 result_loading;	/* for the load-start trace edge */
 	GPtrArray		*update_keys;	/* (nullable) (element-type GRefString), of the last list */
 	gboolean		 system_loaded;	/* the system app and the upgrades were asked for */
-	guint32			 system_install_gen;	/* the generations they were asked for at */
-	guint32			 system_meta_gen;
+	GsGens			 system_gens;	/* the generations they were asked for at */
 	GCancellable		*cancellable;
 	GCancellable		*cancellable_refresh;
 	GCancellable		*cancellable_upgrade;
@@ -478,34 +477,6 @@ section_item_compare (gconstpointer a,
 	return gs_utils_app_sort_kind (i1->app, i2->app);
 }
 
-typedef struct {
-	const GsState	*state;
-	GHashTable	*wanted;	/* (element-type GRefString) */
-} CollectUpdateJobsData;
-
-/* An app being updated stays shown even once a fresh is-for-update query
- * no longer names it (6.5): a plugin's own list used to force this with a
- * cache lookup by transient state, which only Flatpak did and only for
- * its own objects. The job table is what actually knows a job is running,
- * for every plugin. */
-static void
-collect_update_job_keys_cb (gpointer key,
-			    gpointer value,
-			    gpointer user_data)
-{
-	const GsJobRecord *job = value;
-	CollectUpdateJobsData *data = user_data;
-
-	if (job->kind != GS_JOB_KIND_UPDATE)
-		return;
-	for (guint i = 0; i < job->keys->len; i++) {
-		GRefString *k = g_ptr_array_index (job->keys, i);
-
-		if (gs_state_lookup_job_for_key (data->state, k, NULL) != NULL)
-			g_hash_table_add (data->wanted, k);
-	}
-}
-
 /* What the page shows while a load of the updates runs, runs again, failed
  * or ended (ARCHITECTURE.md, 9.5): the spinner for a first load, and for
  * the load after a check for updates, which the user waits for; any other
@@ -566,11 +537,10 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	GsUpdatesPageState next_state;
 	g_autoptr(GHashTable) old_sections = g_steal_pointer (&self->sections_by_key);
 	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
-	CollectUpdateJobsData job_data = { state, wanted };
 	GHashTableIter iter;
 	gpointer key;
 	gboolean is_loading;
-	GsResultStatus status = (result != NULL) ? gs_result_set_get_status (result) : GS_RESULT_STATUS_LOADING;
+	GsResultStatus status = gs_state_get_result_status (state, GS_QUERY_FOR_UPDATE);
 
 	/* the store loads the query itself, whenever it is watched and out
 	 * of date (9.5); this is the same edge the page's own load used to
@@ -588,8 +558,11 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	for (guint i = 0; result != NULL && i < result->keys->len; i++)
 		g_hash_table_add (wanted, g_ptr_array_index (result->keys, i));
 	/* a running update stays shown even if it fell out of the query
-	 * (6.5) */
-	gs_state_foreach_job (state, collect_update_job_keys_cb, &job_data);
+	 * (6.5): a plugin's own list used to force this with a cache lookup
+	 * by transient state, which only Flatpak did and only for its own
+	 * objects. The job table is what actually knows a job is running,
+	 * for every plugin. */
+	gs_state_collect_job_keys (state, 1u << GS_JOB_KIND_UPDATE, wanted);
 
 	g_hash_table_iter_init (&iter, wanted);
 	while (g_hash_table_iter_next (&iter, &key, NULL)) {
@@ -692,11 +665,13 @@ gs_updates_page_check_updates_changed (GsUpdatesPage *self)
 static gboolean
 gs_updates_page_system_is_stale (GsUpdatesPage *self)
 {
-	g_autoptr(GArray) gens = gs_store_dup_gens (self->store);
+	GsGens gens;
+
+	gs_state_sum_gens (gs_store_get_state (self->store), &gens);
 
 	return !self->system_loaded ||
-	       gs_gens_array_sum_install (gens) > self->system_install_gen ||
-	       gs_gens_array_sum_meta (gens) > self->system_meta_gen;
+	       gens.install > self->system_gens.install ||
+	       gens.meta > self->system_gens.meta;
 }
 
 static void
@@ -704,12 +679,9 @@ gs_updates_page_store_committed_cb (GsStore       *store,
 				    GsCommit      *commit,
 				    GsUpdatesPage *self)
 {
-	for (guint i = 0; i < commit->changes->queries->len; i++) {
-		if (g_str_equal (g_ptr_array_index (commit->changes->queries, i), GS_QUERY_FOR_UPDATE)) {
-			gs_updates_page_check_updates_changed (self);
-			gs_updates_page_refresh (self);
-			break;
-		}
+	if (gs_changeset_has_query (commit->changes, GS_QUERY_FOR_UPDATE)) {
+		gs_updates_page_check_updates_changed (self);
+		gs_updates_page_refresh (self);
 	}
 
 	/* the system app and the distro upgrades are not list queries the
@@ -889,11 +861,9 @@ gs_updates_page_load_system_and_upgrades (GsUpdatesPage *self)
 	guint64 require_flags;
 	gboolean interactive;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
-	g_autoptr(GArray) gens = gs_store_dup_gens (self->store);
 
 	self->system_loaded = TRUE;
-	self->system_install_gen = gs_gens_array_sum_install (gens);
-	self->system_meta_gen = gs_gens_array_sum_meta (gens);
+	gs_state_sum_gens (gs_store_get_state (self->store), &self->system_gens);
 
 	/* the page is also loaded in the background, for example at startup
 	 * to show the updates counter; don't let that get ahead of what the
@@ -926,7 +896,6 @@ static void
 gs_updates_page_switch_to (GsPage *page)
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
-	g_autofree gchar *key = NULL;
 
 	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_UPDATES) {
 		g_warning ("Called switch_to(updates) when in mode %s",
@@ -937,8 +906,8 @@ gs_updates_page_switch_to (GsPage *page)
 	/* the reducer loads the updates list when it is out of date
 	 * (ARCHITECTURE.md, 9.5); it is watched at BACKGROUND since setup,
 	 * so this only raises the priority while shown */
-	key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-				    NULL, NULL, GS_QUERY_PRIORITY_FOCUS);
+	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+				      NULL, NULL, GS_QUERY_PRIORITY_FOCUS));
 	self->watching_focus = TRUE;
 
 	/* the system app and the distro upgrades are not list queries the
@@ -957,7 +926,7 @@ gs_updates_page_switch_from (GsPage *page)
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
 
 	if (self->watching_focus) {
-		gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+		gs_store_unwatch_query (self->store, GS_QUERY_FOR_UPDATE, GS_QUERY_PRIORITY_FOCUS);
 		self->watching_focus = FALSE;
 	}
 	gs_updates_page_remove_last_checked_timeout (self);
@@ -1450,8 +1419,9 @@ gs_updates_page_setup (GsPage *page,
 	 * which is also what used to run at startup (gs-shell.c's
 	 * change_mode_idle()); switch_to() raises it to FOCUS while shown */
 	self->query = gs_common_updates_query_new ();
-	self->query_key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-						NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND);
+	/* its key is always GS_QUERY_FOR_UPDATE */
+	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+				      NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND));
 
 	gs_updates_page_refresh (self);
 	return TRUE;
@@ -1530,14 +1500,13 @@ gs_updates_page_dispose (GObject *object)
 		}
 	}
 
-	if (self->store != NULL && self->query_key != NULL) {
+	if (self->store != NULL) {
 		if (self->watching_focus) {
-			gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+			gs_store_unwatch_query (self->store, GS_QUERY_FOR_UPDATE, GS_QUERY_PRIORITY_FOCUS);
 			self->watching_focus = FALSE;
 		}
-		gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_BACKGROUND);
+		gs_store_unwatch_query (self->store, GS_QUERY_FOR_UPDATE, GS_QUERY_PRIORITY_BACKGROUND);
 	}
-	g_clear_pointer (&self->query_key, g_free);
 	g_clear_object (&self->query);
 	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
 
