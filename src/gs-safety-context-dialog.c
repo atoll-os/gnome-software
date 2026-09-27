@@ -151,7 +151,7 @@ update_permissions_list (GsSafetyContextDialog *self)
 
 	/* the origin shown is derived from the app's quirks, state and local
 	 * file (gs_app_dup_origin_ui()), which the handle notifies as a
-	 * change of "origin-ui" or "quirk" */
+	 * change of "origin-ui", "quirk" or "state" */
 	origin_ui = gs_app_dup_origin_ui (self->app, TRUE);
 	adw_action_row_set_subtitle (self->source_row, origin_ui);
 	adw_action_row_set_subtitle (self->license_row, license_subtitle (license));
@@ -588,8 +588,9 @@ update_permissions_list (GsSafetyContextDialog *self)
 }
 
 /* update_permissions_list() reads the record's permissions, quirk, name,
- * license and kind (through the helpers above); it never reads progress,
- * state or actions, so those are filtered to spare a rebuild on every
+ * license and kind (through the helpers above), and the "Source" row
+ * depends on the app's state (gs_app_dup_origin_ui()); it never reads
+ * progress or actions, so those are filtered to spare a rebuild on every
  * install tick. */
 static void
 handle_notify_cb (GObject    *obj,
@@ -599,7 +600,6 @@ handle_notify_cb (GObject    *obj,
 	GsSafetyContextDialog *self = GS_SAFETY_CONTEXT_DIALOG (user_data);
 
 	if (g_strcmp0 (pspec->name, "progress") == 0 ||
-	    g_strcmp0 (pspec->name, "state") == 0 ||
 	    g_strcmp0 (pspec->name, "actions") == 0)
 		return;
 
