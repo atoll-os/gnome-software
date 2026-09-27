@@ -20,6 +20,7 @@ typedef struct
 	gint64			 time_created;
 	GCancellable		*cancellable; /* (nullable) (owned) */
 	gboolean		 skip_store;
+	gboolean		 store_keys_only;
 } GsPluginJobPrivate;
 
 typedef enum {
@@ -237,6 +238,38 @@ gs_plugin_job_get_skip_store (GsPluginJob *self)
 	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), FALSE);
 
 	return priv->skip_store;
+}
+
+/**
+ * gs_plugin_job_set_store_keys_only:
+ * @self: a #GsPluginJob
+ * @keys_only: whether the store learns only the keys of a list
+ *
+ * Keeps the facts of a list's apps out of the store (ARCHITECTURE.md,
+ * 11.1), and posts its result and its objects: for a prefetch, which a
+ * view shows at once later, so that loading the whole catalogue ahead of
+ * time does not keep a record of every app in it. The view's own loads
+ * give the store the records of what it shows.
+ */
+void
+gs_plugin_job_set_store_keys_only (GsPluginJob *self,
+				   gboolean     keys_only)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
+
+	priv->store_keys_only = keys_only;
+}
+
+gboolean
+gs_plugin_job_get_store_keys_only (GsPluginJob *self)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), FALSE);
+
+	return priv->store_keys_only;
 }
 
 /**

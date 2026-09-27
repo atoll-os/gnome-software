@@ -12,6 +12,7 @@
 
 #include "gnome-software-private.h"
 #include "gs-app-key.h"
+#include "gs-plugin-job-private.h"
 #include "gs-store-runner.h"
 
 /* A reference to the runner which the runner clears when it is freed,
@@ -327,6 +328,10 @@ dispatch_query (GsStoreRunner       *runner,
 	plugin_job = gs_plugin_job_list_apps_new (run->query,
 						  run->flags |
 						  (interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE : 0));
+	/* a prefetch keeps the keys and the objects, not a record of every
+	 * app of the catalogue (11.1): a view which shows them makes the
+	 * records with its own loads */
+	gs_plugin_job_set_store_keys_only (plugin_job, !interactive);
 	if (run->presort_func != NULL)
 		gs_plugin_job_list_apps_set_presort_func (GS_PLUGIN_JOB_LIST_APPS (plugin_job),
 							  run->presort_func, run->presort_data);
@@ -372,6 +377,17 @@ run_query (GsStoreRunner   *runner,
 		g_queue_push_tail (&runner->background, g_steal_pointer (&run));
 		run_next_background_query (runner);
 		return;
+	}
+
+	/* a view watches a query whose prefetch waits: it loads now */
+	for (GList *l = runner->background.head; l != NULL; l = l->next) {
+		QueryRun *queued = l->data;
+
+		if (g_str_equal (queued->key, run->key)) {
+			g_queue_delete_link (&runner->background, l);
+			query_run_free (queued);
+			break;
+		}
 	}
 	dispatch_query (runner, run, TRUE, NULL, NULL);
 }

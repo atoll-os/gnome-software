@@ -300,6 +300,36 @@ test_prefetch (Fixture *fx, gconstpointer data)
 	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_READY);
 }
 
+/* A view which watches a prefetch that waits to start asks for it again
+ * at its own priority; once it started, it waits for it */
+static void
+test_prefetch_promoted (Fixture *fx, gconstpointer data)
+{
+	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 1);
+
+	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 1);
+	g_assert_cmpint (fx->priority, ==, GS_QUERY_PRIORITY_FOCUS);
+	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), NULL);
+
+	/* asked for at the focus priority already: not again */
+	commit (fx, watch (GS_QUERY_PRIORITY_VISIBLE), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 0);
+	commit (fx, unwatch (GS_QUERY_PRIORITY_VISIBLE), NULL);
+
+	/* a prefetch which started is waited for */
+	commit (fx, started (), NULL);
+	commit (fx, result (fx, 2), NULL);
+	commit (fx, changed (GS_SOURCE_CHANGED_INSTALL), NULL);
+	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 1);
+	commit (fx, started (), NULL);
+	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 0);
+	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_REFRESHING);
+}
+
 /* The highest priority a view watches with is the load's */
 static void
 test_priority (Fixture *fx, gconstpointer data)
@@ -403,6 +433,7 @@ main (int argc, char **argv)
 	ADD ("change-during-foreign-load", test_change_during_foreign_load);
 	ADD ("failure-not-looped", test_failure_not_looped);
 	ADD ("prefetch", test_prefetch);
+	ADD ("prefetch-promoted", test_prefetch_promoted);
 	ADD ("priority", test_priority);
 	ADD ("watched-not-pruned", test_watched_not_pruned);
 #undef ADD
