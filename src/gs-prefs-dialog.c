@@ -36,12 +36,6 @@ struct _GsPrefsDialog
 G_DEFINE_TYPE (GsPrefsDialog, gs_prefs_dialog, ADW_TYPE_PREFERENCES_DIALOG)
 
 static void
-gs_prefs_dialog_filters_changed_cb (GsPrefsDialog *self)
-{
-	g_signal_emit_by_name (self->plugin_loader, "reload", 0);
-}
-
-static void
 popover_show_cb (GsPrefsDialog *self)
 {
     const char *label = gtk_label_get_label (self->updates_info_label);
@@ -94,6 +88,8 @@ gs_prefs_dialog_init (GsPrefsDialog *dialog)
 				      G_SETTINGS_BIND_DEFAULT,
 				      gs_prefs_dialog_automatic_updates_to_radio_cb,
 				      NULL, dialog, NULL);
+	/* the filters are part of the pages' queries: a page listens to
+	 * these settings itself and watches the queries with the new ones */
 	g_settings_bind (dialog->settings,
 			 "show-only-free-apps",
 			 dialog->show_only_free_apps_row,
@@ -104,10 +100,6 @@ gs_prefs_dialog_init (GsPrefsDialog *dialog)
 			 dialog->show_only_verified_apps_row,
 			 "active",
 			 G_SETTINGS_BIND_DEFAULT);
-	g_signal_connect_object (dialog->show_only_free_apps_row, "notify::active",
-				 G_CALLBACK (gs_prefs_dialog_filters_changed_cb), dialog, G_CONNECT_SWAPPED);
-	g_signal_connect_object (dialog->show_only_verified_apps_row, "notify::active",
-				 G_CALLBACK (gs_prefs_dialog_filters_changed_cb), dialog, G_CONNECT_SWAPPED);
 }
 
 static void

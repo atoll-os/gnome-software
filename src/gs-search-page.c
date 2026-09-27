@@ -42,6 +42,7 @@ struct _GsSearchPage
 	gchar			*shown;		/* (nullable), the key of the result set shown */
 	gboolean		 watching;	/* whether @shown is watched */
 	gulong			 committed_id;
+	GSettings		*settings;	/* (owned) (nullable) until setup */
 
 	GsResultModel		*model;		/* the keys of @shown */
 	GListStore		*more;		/* (element-type GtkStringObject), the "more matches" row, if any */
@@ -530,6 +531,18 @@ gs_search_page_create_row_cb (gpointer item,
 	return app_row;
 }
 
+/* The filters are part of the query: the page shows the results of the
+ * new one. A hidden page watches the query of the new filters when it is
+ * shown again (gs_search_page_switch_to()). */
+static void
+gs_search_page_filters_changed_cb (GSettings    *settings,
+				   const gchar  *key,
+				   GsSearchPage *self)
+{
+	if (self->value != NULL && self->watching)
+		gs_search_page_load (self);
+}
+
 static gboolean
 gs_search_page_setup (GsPage *page,
                       GsShell *shell,
@@ -564,6 +577,11 @@ gs_search_page_setup (GsPage *page,
 	self->committed_id = g_signal_connect (self->store, "committed",
 					       G_CALLBACK (gs_search_page_store_committed_cb),
 					       self);
+	self->settings = g_settings_new ("org.gnome.software");
+	g_signal_connect_object (self->settings, "changed::show-only-free-apps",
+				 G_CALLBACK (gs_search_page_filters_changed_cb), self, 0);
+	g_signal_connect_object (self->settings, "changed::show-only-verified-apps",
+				 G_CALLBACK (gs_search_page_filters_changed_cb), self, 0);
 
 	/* setup search */
 	g_signal_connect (self->list_box_search, "row-activated",
@@ -622,6 +640,7 @@ gs_search_page_dispose (GObject *object)
 	}
 	g_clear_object (&self->model);
 	g_clear_object (&self->more);
+	g_clear_object (&self->settings);
 	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);

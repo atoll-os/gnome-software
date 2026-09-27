@@ -63,6 +63,7 @@ struct _GsOverviewPage
 	gboolean		 shows_categories;
 	gboolean		 shows_all_apps;
 	gboolean		 featured_overwritten;
+	GSettings		*settings;	/* (owned) (nullable) until setup */
 	GHashTable		*category_hash;		/* id : GsCategory */
 	GsFedoraThirdParty	*third_party;
 	gboolean		 third_party_needs_question;
@@ -586,6 +587,18 @@ gs_overview_page_watch (GsOverviewPage *self)
 	}
 
 	gs_overview_page_refresh (self);
+}
+
+/* The filters are part of the queries: the sections show the results of
+ * the new ones, and keep their tiles until those have keys */
+static void
+gs_overview_page_filters_changed_cb (GSettings      *settings,
+				     const gchar    *key,
+				     GsOverviewPage *self)
+{
+	if (self->keys[SECTION_FEATURED] == NULL)
+		return;
+	gs_overview_page_watch (self);
 }
 
 /* The categories are shown; when the metadata or the filters changed
@@ -1312,6 +1325,11 @@ gs_overview_page_setup (GsPage *page,
 		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE, model_item_cb, self, NULL);
 	g_signal_connect_object (self->store, "committed",
 				 G_CALLBACK (gs_overview_page_store_committed_cb), self, 0);
+	self->settings = g_settings_new ("org.gnome.software");
+	g_signal_connect_object (self->settings, "changed::show-only-free-apps",
+				 G_CALLBACK (gs_overview_page_filters_changed_cb), self, 0);
+	g_signal_connect_object (self->settings, "changed::show-only-verified-apps",
+				 G_CALLBACK (gs_overview_page_filters_changed_cb), self, 0);
 	self->third_party = gs_fedora_third_party_new (plugin_loader);
 	self->cancellable = g_object_ref (cancellable);
 	self->category_hash = g_hash_table_new_full (g_str_hash, g_str_equal,
@@ -1408,6 +1426,7 @@ gs_overview_page_dispose (GObject *object)
 	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
+	g_clear_object (&self->settings);
 	g_clear_object (&self->third_party);
 	g_clear_pointer (&self->category_hash, g_hash_table_unref);
 	g_clear_pointer (&self->deployment_featured, g_strfreev);
