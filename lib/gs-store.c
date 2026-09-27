@@ -248,7 +248,8 @@ gs_store_class_init (GsStoreClass *klass)
 	 *
 	 * Emitted on the main thread after every commit, with the messages
 	 * reduced, what changed and the commands the reducer asked for. The
-	 * handles of the keys the commit changed have been updated before.
+	 * handles of the keys the commit changed have been updated before,
+	 * and the watched loads the commit asks for have been started.
 	 */
 	signals[SIGNAL_COMMITTED] =
 		g_signal_new ("committed",
@@ -586,9 +587,9 @@ run_loads (GsStore   *self,
  * gs_store_flush:
  * @self: a #GsStore
  *
- * Reduces everything posted since the last flush as one batch, commits it
- * and emits #GsStore::committed. Does nothing if nothing was posted. Main
- * thread only.
+ * Reduces everything posted since the last flush as one batch, commits it,
+ * starts the watched loads it asks for and emits #GsStore::committed. Does
+ * nothing if nothing was posted. Main thread only.
  */
 void
 gs_store_flush (GsStore *self)
@@ -627,8 +628,14 @@ gs_store_flush (GsStore *self)
 	commit.msgs = msgs;
 	commit.changes = changes;
 	commit.commands = gs_patch_get_commands (self->patch);
-	g_signal_emit (self, signals[SIGNAL_COMMITTED], 0, &commit);
+	/* the watched loads first: a view's load, as the overview's
+	 * categories, dispatches its jobs ahead of the list jobs the
+	 * handlers of #GsStore::committed dispatch for the same commit,
+	 * which would otherwise queue before them on the plugins' worker
+	 * threads. The state is committed already, so a load reads what
+	 * the handlers do. */
 	run_loads (self, commit.commands);
+	g_signal_emit (self, signals[SIGNAL_COMMITTED], 0, &commit);
 
 	/* the commands have been handed out */
 	g_ptr_array_set_size (gs_patch_get_commands (self->patch), 0);
@@ -721,7 +728,8 @@ gs_store_need (GsStore                    *self,
  * gs_store_unwatch_query() is called with the same priority. The view
  * reads the result set under the returned key, and learns of every change
  * to it from #GsStore::committed. %GS_QUERY_PRIORITY_BACKGROUND loads one
- * query at a time: watching and unwatching at once prefetches a result.
+ * query at a time, once the foreground settled (gs_state_foreground_busy()):
+ * watching and unwatching at once prefetches a result.
  *
  * Every call needs its own gs_store_unwatch_query(). Main thread only.
  *
