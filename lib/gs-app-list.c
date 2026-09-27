@@ -81,8 +81,10 @@ static void gs_app_list_merge_pending (GsAppList *list);
  * with the lock held, and may read the list from the same thread, but must
  * not change it. #GsAppList:progress is notified once the outermost lock is
  * released, so a handler never runs with the lock held and may do anything
- * with the list. Lock order: a list, then its apps; never take a list's lock
- * with an app's lock held. */
+ * with the list. Lock order: a list, then apps, as adding an app reads its
+ * unique ID and the members'; an app which takes the lock of one of its own
+ * lists (the addons, related or history) with its lock held must not be in
+ * that list, and must not hold the lock while reading another app's. */
 typedef void GsAppListLocker;
 
 static GsAppListLocker *
