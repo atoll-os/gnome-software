@@ -64,6 +64,7 @@ struct _GsUpdatesPage
 	GCancellable		*cancellable_upgrade;
 	GSettings		*settings;
 	gulong			 settings_changed_id;
+	gulong			 committed_id;
 	GSettings		*desktop_settings;
 	gboolean		 load_after_check;  /* the spinner stays until the load after a check ends */
 	GsShell			*shell;
@@ -688,6 +689,23 @@ gs_updates_page_view_changed_cb (GsQueryView   *view,
 				 GsUpdatesPage *self)
 {
 	gs_updates_page_check_updates_changed (self);
+	gs_updates_page_refresh (self);
+}
+
+/* An update job started or ended: the page shows a running update even
+ * if it fell out of the query (gs_updates_page_refresh()), and must drop
+ * it once the job ends, which need not replace the result set. A commit
+ * which replaced it reaches the page through the view's ::changed. */
+static void
+gs_updates_page_store_committed_cb (GsStore       *store,
+				    GsCommit      *commit,
+				    GsUpdatesPage *self)
+{
+	if ((commit->changes->job_kinds & (1u << GS_JOB_KIND_UPDATE)) == 0)
+		return;
+	if (self->view == NULL ||
+	    gs_changeset_has_query (commit->changes, gs_query_view_get_key (self->view)))
+		return;
 	gs_updates_page_refresh (self);
 }
 
@@ -1456,6 +1474,9 @@ gs_updates_page_setup (GsPage *page,
 	g_signal_connect (self->view, "changed",
 			  G_CALLBACK (gs_updates_page_view_changed_cb), self);
 	gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	self->committed_id = g_signal_connect (self->store, "committed",
+					       G_CALLBACK (gs_updates_page_store_committed_cb),
+					       self);
 
 	gs_updates_page_refresh (self);
 	return TRUE;
@@ -1540,6 +1561,7 @@ gs_updates_page_dispose (GObject *object)
 	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
 
 	if (self->store != NULL) {
+		g_clear_signal_handler (&self->committed_id, self->store);
 		gs_store_remove_load (self->store, SYSTEM_LOAD);
 	}
 	g_clear_object (&self->store);
