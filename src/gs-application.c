@@ -458,17 +458,17 @@ reboot_activated (GSimpleAction *action,
 }
 
 static void
-job_manager_shutdown_ready_cb (GObject *source_object,
-			       GAsyncResult *result,
-			       gpointer user_data)
+plugin_jobs_idle_cb (GObject *source_object,
+		     GAsyncResult *result,
+		     gpointer user_data)
 {
 	g_autoptr(GsApplication) self = user_data;
 	g_autoptr(GError) error = NULL;
 
-	if (!gs_job_manager_shutdown_finish (GS_JOB_MANAGER (source_object), result, &error))
+	if (!gs_plugin_loader_wait_until_idle_finish (GS_PLUGIN_LOADER (source_object), result, &error))
 		g_warning ("Failed to shutdown jobs: %s", error->message);
 	else
-		g_debug ("Job manager shutdown finished, going to quit the application.");
+		g_debug ("Plugin jobs finished, going to quit the application.");
 
 	if (self->restart_requested) {
 		exit (EXIT_STATUS_RESTART_REQUIRED);
@@ -483,10 +483,9 @@ shutdown_activated (GSimpleAction *action,
 		    gpointer       data)
 {
 	GsApplication *self = GS_APPLICATION (data);
-	GsJobManager *job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
 
-	g_debug ("Initiating shutdown of the job manager from %s()", G_STRFUNC);
-	gs_job_manager_shutdown_async (job_manager, NULL, job_manager_shutdown_ready_cb, g_object_ref (self));
+	g_debug ("Initiating shutdown of the plugin jobs from %s()", G_STRFUNC);
+	gs_plugin_loader_wait_until_idle_async (self->plugin_loader, NULL, plugin_jobs_idle_cb, g_object_ref (self));
 }
 
 static void
@@ -571,7 +570,6 @@ quit_activated (GSimpleAction *action,
 		gpointer       user_data)
 {
 	GsApplication *self = GS_APPLICATION (user_data);
-	GsJobManager *job_manager;
 	GApplicationFlags flags;
 	GList *windows;
 	GtkWidget *window;
@@ -588,10 +586,8 @@ quit_activated (GSimpleAction *action,
 		return;
 	}
 
-	job_manager = gs_plugin_loader_get_job_manager (self->plugin_loader);
-
-	g_debug ("Initiating shutdown of the job manager from %s()", G_STRFUNC);
-	gs_job_manager_shutdown_async (job_manager, NULL, job_manager_shutdown_ready_cb, g_object_ref (self));
+	g_debug ("Initiating shutdown of the plugin jobs from %s()", G_STRFUNC);
+	gs_plugin_loader_wait_until_idle_async (self->plugin_loader, NULL, plugin_jobs_idle_cb, g_object_ref (self));
 }
 
 static void

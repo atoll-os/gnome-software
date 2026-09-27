@@ -24,7 +24,6 @@ G_BEGIN_DECLS
 #define GS_TYPE_PLUGIN_LOADER		(gs_plugin_loader_get_type ())
 G_DECLARE_FINAL_TYPE (GsPluginLoader, gs_plugin_loader, GS, PLUGIN_LOADER, GObject)
 
-#include "gs-job-manager.h"
 #include "gs-plugin-job.h"
 
 GsPluginLoader	*gs_plugin_loader_new			(GDBusConnection *session_bus_connection,
@@ -100,7 +99,13 @@ void		 gs_plugin_loader_clear_caches		(GsPluginLoader	*plugin_loader);
 GsPlugin	*gs_plugin_loader_find_plugin		(GsPluginLoader	*plugin_loader,
 							 const gchar	*plugin_name);
 
-GsJobManager	*gs_plugin_loader_get_job_manager	(GsPluginLoader	*plugin_loader);
+void		 gs_plugin_loader_wait_until_idle_async	(GsPluginLoader	*plugin_loader,
+							 GCancellable	*cancellable,
+							 GAsyncReadyCallback callback,
+							 gpointer	 user_data);
+gboolean	 gs_plugin_loader_wait_until_idle_finish	(GsPluginLoader	*plugin_loader,
+							 GAsyncResult	*result,
+							 GError		**error);
 
 GsCategoryManager *gs_plugin_loader_get_category_manager (GsPluginLoader *plugin_loader);
 void		 gs_plugin_loader_claim_error		(GsPluginLoader *plugin_loader,

@@ -79,7 +79,9 @@ struct _GsPluginLoader
 
 	GPowerProfileMonitor	*power_profile_monitor;  /* (owned) (nullable) */
 
-	GsJobManager		*job_manager;  /* (owned) (not nullable) */
+	GPtrArray		*active_plugin_jobs;  /* (owned) (not nullable) (element-type GsPluginJob); main thread only */
+	gboolean		 shutting_down;  /* main thread only */
+	GPtrArray		*idle_tasks;  /* (owned) (not nullable) (element-type GTask); pending gs_plugin_loader_wait_until_idle_async() calls */
 	GsStore			*store;  /* (owned) (not nullable) */
 	gulong			 store_committed_id;
 	GsStoreRunner		*store_runner;  /* (owned) (not nullable) */
@@ -106,6 +108,8 @@ enum {
 	SIGNAL_BASIC_AUTH_START,
 	SIGNAL_ASK_UNTRUSTED,
 	SIGNAL_OPERATION_FINISHED,
+	SIGNAL_JOB_ADDED,
+	SIGNAL_JOB_REMOVED,
 	SIGNAL_LAST
 };
 
@@ -1914,7 +1918,14 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_object (&plugin_loader->network_monitor);
 	g_clear_object (&plugin_loader->power_profile_monitor);
 	g_clear_object (&plugin_loader->settings);
-	g_clear_object (&plugin_loader->job_manager);
+	/* All jobs should have completed or been cancelled by now, and any
+	 * gs_plugin_loader_wait_until_idle_async() call finished. */
+	g_assert (plugin_loader->active_plugin_jobs == NULL ||
+		  plugin_loader->active_plugin_jobs->len == 0);
+	g_assert (plugin_loader->idle_tasks == NULL ||
+		  plugin_loader->idle_tasks->len == 0);
+	g_clear_pointer (&plugin_loader->active_plugin_jobs, g_ptr_array_unref);
+	g_clear_pointer (&plugin_loader->idle_tasks, g_ptr_array_unref);
 	g_clear_pointer (&plugin_loader->store_runner, gs_store_runner_free);
 	if (plugin_loader->store != NULL)
 		g_clear_signal_handler (&plugin_loader->store_committed_id, plugin_loader->store);
@@ -2074,6 +2085,24 @@ gs_plugin_loader_class_init (GsPluginLoaderClass *klass)
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
 			      0, NULL, NULL, NULL,
 			      G_TYPE_NONE, 2, GS_TYPE_PLUGIN_JOB, G_TYPE_POINTER);
+	/**
+	 * GsPluginLoader::job-added:
+	 * @plugin_job: (type GsPluginJob): the job that started running
+	 *
+	 * Emitted on the main thread when a #GsPluginJob of any kind starts
+	 * running, and again with ::job-removed when it completes. Debugging
+	 * only: the UI trace is the one user (ARCHITECTURE.md, 3.6).
+	 */
+	signals [SIGNAL_JOB_ADDED] =
+		g_signal_new ("job-added",
+			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
+			      0, NULL, NULL, NULL,
+			      G_TYPE_NONE, 1, GS_TYPE_PLUGIN_JOB);
+	signals [SIGNAL_JOB_REMOVED] =
+		g_signal_new ("job-removed",
+			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
+			      0, NULL, NULL, NULL,
+			      G_TYPE_NONE, 1, GS_TYPE_PLUGIN_JOB);
 	signals [SIGNAL_PENDING_APPS_CHANGED] =
 		g_signal_new ("pending-apps-changed",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
@@ -2172,8 +2201,8 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	g_mutex_init (&plugin_loader->idle_queue_mutex);
 	plugin_loader->idle_queue = g_ptr_array_new_with_free_func ((GDestroyNotify) g_source_unref);
 
-	/* get the job manager */
-	plugin_loader->job_manager = gs_job_manager_new ();
+	plugin_loader->active_plugin_jobs = g_ptr_array_new_with_free_func (g_object_unref);
+	plugin_loader->idle_tasks = g_ptr_array_new_with_free_func (g_object_unref);
 	plugin_loader->store = gs_store_new ();
 	plugin_loader->store_runner = gs_store_runner_new (plugin_loader, plugin_loader->store);
 	plugin_loader->store_committed_id = g_signal_connect (plugin_loader->store, "committed",
@@ -2727,6 +2756,132 @@ static void job_process_event_cb (GsPluginJob   *plugin_job,
 static gboolean job_process_setup_complete_cb (GCancellable *cancellable,
                                                gpointer      user_data);
 static void job_process_cb (GTask *task);
+static void plugin_job_completed_cb (GsPluginJob *plugin_job,
+                                     gpointer     user_data);
+
+/* Tracks @plugin_job for as long as it is running: ARCHITECTURE.md's job
+ * manager, folded into the loader that is its only real owner. Jobs are
+ * only ever added and removed on the main thread (gs_plugin_loader_job_process_async()
+ * is never called from a worker), so no lock is needed. */
+static void
+gs_plugin_loader_track_job_added (GsPluginLoader *plugin_loader,
+                                  GsPluginJob    *plugin_job)
+{
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	g_ptr_array_add (plugin_loader->active_plugin_jobs, g_object_ref (plugin_job));
+	g_signal_connect (plugin_job, "completed", G_CALLBACK (plugin_job_completed_cb), plugin_loader);
+	g_signal_emit (plugin_loader, signals[SIGNAL_JOB_ADDED], 0, plugin_job);
+
+	/* A job started after gs_plugin_loader_wait_until_idle_async() is
+	 * cancelled as soon as it is added, same as the old job manager's
+	 * "Adding job while being shut down". */
+	if (plugin_loader->shutting_down)
+		gs_plugin_job_cancel (plugin_job);
+}
+
+static void
+gs_plugin_loader_track_job_removed (GsPluginLoader *plugin_loader,
+                                    GsPluginJob    *plugin_job)
+{
+	guint index;
+
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	if (!g_ptr_array_find (plugin_loader->active_plugin_jobs, plugin_job, &index))
+		return;
+
+	g_ptr_array_remove_index_fast (plugin_loader->active_plugin_jobs, index);
+	g_signal_handlers_disconnect_by_func (plugin_job, plugin_job_completed_cb, plugin_loader);
+	g_signal_emit (plugin_loader, signals[SIGNAL_JOB_REMOVED], 0, plugin_job);
+
+	if (plugin_loader->shutting_down && plugin_loader->active_plugin_jobs->len == 0) {
+		g_autoptr(GPtrArray) done = g_steal_pointer (&plugin_loader->idle_tasks);
+
+		plugin_loader->idle_tasks = g_ptr_array_new_with_free_func (g_object_unref);
+		for (guint i = 0; i < done->len; i++)
+			g_task_return_boolean (g_ptr_array_index (done, i), TRUE);
+	}
+}
+
+static void
+plugin_job_completed_cb (GsPluginJob *plugin_job,
+                         gpointer     user_data)
+{
+	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (user_data);
+
+	gs_plugin_loader_track_job_removed (plugin_loader, plugin_job);
+}
+
+/**
+ * gs_plugin_loader_wait_until_idle_async:
+ * @plugin_loader: a #GsPluginLoader
+ * @cancellable: (nullable): a #GCancellable, or %NULL
+ * @callback: a callback to call when done
+ * @user_data: user data for @callback
+ *
+ * Cancels every #GsPluginJob currently running and waits until none are
+ * left, so shutdown does not tear down a plugin backend mid-operation. Any
+ * job added after this call is cancelled as soon as it starts.
+ *
+ * Finish the call with gs_plugin_loader_wait_until_idle_finish().
+ *
+ * Since: 49
+ */
+void
+gs_plugin_loader_wait_until_idle_async (GsPluginLoader *plugin_loader,
+					GCancellable *cancellable,
+					GAsyncReadyCallback callback,
+					gpointer user_data)
+{
+	g_autoptr(GTask) task = NULL;
+
+	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
+
+	task = g_task_new (plugin_loader, cancellable, callback, user_data);
+	g_task_set_source_tag (task, gs_plugin_loader_wait_until_idle_async);
+
+	plugin_loader->shutting_down = TRUE;
+
+	for (guint i = 0; i < plugin_loader->active_plugin_jobs->len; i++) {
+		GsPluginJob *job = g_ptr_array_index (plugin_loader->active_plugin_jobs, i);
+		gs_plugin_job_cancel (job);
+	}
+
+	if (plugin_loader->active_plugin_jobs->len == 0) {
+		g_task_return_boolean (task, TRUE);
+		return;
+	}
+
+	/* Completed from gs_plugin_loader_track_job_removed() once the last
+	 * active job (including any started while shutting down) is gone.
+	 * More than one caller can be waiting at once (quit and restart share
+	 * this path). */
+	g_ptr_array_add (plugin_loader->idle_tasks, g_steal_pointer (&task));
+}
+
+/**
+ * gs_plugin_loader_wait_until_idle_finish:
+ * @plugin_loader: a #GsPluginLoader
+ * @result: a #GAsyncResult
+ * @error: (out) (nullable): a reference to an #GError, or %NULL
+ *
+ * Finish the call of gs_plugin_loader_wait_until_idle_async().
+ *
+ * Returns: %TRUE, when succeeded, or %FALSE on failure with the @error set
+ *
+ * Since: 49
+ */
+gboolean
+gs_plugin_loader_wait_until_idle_finish (GsPluginLoader *plugin_loader,
+					 GAsyncResult *result,
+					 GError **error)
+{
+	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), FALSE);
+	g_return_val_if_fail (g_task_is_valid (G_TASK (result), plugin_loader), FALSE);
+
+	return g_task_propagate_boolean (G_TASK (result), error);
+}
 
 /**
  * gs_plugin_loader_job_process_async:
@@ -2761,7 +2916,7 @@ gs_plugin_loader_job_process_async (GsPluginLoader *plugin_loader,
 	task_name = g_strdup_printf ("%s %s", G_STRFUNC, G_OBJECT_TYPE_NAME (plugin_job));
 	cancellable_job = (cancellable != NULL) ? g_object_ref (cancellable) : NULL;
 
-	gs_job_manager_add_job (plugin_loader->job_manager, plugin_job);
+	gs_plugin_loader_track_job_added (plugin_loader, plugin_job);
 
 	task = g_task_new (plugin_loader, cancellable_job, callback, user_data);
 	g_task_set_name (task, task_name);
@@ -3045,23 +3200,6 @@ gs_plugin_loader_get_odrs_provider (GsPluginLoader *plugin_loader)
 	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), NULL);
 
 	return plugin_loader->odrs_provider;
-}
-
-/**
- * gs_plugin_loader_get_job_manager:
- * @plugin_loader: a #GsPluginLoader
- *
- * Get the job manager singleton.
- *
- * Returns: (transfer none): a job manager
- * Since: 44
- */
-GsJobManager *
-gs_plugin_loader_get_job_manager (GsPluginLoader *plugin_loader)
-{
-	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), NULL);
-
-	return plugin_loader->job_manager;
 }
 
 void
