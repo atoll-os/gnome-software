@@ -30,7 +30,6 @@ sleep 7000
 quit
 
 [expect]
-xfail the overview loads again and makes its tiles again (Stage 5, 5.6 and 5.9)
 eventually overview.curated~org.flows.Curated01 @open
 eventually overview.featured~org.flows.Featured1 @open
 eventually overview.recent~org.flows.Recent01 @open

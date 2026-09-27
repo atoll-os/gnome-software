@@ -20,6 +20,8 @@
 #include "gs-featured-carousel.h"
 #include "gs-category-tile.h"
 #include "gs-common.h"
+#include "gs-result-model.h"
+#include "gs-store.h"
 #include "gs-summary-tile.h"
 #include "gs-feature-tile.h"
 #include "gs-ui-trace.h"
@@ -34,21 +36,32 @@
 /* Show all apps in the overview page when there are less than these apps */
 #define MIN_CATEGORIES_APPS 100
 
+/* The sections which show the result of a query */
+typedef enum {
+	SECTION_FEATURED,
+	SECTION_DEPLOYMENT_FEATURED,
+	SECTION_CURATED,
+	SECTION_RECENT,
+	SECTION_LAST
+} Section;
+
 struct _GsOverviewPage
 {
 	GsPage			 parent_instance;
 
 	GsPluginLoader		*plugin_loader;
+	GsStore			*store;
 	GCancellable		*cancellable;
-	gboolean		 cache_valid;
 	GsShell			*shell;
-	gint			 action_cnt;
-	gboolean		 loading_featured;
-	gboolean		 loading_curated;
-	gboolean		 loading_deployment_featured;
-	gboolean		 loading_recent;
+	gchar			*keys[SECTION_LAST];	/* (nullable), the queries watched */
+	GsResultModel		*models[SECTION_LAST];	/* the keys each section shows */
+	GPtrArray		*shown_keys[SECTION_LAST];	/* (nullable), the keys of the result shown last */
+	gboolean		 settled;	/* no section and no category waits for a first load */
 	gboolean		 loading_categories;
-	gboolean		 empty;
+	gboolean		 load_categories_again;
+	guint32			 categories_meta;	/* the metadata generation the categories were loaded at */
+	gboolean		 shows_categories;
+	gboolean		 shows_all_apps;
 	gboolean		 featured_overwritten;
 	GHashTable		*category_hash;		/* id : GsCategory */
 	GsFedoraThirdParty	*third_party;
@@ -90,12 +103,7 @@ static void
 third_party_response_cb (AdwAlertDialog *dialog,
 			 const gchar *response,
 			 GsOverviewPage *self);
-
-static void
-gs_overview_page_invalidate (GsOverviewPage *self)
-{
-	self->cache_valid = FALSE;
-}
+static void gs_overview_page_load_categories (GsOverviewPage *self);
 
 static void
 app_activated_cb (GsOverviewPage *self, GsAppTile *tile)
@@ -120,88 +128,6 @@ featured_carousel_app_clicked_cb (GsFeaturedCarousel *carousel,
 	gs_shell_show_app (self->shell, app);
 }
 
-static void
-gs_overview_page_decrement_action_cnt (GsOverviewPage *self)
-{
-	/* every job increments this */
-	if (self->action_cnt == 0) {
-		g_warning ("action_cnt already zero!");
-		return;
-	}
-	if (--self->action_cnt > 0)
-		return;
-
-	/* all done */
-	self->cache_valid = TRUE;
-	g_signal_emit (self, signals[SIGNAL_REFRESHED], 0);
-	self->loading_categories = FALSE;
-	self->loading_deployment_featured = FALSE;
-	self->loading_featured = FALSE;
-	self->loading_curated = FALSE;
-	self->loading_recent = FALSE;
-}
-
-static void
-gs_overview_page_get_curated_cb (GObject *source_object,
-                                 GAsyncResult *res,
-                                 gpointer user_data)
-{
-	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	guint i;
-	GsApp *app;
-	GtkWidget *tile;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
-
-	/* get curated apps */
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			g_warning ("failed to get curated apps: %s", error->message);
-		goto out;
-	}
-
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
-
-	/* not enough to show */
-	if (gs_app_list_length (list) < MIN_CURATED_APPS) {
-		g_warning ("Only %u apps for curated list, hiding",
-		           gs_app_list_length (list));
-		gtk_widget_set_visible (self->box_curated, FALSE);
-		gtk_widget_set_visible (self->curated_heading, FALSE);
-		goto out;
-	}
-
-	g_assert (gs_app_list_length (list) >= MIN_CURATED_APPS && gs_app_list_length (list) <= N_TILES);
-
-	/* Ensure as it has 2 and 3 as factors, so it will form an even
-	 * 2-column and 3-column layout. */
-	while (gs_app_list_length (list) > 0 &&
-	       ((gs_app_list_length (list) % 3) != 0 ||
-		(gs_app_list_length (list) % 2) != 0)) {
-		/* Remove the last app from the list */
-		gs_app_list_remove (list, gs_app_list_index (list, gs_app_list_length (list) - 1));
-	}
-
-	gs_widget_remove_all (self->box_curated, (GsRemoveFunc) gtk_flow_box_remove);
-
-	for (i = 0; i < gs_app_list_length (list); i++) {
-		app = gs_app_list_index (list, i);
-		tile = gs_summary_tile_new (app);
-		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
-		gtk_flow_box_insert (GTK_FLOW_BOX (self->box_curated), tile, -1);
-	}
-	gtk_widget_set_visible (self->box_curated, TRUE);
-	gtk_widget_set_visible (self->curated_heading, TRUE);
-
-	self->empty = FALSE;
-
-out:
-	gs_overview_page_decrement_action_cnt (self);
-}
-
 static gint
 gs_overview_page_sort_recent_cb (GsApp *app1,
 				 GsApp *app2,
@@ -222,66 +148,6 @@ gs_overview_page_filter_recent_cb (GsApp    *app,
 		gs_app_get_kind (app) == AS_COMPONENT_KIND_DESKTOP_APP);
 }
 
-static void
-gs_overview_page_get_recent_cb (GObject *source_object, GAsyncResult *res, gpointer user_data)
-{
-	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	guint i;
-	GsApp *app;
-	GtkWidget *tile;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
-
-	/* get recent apps */
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			g_warning ("failed to get recent apps: %s", error->message);
-		goto out;
-	}
-
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
-
-	/* not enough to show */
-	if (gs_app_list_length (list) < N_TILES) {
-		g_warning ("Only %u apps for recent list, hiding",
-			   gs_app_list_length (list));
-		gtk_widget_set_visible (self->box_recent, FALSE);
-		gtk_widget_set_visible (self->recent_heading, FALSE);
-		goto out;
-	}
-
-	g_assert (gs_app_list_length (list) <= N_TILES);
-
-	gs_widget_remove_all (self->box_recent, (GsRemoveFunc) gtk_flow_box_remove);
-
-	for (i = 0; i < gs_app_list_length (list); i++) {
-		guint64 release_date;
-		g_autofree gchar *release_date_tooltip = NULL;
-
-		app = gs_app_list_index (list, i);
-		tile = gs_summary_tile_new (app);
-		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
-
-		/* Shows the latest release date of the app in
-		   relative format (e.g. "10 days ago") on hover. */
-		release_date = gs_app_get_release_date (app);
-		release_date_tooltip = gs_utils_time_to_datestring (release_date);
-		gtk_widget_set_tooltip_text (tile, release_date_tooltip);
-
-		gtk_flow_box_insert (GTK_FLOW_BOX (self->box_recent), tile, -1);
-	}
-	gtk_widget_set_visible (self->box_recent, TRUE);
-	gtk_widget_set_visible (self->recent_heading, TRUE);
-
-	self->empty = FALSE;
-
-out:
-	gs_overview_page_decrement_action_cnt (self);
-}
-
 static gboolean
 filter_hi_res_icon (GsApp *app, gpointer user_data)
 {
@@ -298,93 +164,442 @@ filter_hi_res_icon (GsApp *app, gpointer user_data)
 	return (icon != NULL);
 }
 
-static void
-gs_overview_page_get_featured_cb (GObject *source_object,
-                                  GAsyncResult *res,
-                                  gpointer user_data)
+/* The query of @section, or %NULL if the page does not show it */
+static GsAppQuery *
+gs_overview_page_new_query (GsOverviewPage *self,
+			    Section         section)
+{
+	GsAppQueryLicenseType license_type = gs_page_get_query_license_type (GS_PAGE (self));
+	GsAppQueryDeveloperVerifiedType verified_type = gs_page_get_query_developer_verified_type (GS_PAGE (self));
+	g_autoptr(GDateTime) now = NULL;
+	g_autoptr(GDateTime) released_since = NULL;
+
+	switch (section) {
+	case SECTION_FEATURED:
+		return gs_app_query_new ("is-featured", GS_APP_QUERY_TRISTATE_TRUE,
+					 "max-results", 5,
+					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+					 "filter-func", filter_hi_res_icon,
+					 "filter-user-data", self,
+					 "license-type", license_type,
+					 "developer-verified-type", verified_type,
+					 NULL);
+	case SECTION_DEPLOYMENT_FEATURED:
+		if (self->deployment_featured == NULL)
+			return NULL;
+		return gs_app_query_new ("deployment-featured", self->deployment_featured,
+					 "max-results", N_TILES,
+					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
+								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
+								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+					 "license-type", license_type,
+					 "developer-verified-type", verified_type,
+					 NULL);
+	case SECTION_CURATED:
+		return gs_app_query_new ("is-curated", GS_APP_QUERY_TRISTATE_TRUE,
+					 "max-results", N_TILES,
+					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
+								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
+								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+					 "license-type", license_type,
+					 "developer-verified-type", verified_type,
+					 NULL);
+	case SECTION_RECENT:
+		now = g_date_time_new_now_local ();
+		released_since = g_date_time_add_seconds (now, -(60 * 60 * 24 * 30));
+		return gs_app_query_new ("released-since", released_since,
+					 "max-results", N_TILES,
+					 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
+								 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+					 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_KEY_ID |
+							 GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+							 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+					 "sort-func", gs_overview_page_sort_recent_cb,
+					 "filter-func", gs_overview_page_filter_recent_cb,
+					 "license-type", license_type,
+					 "developer-verified-type", verified_type,
+					 NULL);
+	case SECTION_LAST:
+	default:
+		g_assert_not_reached ();
+	}
+}
+
+static GObject *
+model_item_cb (GRefString *key,
+	       gpointer    user_data)
 {
 	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
 
-	gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error);
-	if (g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
-	    g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		goto out;
+	return G_OBJECT (gs_store_get_handle (self->store, key));
+}
 
-	if (self->featured_overwritten) {
-		g_debug ("Skipping set of featured apps, because being overwritten");
-		goto out;
+static GtkWidget *
+create_tile_cb (gpointer item,
+		gpointer user_data)
+{
+	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
+	g_autoptr(GsApp) app = gs_store_dup_object (self->store, gs_app_handle_get_key (GS_APP_HANDLE (item)));
+	GtkWidget *tile = gs_summary_tile_new (app);
+
+	gs_app_tile_set_store (GS_APP_TILE (tile), self->store);
+	return tile;
+}
+
+static GtkWidget *
+create_recent_tile_cb (gpointer item,
+		       gpointer user_data)
+{
+	GtkWidget *tile = create_tile_cb (item, user_data);
+	GsApp *app = gs_app_tile_get_app (GS_APP_TILE (tile));
+	g_autofree gchar *release_date_tooltip = NULL;
+
+	/* Shows the latest release date of the app in
+	   relative format (e.g. "10 days ago") on hover. */
+	if (app != NULL)
+		release_date_tooltip = gs_utils_time_to_datestring (gs_app_get_release_date (app));
+	gtk_widget_set_tooltip_text (tile, release_date_tooltip);
+	return tile;
+}
+
+/* The keys of @keys (element-type GRefString) in the order @model shows
+ * them: those it shows keep their order, and the others follow in their
+ * own. The featured and curated queries have no sort function, and their
+ * lists are shuffled each day, so a load after a change must not move the
+ * tiles which stay. */
+static GPtrArray *
+keep_shown_order (GsResultModel *model,
+		  GPtrArray     *keys)
+{
+	guint n_shown = g_list_model_get_n_items (G_LIST_MODEL (model));
+	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
+	g_autoptr(GHashTable) placed = g_hash_table_new (g_direct_hash, g_direct_equal);
+	GPtrArray *ordered = g_ptr_array_sized_new (keys->len);
+
+	for (guint i = 0; i < keys->len; i++)
+		g_hash_table_add (wanted, g_ptr_array_index (keys, i));
+	for (guint i = 0; i < n_shown; i++) {
+		GRefString *key = gs_result_model_get_key (model, i);
+
+		if (!g_hash_table_contains (wanted, key))
+			continue;
+		g_ptr_array_add (ordered, key);
+		g_hash_table_add (placed, key);
 	}
+	for (guint i = 0; i < keys->len; i++) {
+		GRefString *key = g_ptr_array_index (keys, i);
 
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
-
-	if (list == NULL || gs_app_list_length (list) == 0) {
-		g_warning ("failed to get featured apps: %s",
-			   (error != NULL) ? error->message : "no apps to show");
-		gtk_widget_set_visible (self->featured_carousel, FALSE);
-		goto out;
+		if (!g_hash_table_contains (placed, key))
+			g_ptr_array_add (ordered, key);
 	}
+	return ordered;
+}
 
-	gtk_widget_set_visible (self->featured_carousel, gs_app_list_length (list) > 0);
-	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->featured_carousel), list);
-
-	self->empty = self->empty && (gs_app_list_length (list) == 0);
-
-out:
-	gs_overview_page_decrement_action_cnt (self);
+static gboolean
+model_has_keys (GsResultModel *model,
+		GPtrArray     *keys)
+{
+	if (g_list_model_get_n_items (G_LIST_MODEL (model)) != keys->len)
+		return FALSE;
+	for (guint i = 0; i < keys->len; i++) {
+		if (gs_result_model_get_key (model, i) != g_ptr_array_index (keys, i))
+			return FALSE;
+	}
+	return TRUE;
 }
 
 static void
-gs_overview_page_get_deployment_featured_cb (GObject *source_object,
-					     GAsyncResult *res,
-					     gpointer user_data)
+show_featured (GsOverviewPage *self,
+	       GPtrArray      *keys)
 {
-	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	guint i;
-	GsApp *app;
-	GtkWidget *tile;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
-	GsAppList *list;
+	g_autoptr(GsAppList) list = NULL;
 
-	/* get deployment-featured apps */
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, (GsPluginJob **) &list_apps_job, &error)) {
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED))
-			g_warning ("failed to get deployment-featured apps: %s", error->message);
-		goto out;
+	if (self->featured_overwritten) {
+		g_debug ("Skipping set of featured apps, because being overwritten");
+		return;
 	}
 
-	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
+	gtk_widget_set_visible (self->featured_carousel, keys->len > 0);
+	if (keys->len == 0)
+		g_warning ("failed to get featured apps: no apps to show");
+
+	/* the carousel is made again only when its apps change */
+	if (model_has_keys (self->models[SECTION_FEATURED], keys))
+		return;
+	gs_result_model_set_keys (self->models[SECTION_FEATURED], (GRefString **) keys->pdata, keys->len);
+
+	list = gs_app_list_new ();
+	for (guint i = 0; i < keys->len; i++) {
+		g_autoptr(GsApp) app = gs_store_dup_object (self->store, g_ptr_array_index (keys, i));
+
+		if (app != NULL)
+			gs_app_list_add (list, app);
+	}
+	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->featured_carousel), list);
+}
+
+/* Shows the tiles of a section, a view of its model, so tiles stay while
+ * their app does; until the first load the section shows placeholders */
+static void
+show_tiles (GsOverviewPage *self,
+	    Section         section,
+	    GPtrArray      *keys,
+	    guint           min_tiles)
+{
+	GtkWidget *box, *heading;
+	GtkFlowBoxCreateWidgetFunc create_func = create_tile_cb;
+	const gchar *name;
+
+	switch (section) {
+	case SECTION_DEPLOYMENT_FEATURED:
+		box = self->box_deployment_featured;
+		heading = self->deployment_featured_heading;
+		name = "deployment-featured";
+		break;
+	case SECTION_CURATED:
+		box = self->box_curated;
+		heading = self->curated_heading;
+		name = "curated";
+		break;
+	case SECTION_RECENT:
+		box = self->box_recent;
+		heading = self->recent_heading;
+		create_func = create_recent_tile_cb;
+		name = "recent";
+		break;
+	case SECTION_FEATURED:
+	case SECTION_LAST:
+	default:
+		g_assert_not_reached ();
+	}
 
 	/* not enough to show */
-	if (gs_app_list_length (list) < N_TILES) {
-		g_warning ("Only %u apps for deployment-featured list, hiding",
-		           gs_app_list_length (list));
-		gtk_widget_set_visible (self->box_deployment_featured, FALSE);
-		gtk_widget_set_visible (self->deployment_featured_heading, FALSE);
-		goto out;
+	if (keys->len < min_tiles) {
+		g_warning ("Only %u apps for %s list, hiding", keys->len, name);
+		g_ptr_array_set_size (keys, 0);
 	}
 
-	g_assert (gs_app_list_length (list) == N_TILES);
-	gs_widget_remove_all (self->box_deployment_featured, (GsRemoveFunc) gtk_flow_box_remove);
-
-	for (i = 0; i < gs_app_list_length (list); i++) {
-		app = gs_app_list_index (list, i);
-		tile = gs_summary_tile_new (app);
-		gs_app_tile_set_store (GS_APP_TILE (tile), gs_plugin_loader_get_store (self->plugin_loader));
-		gtk_flow_box_insert (GTK_FLOW_BOX (self->box_deployment_featured), tile, -1);
+	if (g_object_get_data (G_OBJECT (box), "gs-overview-bound") == NULL) {
+		gtk_flow_box_bind_model (GTK_FLOW_BOX (box), G_LIST_MODEL (self->models[section]),
+					 create_func, self, NULL);
+		g_object_set_data (G_OBJECT (box), "gs-overview-bound", GINT_TO_POINTER (TRUE));
 	}
-	gtk_widget_set_visible (self->box_deployment_featured, TRUE);
-	gtk_widget_set_visible (self->deployment_featured_heading, TRUE);
+	gs_result_model_set_keys (self->models[section], (GRefString **) keys->pdata, keys->len);
+	gtk_widget_set_visible (box, keys->len > 0);
+	gtk_widget_set_visible (heading, keys->len > 0);
+}
 
-	self->empty = FALSE;
+/* Shows the last keys of @section's query; while its first load runs, the
+ * section stays as it is */
+static void
+refresh_section (GsOverviewPage *self,
+		 const GsState  *state,
+		 Section         section)
+{
+	const GsResultSet *result;
+	g_autoptr(GPtrArray) keys = NULL;
 
- out:
-	gs_overview_page_decrement_action_cnt (self);
+	if (self->keys[section] == NULL)
+		return;
+	result = gs_state_lookup_result (state, self->keys[section]);
+	if (result == NULL || gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
+		return;
+	/* a result's keys are never modified: the same array, the same keys */
+	if (result->keys == self->shown_keys[section])
+		return;
+	g_clear_pointer (&self->shown_keys[section], g_ptr_array_unref);
+	self->shown_keys[section] = g_ptr_array_ref (result->keys);
+
+	if (section == SECTION_RECENT)
+		keys = g_ptr_array_copy (result->keys, NULL, NULL);
+	else
+		keys = keep_shown_order (self->models[section], result->keys);
+
+	switch (section) {
+	case SECTION_FEATURED:
+		show_featured (self, keys);
+		break;
+	case SECTION_DEPLOYMENT_FEATURED:
+		show_tiles (self, section, keys, N_TILES);
+		break;
+	case SECTION_CURATED:
+		/* Ensure as it has 2 and 3 as factors, so it will form an even
+		 * 2-column and 3-column layout. */
+		while (keys->len > 0 && (keys->len % 3 != 0 || keys->len % 2 != 0))
+			g_ptr_array_set_size (keys, keys->len - 1);
+		show_tiles (self, section, keys, MIN_CURATED_APPS);
+		break;
+	case SECTION_RECENT:
+		show_tiles (self, section, keys, N_TILES);
+		break;
+	case SECTION_LAST:
+	default:
+		g_assert_not_reached ();
+	}
+}
+
+/* Whether a section or the categories wait for their first load */
+static gboolean
+gs_overview_page_is_loading (GsOverviewPage *self,
+			     const GsState  *state)
+{
+	if (self->loading_categories)
+		return TRUE;
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		const GsResultSet *result;
+
+		if (self->keys[i] == NULL)
+			continue;
+		result = gs_state_lookup_result (state, self->keys[i]);
+		if (result == NULL || gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean
+gs_overview_page_shows_apps (GsOverviewPage *self)
+{
+	if (self->shows_categories || self->shows_all_apps)
+		return TRUE;
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		if (g_list_model_get_n_items (G_LIST_MODEL (self->models[i])) > 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Shows what the store has for the page (ARCHITECTURE.md, 9.5). Once
+ * nothing waits for a first load the page is refreshed: it shows its
+ * sections, or says there is nothing to show. */
+static void
+gs_overview_page_refresh (GsOverviewPage *self)
+{
+	const GsState *state = gs_store_get_state (self->store);
+	gboolean empty;
+
+	for (guint i = 0; i < SECTION_LAST; i++)
+		refresh_section (self, state, i);
+
+	if (gs_overview_page_is_loading (self, state)) {
+		self->settled = FALSE;
+		return;
+	}
+
+	empty = !gs_overview_page_shows_apps (self);
+	g_debug ("Overview refresh finished: setting UI to %s", empty ? "empty" : "show results");
+	gtk_stack_set_visible_child_name (GTK_STACK (self->stack_overview), empty ? "no-results" : "overview");
+
+	if (self->settled)
+		return;
+	self->settled = TRUE;
+	g_signal_emit (self, signals[SIGNAL_REFRESHED], 0);
+}
+
+static guint32
+gs_overview_page_get_meta_gen (GsOverviewPage *self)
+{
+	g_autoptr(GArray) gens = gs_store_dup_gens (self->store);
+
+	return gs_gens_array_sum_meta (gens);
+}
+
+static void
+gs_overview_page_store_committed_cb (GsStore        *store,
+				     GsCommit       *commit,
+				     GsOverviewPage *self)
+{
+	gboolean relevant = FALSE;
+
+	/* the categories are not a result set: they are loaded again when
+	 * the metadata changed (ARCHITECTURE.md, 9.5) */
+	if (commit->changes->sources->len > 0 && self->keys[SECTION_FEATURED] != NULL &&
+	    gs_overview_page_get_meta_gen (self) > self->categories_meta) {
+		if (self->loading_categories)
+			self->load_categories_again = TRUE;
+		else
+			gs_overview_page_load_categories (self);
+	}
+
+	for (guint i = 0; !relevant && i < commit->changes->queries->len; i++) {
+		const gchar *query = g_ptr_array_index (commit->changes->queries, i);
+
+		for (guint j = 0; !relevant && j < SECTION_LAST; j++)
+			relevant = g_strcmp0 (query, self->keys[j]) == 0;
+	}
+	if (relevant)
+		gs_overview_page_refresh (self);
+}
+
+/* Watches the query of each section. The store loads them, and loads them
+ * again when their sources change; what changes the queries themselves is
+ * the filters, which give them other keys. */
+static void
+gs_overview_page_watch (GsOverviewPage *self)
+{
+	const GsState *state;
+	gboolean changed = FALSE;
+	gboolean placeholders = FALSE;
+
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		g_autoptr(GsAppQuery) query = gs_overview_page_new_query (self, i);
+		g_autofree gchar *key = (query != NULL) ? gs_app_query_dup_key (query) : NULL;
+
+		if (g_strcmp0 (key, self->keys[i]) == 0)
+			continue;
+		if (self->keys[i] != NULL)
+			gs_store_unwatch_query (self->store, self->keys[i], GS_QUERY_PRIORITY_VISIBLE);
+		g_clear_pointer (&self->keys[i], g_free);
+		if (query != NULL)
+			self->keys[i] = gs_store_watch_query (self->store, query,
+							      GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED,
+							      NULL, NULL,
+							      GS_QUERY_PRIORITY_VISIBLE);
+		changed = TRUE;
+	}
+
+	if (changed) {
+		state = gs_store_get_state (self->store);
+		for (guint i = 0; i < SECTION_LAST; i++) {
+			const GsResultSet *result;
+
+			if (self->keys[i] == NULL)
+				continue;
+			result = gs_state_lookup_result (state, self->keys[i]);
+			if (result == NULL || !result->loaded)
+				placeholders = TRUE;
+		}
+		if (placeholders)
+			GS_UI_TRACE_EVENT ("load-start", "overview");
+
+		/* the category sizes depend on the filters too */
+		if (self->loading_categories)
+			self->load_categories_again = TRUE;
+		else
+			gs_overview_page_load_categories (self);
+	}
+
+	gs_overview_page_refresh (self);
+}
+
+/* The categories are shown; when the metadata or the filters changed
+ * while they loaded, they are loaded again */
+static void
+gs_overview_page_categories_done (GsOverviewPage *self)
+{
+	self->loading_categories = FALSE;
+	if (self->load_categories_again) {
+		self->load_categories_again = FALSE;
+		gs_overview_page_load_categories (self);
+		return;
+	}
+	gs_overview_page_refresh (self);
 }
 
 typedef struct {
@@ -415,9 +630,9 @@ decrement_gather_apps (GatherAppsData *data)
 		gtk_flow_box_insert (GTK_FLOW_BOX (data->self->box_all_apps), tile, -1);
 	}
 
-	data->self->empty = data->self->empty && gs_app_list_length (data->list) == 0;
+	data->self->shows_all_apps = gs_app_list_length (data->list) > 0;
 
-	gs_overview_page_decrement_action_cnt (data->self);
+	gs_overview_page_categories_done (data->self);
 
 	g_clear_object (&data->self);
 	g_clear_object (&data->list);
@@ -489,6 +704,7 @@ update_categories_sections (GsOverviewPage *self,
 
 	gtk_widget_set_visible (self->heading_all_apps, FALSE);
 	gtk_widget_set_visible (self->box_all_apps, FALSE);
+	self->shows_all_apps = FALSE;
 	gs_widget_remove_all (self->box_all_apps, (GsRemoveFunc) gtk_flow_box_remove);
 
 	/* Add categories to the flowboxes. Categories with icons are deemed to
@@ -521,8 +737,7 @@ update_categories_sections (GsOverviewPage *self,
 	gtk_widget_set_visible (self->iconless_categories_heading,
 				gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (self->flowbox_iconless_categories), 0) != NULL);
 
-	if (added_cnt > 0)
-		self->empty = FALSE;
+	self->shows_categories = added_cnt > 0;
 
 	/* If there are too few apps available, show them all on the overview
 	 * page rather than showing the category buttons. Effectively, this
@@ -598,11 +813,11 @@ finish_verify_category_op (GetCategoriesData *op_data)
 
 		decrement_gather_apps (gather_apps_data);
 
-		/* inherit the action count */
+		/* the gathered apps end the load */
 		return;
 	}
 
-	gs_overview_page_decrement_action_cnt (self);
+	gs_overview_page_categories_done (self);
 }
 
 typedef struct {
@@ -983,159 +1198,40 @@ gs_overview_page_read_deployment_featured_keys (gchar **out_label,
 }
 
 static void
-gs_overview_page_load (GsOverviewPage *self)
+gs_overview_page_load_categories (GsOverviewPage *self)
 {
-	GS_UI_TRACE_EVENT ("load-start", "overview");
-	self->empty = TRUE;
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	GsPluginRefineCategoriesFlags flags = GS_PLUGIN_REFINE_CATEGORIES_FLAGS_INTERACTIVE |
+	                                      GS_PLUGIN_REFINE_CATEGORIES_FLAGS_SIZE;
+	g_autoptr(GetCategoriesData) data = NULL;
 
-	if (!self->loading_featured) {
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-		g_autoptr(GsAppQuery) query = NULL;
-		GsPluginListAppsFlags flags = GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE |
-		                              GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED;
+	self->loading_categories = TRUE;
+	self->categories_meta = gs_overview_page_get_meta_gen (self);
+	plugin_job = gs_plugin_job_list_categories_new (flags);
 
-		query = gs_app_query_new ("is-featured", GS_APP_QUERY_TRISTATE_TRUE,
-					  "max-results", 5,
-					  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-					  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-							  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-					  "filter-func", filter_hi_res_icon,
-					  "filter-user-data", self,
-					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-					  NULL);
+	data = g_new0 (GetCategoriesData, 1);
+	data->page = self;
+	data->job = g_object_ref (GS_PLUGIN_JOB_LIST_CATEGORIES (plugin_job));
 
-		plugin_job = gs_plugin_job_list_apps_new (query, flags);
-
-		self->loading_featured = TRUE;
-		gs_plugin_loader_job_process_async (self->plugin_loader,
-						    plugin_job,
-						    self->cancellable,
-						    gs_overview_page_get_featured_cb,
-						    self);
-		self->action_cnt++;
-	}
-
-	if (!self->loading_deployment_featured && self->deployment_featured != NULL) {
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-		g_autoptr(GsAppQuery) query = NULL;
-		GsPluginListAppsFlags flags = GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE |
-		                              GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED;
-
-		self->loading_deployment_featured = TRUE;
-
-		query = gs_app_query_new ("deployment-featured", self->deployment_featured,
-					  "max-results", N_TILES,
-					  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-								  GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
-								  GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-					  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-							  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-					  NULL);
-
-		plugin_job = gs_plugin_job_list_apps_new (query, flags);
-
-		gs_plugin_loader_job_process_async (self->plugin_loader,
-						    plugin_job,
-						    self->cancellable,
-						    gs_overview_page_get_deployment_featured_cb,
-						    self);
-		self->action_cnt++;
-	}
-
-	if (!self->loading_curated) {
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-		g_autoptr(GsAppQuery) query = NULL;
-		GsPluginListAppsFlags flags = GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE |
-		                              GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED;
-
-		query = gs_app_query_new ("is-curated", GS_APP_QUERY_TRISTATE_TRUE,
-					  "max-results", N_TILES,
-					  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-								  GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES |
-								  GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-					  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-							  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-					  NULL);
-
-		plugin_job = gs_plugin_job_list_apps_new (query, flags);
-
-		self->loading_curated = TRUE;
-		gs_plugin_loader_job_process_async (self->plugin_loader,
-						    plugin_job,
-						    self->cancellable,
-						    gs_overview_page_get_curated_cb,
-						    self);
-		self->action_cnt++;
-	}
-
-	if (!self->loading_recent) {
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-		g_autoptr(GDateTime) now = NULL;
-		g_autoptr(GDateTime) released_since = NULL;
-		g_autoptr(GsAppQuery) query = NULL;
-		GsPluginListAppsFlags flags = GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE |
-		                              GS_PLUGIN_LIST_APPS_FLAGS_REFINE_AS_NEEDED;
-
-		now = g_date_time_new_now_local ();
-		released_since = g_date_time_add_seconds (now, -(60 * 60 * 24 * 30));
-		query = gs_app_query_new ("released-since", released_since,
-					  "max-results", N_TILES,
-					  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING |
-								  GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-					  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_KEY_ID |
-							  GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-							  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-					  "sort-func", gs_overview_page_sort_recent_cb,
-					  "filter-func", gs_overview_page_filter_recent_cb,
-					  "license-type", gs_page_get_query_license_type (GS_PAGE (self)),
-					  "developer-verified-type", gs_page_get_query_developer_verified_type (GS_PAGE (self)),
-					  NULL);
-
-		plugin_job = gs_plugin_job_list_apps_new (query, flags);
-
-		self->loading_recent = TRUE;
-		gs_plugin_loader_job_process_async (self->plugin_loader,
-						    plugin_job,
-						    self->cancellable,
-						    gs_overview_page_get_recent_cb,
-						    self);
-		self->action_cnt++;
-	}
-
-	if (!self->loading_categories) {
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-		GsPluginRefineCategoriesFlags flags = GS_PLUGIN_REFINE_CATEGORIES_FLAGS_INTERACTIVE |
-		                                      GS_PLUGIN_REFINE_CATEGORIES_FLAGS_SIZE;
-		g_autoptr(GetCategoriesData) data = NULL;
-
-		self->loading_categories = TRUE;
-		plugin_job = gs_plugin_job_list_categories_new (flags);
-
-		data = g_new0 (GetCategoriesData, 1);
-		data->page = self;
-		data->job = g_object_ref (GS_PLUGIN_JOB_LIST_CATEGORIES (plugin_job));
-
-		gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
-						    self->cancellable, gs_overview_page_get_categories_list_cb,
-						    g_steal_pointer (&data));
-		self->action_cnt++;
-	}
-
-	reload_third_party_repo (self);
+	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
+					    self->cancellable, gs_overview_page_get_categories_list_cb,
+					    g_steal_pointer (&data));
 }
 
+/* Nothing to load: the store loads the sections again when their sources
+ * change. A reload may still come with other filters. */
 static void
 gs_overview_page_reload (GsPage *page)
 {
 	GsOverviewPage *self = GS_OVERVIEW_PAGE (page);
-	self->featured_overwritten = FALSE;
-	gs_overview_page_invalidate (self);
-	gs_overview_page_load (self);
+
+	if (self->featured_overwritten) {
+		self->featured_overwritten = FALSE;
+		g_clear_pointer (&self->shown_keys[SECTION_FEATURED], g_ptr_array_unref);
+		gs_result_model_set_keys (self->models[SECTION_FEATURED], NULL, 0);
+	}
+	gs_overview_page_watch (self);
+	reload_third_party_repo (self);
 }
 
 static void
@@ -1151,9 +1247,10 @@ gs_overview_page_switch_to (GsPage *page)
 
 	gs_grab_focus_when_mapped (self->scrolledwindow_overview);
 
-	if (self->cache_valid || self->action_cnt > 0)
+	if (self->keys[SECTION_FEATURED] != NULL)
 		return;
-	gs_overview_page_load (self);
+	gs_overview_page_watch (self);
+	reload_third_party_repo (self);
 }
 
 static void
@@ -1210,6 +1307,11 @@ gs_overview_page_setup (GsPage *page,
 	g_return_val_if_fail (GS_IS_OVERVIEW_PAGE (self), TRUE);
 
 	self->plugin_loader = g_object_ref (plugin_loader);
+	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
+	for (i = 0; i < SECTION_LAST; i++)
+		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE, model_item_cb, self, NULL);
+	g_signal_connect_object (self->store, "committed",
+				 G_CALLBACK (gs_overview_page_store_committed_cb), self, 0);
 	self->third_party = gs_fedora_third_party_new (plugin_loader);
 	self->cancellable = g_object_ref (cancellable);
 	self->category_hash = g_hash_table_new_full (g_str_hash, g_str_equal,
@@ -1237,18 +1339,6 @@ gs_overview_page_setup (GsPage *page,
 }
 
 static void
-refreshed_cb (GsOverviewPage *self, gpointer user_data)
-{
-	g_debug ("Overview refresh finished: setting UI to %s", self->empty ? "empty" : "show results");
-
-	if (self->empty) {
-		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_overview), "no-results");
-	} else {
-		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_overview), "overview");
-	}
-}
-
-static void
 gs_overview_page_init (GsOverviewPage *self)
 {
 	g_autofree gchar *tmp_label = NULL;
@@ -1258,8 +1348,6 @@ gs_overview_page_init (GsOverviewPage *self)
 	gtk_widget_init_template (GTK_WIDGET (self));
 
 	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->featured_carousel), NULL);
-
-	g_signal_connect (self, "refreshed", G_CALLBACK (refreshed_cb), self);
 
 	if (gs_overview_page_read_deployment_featured_keys (&tmp_label, &self->deployment_featured))
 		gtk_label_set_text (GTK_LABEL (self->deployment_featured_heading), tmp_label);
@@ -1310,6 +1398,14 @@ gs_overview_page_dispose (GObject *object)
 {
 	GsOverviewPage *self = GS_OVERVIEW_PAGE (object);
 
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		if (self->keys[i] != NULL)
+			gs_store_unwatch_query (self->store, self->keys[i], GS_QUERY_PRIORITY_VISIBLE);
+		g_clear_pointer (&self->keys[i], g_free);
+		g_clear_pointer (&self->shown_keys[i], g_ptr_array_unref);
+		g_clear_object (&self->models[i]);
+	}
+	g_clear_object (&self->store);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
 	g_clear_object (&self->third_party);
