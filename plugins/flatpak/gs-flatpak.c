@@ -397,7 +397,7 @@ gs_flatpak_create_app (GsFlatpak *self,
 	 * origin becomes a "*" in gs_utils_build_unique_id().
 	 */
 	if (origin != NULL && allow_cached && !(self->flags & GS_FLATPAK_FLAG_IS_TEMPORARY))
-		gs_plugin_cache_add (self->plugin, NULL, app);
+		return gs_plugin_cache_add_or_lookup (self->plugin, app);
 
 	/* no existing match, just steal the temp object */
 	return g_steal_pointer (&app);
@@ -406,7 +406,6 @@ gs_flatpak_create_app (GsFlatpak *self,
 static GsApp *
 gs_flatpak_create_source (GsFlatpak *self, FlatpakRemote *xremote)
 {
-	GsApp *app_cached;
 	g_autoptr(GsApp) app = NULL;
 
 	/* create a temp GsApp */
@@ -414,14 +413,8 @@ gs_flatpak_create_source (GsFlatpak *self, FlatpakRemote *xremote)
 					      flatpak_installation_get_is_user (self->installation_noninteractive));
 	gs_flatpak_claim_app (self, app);
 
-	/* we already have one, returned the ref'd cached copy */
-	app_cached = gs_plugin_cache_lookup (self->plugin, gs_app_get_unique_id (app));
-	if (app_cached != NULL)
-		return app_cached;
-
-	/* no existing match, just steal the temp object */
-	gs_plugin_cache_add (self->plugin, NULL, app);
-	return g_steal_pointer (&app);
+	/* the ref'd cached copy if there is one, else this one, cached */
+	return gs_plugin_cache_add_or_lookup (self->plugin, app);
 }
 
 /* Drops the installed refs and the remotes, which are looked up together.
@@ -2881,9 +2874,8 @@ gs_flatpak_create_runtime (GsFlatpak   *self,
 	if (!gs_flatpak_refine_app_state_internal (self, app, interactive, FALSE, NULL, &local_error))
 		g_debug ("Failed to refine state for runtime '%s': %s", gs_app_get_unique_id (app), local_error->message);
 
-	/* save in the cache */
-	gs_plugin_cache_add (self->plugin, NULL, app);
-	return g_steal_pointer (&app);
+	/* save in the cache, unless another thread did meanwhile */
+	return gs_plugin_cache_add_or_lookup (self->plugin, app);
 }
 
 static gboolean

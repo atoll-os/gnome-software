@@ -184,20 +184,14 @@ gs_appstream_create_app_full (GsPlugin                   *plugin,
 	if (gs_app_has_quirk (app_new, GS_APP_QUIRK_IS_WILDCARD) || plugin == NULL)
 		return g_steal_pointer (&app_new);
 
-	/* an existing object can still be found, e.g. one which another
-	 * thread added meanwhile */
-	app = gs_plugin_cache_lookup (plugin, gs_app_get_unique_id (app_new));
-	if (app != NULL) {
-		if (out_created != NULL)
-			*out_created = FALSE;
-		return app;
-	}
-
-	/* use the temp object we just created */
+	/* the temp object we just created, unless another thread cached one
+	 * meanwhile: looked up and added in one step */
 	gs_app_set_metadata (app_new, "GnomeSoftware::Creator",
 			     gs_plugin_get_name (plugin));
-	gs_plugin_cache_add (plugin, NULL, app_new);
-	return g_steal_pointer (&app_new);
+	app = gs_plugin_cache_add_or_lookup (plugin, app_new);
+	if (app != app_new && out_created != NULL)
+		*out_created = FALSE;
+	return app;
 }
 
 GsApp *

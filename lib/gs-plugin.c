@@ -1308,6 +1308,43 @@ gs_plugin_cache_add (GsPlugin *plugin, const gchar *key, GsApp *app)
 }
 
 /**
+ * gs_plugin_cache_add_or_lookup:
+ * @plugin: a #GsPlugin
+ * @app: a #GsApp, with a unique ID
+ *
+ * Adds @app to the cache under its unique ID, unless an app is cached under
+ * it already, in one step: a plugin whose jobs run on more than one thread
+ * would otherwise make two objects for one app when two threads look it up,
+ * miss, and add their own.
+ *
+ * Returns: (transfer full): the app cached for the unique ID: @app, or the
+ *   one which was there
+ *
+ * Since: 51
+ **/
+GsApp *
+gs_plugin_cache_add_or_lookup (GsPlugin *plugin, GsApp *app)
+{
+	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+	g_autoptr(GMutexLocker) locker = NULL;
+	const gchar *key;
+	GsApp *cached;
+
+	g_return_val_if_fail (GS_IS_PLUGIN (plugin), NULL);
+	g_return_val_if_fail (GS_IS_APP (app), NULL);
+
+	key = gs_app_get_unique_id (app);
+	g_return_val_if_fail (key != NULL, NULL);
+
+	locker = g_mutex_locker_new (&priv->cache_mutex);
+	cached = g_hash_table_lookup (priv->cache, key);
+	if (cached != NULL)
+		return g_object_ref (cached);
+	g_hash_table_insert (priv->cache, g_strdup (key), g_object_ref (app));
+	return g_object_ref (app);
+}
+
+/**
  * gs_plugin_cache_invalidate:
  * @plugin: a #GsPlugin
  *
