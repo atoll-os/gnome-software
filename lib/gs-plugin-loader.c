@@ -2506,6 +2506,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	GsPluginRefineRequireFlags have = 0;  /* what the job asked the plugins for */
 	g_autofree gchar *query = NULL;
 	gboolean installed = FALSE;
+	gboolean keys_only;
 	g_autoptr(GHashTable) facts_by_source = NULL;
 	g_autoptr(GPtrArray) keys = NULL;
 	GHashTableIter iter;
@@ -2560,15 +2561,29 @@ post_job_facts (GsPluginLoader *plugin_loader,
 						 (GDestroyNotify) g_ptr_array_unref);
 	if (query != NULL)
 		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	/* a prefetch posts the keys and notes their objects, without facts (11.1) */
+	keys_only = keys != NULL && gs_plugin_job_get_store_keys_only (plugin_job);
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);
-		g_autoptr(GsPlugin) plugin = gs_app_dup_management_plugin (app);
-		GsSourceId app_source = (plugin != NULL) ? gs_store_register_source (store, gs_plugin_get_name (plugin)) : 0;
+		g_autoptr(GsPlugin) plugin = NULL;
+		GsSourceId app_source;
 		GPtrArray *source_facts;
 		GsAppFacts *app_facts;
 		GsGens app_gens;
 
+		if (keys_only) {
+			GRefString *key = gs_app_key_for_app (app);
+
+			if (key == NULL)
+				continue;
+			gs_store_note_object (store, key, app);
+			g_ptr_array_add (keys, key);
+			continue;
+		}
+
+		plugin = gs_app_dup_management_plugin (app);
+		app_source = (plugin != NULL) ? gs_store_register_source (store, gs_plugin_get_name (plugin)) : 0;
 		gs_gens_array_get (gens, app_source, &app_gens);
 		app_facts = gs_app_snapshot_facts (app, have, &app_gens, provenance,
 						   !meta_was_sent (store, app, &app_gens, have, provenance));

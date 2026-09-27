@@ -19,5 +19,8 @@ void			 gs_plugin_job_cancel			(GsPluginJob	*self);
 void			 gs_plugin_job_set_skip_store		(GsPluginJob	*self,
 								 gboolean	 skip_store);
 gboolean		 gs_plugin_job_get_skip_store		(GsPluginJob	*self);
+void			 gs_plugin_job_set_store_keys_only	(GsPluginJob	*self,
+								 gboolean	 keys_only);
+gboolean		 gs_plugin_job_get_store_keys_only	(GsPluginJob	*self);
 
 G_END_DECLS

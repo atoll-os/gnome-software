@@ -60,6 +60,7 @@ typedef struct {
 	guint64		 last_used;	/* when a load or a view last used it, to prune */
 	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views showing it, per priority */
 	gboolean	 requested;	/* a GS_COMMAND_RUN_QUERY whose job did not start yet */
+	GsQueryPriority	 requested_priority;	/* the priority it was asked for with */
 	gboolean	 rerun;		/* a source changed while it loaded */
 } GsResultSet;
 
