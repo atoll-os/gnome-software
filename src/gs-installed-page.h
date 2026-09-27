@@ -28,4 +28,6 @@ void		 gs_installed_page_describe_ui	(GsInstalledPage	*self,
 						 JsonBuilder		*builder);
 #endif
 
+void		 gs_installed_page_keep_live	(GsInstalledPage	*self);
+
 G_END_DECLS

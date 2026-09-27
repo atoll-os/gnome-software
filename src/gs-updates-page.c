@@ -912,15 +912,33 @@ gs_updates_page_switch_to (GsPage *page)
 	}
 
 	/* the reducer loads the updates list when it is out of date
-	 * (ARCHITECTURE.md, 9.5); it is watched at BACKGROUND since setup,
-	 * so this only raises the priority while shown */
+	 * (ARCHITECTURE.md, 9.5); once the overview was shown it is watched
+	 * at BACKGROUND, so this raises the priority while shown */
 	gs_query_view_set_priority (self->view, GS_QUERY_PRIORITY_FOCUS);
+	gs_query_view_set_active (self->view, TRUE);
 
 	/* the store loads the system app and the distro upgrades while the
 	 * page is shown, when a source changed since they were loaded */
 	gs_store_watch_load (self->store, SYSTEM_LOAD, NULL);
 
 	gs_updates_page_update_ui_state (self);
+}
+
+/**
+ * gs_updates_page_keep_live:
+ * @self: a #GsUpdatesPage
+ *
+ * Keeps the updates loaded, and current, while the page is not shown, for
+ * the counter and the update monitor; called once the overview was shown,
+ * so this list does not hold the plugins up before it.
+ */
+void
+gs_updates_page_keep_live (GsUpdatesPage *self)
+{
+	g_return_if_fail (GS_IS_UPDATES_PAGE (self));
+
+	if (self->view != NULL)
+		gs_query_view_set_active (self->view, TRUE);
 }
 
 static void
@@ -1417,15 +1435,15 @@ gs_updates_page_setup (GsPage *page,
 			   gs_updates_page_load_system_cb, self);
 
 	/* watched for the page's whole lifetime, at BACKGROUND priority: the
-	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5),
-	 * which is also what used to run at startup (gs-shell.c's
-	 * change_mode_idle()); switch_to() raises it to FOCUS while shown. */
+	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5). It is
+	 * watched from gs_updates_page_keep_live(), once the overview was
+	 * shown, as the plugins run one list at a time and this one is not
+	 * shown; switch_to() raises it to FOCUS while shown. */
 	query = gs_common_updates_query_new ();
 	self->view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_BACKGROUND);
 	g_signal_connect (self->view, "changed",
 			  G_CALLBACK (gs_updates_page_view_changed_cb), self);
 	gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
-	gs_query_view_set_active (self->view, TRUE);
 
 	gs_updates_page_refresh (self);
 	return TRUE;

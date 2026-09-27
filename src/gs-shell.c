@@ -1032,9 +1032,12 @@ change_mode_idle (gpointer user_data)
 {
 	GsShell *shell = user_data;
 
-	/* The Updates and Installed pages watch their lists since they were
-	 * set up, so the store loaded them already, and loads them again when
-	 * their sources change (ARCHITECTURE.md, 9.5). */
+	/* The overview is shown: the Updates and Installed pages keep their
+	 * lists loaded from now on, and the store loads them again when their
+	 * sources change (ARCHITECTURE.md, 9.5). Not before, as the plugins
+	 * run one list at a time, and the overview's come first. */
+	gs_updates_page_keep_live (GS_UPDATES_PAGE (shell->pages[GS_SHELL_MODE_UPDATES]));
+	gs_installed_page_keep_live (GS_INSTALLED_PAGE (shell->pages[GS_SHELL_MODE_INSTALLED]));
 
 	/* The overview is shown, so load the categories for when they are opened */
 	gs_category_page_prefetch (GS_CATEGORY_PAGE (shell->pages[GS_SHELL_MODE_CATEGORY]));
