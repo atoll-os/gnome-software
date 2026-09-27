@@ -2451,7 +2451,8 @@ store_query_for_job (GsPluginJob *plugin_job,
 {
 	g_autoptr(GsAppQuery) query = NULL;
 
-	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job) || gs_plugin_job_get_skip_store (plugin_job))
+	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job) ||
+	    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_NOTHING)
 		return NULL;
 	g_object_get (plugin_job, "query", &query, NULL);
 	if (query == NULL)
@@ -2504,7 +2505,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	gpointer source, facts;
 
 	/* its apps reach the store another way, or not at all (11.1) */
-	if (gs_plugin_job_get_skip_store (plugin_job))
+	if (gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_NOTHING)
 		return;
 
 	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
@@ -2553,7 +2554,8 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	if (query != NULL)
 		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	/* a prefetch posts the keys and notes their objects, without facts (11.1) */
-	keys_only = keys != NULL && gs_plugin_job_get_store_keys_only (plugin_job);
+	keys_only = keys != NULL &&
+		    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY;
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);

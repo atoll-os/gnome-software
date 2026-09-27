@@ -366,7 +366,8 @@ dispatch_query (GsStoreRunner       *runner,
 	/* a prefetch keeps the keys and the objects, not a record of every
 	 * app of the catalogue (11.1): a view which shows them makes the
 	 * records with its own loads */
-	gs_plugin_job_set_store_keys_only (plugin_job, !interactive);
+	if (!interactive)
+		gs_plugin_job_set_store_posting (plugin_job, GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY);
 	if (run->presort_func != NULL)
 		gs_plugin_job_list_apps_set_presort_func (GS_PLUGIN_JOB_LIST_APPS (plugin_job),
 							  run->presort_func, run->presort_data);

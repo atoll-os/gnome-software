@@ -19,8 +19,7 @@ typedef struct
 {
 	gint64			 time_created;
 	GCancellable		*cancellable; /* (nullable) (owned) */
-	gboolean		 skip_store;
-	gboolean		 store_keys_only;
+	GsPluginJobStorePosting	 store_posting;
 } GsPluginJobPrivate;
 
 typedef enum {
@@ -208,68 +207,45 @@ gs_plugin_job_cancel (GsPluginJob *self)
 }
 
 /**
- * gs_plugin_job_set_skip_store:
+ * gs_plugin_job_set_store_posting:
  * @self: a #GsPluginJob
- * @skip_store: whether the store learns nothing from the job
+ * @posting: what the store learns from the job
  *
- * Keeps what the job returns out of the store (ARCHITECTURE.md, 11.1):
- * neither its apps' facts nor, for a list, its result are posted. For a
- * job whose apps reach the store another way, such as the refine a list
- * runs before it posts its own result, and for a prefetch which fills a
- * view's own cache, so that loading the whole catalogue ahead of time does
- * not keep a record of every app in it.
+ * Keeps what the job returns out of the store, or part of it
+ * (ARCHITECTURE.md, 11.1).
+ *
+ * %GS_PLUGIN_JOB_STORE_POST_NOTHING posts neither its apps' facts nor,
+ * for a list, its result: for a job whose apps reach the store another
+ * way, such as the refine a list runs before it posts its own result, and
+ * for a prefetch which fills a view's own cache.
+ *
+ * %GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY keeps the facts of a list's apps
+ * out, and posts its result and its objects: for a prefetch, which a view
+ * shows at once later. The view's own loads give the store the records of
+ * what it shows.
+ *
+ * Either way, loading the whole catalogue ahead of time does not keep a
+ * record of every app in it. The default is %GS_PLUGIN_JOB_STORE_POST_ALL.
  */
 void
-gs_plugin_job_set_skip_store (GsPluginJob *self,
-			      gboolean     skip_store)
+gs_plugin_job_set_store_posting (GsPluginJob             *self,
+				 GsPluginJobStorePosting  posting)
 {
 	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
 
 	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
 
-	priv->skip_store = skip_store;
+	priv->store_posting = posting;
 }
 
-gboolean
-gs_plugin_job_get_skip_store (GsPluginJob *self)
+GsPluginJobStorePosting
+gs_plugin_job_get_store_posting (GsPluginJob *self)
 {
 	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
 
-	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), FALSE);
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), GS_PLUGIN_JOB_STORE_POST_ALL);
 
-	return priv->skip_store;
-}
-
-/**
- * gs_plugin_job_set_store_keys_only:
- * @self: a #GsPluginJob
- * @keys_only: whether the store learns only the keys of a list
- *
- * Keeps the facts of a list's apps out of the store (ARCHITECTURE.md,
- * 11.1), and posts its result and its objects: for a prefetch, which a
- * view shows at once later, so that loading the whole catalogue ahead of
- * time does not keep a record of every app in it. The view's own loads
- * give the store the records of what it shows.
- */
-void
-gs_plugin_job_set_store_keys_only (GsPluginJob *self,
-				   gboolean     keys_only)
-{
-	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
-
-	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
-
-	priv->store_keys_only = keys_only;
-}
-
-gboolean
-gs_plugin_job_get_store_keys_only (GsPluginJob *self)
-{
-	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
-
-	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), FALSE);
-
-	return priv->store_keys_only;
+	return priv->store_posting;
 }
 
 /**
