@@ -7211,6 +7211,9 @@ snapshot_meta_unlocked (GsAppPrivate  *priv,
 		meta->permissions = g_object_ref (priv->permissions);
 
 	meta->quirk = priv->quirk;
+	meta->id = interned_or_null (priv->id);
+	meta->release_date = priv->release_date;
+	meta->special_kind = priv->special_kind;
 
 	*out_addons = ref_list_apps (priv->addons);
 	*out_related = ref_list_apps (priv->related);

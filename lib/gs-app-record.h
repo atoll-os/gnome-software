@@ -73,6 +73,9 @@ typedef struct {
 	GPtrArray		*related;	/* (nullable) (element-type GRefString), keys */
 	GRefString		*runtime;	/* (nullable), a key */
 	guint64			 quirk;		/* the GsAppQuirk bitmask; a plain scalar, "reported value replaces" like developer/origin_ui */
+	GRefString		*id;		/* (nullable), the component ID, interned */
+	guint64			 release_date;	/* seconds since the epoch, 0 if unknown */
+	GsAppSpecialKind	 special_kind;
 } GsAppMeta;
 
 typedef struct {
@@ -139,9 +142,28 @@ GsAppRecord	*gs_app_record_merge	(const GsAppRecord	*old,
 					 const GsAppFacts	*facts,
 					 const GsGens		*current);
 
+gint		 gs_app_record_kind_rank	(const GsAppRecord	*record);
+gboolean	 gs_app_record_has_quirk	(const GsAppRecord	*record,
+						 GsAppQuirk		 quirk);
+
+/* The collation keys of the records' names, memoised per key and name
+ * (ARCHITECTURE.md, 6.5); main thread, owned by one view. */
+typedef struct _GsSortKeys GsSortKeys;
+
+GsSortKeys	*gs_sort_keys_new	(void);
+void		 gs_sort_keys_free	(GsSortKeys		*self);
+const gchar	*gs_sort_keys_lookup	(GsSortKeys		*self,
+					 const GsAppRecord	*record);
+void		 gs_sort_keys_prune	(GsSortKeys		*self,
+					 GHashTable		*keep);
+gint		 gs_sort_keys_compare_kind	(GsSortKeys		*self,
+						 const GsAppRecord	*a,
+						 const GsAppRecord	*b);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppInstall, gs_app_install_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppMeta, gs_app_meta_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppRecord, gs_app_record_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppFacts, gs_app_facts_free)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsSortKeys, gs_sort_keys_free)
 
 G_END_DECLS

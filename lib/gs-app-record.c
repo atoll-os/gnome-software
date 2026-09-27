@@ -6,7 +6,10 @@
 
 #include "config.h"
 
+#include <string.h>
+
 #include "gs-app-record.h"
+#include "gs-utils.h"
 
 /**
  * gs_app_state_is_presence:
@@ -157,6 +160,7 @@ gs_app_meta_unref (GsAppMeta *meta)
 	g_clear_pointer (&meta->addons, g_ptr_array_unref);
 	g_clear_pointer (&meta->related, g_ptr_array_unref);
 	g_clear_pointer (&meta->runtime, g_ref_string_release);
+	g_clear_pointer (&meta->id, g_ref_string_release);
 	g_free (meta);
 }
 
@@ -221,6 +225,7 @@ meta_merge_into (const GsAppMeta *old,
 	MERGE_LATEST_STR (developer)
 	MERGE_LATEST_STR (origin_ui)
 	MERGE_LATEST_STR (runtime)
+	MERGE_LATEST_STR (id)
 #undef MERGE_LATEST_STR
 
 	if (c->permissions != NULL && c->permissions != old->permissions) {
@@ -240,6 +245,20 @@ meta_merge_into (const GsAppMeta *old,
 	} else if (m != NULL) {
 		m->quirk = old->quirk;
 	}
+
+	/* plain scalars which say nothing when unset: a reported value
+	 * replaces the one there, an unset one keeps it */
+#define MERGE_LATEST_SET(field, unset) \
+	if (c->field != (unset) && c->field != old->field) { \
+		changed = TRUE; \
+		if (m != NULL) \
+			m->field = c->field; \
+	} else if (m != NULL) { \
+		m->field = old->field; \
+	}
+	MERGE_LATEST_SET (release_date, 0)
+	MERGE_LATEST_SET (special_kind, GS_APP_SPECIAL_KIND_NONE)
+#undef MERGE_LATEST_SET
 
 	/* lists: the first one reported stays */
 #define MERGE_FIRST_LIST(field) \
@@ -416,4 +435,176 @@ gs_app_record_merge (const GsAppRecord *old,
 	record->meta = g_steal_pointer (&meta);
 	record->install = (install != NULL) ? gs_app_install_ref (install) : NULL;
 	return record;
+}
+
+/* ------------------------------------------------------------------------ */
+/* what views sort and section by */
+
+/**
+ * gs_app_record_kind_rank:
+ * @record: a record
+ *
+ * The place of @record's kind when apps of several kinds are listed
+ * together, as gs_utils_app_sort_kind() ranks a #GsApp: the OS update
+ * first, then apps, web apps, runtimes, addons, codecs and fonts, input
+ * methods, and everything else.
+ *
+ * Returns: the rank, lower first
+ */
+gint
+gs_app_record_kind_rank (const GsAppRecord *record)
+{
+	switch (record->kind) {
+	case AS_COMPONENT_KIND_DESKTOP_APP:
+		return 2;
+	case AS_COMPONENT_KIND_WEB_APP:
+		return 3;
+	case AS_COMPONENT_KIND_RUNTIME:
+		return 4;
+	case AS_COMPONENT_KIND_ADDON:
+		return 5;
+	case AS_COMPONENT_KIND_CODEC:
+	case AS_COMPONENT_KIND_FONT:
+		return 6;
+	case AS_COMPONENT_KIND_INPUT_METHOD:
+		return 7;
+	default:
+		if (record->meta->special_kind == GS_APP_SPECIAL_KIND_OS_UPDATE)
+			return 1;
+		return 8;
+	}
+}
+
+/**
+ * gs_app_record_has_quirk:
+ * @record: a record
+ * @quirk: a #GsAppQuirk
+ *
+ * Returns: whether the metadata part of @record has @quirk
+ */
+gboolean
+gs_app_record_has_quirk (const GsAppRecord *record,
+			 GsAppQuirk         quirk)
+{
+	return (record->meta->quirk & quirk) != 0;
+}
+
+typedef struct {
+	GRefString	*name;		/* (owned), the name @collated is of */
+	gchar		*collated;	/* (owned) */
+} SortKey;
+
+struct _GsSortKeys {
+	GHashTable	*keys;		/* (owned) GRefString key → (owned) SortKey */
+};
+
+static void
+sort_key_free (SortKey *sort_key)
+{
+	g_ref_string_release (sort_key->name);
+	g_free (sort_key->collated);
+	g_free (sort_key);
+}
+
+GsSortKeys *
+gs_sort_keys_new (void)
+{
+	GsSortKeys *self = g_new0 (GsSortKeys, 1);
+
+	self->keys = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					    (GDestroyNotify) g_ref_string_release,
+					    (GDestroyNotify) sort_key_free);
+	return self;
+}
+
+void
+gs_sort_keys_free (GsSortKeys *self)
+{
+	g_hash_table_unref (self->keys);
+	g_free (self);
+}
+
+/**
+ * gs_sort_keys_lookup:
+ * @self: a #GsSortKeys
+ * @record: a record
+ *
+ * The collation key of @record's name (gs_utils_sort_key()), made again
+ * only when the name changed (ARCHITECTURE.md, 6.5): a new record or a new
+ * metadata part with the same name finds the key made before. Collating is
+ * what sorting by name costs (94a9e1edf), so a view keeps its keys across
+ * commits.
+ *
+ * Returns: (nullable): the collation key, valid until the name of
+ *   @record's key changes or the key is pruned; %NULL if @record has no name
+ */
+const gchar *
+gs_sort_keys_lookup (GsSortKeys        *self,
+		     const GsAppRecord *record)
+{
+	GRefString *name = record->meta->name;
+	SortKey *sort_key;
+
+	if (name == NULL)
+		return NULL;
+
+	sort_key = g_hash_table_lookup (self->keys, record->key);
+	if (sort_key != NULL && sort_key->name != name && strcmp (sort_key->name, name) == 0) {
+		/* the same name in another string: keep only the new one alive */
+		g_ref_string_release (sort_key->name);
+		sort_key->name = g_ref_string_acquire (name);
+	}
+	if (sort_key != NULL && sort_key->name == name)
+		return sort_key->collated;
+
+	sort_key = g_new0 (SortKey, 1);
+	sort_key->name = g_ref_string_acquire (name);
+	sort_key->collated = gs_utils_sort_key (name);
+	g_hash_table_replace (self->keys, g_ref_string_acquire (record->key), sort_key);
+	return sort_key->collated;
+}
+
+/**
+ * gs_sort_keys_prune:
+ * @self: a #GsSortKeys
+ * @keep: (element-type GRefString): the keys the view still shows
+ *
+ * Forgets the collation keys of the keys which are not in @keep.
+ */
+void
+gs_sort_keys_prune (GsSortKeys *self,
+		    GHashTable *keep)
+{
+	GHashTableIter iter;
+	gpointer key;
+
+	g_hash_table_iter_init (&iter, self->keys);
+	while (g_hash_table_iter_next (&iter, &key, NULL)) {
+		if (!g_hash_table_contains (keep, key))
+			g_hash_table_iter_remove (&iter);
+	}
+}
+
+/**
+ * gs_sort_keys_compare_kind:
+ * @self: a #GsSortKeys
+ * @a: a record
+ * @b: a record of another key
+ *
+ * Compares @a and @b as gs_utils_app_sort_kind() compares two apps: by
+ * gs_app_record_kind_rank(), then by name, a missing name first.
+ *
+ * Returns: < 0 if @a is before @b, 0 if equal, > 0 if @a is after @b
+ */
+gint
+gs_sort_keys_compare_kind (GsSortKeys        *self,
+			   const GsAppRecord *a,
+			   const GsAppRecord *b)
+{
+	gint rank_a = gs_app_record_kind_rank (a);
+	gint rank_b = gs_app_record_kind_rank (b);
+
+	if (rank_a != rank_b)
+		return (rank_a < rank_b) ? -1 : 1;
+	return g_strcmp0 (gs_sort_keys_lookup (self, a), gs_sort_keys_lookup (self, b));
 }
