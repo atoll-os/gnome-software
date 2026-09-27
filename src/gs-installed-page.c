@@ -59,8 +59,8 @@ struct _GsInstalledPage
 	GCancellable		*cancellable;
 	GsAppQuery		*query;		/* (owned), the installed apps: watched at
 						 * BACKGROUND since setup, and at FOCUS
-						 * while the page is shown (ARCHITECTURE.md, 9.5) */
-	gchar			*query_key;	/* (owned) */
+						 * while the page is shown (ARCHITECTURE.md, 9.5);
+						 * its result set is always keyed GS_QUERY_INSTALLED */
 	gboolean		 watching_focus;
 	gboolean		 result_loading;	/* for the load-start trace edge */
 	GtkSizeGroup		*sizegroup_name;
@@ -390,15 +390,6 @@ gs_installed_page_create_row_cb (gpointer item,
 	return g_object_ref (app_row);
 }
 
-static GObject *
-gs_installed_page_model_item_cb (GRefString *key,
-				 gpointer    user_data)
-{
-	GsInstalledPage *self = GS_INSTALLED_PAGE (user_data);
-
-	return G_OBJECT (gs_store_get_handle (self->store, key));
-}
-
 /* Brings the facts of @entry up to date; they are computed again only
  * when its record or its object changed */
 static void
@@ -444,30 +435,6 @@ entry_update (GsInstalledPage *self,
 					   : gs_installed_page_get_app_section (app);
 }
 
-typedef struct {
-	const GsState	*state;
-	GHashTable	*wanted;	/* (element-type GRefString) */
-} CollectJobsData;
-
-/* The apps being installed or removed are shown, installed or not */
-static void
-collect_job_keys_cb (gpointer key,
-		     gpointer value,
-		     gpointer user_data)
-{
-	const GsJobRecord *job = value;
-	CollectJobsData *data = user_data;
-
-	if (job->kind != GS_JOB_KIND_INSTALL && job->kind != GS_JOB_KIND_UNINSTALL)
-		return;
-	for (guint i = 0; i < job->keys->len; i++) {
-		GRefString *k = g_ptr_array_index (job->keys, i);
-
-		if (gs_state_lookup_job_for_key (data->state, k, NULL) != NULL)
-			g_hash_table_add (data->wanted, k);
-	}
-}
-
 /* Shows the installed apps of the store (ARCHITECTURE.md, 9.5): the
  * sections are computed from the result set and the job table, and each
  * section's model changes by keyed diffs, so rows stay while their app
@@ -479,11 +446,10 @@ gs_installed_page_refresh (GsInstalledPage *self)
 	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_INSTALLED);
 	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
 	GPtrArray *sections[GS_UPDATE_LIST_SECTION_LAST];
-	CollectJobsData data = { state, wanted };
 	GHashTableIter iter;
 	gpointer key, value;
 	gboolean is_loading;
-	GsResultStatus status = (result != NULL) ? gs_result_set_get_status (result) : GS_RESULT_STATUS_LOADING;
+	GsResultStatus status = gs_state_get_result_status (state, GS_QUERY_INSTALLED);
 
 	/* the store loads the query itself, whenever it is watched and out
 	 * of date (9.5); this is the same edge the page's own load used to
@@ -494,14 +460,15 @@ gs_installed_page_refresh (GsInstalledPage *self)
 	self->result_loading = is_loading;
 
 	/* a spinner only until the first load returned (9.5) */
-	if (result == NULL || gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
+	if (status == GS_RESULT_STATUS_LOADING)
 		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "spinner");
 	else
 		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "view");
 
 	for (guint i = 0; result != NULL && i < result->keys->len; i++)
 		g_hash_table_add (wanted, g_ptr_array_index (result->keys, i));
-	gs_state_foreach_job (state, collect_job_keys_cb, &data);
+	/* apps being installed or removed are shown, installed or not */
+	gs_state_collect_job_keys (state, (1u << GS_JOB_KIND_INSTALL) | (1u << GS_JOB_KIND_UNINSTALL), wanted);
 
 	/* apps which left: their rows are unrevealed first */
 	g_hash_table_iter_init (&iter, self->entries);
@@ -594,10 +561,9 @@ gs_installed_page_store_committed_cb (GsStore         *store,
 				      GsCommit        *commit,
 				      GsInstalledPage *self)
 {
-	gboolean relevant = commit->changes->job_kinds != 0;
+	gboolean relevant = commit->changes->job_kinds != 0 ||
+			    gs_changeset_has_query (commit->changes, GS_QUERY_INSTALLED);
 
-	for (guint i = 0; !relevant && i < commit->changes->queries->len; i++)
-		relevant = g_str_equal (g_ptr_array_index (commit->changes->queries, i), GS_QUERY_INSTALLED);
 	for (guint i = 0; !relevant && i < commit->changes->keys->len; i++)
 		relevant = g_hash_table_contains (self->entries, g_ptr_array_index (commit->changes->keys, i));
 	if (relevant)
@@ -652,7 +618,6 @@ static void
 gs_installed_page_switch_to (GsPage *page)
 {
 	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
-	g_autofree gchar *key = NULL;
 
 	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_INSTALLED) {
 		g_warning ("Called switch_to(installed) when in mode %s",
@@ -665,8 +630,8 @@ gs_installed_page_switch_to (GsPage *page)
 	/* the reducer loads the query when it is out of date and not being
 	 * loaded again (ARCHITECTURE.md, 9.5); it is watched at BACKGROUND
 	 * since setup, so this only raises the priority while shown */
-	key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-				    NULL, NULL, GS_QUERY_PRIORITY_FOCUS);
+	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+				      NULL, NULL, GS_QUERY_PRIORITY_FOCUS));
 	self->watching_focus = TRUE;
 }
 
@@ -677,7 +642,7 @@ gs_installed_page_switch_from (GsPage *page)
 
 	if (!self->watching_focus)
 		return;
-	gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+	gs_store_unwatch_query (self->store, GS_QUERY_INSTALLED, GS_QUERY_PRIORITY_FOCUS);
 	self->watching_focus = FALSE;
 }
 
@@ -700,8 +665,8 @@ gs_installed_page_setup (GsPage *page,
 	/* one model per section, over the keys of the installed apps */
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
 		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE,
-						       gs_installed_page_model_item_cb,
-						       self, NULL);
+						       gs_store_handle_item_func,
+						       self->store, NULL);
 		gtk_list_box_bind_model (GTK_LIST_BOX (gs_installed_page_get_list_box (self, i)),
 					 G_LIST_MODEL (self->models[i]),
 					 gs_installed_page_create_row_cb,
@@ -720,8 +685,9 @@ gs_installed_page_setup (GsPage *page,
 					"refine-require-flags", gs_installed_page_get_refine_require_flags (self),
 					"filter-func", filter_app_kinds_cb,
 					NULL);
-	self->query_key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
-						NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND);
+	/* its key is always GS_QUERY_INSTALLED */
+	g_free (gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+				      NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND));
 
 	gs_installed_page_refresh (self);
 	return TRUE;
@@ -784,14 +750,13 @@ gs_installed_page_dispose (GObject *object)
 	g_clear_object (&self->sizegroup_button_label);
 	g_clear_object (&self->sizegroup_button_image);
 
-	if (self->store != NULL && self->query_key != NULL) {
+	if (self->store != NULL) {
 		if (self->watching_focus) {
-			gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+			gs_store_unwatch_query (self->store, GS_QUERY_INSTALLED, GS_QUERY_PRIORITY_FOCUS);
 			self->watching_focus = FALSE;
 		}
-		gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_BACKGROUND);
+		gs_store_unwatch_query (self->store, GS_QUERY_INSTALLED, GS_QUERY_PRIORITY_BACKGROUND);
 	}
-	g_clear_pointer (&self->query_key, g_free);
 	g_clear_object (&self->query);
 
 	if (self->store != NULL)
