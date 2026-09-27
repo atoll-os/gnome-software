@@ -1030,6 +1030,14 @@ gs_updates_page_refresh_cb (GsPluginLoader *plugin_loader,
 	gs_store_invalidate_load (self->store, SYSTEM_LOAD, TRUE);
 	gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES);
 	gs_page_scroll_up (GS_PAGE (self));
+
+	/* A check which changed no source reloads nothing, and the reload of
+	 * one which did can have ended before now: either way no ::changed
+	 * of the view would end the spinner. Commit what the check posted,
+	 * so a reload it caused is running, then resolve the state from the
+	 * result set as it is: the spinner stays only while it reloads. */
+	gs_store_flush (self->store);
+	gs_updates_page_refresh (self);
 }
 
 static void
