@@ -512,6 +512,42 @@ test_other_change_loads_live_results (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
 }
 
+/* Another program installs an app while an install of the store's runs:
+ * the load for the other change was dispatched before the operation
+ * ended, so it is out of date when it arrives, and the operation does not
+ * make the stale result current, so the load runs again rather than the
+ * other app being lost */
+static void
+test_own_change_keeps_other_change (Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) all = NULL;
+	GsGens gens;
+	guint64 job;
+
+	watch_loaded (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	post (fx, gs_msg_new_result_started (GS_QUERY_INSTALLED, TRUE));
+	all = gs_state_dup_gens (fx->state);
+	gens.meta = gs_gens_array_sum_meta (all);
+	gens.install = gs_gens_array_sum_install (all);
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
+	g_assert_true (gs_result_set_is_stale (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
+
+	/* the load read the other program's app, not the store's */
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (2, 2, 3), TRUE));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (3, 1, 2, 3));
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 2));
+}
+
 /* An install which reports no presence has its app looked up, which adds
  * it to the installed apps: the live results are not loaded for it, nor
  * for the plugin's reload */
@@ -664,6 +700,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
 	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);
 	ADD ("/store-jobs/own-change-in-tail", test_own_change_in_tail);
+	ADD ("/store-jobs/own-change-keeps-other-change", test_own_change_keeps_other_change);
 	ADD ("/store-jobs/own-change-after-lookup", test_own_change_after_lookup);
 #undef ADD
 	g_test_add_func ("/store-jobs/parse-offline-queue", test_parse_offline_queue);
