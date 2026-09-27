@@ -666,7 +666,7 @@ gs_installed_page_setup (GsPage *page,
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
 		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE,
 						       gs_store_handle_item_func,
-						       self->store, NULL);
+						       g_object_ref (self->store), g_object_unref);
 		gtk_list_box_bind_model (GTK_LIST_BOX (gs_installed_page_get_list_box (self, i)),
 					 G_LIST_MODEL (self->models[i]),
 					 gs_installed_page_create_row_cb,

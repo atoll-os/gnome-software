@@ -3057,7 +3057,7 @@ gs_details_page_setup (GsPage *page,
 
 	self->developer_apps_model = gs_result_model_new (GS_TYPE_APP_HANDLE,
 							  gs_store_handle_item_func,
-							  self->store, NULL);
+							  g_object_ref (self->store), g_object_unref);
 	gtk_flow_box_bind_model (GTK_FLOW_BOX (self->box_developer_apps),
 				 G_LIST_MODEL (self->developer_apps_model),
 				 gs_details_page_developer_apps_create_tile_cb,

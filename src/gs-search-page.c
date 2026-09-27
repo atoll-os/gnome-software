@@ -566,7 +566,7 @@ gs_search_page_setup (GsPage *page,
 	 * apps matched */
 	self->model = gs_result_model_new (GS_TYPE_APP_HANDLE,
 					   gs_store_handle_item_func,
-					   self->store, NULL);
+					   g_object_ref (self->store), g_object_unref);
 	self->more = g_list_store_new (GTK_TYPE_STRING_OBJECT);
 	models = g_list_store_new (G_TYPE_LIST_MODEL);
 	g_list_store_append (models, self->model);
