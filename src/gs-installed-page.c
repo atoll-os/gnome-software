@@ -57,6 +57,12 @@ struct _GsInstalledPage
 	GsStore			*store;
 	gulong			 committed_id;
 	GCancellable		*cancellable;
+	GsAppQuery		*query;		/* (owned), the installed apps: watched at
+						 * BACKGROUND since setup, and at FOCUS
+						 * while the page is shown (ARCHITECTURE.md, 9.5) */
+	gchar			*query_key;	/* (owned) */
+	gboolean		 watching_focus;
+	gboolean		 result_loading;	/* for the load-start trace edge */
 	GtkSizeGroup		*sizegroup_name;
 	GtkSizeGroup		*sizegroup_button_label;
 	GtkSizeGroup		*sizegroup_button_image;
@@ -476,6 +482,16 @@ gs_installed_page_refresh (GsInstalledPage *self)
 	CollectJobsData data = { state, wanted };
 	GHashTableIter iter;
 	gpointer key, value;
+	gboolean is_loading;
+	GsResultStatus status = (result != NULL) ? gs_result_set_get_status (result) : GS_RESULT_STATUS_LOADING;
+
+	/* the store loads the query itself, whenever it is watched and out
+	 * of date (9.5); this is the same edge the page's own load used to
+	 * trace when it dispatched the job itself */
+	is_loading = status == GS_RESULT_STATUS_LOADING || status == GS_RESULT_STATUS_REFRESHING;
+	if (is_loading && !self->result_loading)
+		GS_UI_TRACE_EVENT ("load-start", "installed");
+	self->result_loading = is_loading;
 
 	/* a spinner only until the first load returned (9.5) */
 	if (result == NULL || gs_result_set_get_status (result) == GS_RESULT_STATUS_LOADING)
@@ -588,22 +604,6 @@ gs_installed_page_store_committed_cb (GsStore         *store,
 		gs_installed_page_refresh (self);
 }
 
-static void
-gs_installed_page_get_installed_cb (GObject *source_object,
-                                    GAsyncResult *res,
-                                    gpointer user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
-	g_autoptr(GError) error = NULL;
-
-	/* the apps reach the page through the store */
-	GS_UI_TRACE_EVENT ("load-done", "installed");
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error) &&
-	    !g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-	    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		g_warning ("failed to get installed apps: %s", error->message);
-}
-
 static gboolean
 filter_app_kinds_cb (GsApp    *app,
                      gpointer  user_data)
@@ -648,41 +648,11 @@ gs_installed_page_get_refine_require_flags (GsInstalledPage *self)
 	return flags;
 }
 
-/* Lists the installed apps; the list reaches the page as the store's
- * result set, however many loads run (ARCHITECTURE.md, 9.5) */
-static void
-gs_installed_page_load (GsInstalledPage *self)
-{
-	g_autoptr(GsAppQuery) query = NULL;
-	g_autoptr(GsPluginJob) plugin_job = NULL;
-
-	GS_UI_TRACE_EVENT ("load-start", "installed");
-
-	/* get installed apps */
-	query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
-				  "refine-require-flags", gs_installed_page_get_refine_require_flags (self),
-				  "filter-func", filter_app_kinds_cb,
-				  NULL);
-	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE);
-	gs_plugin_loader_job_process_async (self->plugin_loader,
-					    plugin_job,
-					    self->cancellable,
-					    gs_installed_page_get_installed_cb,
-					    self);
-}
-
-static void
-gs_installed_page_reload (GsPage *page)
-{
-	gs_installed_page_load (GS_INSTALLED_PAGE (page));
-}
-
 static void
 gs_installed_page_switch_to (GsPage *page)
 {
 	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
-	const GsState *state;
-	const GsResultSet *result;
+	g_autofree gchar *key = NULL;
 
 	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_INSTALLED) {
 		g_warning ("Called switch_to(installed) when in mode %s",
@@ -692,14 +662,23 @@ gs_installed_page_switch_to (GsPage *page)
 
 	gs_grab_focus_when_mapped (self->scrolledwindow_install);
 
-	/* load only what is out of date and not being loaded again */
-	state = gs_store_get_state (self->store);
-	result = gs_state_lookup_result (state, GS_QUERY_INSTALLED);
-	if (result != NULL &&
-	    (result->n_loading > 0 || gs_result_set_is_current (result, state)))
-		return;
+	/* the reducer loads the query when it is out of date and not being
+	 * loaded again (ARCHITECTURE.md, 9.5); it is watched at BACKGROUND
+	 * since setup, so this only raises the priority while shown */
+	key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+				    NULL, NULL, GS_QUERY_PRIORITY_FOCUS);
+	self->watching_focus = TRUE;
+}
 
-	gs_installed_page_load (self);
+static void
+gs_installed_page_switch_from (GsPage *page)
+{
+	GsInstalledPage *self = GS_INSTALLED_PAGE (page);
+
+	if (!self->watching_focus)
+		return;
+	gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+	self->watching_focus = FALSE;
 }
 
 static gboolean
@@ -732,6 +711,18 @@ gs_installed_page_setup (GsPage *page,
 	self->committed_id = g_signal_connect (self->store, "committed",
 					       G_CALLBACK (gs_installed_page_store_committed_cb),
 					       self);
+
+	/* watched for the page's whole lifetime, at BACKGROUND priority: the
+	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5),
+	 * which is also what used to run at startup (gs-shell.c's
+	 * change_mode_idle()); switch_to() raises it to FOCUS while shown */
+	self->query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
+					"refine-require-flags", gs_installed_page_get_refine_require_flags (self),
+					"filter-func", filter_app_kinds_cb,
+					NULL);
+	self->query_key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+						NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND);
+
 	gs_installed_page_refresh (self);
 	return TRUE;
 }
@@ -793,6 +784,16 @@ gs_installed_page_dispose (GObject *object)
 	g_clear_object (&self->sizegroup_button_label);
 	g_clear_object (&self->sizegroup_button_image);
 
+	if (self->store != NULL && self->query_key != NULL) {
+		if (self->watching_focus) {
+			gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+			self->watching_focus = FALSE;
+		}
+		gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_BACKGROUND);
+	}
+	g_clear_pointer (&self->query_key, g_free);
+	g_clear_object (&self->query);
+
 	if (self->store != NULL)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	g_clear_object (&self->store);
@@ -819,7 +820,7 @@ gs_installed_page_class_init (GsInstalledPageClass *klass)
 	object_class->dispose = gs_installed_page_dispose;
 
 	page_class->switch_to = gs_installed_page_switch_to;
-	page_class->reload = gs_installed_page_reload;
+	page_class->switch_from = gs_installed_page_switch_from;
 	page_class->setup = gs_installed_page_setup;
 
 	/**

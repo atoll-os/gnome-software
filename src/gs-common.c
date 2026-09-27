@@ -903,6 +903,27 @@ gs_app_fuzzy_index_free (GsAppFuzzyIndex *index)
 }
 
 /**
+ * gs_common_updates_query_new:
+ *
+ * The query of the updates list (%GS_QUERY_FOR_UPDATE), shared by
+ * gs_common_list_updates_job_new() and the Updates page's own watch of the
+ * store's result set (ARCHITECTURE.md, 9.5), so the two can never drift
+ * apart into two different keys.
+ *
+ * Returns: (transfer full): a new query
+ */
+GsAppQuery *
+gs_common_updates_query_new (void)
+{
+	return gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
+				 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
+							 GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE |
+							 GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY |
+							 GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION,
+				 NULL);
+}
+
+/**
  * gs_common_list_updates_job_new:
  * @interactive: whether the user waits for the list
  *
@@ -916,14 +937,8 @@ gs_app_fuzzy_index_free (GsAppFuzzyIndex *index)
 GsPluginJob *
 gs_common_list_updates_job_new (gboolean interactive)
 {
-	g_autoptr(GsAppQuery) query = NULL;
+	g_autoptr(GsAppQuery) query = gs_common_updates_query_new ();
 
-	query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
-				  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON |
-							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE |
-							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY |
-							  GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION,
-				  NULL);
 	return gs_plugin_job_list_apps_new (query, interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE :
 								 GS_PLUGIN_LIST_APPS_FLAGS_NONE);
 }

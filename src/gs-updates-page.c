@@ -51,6 +51,12 @@ struct _GsUpdatesPage
 	GsPluginLoader		*plugin_loader;
 	GsStore			*store;
 	gulong			 committed_id;
+	GsAppQuery		*query;		/* (owned), the updates: watched at
+						 * BACKGROUND since setup, at FOCUS
+						 * while shown (ARCHITECTURE.md, 9.5) */
+	gchar			*query_key;	/* (owned) */
+	gboolean		 watching_focus;
+	gboolean		 result_loading;	/* for the load-start trace edge */
 	GCancellable		*cancellable;
 	GCancellable		*cancellable_refresh;
 	GCancellable		*cancellable_upgrade;
@@ -451,7 +457,7 @@ gs_updates_page_set_state (GsUpdatesPage *self, GsUpdatesPageState state)
 }
 
 static void
-gs_updates_page_load (GsUpdatesPage *self);
+gs_updates_page_load_system_and_upgrades (GsUpdatesPage *self);
 
 typedef struct {
 	GRefString	*key;
@@ -559,6 +565,16 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	CollectUpdateJobsData job_data = { state, wanted };
 	GHashTableIter iter;
 	gpointer key;
+	gboolean is_loading;
+	GsResultStatus status = (result != NULL) ? gs_result_set_get_status (result) : GS_RESULT_STATUS_LOADING;
+
+	/* the store loads the query itself, whenever it is watched and out
+	 * of date (9.5); this is the same edge the page's own load used to
+	 * trace when it dispatched the job itself */
+	is_loading = status == GS_RESULT_STATUS_LOADING || status == GS_RESULT_STATUS_REFRESHING;
+	if (is_loading && !self->result_loading)
+		GS_UI_TRACE_EVENT ("load-start", "updates");
+	self->result_loading = is_loading;
 
 	self->sections_by_key = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						       (GDestroyNotify) g_ref_string_release, NULL);
@@ -639,27 +655,6 @@ gs_updates_page_network_available_or_metered_notify_cb (GsPluginLoader *plugin_l
                                                         GsUpdatesPage  *self)
 {
 	gs_updates_page_update_ui_state (self);
-}
-
-static void
-gs_updates_page_get_updates_cb (GsPluginLoader *plugin_loader,
-                                GAsyncResult *res,
-                                GsUpdatesPage *self)
-{
-	g_autoptr(GError) error = NULL;
-
-	/* the updates reach the page through the store, and so does the
-	 * failure; the page only has the message to show */
-	GS_UI_TRACE_EVENT ("load-done", "updates");
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error)) {
-		g_autofree gchar *escaped_text = NULL;
-
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			g_warning ("updates-shell: failed to get updates: %s", error->message);
-		escaped_text = g_markup_escape_text (error->message, -1);
-		adw_status_page_set_description (ADW_STATUS_PAGE (self->updates_failed_page), escaped_text);
-	}
 }
 
 static void
@@ -810,28 +805,23 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
 					    helper);
 }
 
-/* Lists the updates; the list reaches the page as the store's result set,
- * which the update monitor's list of the same query also updates, however
- * many loads run (ARCHITECTURE.md, 9.5) */
+/* The system state (for the end-of-life banner) and the distro upgrades are
+ * not list-apps queries the store can watch: the page still loads them
+ * itself, when the updates list itself is out of date and not being loaded
+ * again (ARCHITECTURE.md, 9.5). The updates list itself reaches the page,
+ * and the update monitor's list of the same query, as the store's result
+ * set, however many loads run. */
 static void
-gs_updates_page_load (GsUpdatesPage *self)
+gs_updates_page_load_system_and_upgrades (GsUpdatesPage *self)
 {
 	guint64 require_flags;
 	gboolean interactive;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 
-	GS_UI_TRACE_EVENT ("load-start", "updates");
-
 	/* the page is also loaded in the background, for example at startup
 	 * to show the updates counter; don't let that get ahead of what the
 	 * user is doing on another page */
 	interactive = gs_shell_get_mode (self->shell) == GS_SHELL_MODE_UPDATES;
-
-	plugin_job = gs_common_list_updates_job_new (interactive);
-	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
-					    self->cancellable,
-					    (GAsyncReadyCallback) gs_updates_page_get_updates_cb,
-					    self);
 
 	/* get the system state */
 	gs_plugin_loader_get_system_app_async (self->plugin_loader, self->cancellable,
@@ -844,7 +834,6 @@ gs_updates_page_load (GsUpdatesPage *self)
 				GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY |
 				GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION |
 				GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPGRADE_REMOVED;
-		g_object_unref (plugin_job);
 		plugin_job = gs_plugin_job_list_distro_upgrades_new (interactive ? GS_PLUGIN_LIST_DISTRO_UPGRADES_FLAGS_INTERACTIVE :
 										   GS_PLUGIN_LIST_DISTRO_UPGRADES_FLAGS_NONE,
 								     require_flags);
@@ -857,17 +846,12 @@ gs_updates_page_load (GsUpdatesPage *self)
 }
 
 static void
-gs_updates_page_reload (GsPage *page)
-{
-	gs_updates_page_load (GS_UPDATES_PAGE (page));
-}
-
-static void
 gs_updates_page_switch_to (GsPage *page)
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
 	const GsState *state;
 	const GsResultSet *result;
+	g_autofree gchar *key = NULL;
 
 	if (gs_shell_get_mode (self->shell) != GS_SHELL_MODE_UPDATES) {
 		g_warning ("Called switch_to(updates) when in mode %s",
@@ -875,12 +859,21 @@ gs_updates_page_switch_to (GsPage *page)
 		return;
 	}
 
-	/* load only what is out of date and not being loaded again */
+	/* the reducer loads the updates list when it is out of date
+	 * (ARCHITECTURE.md, 9.5); it is watched at BACKGROUND since setup,
+	 * so this only raises the priority while shown */
+	key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+				    NULL, NULL, GS_QUERY_PRIORITY_FOCUS);
+	self->watching_focus = TRUE;
+
+	/* the system app and the distro upgrades are not list queries the
+	 * store can watch: load them here, on the same gate the updates
+	 * list's own load used to share with them */
 	state = gs_store_get_state (self->store);
 	result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
 	if (result == NULL ||
 	    (result->n_loading == 0 && !gs_result_set_is_current (result, state)))
-		gs_updates_page_load (self);
+		gs_updates_page_load_system_and_upgrades (self);
 
 	gs_updates_page_update_ui_state (self);
 }
@@ -889,6 +882,11 @@ static void
 gs_updates_page_switch_from (GsPage *page)
 {
 	GsUpdatesPage *self = GS_UPDATES_PAGE (page);
+
+	if (self->watching_focus) {
+		gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+		self->watching_focus = FALSE;
+	}
 	gs_updates_page_remove_last_checked_timeout (self);
 }
 
@@ -932,11 +930,13 @@ gs_updates_page_refresh_cb (GsPluginLoader *plugin_loader,
 	g_settings_set (self->settings, "check-timestamp", "x",
 			g_date_time_to_unix (now));
 
-	/* get the new list, also when the user went to another page
-	 * meanwhile, so that the page does not stay in the checking state;
-	 * the spinner stays until it is there */
+	/* the updates list itself reloads through the store, whatever page is
+	 * shown meanwhile (it stayed watched at BACKGROUND since setup), so
+	 * the page does not stay in the checking state; the spinner stays
+	 * until it is there. The system app and the distro upgrades are not
+	 * list queries it watches, so the page still loads them itself here. */
 	self->load_after_check = TRUE;
-	gs_updates_page_load (self);
+	gs_updates_page_load_system_and_upgrades (self);
 	gs_updates_page_set_state (self, GS_UPDATES_PAGE_STATE_ACTION_GET_UPDATES);
 	gs_page_scroll_up (GS_PAGE (self));
 }
@@ -1291,9 +1291,11 @@ gs_updates_page_changed_cb (GsPluginLoader *plugin_loader,
 	 * then make sure all new packages are downloaded */
 	gs_updates_page_invalidate_downloaded_upgrade (self);
 
-	/* a load during an update, or right after another one, is harmless:
-	 * the store keeps the newest result and the rows which stay */
-	gs_updates_page_reload (GS_PAGE (self));
+	/* the updates list itself already reloaded through the store: the
+	 * plugin's own signal posted the change before this (throttled) one
+	 * reached the shell (ARCHITECTURE.md, 9.5). The system app and the
+	 * distro upgrades are not list queries it watches. */
+	gs_updates_page_load_system_and_upgrades (self);
 }
 
 static void
@@ -1387,6 +1389,15 @@ gs_updates_page_setup (GsPage *page,
 	self->committed_id = g_signal_connect (self->store, "committed",
 					       G_CALLBACK (gs_updates_page_store_committed_cb),
 					       self);
+
+	/* watched for the page's whole lifetime, at BACKGROUND priority: the
+	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5),
+	 * which is also what used to run at startup (gs-shell.c's
+	 * change_mode_idle()); switch_to() raises it to FOCUS while shown */
+	self->query = gs_common_updates_query_new ();
+	self->query_key = gs_store_watch_query (self->store, self->query, GS_PLUGIN_LIST_APPS_FLAGS_NONE,
+						NULL, NULL, GS_QUERY_PRIORITY_BACKGROUND);
+
 	gs_updates_page_refresh (self);
 	return TRUE;
 }
@@ -1464,6 +1475,16 @@ gs_updates_page_dispose (GObject *object)
 		}
 	}
 
+	if (self->store != NULL && self->query_key != NULL) {
+		if (self->watching_focus) {
+			gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_FOCUS);
+			self->watching_focus = FALSE;
+		}
+		gs_store_unwatch_query (self->store, self->query_key, GS_QUERY_PRIORITY_BACKGROUND);
+	}
+	g_clear_pointer (&self->query_key, g_free);
+	g_clear_object (&self->query);
+
 	if (self->store != NULL)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	g_clear_object (&self->store);
@@ -1510,7 +1531,6 @@ gs_updates_page_class_init (GsUpdatesPageClass *klass)
 
 	page_class->switch_to = gs_updates_page_switch_to;
 	page_class->switch_from = gs_updates_page_switch_from;
-	page_class->reload = gs_updates_page_reload;
 	page_class->setup = gs_updates_page_setup;
 
 	/**

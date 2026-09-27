@@ -972,6 +972,26 @@ refresh_metadata_cb (GObject      *source_object,
 	gs_ui_trace_event ("refresh-done", NULL);
 }
 
+/* A real plugin's own "reload" or "updates-changed" vfunc invocation posts
+ * a source change to the store (gs_plugin_loader_reload_cb(),
+ * gs_plugin_loader_job_updates_changed_cb()). "fake reload" and "fake
+ * updates-changed" used to reach every page only through the loader's own
+ * throttled signals and GsPage::reload, which is enough for a page that
+ * still implements that vfunc, but not for one which watches its query
+ * instead (ARCHITECTURE.md, 9.5) and needs the same post to notice. */
+static void
+fake_source_changed (GsSourceChanged what)
+{
+	GsPlugin *dummy_plugin = gs_plugin_loader_find_plugin (trace->plugin_loader, "dummy-catalog");
+	GsStore *store;
+
+	if (dummy_plugin == NULL)
+		return;
+	store = gs_plugin_loader_get_store (trace->plugin_loader);
+	gs_store_post (store,
+		       gs_msg_new_source_changed (gs_store_register_source (store, gs_plugin_get_name (dummy_plugin)), what));
+}
+
 static StepResult
 step_fake (const gchar *what)
 {
@@ -980,10 +1000,12 @@ step_fake (const gchar *what)
 	GsPlugin *plugin;
 
 	if (g_strcmp0 (what, "updates-changed") == 0) {
+		fake_source_changed (GS_SOURCE_CHANGED_INSTALL);
 		gs_plugin_loader_emit_updates_changed (trace->plugin_loader);
 		return STEP_DONE;
 	}
 	if (g_strcmp0 (what, "reload") == 0) {
+		fake_source_changed (GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL);
 		g_signal_emit_by_name (trace->plugin_loader, "reload");
 		return STEP_DONE;
 	}
