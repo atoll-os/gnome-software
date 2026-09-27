@@ -1138,7 +1138,8 @@ gs_category_page_describe_ui (GsCategoryPage *self,
 	GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (self->scrolledwindow_category));
 	g_autoptr(GHashTable) ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 	TileCount count = { 0, 0, ids };
-	GListModel *model = G_LIST_MODEL (get_grid_selection (self));
+	/* the grid shows the model under its selection */
+	GListModel *model = gtk_no_selection_get_model (get_grid_selection (self));
 	g_autoptr(GsApp) first = NULL;
 	const gchar *state = "empty";
 	gdouble end = gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment);
