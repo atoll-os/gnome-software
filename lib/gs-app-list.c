@@ -31,12 +31,42 @@ struct _GsAppList
 {
 	GObject			 parent_instance;
 	GPtrArray		*array;
+	GArray			*pending;	/* (owned) (element-type PendingApp), added and
+						 * not yet checked for duplicates, see gs_app_list_lock() */
 	GMutex			 mutex;
 	guint			 size_peak;
 	GsAppListFlags		 flags;
 	guint			 progress;  /* 0–100 inclusive, or %GS_APP_PROGRESS_UNKNOWN */
 	guint			 custom_progress; /* overrides the 'progress', if not %GS_APP_PROGRESS_UNKNOWN */
 };
+
+/* An app added to the list, with the unique ID it had then: an app is
+ * checked for duplicates as it was when it was added, as a lazy-loaded one
+ * without an ID yet is always added (gs_app_list_add()) */
+typedef struct {
+	GsApp		*app;		/* (owned) */
+	gchar		*unique_id;	/* (owned) (nullable) */
+	gboolean	 wildcard;
+} PendingApp;
+
+static void
+pending_app_clear (PendingApp *pending)
+{
+	g_clear_object (&pending->app);
+	g_clear_pointer (&pending->unique_id, g_free);
+}
+
+static void
+pending_app_add (GArray *pending, GsApp *app)
+{
+	PendingApp entry = {
+		g_object_ref (app),
+		g_strdup (gs_app_get_unique_id (app)),
+		gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD),
+	};
+
+	g_array_append_val (pending, entry);
+}
 
 G_DEFINE_TYPE (GsAppList, gs_app_list, G_TYPE_OBJECT)
 
@@ -68,6 +98,27 @@ static guint signals [SIGNAL_LAST] = { 0 };
  *
  * Since: 3.30
  **/
+static void gs_app_list_merge_pending (GsAppList *list);
+
+/* Locks @list and merges the apps added since it was last read: whoever
+ * reads or changes the list does so through this */
+static GMutexLocker *
+gs_app_list_lock (GsAppList *list)
+{
+	GMutexLocker *locker = g_mutex_locker_new (&list->mutex);
+
+	gs_app_list_merge_pending (list);
+	return locker;
+}
+
+/* Merges the apps added since the list was last read, for the accessors
+ * which read it without holding its lock */
+static void
+gs_app_list_ensure_merged (GsAppList *list)
+{
+	g_autoptr(GMutexLocker) locker = gs_app_list_lock (list);
+}
+
 guint
 gs_app_list_get_progress (GsAppList *list)
 {
@@ -253,6 +304,7 @@ gs_app_list_maybe_unwatch_app (GsAppList *list, GsApp *app)
 guint
 gs_app_list_get_size_peak (GsAppList *list)
 {
+	gs_app_list_ensure_merged (list);
 	return list->size_peak;
 }
 
@@ -314,7 +366,7 @@ gs_app_list_lookup_safe (GsAppList *list, const gchar *unique_id)
 GsApp *
 gs_app_list_lookup (GsAppList *list, const gchar *unique_id)
 {
-	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&list->mutex);
+	g_autoptr(GMutexLocker) locker = gs_app_list_lock (list);
 	return gs_app_list_lookup_safe (list, unique_id);
 }
 
@@ -360,46 +412,6 @@ gs_app_list_add_flag (GsAppList *list, GsAppListFlags flag)
 	}
 }
 
-static gboolean
-gs_app_list_check_for_duplicate (GsAppList *list, GsApp *app)
-{
-	const gchar *id;
-
-	/* adding a wildcard */
-	if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD)) {
-		for (guint i = 0; i < list->array->len; i++) {
-			GsApp *app_tmp = g_ptr_array_index (list->array, i);
-			if (!gs_app_has_quirk (app_tmp, GS_APP_QUIRK_IS_WILDCARD))
-				continue;
-			/* not adding exactly the same wildcard */
-			if (g_strcmp0 (gs_app_get_unique_id (app_tmp),
-				       gs_app_get_unique_id (app)) == 0)
-				return FALSE;
-		}
-		return TRUE;
-	}
-
-	id = gs_app_get_unique_id (app);
-
-	for (guint i = 0; i < list->array->len; i++) {
-		GsApp *app_tmp = g_ptr_array_index (list->array, i);
-
-		if (app_tmp == app)
-			return FALSE;
-
-		/* An existing wildcard does not keep the app from being added.
-		 * Skipping them also avoids comparing their IDs, which is slow
-		 * as they have to be matched part by part. */
-		if (id == NULL || gs_app_has_quirk (app_tmp, GS_APP_QUIRK_IS_WILDCARD))
-			continue;
-
-		if (unique_ids_equal (gs_app_get_unique_id (app_tmp), id))
-			return FALSE;
-	}
-
-	return TRUE;
-}
-
 /* Returns the ID part of a unique ID, or %NULL if the unique ID may be equal
  * to unique IDs with a different ID part, as it does not have the usual five
  * parts, or its ID part is empty or contains a wildcard. */
@@ -426,8 +438,10 @@ unique_id_dup_id_part (const gchar *unique_id)
 }
 
 /* Finds duplicates of many apps without comparing each of them with every app
- * in the list, giving the same result as gs_app_list_check_for_duplicate().
- * Unique IDs can change while apps are refined, so this is only valid while
+ * in the list. An app is a duplicate if the list holds it already, or an app
+ * which is not a wildcard with an equal unique ID (wildcard parts match any
+ * part); a wildcard is a duplicate only of a wildcard with the same unique
+ * ID, and an existing wildcard keeps no app out. Unique IDs can change while apps are refined, so this is only valid while
  * the list mutex is held, and every app added to the list has to be added to
  * the index too. */
 typedef struct {
@@ -440,16 +454,18 @@ typedef struct {
 } GsAppListDupeIndex;
 
 static void
-gs_app_list_dupe_index_add (GsAppListDupeIndex *index, GsApp *app)
+gs_app_list_dupe_index_add (GsAppListDupeIndex *index,
+			    GsApp              *app,
+			    const gchar        *id,
+			    gboolean            wildcard)
 {
-	const gchar *id = gs_app_get_unique_id (app);
 	gchar *id_copy;
 	gchar *id_part;
 	GPtrArray *ids;
 
 	g_hash_table_add (index->apps, app);
 
-	if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD)) {
+	if (wildcard) {
 		if (id == NULL) {
 			index->wildcard_null_id = TRUE;
 			return;
@@ -491,8 +507,12 @@ gs_app_list_dupe_index_init (GsAppListDupeIndex *index, GsAppList *list)
 						       (GDestroyNotify) g_ptr_array_unref);
 	index->loose_ids = g_ptr_array_new ();
 
-	for (guint i = 0; i < list->array->len; i++)
-		gs_app_list_dupe_index_add (index, g_ptr_array_index (list->array, i));
+	for (guint i = 0; i < list->array->len; i++) {
+		GsApp *app = g_ptr_array_index (list->array, i);
+
+		gs_app_list_dupe_index_add (index, app, gs_app_get_unique_id (app),
+					    gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD));
+	}
 }
 
 static void
@@ -515,18 +535,21 @@ unique_id_in_array (GPtrArray *ids, const gchar *unique_id)
 	return FALSE;
 }
 
-/* Returns %TRUE if @app is not a duplicate, like gs_app_list_check_for_duplicate() */
+/* Returns %TRUE if @app, of unique ID @id, is not a duplicate of an app in
+ * @index */
 static gboolean
-gs_app_list_dupe_index_check (GsAppListDupeIndex *index, GsApp *app)
+gs_app_list_dupe_index_check (GsAppListDupeIndex *index,
+			      GsApp              *app,
+			      const gchar        *id,
+			      gboolean            wildcard)
 {
-	const gchar *id = gs_app_get_unique_id (app);
 	g_autofree gchar *id_part = NULL;
 
 	if (g_hash_table_contains (index->apps, app))
 		return FALSE;
 
 	/* adding a wildcard, only exactly the same wildcard is a duplicate */
-	if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD)) {
+	if (wildcard) {
 		if (id == NULL)
 			return !index->wildcard_null_id;
 		return !g_hash_table_contains (index->wildcard_ids, id);
@@ -545,27 +568,54 @@ gs_app_list_dupe_index_check (GsAppListDupeIndex *index, GsApp *app)
 	       !unique_id_in_array (index->loose_ids, id);
 }
 
-typedef enum {
-	GS_APP_LIST_ADD_FLAG_NONE		= 0,
-	GS_APP_LIST_ADD_FLAG_CHECK_FOR_DUPE	= 1 << 0,
-	GS_APP_LIST_ADD_FLAG_LAST
-} GsAppListAddFlag;
-
+/* Adds @app, which is no duplicate. Called with the list's mutex held. */
 static void
-gs_app_list_add_safe (GsAppList *list, GsApp *app, GsAppListAddFlag flag)
+gs_app_list_add_safe (GsAppList *list, GsApp *app)
 {
-	/* check for duplicate */
-	if ((flag & GS_APP_LIST_ADD_FLAG_CHECK_FOR_DUPE) > 0 &&
-	    !gs_app_list_check_for_duplicate (list, app))
-		return;
-
-	/* just use the ref */
 	gs_app_list_maybe_watch_app (list, app);
 	g_ptr_array_add (list->array, g_object_ref (app));
 
 	/* update the historical max */
 	if (list->array->len > list->size_peak)
 		list->size_peak = list->array->len;
+}
+
+/* A copy of @list, whose mutex is held */
+static GsAppList *
+gs_app_list_copy_locked (GsAppList *list)
+{
+	GsAppList *new = gs_app_list_new ();
+
+	for (guint i = 0; i < list->array->len; i++)
+		gs_app_list_add_safe (new, g_ptr_array_index (list->array, i));
+	return new;
+}
+
+/* Adds the apps queued by gs_app_list_add() and gs_app_list_add_list(),
+ * checking them for duplicates at once, as gs_app_list_add() would one by
+ * one. Called with the list's mutex held. */
+static void
+gs_app_list_merge_pending (GsAppList *list)
+{
+	GsAppListDupeIndex index;
+
+	if (list->pending->len == 0)
+		return;
+
+	gs_app_list_dupe_index_init (&index, list);
+	for (guint i = 0; i < list->pending->len; i++) {
+		PendingApp *entry = &g_array_index (list->pending, PendingApp, i);
+
+		if (!gs_app_list_dupe_index_check (&index, entry->app, entry->unique_id, entry->wildcard))
+			continue;
+		gs_app_list_add_safe (list, entry->app);
+		gs_app_list_dupe_index_add (&index, entry->app, entry->unique_id, entry->wildcard);
+	}
+	gs_app_list_dupe_index_clear (&index);
+	g_array_set_size (list->pending, 0);
+
+	/* recalculate global state */
+	gs_app_list_invalidate_progress (list);
 }
 
 /**
@@ -590,10 +640,17 @@ gs_app_list_add (GsAppList *list, GsApp *app)
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (GS_IS_APP (app));
 	locker = g_mutex_locker_new (&list->mutex);
-	gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_CHECK_FOR_DUPE);
 
-	/* recalculate global state */
-	gs_app_list_invalidate_progress (list);
+	/* checked for duplicates with the others added since the list was
+	 * last read, at once (gs_app_list_merge_pending()): checking each
+	 * app alone compares it with every app in the list, so a loop adding
+	 * a category's apps took quadratic time. A list which watches its
+	 * apps takes them at once, for their signals. */
+	pending_app_add (list->pending, app);
+	if (list->flags & (GS_APP_LIST_FLAG_WATCH_APPS |
+			   GS_APP_LIST_FLAG_WATCH_APPS_RELATED |
+			   GS_APP_LIST_FLAG_WATCH_APPS_ADDONS))
+		gs_app_list_merge_pending (list);
 }
 
 /**
@@ -616,7 +673,7 @@ gs_app_list_remove (GsAppList *list, GsApp *app)
 	g_return_val_if_fail (GS_IS_APP_LIST (list), FALSE);
 	g_return_val_if_fail (GS_IS_APP (app), FALSE);
 
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock (list);
 	removed = g_ptr_array_remove (list->array, app);
 	if (removed) {
 		gs_app_list_maybe_unwatch_app (list, app);
@@ -640,38 +697,18 @@ gs_app_list_remove (GsAppList *list, GsApp *app)
 void
 gs_app_list_add_list (GsAppList *list, GsAppList *donor)
 {
-	guint i;
 	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GMutexLocker) donor_locker = NULL;
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (GS_IS_APP_LIST (donor));
 	g_return_if_fail (list != donor);
 
+	donor_locker = gs_app_list_lock (donor);
 	locker = g_mutex_locker_new (&list->mutex);
-
-	/* add each app, checking many of them for duplicates at once to
-	 * not compare each with every app in the list */
-	if (donor->array->len > 1) {
-		GsAppListDupeIndex index;
-
-		gs_app_list_dupe_index_init (&index, list);
-		for (i = 0; i < donor->array->len; i++) {
-			GsApp *app = gs_app_list_index (donor, i);
-			if (!gs_app_list_dupe_index_check (&index, app))
-				continue;
-			gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_NONE);
-			gs_app_list_dupe_index_add (&index, app);
-		}
-		gs_app_list_dupe_index_clear (&index);
-	} else {
-		for (i = 0; i < donor->array->len; i++) {
-			GsApp *app = gs_app_list_index (donor, i);
-			gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_CHECK_FOR_DUPE);
-		}
-	}
-
-	/* recalculate global state */
-	gs_app_list_invalidate_progress (list);
+	for (guint i = 0; i < donor->array->len; i++)
+		pending_app_add (list->pending, g_ptr_array_index (donor->array, i));
+	gs_app_list_merge_pending (list);
 }
 
 /**
@@ -688,6 +725,7 @@ gs_app_list_add_list (GsAppList *list, GsAppList *donor)
 GsApp *
 gs_app_list_index (GsAppList *list, guint idx)
 {
+	gs_app_list_ensure_merged (list);
 	return GS_APP (g_ptr_array_index (list->array, idx));
 }
 
@@ -705,6 +743,7 @@ guint
 gs_app_list_length (GsAppList *list)
 {
 	g_return_val_if_fail (GS_IS_APP_LIST (list), 0);
+	gs_app_list_ensure_merged (list);
 	return list->array->len;
 }
 
@@ -732,7 +771,7 @@ gs_app_list_remove_all (GsAppList *list)
 {
 	g_autoptr(GMutexLocker) locker = NULL;
 	g_return_if_fail (GS_IS_APP_LIST (list));
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock (list);
 	gs_app_list_remove_all_safe (list);
 }
 
@@ -757,17 +796,17 @@ gs_app_list_filter (GsAppList *list, GsAppListFilterFunc func, gpointer user_dat
 	g_return_if_fail (GS_IS_APP_LIST (list));
 	g_return_if_fail (func != NULL);
 
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock (list);
 
 	/* deep copy to a temp list and clear the current one */
-	old = gs_app_list_copy (list);
+	old = gs_app_list_copy_locked (list);
 	gs_app_list_remove_all_safe (list);
 
 	/* see if any of the apps need filtering */
 	for (i = 0; i < old->array->len; i++) {
 		app = gs_app_list_index (old, i);
 		if (func (app, user_data))
-			gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_NONE);
+			gs_app_list_add_safe (list, app);
 	}
 }
 
@@ -801,7 +840,7 @@ gs_app_list_sort (GsAppList *list, GsAppListSortFunc func, gpointer user_data)
 	g_autoptr(GMutexLocker) locker = NULL;
 	GsAppListSortHelper helper;
 	g_return_if_fail (GS_IS_APP_LIST (list));
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock (list);
 	helper.func = func;
 	helper.user_data = user_data;
 	g_ptr_array_sort_with_data (list->array, gs_app_list_sort_cb, &helper);
@@ -835,7 +874,7 @@ gs_app_list_truncate (GsAppList *list, guint length)
 	}
 
 	/* remove the apps in the positions larger than the length */
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock (list);
 	g_ptr_array_set_size (list->array, length);
 }
 
@@ -857,9 +896,9 @@ gs_app_list_randomize (GsAppList *list)
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock (list);
 
-	if (!gs_app_list_length (list))
+	if (list->array->len == 0)
 		return;
 
 	rand = g_rand_new ();
@@ -868,7 +907,7 @@ gs_app_list_randomize (GsAppList *list)
 
 	/* Fisher–Yates shuffle of the array.
 	 * See https://en.wikipedia.org/wiki/Fisher%E2%80%93Yates_shuffle */
-	for (guint i = gs_app_list_length (list) - 1; i >= 1; i--) {
+	for (guint i = list->array->len - 1; i >= 1; i--) {
 		gpointer tmp;
 		guint j = g_rand_int_range (rand, 0, i + 1);
 
@@ -970,7 +1009,7 @@ gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
 
 	g_return_if_fail (GS_IS_APP_LIST (list));
 
-	locker = g_mutex_locker_new (&list->mutex);
+	locker = gs_app_list_lock (list);
 
 	/* a hash table to hold apps with unique app ids */
 	hash = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
@@ -978,7 +1017,7 @@ gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
 	kept_apps = g_hash_table_new (g_direct_hash, g_direct_equal);
 
 	for (guint i = 0; i < list->array->len; i++) {
-		GsApp *app = gs_app_list_index (list, i);
+		GsApp *app = g_ptr_array_index (list->array, i);
 		GsApp *found = NULL;
 		g_autoptr(GPtrArray) keys = NULL;
 
@@ -1014,14 +1053,14 @@ gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
 	}
 
 	/* deep copy to a temp list and clear the current one */
-	old = gs_app_list_copy (list);
+	old = gs_app_list_copy_locked (list);
 	gs_app_list_remove_all_safe (list);
 
 	/* add back the apps we want to keep */
 	for (guint i = 0; i < old->array->len; i++) {
 		GsApp *app = gs_app_list_index (old, i);
 		if (g_hash_table_contains (kept_apps, app)) {
-			gs_app_list_add_safe (list, app, GS_APP_LIST_ADD_FLAG_NONE);
+			gs_app_list_add_safe (list, app);
 			/* In case the same instance is in the 'list' multiple times */
 			g_hash_table_remove (kept_apps, app);
 		}
@@ -1041,17 +1080,12 @@ gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
 GsAppList *
 gs_app_list_copy (GsAppList *list)
 {
-	GsAppList *new;
-	guint i;
+	g_autoptr(GMutexLocker) locker = NULL;
 
 	g_return_val_if_fail (GS_IS_APP_LIST (list), NULL);
 
-	new = gs_app_list_new ();
-	for (i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		gs_app_list_add_safe (new, app, GS_APP_LIST_ADD_FLAG_NONE);
-	}
-	return new;
+	locker = gs_app_list_lock (list);
+	return gs_app_list_copy_locked (list);
 }
 
 static void
@@ -1083,6 +1117,7 @@ gs_app_list_finalize (GObject *object)
 {
 	GsAppList *list = GS_APP_LIST (object);
 	g_ptr_array_unref (list->array);
+	g_array_unref (list->pending);
 	g_mutex_clear (&list->mutex);
 	G_OBJECT_CLASS (gs_app_list_parent_class)->finalize (object);
 }
@@ -1130,6 +1165,8 @@ gs_app_list_init (GsAppList *list)
 {
 	g_mutex_init (&list->mutex);
 	list->array = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
+	list->pending = g_array_new (FALSE, FALSE, sizeof (PendingApp));
+	g_array_set_clear_func (list->pending, (GDestroyNotify) pending_app_clear);
 	list->custom_progress = GS_APP_PROGRESS_UNKNOWN;
 }
 

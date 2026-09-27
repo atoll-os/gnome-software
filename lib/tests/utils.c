@@ -887,6 +887,46 @@ gs_app_list_add_list_dedupe_func (void)
 	g_assert_cmpuint (gs_app_list_length (list_at_once), ==, G_N_ELEMENTS (dest_apps) + 9);
 }
 
+/* Apps added one by one are checked for duplicates when the list is next
+ * read, all at once: against each other and against the apps the list held */
+static void
+gs_app_list_pending_dedupe_func (void)
+{
+	g_autoptr(GsAppList) list = gs_app_list_new ();
+	g_autoptr(GsApp) a = app_new_with_unique_id ("system/flatpak/flathub/org.a/stable", FALSE);
+	g_autoptr(GsApp) a2 = app_new_with_unique_id ("system/flatpak/flathub/org.a/stable", FALSE);
+	g_autoptr(GsApp) b = app_new_with_unique_id ("system/flatpak/flathub/org.b/stable", FALSE);
+	g_autoptr(GsApp) b2 = app_new_with_unique_id ("*/*/*/org.b/*", FALSE);
+	g_autoptr(GsApp) w = app_new_with_unique_id ("*/*/*/org.c/*", TRUE);
+	g_autoptr(GsApp) w2 = app_new_with_unique_id ("*/*/*/org.c/*", TRUE);
+
+	gs_app_list_add (list, a);
+	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
+
+	/* against the list, within the batch, the same instance, wildcards */
+	gs_app_list_add (list, a2);
+	gs_app_list_add (list, b);
+	gs_app_list_add (list, b2);
+	gs_app_list_add (list, b);
+	gs_app_list_add (list, w);
+	gs_app_list_add (list, w2);
+	g_assert_cmpuint (gs_app_list_length (list), ==, 3);
+	g_assert_true (gs_app_list_index (list, 0) == a);
+	g_assert_true (gs_app_list_index (list, 1) == b);
+	g_assert_true (gs_app_list_index (list, 2) == w);
+	g_assert_cmpuint (gs_app_list_get_size_peak (list), ==, 3);
+
+	/* many apps add in linear time: this took seconds one by one */
+	for (guint i = 0; i < 20000; i++) {
+		g_autofree gchar *id = g_strdup_printf ("system/flatpak/flathub/org.n%u/stable", i);
+		g_autoptr(GsApp) app = app_new_with_unique_id (id, FALSE);
+
+		gs_app_list_add (list, app);
+		gs_app_list_add (list, app);
+	}
+	g_assert_cmpuint (gs_app_list_length (list), ==, 20003);
+}
+
 static void
 gs_app_list_func (void)
 {
@@ -1020,6 +1060,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app/state-recover", gs_app_state_recover_func);
 	g_test_add_func ("/gnome-software/lib/app{addons}", gs_app_addons_func);
 	g_test_add_func ("/gnome-software/lib/app{unique-id}", gs_app_unique_id_func);
+	g_test_add_func ("/gnome-software/lib/app/list{pending-dedupe}", gs_app_list_pending_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{provided-items}", gs_app_provided_items_func);
 	g_test_add_data_func ("/gnome-software/lib/app{thread}", debug, gs_app_thread_func);
 	g_test_add_func ("/gnome-software/lib/app{list}", gs_app_list_func);
