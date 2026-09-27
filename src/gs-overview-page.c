@@ -56,6 +56,7 @@ struct _GsOverviewPage
 	gchar			*keys[SECTION_LAST];	/* (nullable), the queries shown */
 	gboolean		 watching;	/* whether @keys are watched: while shown, and for the first load */
 	GsResultModel		*models[SECTION_LAST];	/* the keys each section shows */
+	gboolean		 bound[SECTION_LAST];	/* whether the section's flow box shows its model */
 	GPtrArray		*shown_keys[SECTION_LAST];	/* (nullable), the keys of the result shown last */
 	gboolean		 settled;	/* no section and no category waits for a first load */
 	gboolean		 loading_categories;
@@ -233,41 +234,23 @@ gs_overview_page_new_query (GsOverviewPage *self,
 	}
 }
 
-static GObject *
-model_item_cb (GRefString *key,
-	       gpointer    user_data)
-{
-	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
-
-	return G_OBJECT (gs_store_get_handle (self->store, key));
-}
-
 static GtkWidget *
 create_tile_cb (gpointer item,
 		gpointer user_data)
 {
 	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
-	g_autoptr(GsApp) app = gs_store_dup_object (self->store, gs_app_handle_get_key (GS_APP_HANDLE (item)));
-	GtkWidget *tile = gs_summary_tile_new (app);
 
-	gs_app_tile_set_store (GS_APP_TILE (tile), self->store);
-	return tile;
+	return gs_summary_tile_new_for_handle (self->store, GS_APP_HANDLE (item), FALSE);
 }
 
+/* Shows the latest release date of the app on hover */
 static GtkWidget *
 create_recent_tile_cb (gpointer item,
 		       gpointer user_data)
 {
-	GtkWidget *tile = create_tile_cb (item, user_data);
-	GsApp *app = gs_app_tile_get_app (GS_APP_TILE (tile));
-	g_autofree gchar *release_date_tooltip = NULL;
+	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
 
-	/* Shows the latest release date of the app in
-	   relative format (e.g. "10 days ago") on hover. */
-	if (app != NULL)
-		release_date_tooltip = gs_utils_time_to_datestring (gs_app_get_release_date (app));
-	gtk_widget_set_tooltip_text (tile, release_date_tooltip);
-	return tile;
+	return gs_summary_tile_new_for_handle (self->store, GS_APP_HANDLE (item), TRUE);
 }
 
 /* The keys of @keys (element-type GRefString) in the order @model shows
@@ -387,10 +370,10 @@ show_tiles (GsOverviewPage *self,
 		g_ptr_array_set_size (keys, 0);
 	}
 
-	if (g_object_get_data (G_OBJECT (box), "gs-overview-bound") == NULL) {
+	if (!self->bound[section]) {
 		gtk_flow_box_bind_model (GTK_FLOW_BOX (box), G_LIST_MODEL (self->models[section]),
 					 create_func, self, NULL);
-		g_object_set_data (G_OBJECT (box), "gs-overview-bound", GINT_TO_POINTER (TRUE));
+		self->bound[section] = TRUE;
 	}
 	gs_result_model_set_keys (self->models[section], (GRefString **) keys->pdata, keys->len);
 	gtk_widget_set_visible (box, keys->len > 0);
@@ -527,9 +510,20 @@ gs_overview_page_refresh (GsOverviewPage *self)
 static guint32
 gs_overview_page_get_meta_gen (GsOverviewPage *self)
 {
-	g_autoptr(GArray) gens = gs_store_dup_gens (self->store);
+	GsGens sum;
 
-	return gs_gens_array_sum_meta (gens);
+	gs_state_sum_gens (gs_store_get_state (self->store), &sum);
+	return sum.meta;
+}
+
+/* Loads the categories, or loads them again once the running load is done */
+static void
+request_categories_load (GsOverviewPage *self)
+{
+	if (self->loading_categories)
+		self->load_categories_again = TRUE;
+	else
+		gs_overview_page_load_categories (self);
 }
 
 /* The categories are not a result set: they are loaded again when the
@@ -539,10 +533,7 @@ gs_overview_page_update_categories (GsOverviewPage *self)
 {
 	if (gs_overview_page_get_meta_gen (self) <= self->categories_meta)
 		return;
-	if (self->loading_categories)
-		self->load_categories_again = TRUE;
-	else
-		gs_overview_page_load_categories (self);
+	request_categories_load (self);
 }
 
 static void
@@ -550,20 +541,16 @@ gs_overview_page_store_committed_cb (GsStore        *store,
 				     GsCommit       *commit,
 				     GsOverviewPage *self)
 {
-	gboolean relevant = FALSE;
-
 	/* while hidden, the page loads them when it is shown again */
 	if (commit->changes->sources->len > 0 && self->watching)
 		gs_overview_page_update_categories (self);
 
-	for (guint i = 0; !relevant && i < commit->changes->queries->len; i++) {
-		const gchar *query = g_ptr_array_index (commit->changes->queries, i);
-
-		for (guint j = 0; !relevant && j < SECTION_LAST; j++)
-			relevant = g_strcmp0 (query, self->keys[j]) == 0;
+	for (guint i = 0; i < SECTION_LAST; i++) {
+		if (gs_changeset_has_query (commit->changes, self->keys[i])) {
+			gs_overview_page_refresh (self);
+			return;
+		}
 	}
-	if (relevant)
-		gs_overview_page_refresh (self);
 }
 
 /* Watches the query of each section. The store loads them, and loads them
@@ -616,10 +603,7 @@ gs_overview_page_watch (GsOverviewPage *self)
 			GS_UI_TRACE_EVENT ("load-start", "overview");
 
 		/* the category sizes depend on the filters too */
-		if (self->loading_categories)
-			self->load_categories_again = TRUE;
-		else
-			gs_overview_page_load_categories (self);
+		request_categories_load (self);
 	}
 
 	gs_overview_page_refresh (self);
@@ -1377,7 +1361,8 @@ gs_overview_page_setup (GsPage *page,
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
 	for (i = 0; i < SECTION_LAST; i++)
-		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE, model_item_cb, self, NULL);
+		self->models[i] = gs_result_model_new (GS_TYPE_APP_HANDLE, gs_store_handle_item_func,
+						       g_object_ref (self->store), g_object_unref);
 	g_signal_connect_object (self->store, "committed",
 				 G_CALLBACK (gs_overview_page_store_committed_cb), self, 0);
 	self->settings = g_settings_new ("org.gnome.software");

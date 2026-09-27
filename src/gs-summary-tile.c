@@ -313,3 +313,34 @@ gs_summary_tile_new (GsApp *app)
 			     "app", app,
 			     NULL);
 }
+
+/**
+ * gs_summary_tile_new_for_handle:
+ * @store: the store @handle belongs to
+ * @handle: the handle of the app to show
+ * @release_date_tooltip: whether the tile shows the app's latest release
+ *   date on hover
+ *
+ * Makes a tile for the app of @handle, bound to @store. It shows a loading
+ * tile when the store has no object for the handle's key.
+ *
+ * Returns: (transfer floating): a new #GsSummaryTile
+ */
+GtkWidget *
+gs_summary_tile_new_for_handle (GsStore     *store,
+				GsAppHandle *handle,
+				gboolean     release_date_tooltip)
+{
+	g_autoptr(GsApp) app = gs_store_dup_object (store, gs_app_handle_get_key (handle));
+	g_autofree gchar *tooltip = NULL;
+	GtkWidget *tile = gs_summary_tile_new (app);
+
+	gs_app_tile_set_store (GS_APP_TILE (tile), store);
+	if (!release_date_tooltip || app == NULL)
+		return tile;
+
+	/* the latest release date in relative format (e.g. "10 days ago") */
+	tooltip = gs_utils_time_to_datestring (gs_app_get_release_date (app));
+	gtk_widget_set_tooltip_text (tile, tooltip);
+	return tile;
+}

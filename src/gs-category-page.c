@@ -17,6 +17,7 @@
 #include "gs-common.h"
 #include "gs-featured-carousel.h"
 #include "gs-header-scrollable.h"
+#include "gs-key-diff.h"
 #include "gs-result-model.h"
 #include "gs-store.h"
 #include "gs-summary-tile.h"
@@ -163,37 +164,32 @@ create_placeholder_cb (gpointer item,
 /* A tile of a flow box; a flow box is bound to a model, so its tiles stay
  * while their keys stay */
 static GtkWidget *
-create_tile_cb (gpointer item,
-		gpointer user_data)
+new_tile (GsCategoryPage *self,
+	  gpointer        item,
+	  gboolean        release_date_tooltip)
 {
-	GsCategoryPage *self = GS_CATEGORY_PAGE (user_data);
-	g_autoptr(GsApp) app = dup_app_for_item (self, item);
-	GtkWidget *tile;
+	GtkWidget *tile = gs_summary_tile_new_for_handle (self->store, GS_APP_HANDLE (item),
+							  release_date_tooltip);
+	GsApp *app = gs_app_tile_get_app (GS_APP_TILE (tile));
 
 	if (app != NULL)
 		queue_icon_download (self, app);
-	tile = gs_summary_tile_new (app);
-	gs_app_tile_set_store (GS_APP_TILE (tile), self->store);
 	return tile;
 }
 
 static GtkWidget *
+create_tile_cb (gpointer item,
+		gpointer user_data)
+{
+	return new_tile (GS_CATEGORY_PAGE (user_data), item, FALSE);
+}
+
+/* Shows the latest release date of the app on hover */
+static GtkWidget *
 create_recent_tile_cb (gpointer item,
 		       gpointer user_data)
 {
-	GsCategoryPage *self = GS_CATEGORY_PAGE (user_data);
-	GtkWidget *tile = create_tile_cb (item, user_data);
-	g_autoptr(GsApp) app = dup_app_for_item (self, item);
-	g_autofree gchar *release_date_tooltip = NULL;
-
-	if (app == NULL)
-		return tile;
-
-	/* Shows the latest release date of the app in relative format
-	 * (e.g. "10 days ago") on hover. */
-	release_date_tooltip = gs_utils_time_to_datestring (gs_app_get_release_date (app));
-	gtk_widget_set_tooltip_text (tile, release_date_tooltip);
-	return tile;
+	return new_tile (GS_CATEGORY_PAGE (user_data), item, TRUE);
 }
 
 /* Shows @n_placeholders loading tiles in @flow_box */
@@ -369,15 +365,24 @@ result_is_settled (const GsResultSet *result)
 	       (result->loaded || gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED);
 }
 
+/* The keys of @entries (element-type GsCategoryEntry), unowned */
+static GPtrArray *
+entry_keys (GPtrArray *entries)
+{
+	GPtrArray *keys = g_ptr_array_sized_new (entries->len);
+
+	for (guint i = 0; i < entries->len; i++)
+		g_ptr_array_add (keys, ((const GsCategoryEntry *) g_ptr_array_index (entries, i))->key);
+	return keys;
+}
+
 static void
 set_section_keys (GsCategoryPage *self,
 		  Section         section,
 		  GPtrArray      *entries)
 {
-	g_autoptr(GPtrArray) keys = g_ptr_array_sized_new (entries->len);
+	g_autoptr(GPtrArray) keys = entry_keys (entries);
 
-	for (guint i = 0; i < entries->len; i++)
-		g_ptr_array_add (keys, ((const GsCategoryEntry *) g_ptr_array_index (entries, i))->key);
 	gs_result_model_set_keys (self->models[section], (GRefString **) keys->pdata, keys->len);
 }
 
@@ -390,14 +395,11 @@ set_carousel (GsCategoryPage        *self,
 	      GPtrArray             *apps)
 {
 	g_autoptr(GsAppList) list = gs_app_list_new ();
-	gboolean same = (entries->len == self->carousel_keys->len);
+	g_autoptr(GPtrArray) keys = entry_keys (entries);
 
-	for (guint i = 0; same && i < entries->len; i++) {
-		const GsCategoryEntry *entry = g_ptr_array_index (entries, i);
-
-		same = (entry->key == g_ptr_array_index (self->carousel_keys, i));
-	}
-	if (same && self->content_valid)
+	if (self->content_valid &&
+	    gs_keys_equal ((GRefString **) keys->pdata, keys->len,
+			   (GRefString **) self->carousel_keys->pdata, self->carousel_keys->len))
 		return;
 
 	g_ptr_array_set_size (self->carousel_keys, 0);
@@ -416,15 +418,10 @@ static gboolean
 same_keys (GPtrArray *shown,
 	   GPtrArray *keys)
 {
-	if (shown == keys)
-		return TRUE;
-	if (shown == NULL || keys == NULL || shown->len != keys->len)
-		return FALSE;
-	for (guint i = 0; i < keys->len; i++) {
-		if (g_ptr_array_index (shown, i) != g_ptr_array_index (keys, i))
-			return FALSE;
-	}
-	return TRUE;
+	if (shown == NULL || keys == NULL)
+		return shown == keys;
+	return gs_keys_equal ((GRefString **) shown->pdata, shown->len,
+			      (GRefString **) keys->pdata, keys->len);
 }
 
 static void
@@ -690,19 +687,9 @@ store_committed_cb (GsStore        *store,
 		    GsCommit       *commit,
 		    GsCategoryPage *self)
 {
-	GPtrArray *queries = commit->changes->queries;
-
-	if (self->main_key == NULL)
-		return;
-	for (guint i = 0; i < queries->len; i++) {
-		const gchar *query = g_ptr_array_index (queries, i);
-
-		if (g_str_equal (query, self->main_key) ||
-		    g_strcmp0 (query, self->featured_key) == 0) {
-			gs_category_page_refresh (self);
-			return;
-		}
-	}
+	if (gs_changeset_has_query (commit->changes, self->main_key) ||
+	    gs_changeset_has_query (commit->changes, self->featured_key))
+		gs_category_page_refresh (self);
 }
 
 /* The filters are part of the queries: the page shows the result sets of

@@ -17,5 +17,9 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (GsSummaryTile, gs_summary_tile, GS, SUMMARY_TILE, GsAppTile)
 
 GtkWidget	*gs_summary_tile_new	(GsApp		*app);
+GtkWidget	*gs_summary_tile_new_for_handle
+					(GsStore	*store,
+					 GsAppHandle	*handle,
+					 gboolean	 release_date_tooltip);
 
 G_END_DECLS
