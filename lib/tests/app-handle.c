@@ -340,6 +340,46 @@ test_no_record (Fixture       *fx,
 	g_assert_cmpuint (n_notified (fx, "version"), ==, 0);
 }
 
+/* The record's fields win once it has them; the object answers for what the
+ * record does not hold, and for a handle without a record. */
+static void
+test_or_app (Fixture       *fx,
+	     gconstpointer  data)
+{
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App1");
+	g_autoptr(GRefString) key = key_n (4);
+	g_autoptr(GsAppHandle) unknown = gs_store_get_handle (fx->store, key);
+
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "Object name");
+	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, "Object summary");
+	gs_app_set_license (app, GS_APP_QUALITY_NORMAL, "GPL-2.0-or-later");
+	gs_app_set_developer_name (app, "Object developer");
+	gs_app_set_kind (app, AS_COMPONENT_KIND_CONSOLE_APP);
+	gs_app_set_state (app, GS_APP_STATE_INSTALLED);
+
+	/* the record's name, summary, kind and state; the object's license
+	 * and developer, which the record does not have */
+	g_assert_cmpstr (gs_app_handle_get_name_or_app (fx->handle, app), ==, "App");
+	g_assert_cmpstr (gs_app_handle_get_summary_or_app (fx->handle, app), ==, "Does things");
+	g_assert_cmpstr (gs_app_handle_get_license_or_app (fx->handle, app), ==, "GPL-2.0-or-later");
+	g_assert_true (gs_app_handle_get_license_is_free_or_app (fx->handle, app));
+	g_assert_cmpstr (gs_app_handle_get_developer_or_app (fx->handle, app), ==, "Object developer");
+	g_assert_cmpint (gs_app_handle_get_kind_or_app (fx->handle, app), ==, AS_COMPONENT_KIND_DESKTOP_APP);
+	g_assert_true (gs_app_handle_is_application_or_app (fx->handle, app));
+	g_assert_false (gs_app_handle_is_installed_or_app (fx->handle, app));
+
+	/* no record: all the object's */
+	g_assert_cmpstr (gs_app_handle_get_name_or_app (unknown, app), ==, "Object name");
+	g_assert_cmpint (gs_app_handle_get_kind_or_app (unknown, app), ==, AS_COMPONENT_KIND_CONSOLE_APP);
+	g_assert_true (gs_app_handle_is_installed_or_app (unknown, app));
+	g_assert_cmpstr (gs_app_handle_get_name_or_app (NULL, app), ==, "Object name");
+
+	/* no object either */
+	g_assert_null (gs_app_handle_get_name_or_app (unknown, NULL));
+	g_assert_false (gs_app_handle_get_license_is_free_or_app (unknown, NULL));
+	g_assert_false (gs_app_handle_is_installed_or_app (NULL, NULL));
+}
+
 int
 main (int argc, char **argv)
 {
@@ -355,6 +395,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/cache-size-only", Fixture, NULL, fixture_setup, test_cache_size_only, fixture_teardown);
 	g_test_add ("/app-handle/job-progress", Fixture, NULL, fixture_setup, test_job_progress, fixture_teardown);
 	g_test_add ("/app-handle/no-record", Fixture, NULL, fixture_setup, test_no_record, fixture_teardown);
+	g_test_add ("/app-handle/or-app", Fixture, NULL, fixture_setup, test_or_app, fixture_teardown);
 
 	return g_test_run ();
 }

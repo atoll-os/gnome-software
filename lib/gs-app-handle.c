@@ -694,3 +694,190 @@ gs_app_handle_dup_permissions_or_app (GsAppHandle *self,
 		return (meta->permissions != NULL) ? g_object_ref (meta->permissions) : NULL;
 	return gs_app_dup_permissions (app);
 }
+
+/* A string field of the metadata part, once the store has read it, and
+ * @app's own otherwise: a record whose metadata part says nothing of the
+ * field (it came from an install-only fact, or the field was not asked
+ * for) does not hide what the object knows. */
+static const gchar *
+meta_string_or_app (GsAppHandle  *self,
+		    gsize         offset,
+		    GsApp        *app,
+		    const gchar *(*app_getter) (GsApp *app))
+{
+	const gchar *value = meta_string (meta_of ((self != NULL) ? self->record : NULL), offset);
+
+	if (value != NULL)
+		return value;
+	return (app != NULL) ? app_getter (app) : NULL;
+}
+
+/**
+ * gs_app_handle_get_name_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * The record's name once the store has read it, and @app's own otherwise
+ * (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: (nullable): the name, valid until the next commit
+ */
+const gchar *
+gs_app_handle_get_name_or_app (GsAppHandle *self,
+			       GsApp       *app)
+{
+	return meta_string_or_app (self, G_STRUCT_OFFSET (GsAppMeta, name), app, gs_app_get_name);
+}
+
+/**
+ * gs_app_handle_get_summary_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * As gs_app_handle_get_name_or_app(), for the summary.
+ *
+ * Returns: (nullable): the summary, valid until the next commit
+ */
+const gchar *
+gs_app_handle_get_summary_or_app (GsAppHandle *self,
+				  GsApp       *app)
+{
+	return meta_string_or_app (self, G_STRUCT_OFFSET (GsAppMeta, summary), app, gs_app_get_summary);
+}
+
+/**
+ * gs_app_handle_get_description_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * As gs_app_handle_get_name_or_app(), for the description.
+ *
+ * Returns: (nullable): the description, valid until the next commit
+ */
+const gchar *
+gs_app_handle_get_description_or_app (GsAppHandle *self,
+				      GsApp       *app)
+{
+	return meta_string_or_app (self, G_STRUCT_OFFSET (GsAppMeta, description), app, gs_app_get_description);
+}
+
+/**
+ * gs_app_handle_get_developer_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * As gs_app_handle_get_name_or_app(), for the developer's name.
+ *
+ * Returns: (nullable): the developer's name, valid until the next commit
+ */
+const gchar *
+gs_app_handle_get_developer_or_app (GsAppHandle *self,
+				    GsApp       *app)
+{
+	return meta_string_or_app (self, G_STRUCT_OFFSET (GsAppMeta, developer), app, gs_app_get_developer_name);
+}
+
+/**
+ * gs_app_handle_get_license_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * As gs_app_handle_get_name_or_app(), for the SPDX license.
+ *
+ * Returns: (nullable): the license, valid until the next commit
+ */
+const gchar *
+gs_app_handle_get_license_or_app (GsAppHandle *self,
+				  GsApp       *app)
+{
+	return meta_string_or_app (self, G_STRUCT_OFFSET (GsAppMeta, license), app, gs_app_get_license);
+}
+
+/**
+ * gs_app_handle_get_license_is_free_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * Whether the license gs_app_handle_get_license_or_app() returns is free,
+ * as gs_app_set_license() decides it.
+ *
+ * Returns: %TRUE if the license is known and free
+ */
+gboolean
+gs_app_handle_get_license_is_free_or_app (GsAppHandle *self,
+					  GsApp       *app)
+{
+	const gchar *license = meta_string (meta_of ((self != NULL) ? self->record : NULL),
+					    G_STRUCT_OFFSET (GsAppMeta, license));
+
+	if (license != NULL)
+		return as_license_is_free_license (license);
+	return (app != NULL) && gs_app_get_license_is_free (app);
+}
+
+/**
+ * gs_app_handle_get_kind_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * The record's kind once the store knows it, and @app's own otherwise.
+ *
+ * Returns: an #AsComponentKind
+ */
+AsComponentKind
+gs_app_handle_get_kind_or_app (GsAppHandle *self,
+			       GsApp       *app)
+{
+	AsComponentKind kind = record_kind ((self != NULL) ? self->record : NULL);
+
+	if (kind != AS_COMPONENT_KIND_UNKNOWN)
+		return kind;
+	return (app != NULL) ? gs_app_get_kind (app) : AS_COMPONENT_KIND_UNKNOWN;
+}
+
+/**
+ * gs_app_handle_is_application_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * As gs_app_is_application(), from gs_app_handle_get_kind_or_app().
+ *
+ * Returns: %TRUE for an app rather than generic software
+ */
+gboolean
+gs_app_handle_is_application_or_app (GsAppHandle *self,
+				     GsApp       *app)
+{
+	switch (gs_app_handle_get_kind_or_app (self, app)) {
+	case AS_COMPONENT_KIND_DESKTOP_APP:
+	case AS_COMPONENT_KIND_CONSOLE_APP:
+	case AS_COMPONENT_KIND_WEB_APP:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/**
+ * gs_app_handle_is_installed_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: (nullable): a #GsApp
+ *
+ * As gs_app_is_installed(), from gs_app_handle_state_to_show().
+ *
+ * Returns: %TRUE if the app shows as installed
+ */
+gboolean
+gs_app_handle_is_installed_or_app (GsAppHandle *self,
+				   GsApp       *app)
+{
+	GsAppState state;
+
+	if (!gs_app_handle_is_known (self) && app == NULL)
+		return FALSE;
+	state = gs_app_handle_state_to_show (self, app);
+	return state == GS_APP_STATE_INSTALLED ||
+	       state == GS_APP_STATE_UPDATABLE ||
+	       state == GS_APP_STATE_UPDATABLE_LIVE ||
+	       state == GS_APP_STATE_REMOVING;
+}
