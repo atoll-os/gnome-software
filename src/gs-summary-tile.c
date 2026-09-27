@@ -91,21 +91,28 @@ gs_summary_tile_refresh (GsAppTile *self)
 	GsSummaryTile *tile = GS_SUMMARY_TILE (self);
 	GsAppIconsState app_icons_state;
 	GsApp *app = gs_app_tile_get_app (self);
+	GsAppHandle *handle = gs_app_tile_get_handle (self);
 	gboolean installed;
 	gboolean matches_hardware;
 	g_autofree gchar *name = NULL;
+	const gchar *app_name;
 	const gchar *summary;
 
 	if (app == NULL)
 		return;
 
+	/* the store's record once it knows the app (ARCHITECTURE.md, 9.4);
+	 * the icons' download state is not in it, and is read off the
+	 * object */
+	app_name = gs_app_handle_get_name_or_app (handle, app);
+
 	gtk_image_set_pixel_size (GTK_IMAGE (tile->image), 64);
 	gtk_stack_set_visible_child_name (GTK_STACK (tile->stack), "content");
 
 	/* set name */
-	gtk_label_set_label (GTK_LABEL (tile->name), gs_app_get_name (app));
+	gtk_label_set_label (GTK_LABEL (tile->name), app_name);
 
-	summary = gs_app_get_summary (app);
+	summary = gs_app_handle_get_summary_or_app (handle, app);
 	gtk_label_set_label (GTK_LABEL (tile->summary), summary);
 	gtk_widget_set_visible (tile->summary, summary && summary[0]);
 
@@ -139,34 +146,34 @@ gs_summary_tile_refresh (GsAppTile *self)
 	case GS_APP_STATE_UPDATABLE_LIVE:
 		installed = TRUE;
 		name = g_strdup_printf (_("%s (Installed)"),
-					gs_app_get_name (app));
+					app_name);
 		break;
 	case GS_APP_STATE_INSTALLING:
 		installed = FALSE;
 		name = g_strdup_printf (_("%s (Installing)"),
-					gs_app_get_name (app));
+					app_name);
 		break;
 	case GS_APP_STATE_DOWNLOADING:
 		installed = FALSE;
 		name = g_strdup_printf (_("%s (Downloading)"),
-					gs_app_get_name (app));
+					app_name);
 		break;
 	case GS_APP_STATE_REMOVING:
 		installed = TRUE;
 		name = g_strdup_printf (_("%s (Removing)"),
-					gs_app_get_name (app));
+					app_name);
 		break;
 	case GS_APP_STATE_QUEUED_FOR_INSTALL:
 	case GS_APP_STATE_AVAILABLE:
 	default:
 		installed = FALSE;
-		name = g_strdup (gs_app_get_name (app));
+		name = g_strdup (app_name);
 		break;
 	}
 
 	gtk_widget_set_visible (tile->bin, installed);
 
-	if (gs_app_has_quirk (app, GS_APP_QUIRK_HARDWARE_MATCHED)) {
+	if (gs_app_handle_has_quirk_or_app (handle, app, GS_APP_QUIRK_HARDWARE_MATCHED)) {
 		matches_hardware = TRUE;
 	} else {
 		matches_hardware = FALSE;
@@ -179,7 +186,7 @@ gs_summary_tile_refresh (GsAppTile *self)
 	if (name != NULL) {
 		gtk_accessible_update_property (GTK_ACCESSIBLE (tile),
 						GTK_ACCESSIBLE_PROPERTY_LABEL, name,
-						GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, gs_app_get_summary (app),
+						GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, summary,
 						-1);
 	}
 }

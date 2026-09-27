@@ -726,35 +726,35 @@ update_relations_list (GsHardwareSupportContextDialog *self)
 		icon_name = "device-support-desktop-symbolic";
 		/* Translators: It’s unknown whether this app is supported on
 		 * the current hardware. The placeholder is the app name. */
-		title = g_strdup_printf (_("%s probably works on this device"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s probably works on this device"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		css_class = "grey";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_UNIMPORTANT:
 		icon_name = "device-supported-symbolic";
 		/* Translators: The app will work on the current hardware.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s works on this device"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s works on this device"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		css_class = "green";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_INFORMATION:
 		icon_name = "device-supported-symbolic";
 		/* Translators: The app will possbily work on the current hardware.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s possibly works on this device"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s possibly works on this device"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		css_class = "yellow";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_WARNING:
 		icon_name = "device-support-unknown-symbolic";
 		/* Translators: The app may not work fully on the current hardware.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s will not work properly on this device"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s will not work properly on this device"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		css_class = "orange";
 		break;
 	case GS_CONTEXT_DIALOG_ROW_IMPORTANCE_IMPORTANT:
 		icon_name = "dialog-warning-symbolic";
 		/* Translators: The app will not work properly on the current hardware.
 		 * The placeholder is the app name. */
-		title = g_strdup_printf (_("%s will not work on this device"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s will not work on this device"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		css_class = "red";
 		break;
 	default:
@@ -783,8 +783,9 @@ app_notify_cb (GObject    *obj,
 	update_relations_list (self);
 }
 
-/* The handle is only ever a change signal here: update_relations_list()
- * reads self->app directly, never the record. Progress, state and actions
+/* update_relations_list() reads the name off the record and the
+ * relations off self->app, which the record does not hold. Progress, state
+ * and actions
  * never matter to it, so they are filtered to spare a rebuild on every
  * install tick. */
 static void

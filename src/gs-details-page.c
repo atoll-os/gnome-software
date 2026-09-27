@@ -140,6 +140,9 @@ struct _GsDetailsPage
 	 * (ARCHITECTURE.md, 8.4 and 9.3) */
 	GsAppHandle		*handle;  /* (owned) (nullable) */
 	gulong			 handle_notify_id;
+	/* whether the page listens to self->app, which it does only while
+	 * the store does not know it */
+	gboolean		 following_app;
 	/* the refine of the first stage runs */
 	gboolean		 loading;
 	/* whether the page watches DETAILS_LOAD, and for which app */
@@ -335,6 +338,21 @@ gs_details_page_get_app_state (GsDetailsPage *self)
 	return gs_app_handle_state_to_show (self->handle, self->app);
 }
 
+/* The record's kind and quirks once the store has them (ARCHITECTURE.md,
+ * 9.4), the object's until then */
+static AsComponentKind
+gs_details_page_get_kind (GsDetailsPage *self)
+{
+	return gs_app_handle_get_kind_or_app (self->handle, self->app);
+}
+
+static gboolean
+gs_details_page_has_quirk (GsDetailsPage *self,
+			   GsAppQuirk     quirk)
+{
+	return gs_app_handle_has_quirk_or_app (self->handle, self->app, quirk);
+}
+
 static GsAppActions
 gs_details_page_get_actions (GsDetailsPage *self)
 {
@@ -415,8 +433,8 @@ gs_details_page_get_launch_state (GsDetailsPage *self)
 		return LAUNCH_NONE;
 	}
 
-	if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NOT_LAUNCHABLE) ||
-	    gs_app_has_quirk (self->app, GS_APP_QUIRK_PARENTAL_NOT_LAUNCHABLE))
+	if (gs_details_page_has_quirk (self, GS_APP_QUIRK_NOT_LAUNCHABLE) ||
+	    gs_details_page_has_quirk (self, GS_APP_QUIRK_PARENTAL_NOT_LAUNCHABLE))
 		return LAUNCH_NONE;
 
 	/* don't show the launch button if the app doesn't have a desktop ID */
@@ -598,14 +616,14 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 		break;
 	case GS_APP_STATE_PENDING_INSTALL:
 		gtk_widget_set_visible (self->label_progress_status, TRUE);
-		if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NEEDS_REBOOT))
+		if (gs_details_page_has_quirk (self, GS_APP_QUIRK_NEEDS_REBOOT))
 			gtk_label_set_label (GTK_LABEL (self->label_progress_status), _("Requires restart to finish install"));
 		else
 			gtk_label_set_label (GTK_LABEL (self->label_progress_status), _("Pending install"));
 		break;
 	case GS_APP_STATE_PENDING_REMOVE:
 		gtk_widget_set_visible (self->label_progress_status, TRUE);
-		if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NEEDS_REBOOT))
+		if (gs_details_page_has_quirk (self, GS_APP_QUIRK_NEEDS_REBOOT))
 			gtk_label_set_label (GTK_LABEL (self->label_progress_status), _("Requires restart to finish remove"));
 		else
 			gtk_label_set_label (GTK_LABEL (self->label_progress_status), _("Pending remove"));
@@ -757,6 +775,43 @@ gs_details_page_notify_state_changed_cb (GsApp *app,
 	g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
 }
 
+/* The page hears of its app from the store's handle once the store knows
+ * it (ARCHITECTURE.md, 9.3): its state, progress, actions and record.
+ * Until then, as for an app loaded from a file no job has returned yet,
+ * it listens to the object itself. */
+static void
+gs_details_page_follow_app (GsDetailsPage *self)
+{
+	gboolean follow;
+
+	if (self->app == NULL)
+		return;
+
+	follow = !gs_app_handle_is_known (self->handle);
+	if (follow == self->following_app)
+		return;
+	self->following_app = follow;
+
+	g_signal_handlers_disconnect_by_func (self->app, gs_details_page_notify_state_changed_cb, self);
+	g_signal_handlers_disconnect_by_func (self->app, gs_details_page_progress_changed_cb, self);
+	g_signal_handlers_disconnect_by_func (self->app, gs_details_page_allow_cancel_changed_cb, self);
+	if (!follow)
+		return;
+
+	g_signal_connect_object (self->app, "notify::state",
+				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
+				 self, 0);
+	g_signal_connect_object (self->app, "notify::quirk",
+				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
+				 self, 0);
+	g_signal_connect_object (self->app, "notify::progress",
+				 G_CALLBACK (gs_details_page_progress_changed_cb),
+				 self, 0);
+	g_signal_connect_object (self->app, "notify::allow-cancel",
+				 G_CALLBACK (gs_details_page_allow_cancel_changed_cb),
+				 self, 0);
+}
+
 static void
 gs_details_page_refresh_app_data_info (GsDetailsPage *self)
 {
@@ -764,7 +819,7 @@ gs_details_page_refresh_app_data_info (GsDetailsPage *self)
 	gboolean visible = TRUE;
 	AsBundleKind bundle_kind;
 
-	if (self->app == NULL || gs_app_is_installed (self->app)) {
+	if (self->app == NULL || gs_app_handle_is_installed_or_app (self->handle, self->app)) {
 		gtk_widget_set_visible (self->infobar_app_data, FALSE);
 		return;
 	}
@@ -797,7 +852,7 @@ gs_details_page_refresh_app_data_info (GsDetailsPage *self)
 	if (visible) {
 		g_autofree gchar *tmp = NULL;
 		/* Translators: the "%s" is replaced with an app name */
-		tmp = g_strdup_printf (_("%s is not installed, but it still has data present."), gs_app_get_name (self->app));
+		tmp = g_strdup_printf (_("%s is not installed, but it still has data present."), gs_app_handle_get_name_or_app (self->handle, self->app));
 		gtk_label_set_label (GTK_LABEL (self->infobar_app_data_label), tmp);
 	}
 
@@ -823,6 +878,15 @@ handle_notify_cb (GObject    *object,
 	gs_details_page_refresh_progress (self);
 	gs_details_page_refresh_buttons (self);
 
+	/* the store may know the app only now */
+	gs_details_page_follow_app (self);
+
+	/* a change of the state or the quirks shows beyond the header, as the
+	 * object's own notifications of them did */
+	if (g_strcmp0 (pspec->name, "state") == 0 ||
+	    g_strcmp0 (pspec->name, "quirk") == 0)
+		g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
+
 	/* an uninstall is settled once the lookup after it landed */
 	gs_details_page_update_load_watch (self);
 }
@@ -837,6 +901,9 @@ gs_details_page_update_handle (GsDetailsPage *self)
 				  &self->handle, &self->handle_notify_id,
 				  G_CALLBACK (handle_notify_cb), self))
 		g_clear_pointer (&self->developer_apps_keys, g_ptr_array_unref);
+
+	/* the new key's handle may know the app, or not */
+	gs_details_page_follow_app (self);
 
 	/* the operations on the new key are the ones which change the app */
 	gs_details_page_update_load_watch (self);
@@ -855,17 +922,17 @@ gs_details_page_license_tile_get_involved_activated_cb (GsLicenseTile *license_t
 	g_autofree gchar *license_url = NULL;
 	const gchar *uri = NULL;
 
-	if (gs_app_get_license_is_free (self->app)) {
+	if (gs_app_handle_get_license_is_free_or_app (self->handle, self->app)) {
 #if AS_CHECK_VERSION(0, 15, 3)
 		uri = gs_app_get_url (self->app, AS_URL_KIND_CONTRIBUTE);
 #endif
 		if (uri == NULL)
 			uri = gs_app_get_url (self->app, AS_URL_KIND_HOMEPAGE);
 	} else {
-		if (gs_app_get_license (self->app) == NULL) {
+		if (gs_app_handle_get_license_or_app (self->handle, self->app) == NULL) {
 			uri = "help:gnome-software/software-metadata#license";
 		} else {
-			license_url = as_get_license_url (gs_app_get_license (self->app));
+			license_url = as_get_license_url (gs_app_handle_get_license_or_app (self->handle, self->app));
 
 			if (license_url != NULL && *license_url != '\0') {
 				uri = license_url;
@@ -902,7 +969,7 @@ gs_details_page_set_description (GsDetailsPage *self, const gchar *tmp)
 {
 	gs_description_box_set_text (GS_DESCRIPTION_BOX (self->box_details_description), tmp);
 	gs_description_box_set_collapsed (GS_DESCRIPTION_BOX (self->box_details_description), TRUE);
-	gtk_widget_set_visible (self->label_webapp_warning, gs_app_get_kind (self->app) == AS_COMPONENT_KIND_WEB_APP);
+	gtk_widget_set_visible (self->label_webapp_warning, gs_details_page_get_kind (self) == AS_COMPONENT_KIND_WEB_APP);
 }
 
 static gboolean
@@ -1306,7 +1373,7 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 		break;
 	case GS_APP_STATE_PENDING_INSTALL:
 	case GS_APP_STATE_PENDING_REMOVE:
-		if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NEEDS_REBOOT)) {
+		if (gs_details_page_has_quirk (self, GS_APP_QUIRK_NEEDS_REBOOT)) {
 			gtk_widget_set_visible (self->button_install, TRUE);
 			gtk_button_set_label (GTK_BUTTON (self->button_install), _("_Restart"));
 			#ifdef ENABLE_DKMS
@@ -1322,7 +1389,7 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 		}
 		break;
 	case GS_APP_STATE_UPDATABLE_LIVE:
-		if (gs_app_get_kind (self->app) == AS_COMPONENT_KIND_FIRMWARE) {
+		if (gs_details_page_get_kind (self) == AS_COMPONENT_KIND_FIRMWARE) {
 			gtk_widget_set_visible (self->button_install, TRUE);
 			/* TRANSLATORS: button text in the header when firmware
 			 * can be live-installed */
@@ -1352,7 +1419,7 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 	/* update button */
 	switch (state) {
 	case GS_APP_STATE_UPDATABLE_LIVE:
-		if (gs_app_get_kind (self->app) == AS_COMPONENT_KIND_FIRMWARE) {
+		if (gs_details_page_get_kind (self) == AS_COMPONENT_KIND_FIRMWARE) {
 			gtk_widget_set_visible (self->button_update, FALSE);
 		} else {
 			gtk_widget_set_visible (self->button_update, TRUE);
@@ -1369,8 +1436,8 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 	gtk_widget_set_sensitive (self->button_details_launch, launch_state == LAUNCH_READY);
 
 	/* remove button */
-	if (gs_app_has_quirk (self->app, GS_APP_QUIRK_COMPULSORY) ||
-	    gs_app_get_kind (self->app) == AS_COMPONENT_KIND_FIRMWARE) {
+	if (gs_details_page_has_quirk (self, GS_APP_QUIRK_COMPULSORY) ||
+	    gs_details_page_get_kind (self) == AS_COMPONENT_KIND_FIRMWARE) {
 		gtk_widget_set_visible (self->button_remove, FALSE);
 	} else {
 		switch (state) {
@@ -1461,14 +1528,12 @@ update_action_row_from_link (AdwActionRow *row,
 static void
 app_activated_cb (GsDetailsPage *self, GsAppTile *tile)
 {
-	GsApp *app;
+	GRefString *key = gs_app_tile_get_key (tile);
 
-	app = gs_app_tile_get_app (tile);
-
-	if (!app)
+	if (key == NULL)
 		return;
 
-	g_signal_emit (self, signals[SIGNAL_APP_CLICKED], 0, app);
+	g_signal_emit (self, signals[SIGNAL_APP_CLICKED], 0, key);
 }
 
 /* Consider app IDs with and without the ".desktop" suffix being the same app */
@@ -1559,7 +1624,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	gboolean link_rows_visible;
 
 	/* change widgets */
-	tmp = gs_app_get_name (self->app);
+	tmp = gs_app_handle_get_name_or_app (self->handle, self->app);
 	if (tmp != NULL && tmp[0] != '\0') {
 		g_autofree gchar *title = NULL;
 		gtk_label_set_label (GTK_LABEL (self->application_details_title), tmp);
@@ -1570,9 +1635,9 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	} else {
 		gtk_widget_set_visible (self->application_details_title, FALSE);
 	}
-	tmp = gs_app_get_summary (self->app);
+	tmp = gs_app_handle_get_summary_or_app (self->handle, self->app);
 	if (tmp != NULL && tmp[0] != '\0') {
-		if (gs_app_is_application (self->app))
+		if (gs_app_handle_is_application_or_app (self->handle, self->app))
 			adw_banner_set_title (self->translation_banner, _("This app will appear in US English"));
 		else
 			adw_banner_set_title (self->translation_banner, _("This software will appear in US English"));
@@ -1608,7 +1673,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	/* Set up the translation infobar. Assume that translations can be
 	 * contributed to if an app is FOSS and it has provided a link for
 	 * contributing translations. */
-	if (gs_app_translation_dialog_app_has_url (self->app) && gs_app_get_license_is_free (self->app)) {
+	if (gs_app_translation_dialog_app_has_url (self->app) && gs_app_handle_get_license_is_free_or_app (self->handle, self->app)) {
 		adw_banner_set_button_label (self->translation_banner,
 					     _("Help _Translate"));
 	} else {
@@ -1620,7 +1685,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 				 !gs_app_has_kudo (self->app, GS_APP_KUDO_MY_LANGUAGE));
 
 	/* set the description */
-	tmp = gs_app_get_description (self->app);
+	tmp = gs_app_handle_get_description_or_app (self->handle, self->app);
 	gs_details_page_set_description (self, tmp);
 
 	/* set the icon; fall back to 96px and 64px if 128px isn’t available,
@@ -1658,7 +1723,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 
 	gtk_stack_set_visible_child_name (self->links_stack, link_rows_visible ? "links" : "empty");
 
-	tmp = gs_app_get_developer_name (self->app);
+	tmp = gs_app_handle_get_developer_or_app (self->handle, self->app);
 	if (tmp != NULL) {
 		gtk_label_set_label (GTK_LABEL (self->developer_name_label), tmp);
 
@@ -1703,9 +1768,9 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	}
 
 	gtk_widget_set_visible (GTK_WIDGET (self->developer_name_label), tmp != NULL);
-	gtk_widget_set_visible (self->developer_verified_image, gs_app_has_quirk (self->app, GS_APP_QUIRK_DEVELOPER_VERIFIED));
+	gtk_widget_set_visible (self->developer_verified_image, gs_details_page_has_quirk (self, GS_APP_QUIRK_DEVELOPER_VERIFIED));
 
-	if (gs_app_has_quirk (self->app, GS_APP_QUIRK_DEVELOPER_VERIFIED)) {
+	if (gs_details_page_has_quirk (self, GS_APP_QUIRK_DEVELOPER_VERIFIED)) {
 		g_autofree gchar *tooltip = NULL;
 
 		if (tmp != NULL)
@@ -1753,18 +1818,18 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 
 	/* are we trying to replace something in the baseos */
 	gtk_widget_set_visible (self->infobar_details_package_baseos,
-				gs_app_has_quirk (self->app, GS_APP_QUIRK_COMPULSORY) &&
-				gs_app_get_state (self->app) == GS_APP_STATE_AVAILABLE_LOCAL);
+				gs_details_page_has_quirk (self, GS_APP_QUIRK_COMPULSORY) &&
+				gs_details_page_get_app_state (self) == GS_APP_STATE_AVAILABLE_LOCAL);
 
-	switch (gs_app_get_kind (self->app)) {
+	switch (gs_details_page_get_kind (self)) {
 	case AS_COMPONENT_KIND_DESKTOP_APP:
 		/* installing an app with a repo file */
 		gtk_widget_set_visible (GTK_WIDGET (self->context_bar), TRUE);
 		gtk_widget_set_visible (GTK_WIDGET (self->license_tile), TRUE);
 		gtk_widget_set_visible (self->infobar_details_app_repo,
-					gs_app_has_quirk (self->app,
+					gs_details_page_has_quirk (self,
 							  GS_APP_QUIRK_LOCAL_HAS_REPOSITORY) &&
-					gs_app_get_state (self->app) == GS_APP_STATE_AVAILABLE_LOCAL);
+					gs_details_page_get_app_state (self) == GS_APP_STATE_AVAILABLE_LOCAL);
 		gtk_widget_set_visible (self->infobar_details_repo, FALSE);
 		break;
 	case AS_COMPONENT_KIND_GENERIC:
@@ -1773,9 +1838,9 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 		gtk_widget_set_visible (GTK_WIDGET (self->license_tile), TRUE);
 		gtk_widget_set_visible (self->infobar_details_app_repo, FALSE);
 		gtk_widget_set_visible (self->infobar_details_repo,
-					gs_app_has_quirk (self->app,
+					gs_details_page_has_quirk (self,
 							  GS_APP_QUIRK_LOCAL_HAS_REPOSITORY) &&
-					gs_app_get_state (self->app) == GS_APP_STATE_AVAILABLE_LOCAL);
+					gs_details_page_get_app_state (self) == GS_APP_STATE_AVAILABLE_LOCAL);
 		break;
 	case AS_COMPONENT_KIND_WEB_APP:
 		gtk_widget_set_visible (GTK_WIDGET (self->context_bar), TRUE);
@@ -1792,15 +1857,15 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	}
 
 	/* installing a app without a repo file */
-	switch (gs_app_get_kind (self->app)) {
+	switch (gs_details_page_get_kind (self)) {
 	case AS_COMPONENT_KIND_DESKTOP_APP:
-		if (gs_app_get_kind (self->app) == AS_COMPONENT_KIND_FIRMWARE) {
+		if (gs_details_page_get_kind (self) == AS_COMPONENT_KIND_FIRMWARE) {
 			gtk_widget_set_visible (self->infobar_details_app_norepo, FALSE);
 		} else {
 			gtk_widget_set_visible (self->infobar_details_app_norepo,
-						!gs_app_has_quirk (self->app,
+						!gs_details_page_has_quirk (self,
 							  GS_APP_QUIRK_LOCAL_HAS_REPOSITORY) &&
-						gs_app_get_state (self->app) == GS_APP_STATE_AVAILABLE_LOCAL);
+						gs_details_page_get_app_state (self) == GS_APP_STATE_AVAILABLE_LOCAL);
 		}
 		break;
 	default:
@@ -2127,6 +2192,7 @@ gs_details_page_app_refine_cb (GObject *source,
 
 	if (!gs_details_page_refine_finish (self, source, res, NULL))
 		return;
+	gs_details_page_update_handle (self);
 	gs_details_page_refresh_reviews (self);
 	gs_details_page_refresh_addons (self);
 }
@@ -2145,6 +2211,7 @@ gs_details_page_app_slow_refine_cb (GObject      *source,
 	if (g_task_get_cancellable (G_TASK (res)) != self->slow_refine_cancellable)
 		return;
 
+	gs_details_page_update_handle (self);
 	gs_details_page_refresh_all (self);
 }
 
@@ -2184,6 +2251,7 @@ _set_app (GsDetailsPage *self, GsApp *app)
 		g_signal_handlers_disconnect_by_func (self->app, gs_details_page_allow_cancel_changed_cb,
 						      self);
 	}
+	self->following_app = FALSE;
 
 	/* save app; the developer's apps are shown without it */
 	g_set_object (&self->app, app);
@@ -2207,26 +2275,10 @@ _set_app (GsDetailsPage *self, GsApp *app)
 	g_clear_object (&self->app_cancellable);
 	self->app_cancellable = g_cancellable_new ();
 
-	g_signal_connect_object (self->app, "notify::state",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::size",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::quirk",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::progress",
-				 G_CALLBACK (gs_details_page_progress_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::allow-cancel",
-				 G_CALLBACK (gs_details_page_allow_cancel_changed_cb),
-				 self, 0);
-	g_signal_connect_object (self->app, "notify::pending-action",
-				 G_CALLBACK (gs_details_page_notify_state_changed_cb),
-				 self, 0);
+	/* the handle, or the object while the store does not know it */
+	gs_details_page_follow_app (self);
 
-	if (gs_app_is_application (self->app)) {
+	if (gs_app_handle_is_application_or_app (self->handle, self->app)) {
 		gtk_label_set_text (GTK_LABEL (self->label_eol), _("This app is no longer receiving updates, including security fixes"));
 		gtk_label_set_text (GTK_LABEL (self->label_package_baseos), _("This app is already provided by your distribution and should not be replaced."));
 		gtk_label_set_text (GTK_LABEL (self->label_no_metadata_info), _("This app doesn’t provide any links to a website, code repository or issue tracker."));
@@ -2333,6 +2385,9 @@ gs_details_page_load_stage1_cb (GObject *source,
 	}
 	self->loading = FALSE;
 	gs_details_page_end_load (self);
+
+	/* the refine may have given the app its full key, such as its origin */
+	gs_details_page_update_handle (self);
 
 	if (gs_app_get_kind (self->app) == AS_COMPONENT_KIND_UNKNOWN ||
 	    gs_app_get_state (self->app) == GS_APP_STATE_UNKNOWN) {
@@ -3091,7 +3146,7 @@ gs_details_page_get_property (GObject    *object,
 		case GS_DETAILS_PAGE_STATE_READY:
 			self->title_visible = gs_details_page_should_show_title (self);
 			if (self->title_visible)
-				g_value_set_string (value, gs_app_get_name (self->app));
+				g_value_set_string (value, gs_app_handle_get_name_or_app (self->handle, self->app));
 			else
 				g_value_set_string (value, NULL);
 			break;
@@ -3251,18 +3306,19 @@ gs_details_page_class_init (GsDetailsPageClass *klass)
 
 	/**
 	 * GsDetailsPage::app-clicked:
-	 * @app: the #GsApp which was clicked on
+	 * @key: the key of the app which was clicked on
 	 *
 	 * Emitted when one of the app tiles is clicked. Typically the caller
-	 * should display the details of the given app in the callback.
+	 * should display the details of the given app in the callback, with
+	 * gs_shell_show_key().
 	 *
 	 * Since: 43
 	 */
 	signals[SIGNAL_APP_CLICKED] =
 		g_signal_new ("app-clicked",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__OBJECT,
-			      G_TYPE_NONE, 1, GS_TYPE_APP);
+			      0, NULL, NULL, g_cclosure_marshal_VOID__STRING,
+			      G_TYPE_NONE, 1, G_TYPE_STRING | G_SIGNAL_TYPE_STATIC_SCOPE);
 
 	gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/Software/gs-details-page.ui");
 

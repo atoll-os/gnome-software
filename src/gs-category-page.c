@@ -114,24 +114,25 @@ static guint obj_signals[SIGNAL_APP_CLICKED + 1] = { 0, };
 static void
 app_activated_cb (GsCategoryPage *self, GsAppTile *tile)
 {
-	GsApp *app;
+	GRefString *key = gs_app_tile_get_key (tile);
 
-	app = gs_app_tile_get_app (tile);
-
-	if (!app)
+	if (key == NULL)
 		return;
 
-	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, app);
+	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, key);
 }
 
 static void
 top_carousel_app_clicked_cb (GsFeaturedCarousel *carousel,
-                             GsApp              *app,
+                             const gchar        *key,
                              gpointer            user_data)
 {
 	GsCategoryPage *self = GS_CATEGORY_PAGE (user_data);
 
-	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, app);
+	if (key == NULL)
+		return;
+
+	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, key);
 }
 
 static GObject *
@@ -291,12 +292,13 @@ other_apps_activate_cb (GtkGridView    *grid,
                         GsCategoryPage *self)
 {
 	g_autoptr(GObject) item = g_list_model_get_item (G_LIST_MODEL (get_grid_selection (self)), position);
-	g_autoptr(GsApp) app = dup_app_for_item (self, item);
 
-	if (app == NULL)
+	/* a placeholder has no key */
+	if (!GS_IS_APP_HANDLE (item))
 		return;
 
-	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0, app);
+	g_signal_emit (self, obj_signals[SIGNAL_APP_CLICKED], 0,
+		       gs_app_handle_get_key (GS_APP_HANDLE (item)));
 }
 
 static void
@@ -499,13 +501,12 @@ set_target (GPtrArray *target,
 		g_ptr_array_add (target, g_ref_string_acquire (((const GsCategoryEntry *) g_ptr_array_index (entries, i))->key));
 }
 
-/* The carousel takes a list of objects: it is set again only when its keys
- * changed, and takes the keys' objects then. */
+/* The carousel is set again only when its keys changed; its tiles read the
+ * keys' handles. */
 static void
 set_carousel (GsCategoryPage *self)
 {
 	GPtrArray *keys = self->target_carousel;
-	g_autoptr(GsAppList) list = NULL;
 
 	if (self->carousel_bound &&
 	    gs_keys_equal ((GRefString **) keys->pdata, keys->len,
@@ -513,18 +514,12 @@ set_carousel (GsCategoryPage *self)
 		return;
 
 	self->carousel_bound = TRUE;
-	list = gs_app_list_new ();
 	g_ptr_array_set_size (self->carousel_keys, 0);
-	for (guint i = 0; i < keys->len; i++) {
-		GRefString *key = g_ptr_array_index (keys, i);
-		g_autoptr(GsApp) app = gs_store_dup_object (self->store, key);
-
-		g_ptr_array_add (self->carousel_keys, g_ref_string_acquire (key));
-		if (app != NULL)
-			gs_app_list_add (list, app);
-	}
+	for (guint i = 0; i < keys->len; i++)
+		g_ptr_array_add (self->carousel_keys, g_ref_string_acquire (g_ptr_array_index (keys, i)));
 	gtk_widget_set_visible (self->top_carousel, keys->len > 0);
-	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->top_carousel), list);
+	gs_featured_carousel_set_keys (GS_FEATURED_CAROUSEL (self->top_carousel), self->store,
+				       (GRefString **) keys->pdata, keys->len);
 }
 
 /* Adds the tiles of the flow box of @section one at a time until
@@ -1210,18 +1205,19 @@ gs_category_page_class_init (GsCategoryPageClass *klass)
 
 	/**
 	 * GsCategoryPage::app-clicked:
-	 * @app: the #GsApp which was clicked on
+	 * @key: the key of the app which was clicked on
 	 *
 	 * Emitted when one of the app tiles is clicked. Typically the caller
-	 * should display the details of the given app in the callback.
+	 * should display the details of the given app in the callback, with
+	 * gs_shell_show_key().
 	 *
 	 * Since: 41
 	 */
 	obj_signals[SIGNAL_APP_CLICKED] =
 		g_signal_new ("app-clicked",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__OBJECT,
-			      G_TYPE_NONE, 1, GS_TYPE_APP);
+			      0, NULL, NULL, g_cclosure_marshal_VOID__STRING,
+			      G_TYPE_NONE, 1, G_TYPE_STRING | G_SIGNAL_TYPE_STATIC_SCOPE);
 
 	gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/Software/gs-category-page.ui");
 

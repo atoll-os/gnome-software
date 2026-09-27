@@ -331,8 +331,6 @@ gs_search_page_app_row_activated_cb (GtkListBox *list_box,
                                      GtkListBoxRow *row,
                                      GsSearchPage *self)
 {
-	GsApp *app;
-
 	/* increase the maximum allowed, and re-request the search */
 	if (!GS_IS_APP_ROW (row)) {
 		self->max_results *= 4;
@@ -340,8 +338,7 @@ gs_search_page_app_row_activated_cb (GtkListBox *list_box,
 		return;
 	}
 
-	app = gs_app_row_get_app (GS_APP_ROW (row));
-	gs_shell_show_app (self->shell, app);
+	gs_shell_show_key (self->shell, gs_app_row_get_key (GS_APP_ROW (row)));
 }
 
 /**

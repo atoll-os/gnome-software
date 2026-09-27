@@ -125,7 +125,7 @@ update_sizes_list (GsStorageContextDialog *self)
 	if (self->app == NULL)
 		return;
 
-	if (gs_app_is_installed (self->app)) {
+	if (gs_app_handle_is_installed_or_app (self->handle, self->app)) {
 		guint64 size_installed_bytes, size_user_data_bytes, size_cache_data_bytes;
 		GsSizeType size_installed_type, size_user_data_type, size_cache_data_type;
 
@@ -180,7 +180,7 @@ update_sizes_list (GsStorageContextDialog *self)
 
 		add_size_row (self->sizes_list, self->lozenge_size_group,
 			      size_download_type, size_download_bytes,
-			      gs_app_get_name (self->app),
+			      gs_app_handle_get_name_or_app (self->handle, self->app),
 			      _("The app itself"));
 
 		if (size_download_dependencies_type == GS_SIZE_TYPE_VALID) {
@@ -216,7 +216,7 @@ update_sizes_list (GsStorageContextDialog *self)
  * dependencies sizes — those are a recursive computation with no property
  * of their own on the app object either, so this is not a narrowing of what
  * used to be caught. "state" is kept because update_sizes_list() branches
- * on gs_app_is_installed(); progress and actions are filtered, since
+ * on whether the app shows as installed; progress and actions are filtered, since
  * neither is read here and both change many times a second during an
  * install. */
 static void

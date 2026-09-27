@@ -70,7 +70,7 @@ update_labels (GsAppTranslationDialog *self)
 	g_autofree gchar *description = NULL;
 
 	/* Translators: The placeholder is an app name */
-	title = g_strdup_printf (_("Help Translate %s"), gs_app_get_name (self->app));
+	title = g_strdup_printf (_("Help Translate %s"), gs_app_handle_get_name_or_app (self->handle, self->app));
 
 	/* Translators: The placeholder is an app name */
 	description = g_strdup_printf (_("%s is designed, developed, and translated by an "
@@ -78,16 +78,15 @@ update_labels (GsAppTranslationDialog *self)
 					 "\n\n"
 					 "This means that while it’s not yet available in "
 					 "your language, you can get involved and help "
-					 "translate it yourself."), gs_app_get_name (self->app));
+					 "translate it yourself."), gs_app_handle_get_name_or_app (self->handle, self->app));
 
 	gtk_label_set_text (self->title, title);
 	gtk_label_set_text (self->description, description);
 }
 
-/* The handle is only ever a change signal here: nothing reads a property
- * off it, and its record's name/license fields are not what update_labels()
- * reads either (self->app's own are). Progress, state and actions never
- * matter, so they are filtered to spare a relabel on every install tick. */
+/* update_labels() reads the name off the record. Progress, state and
+ * actions never matter, so they are filtered to spare a relabel on every
+ * install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,

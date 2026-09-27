@@ -2345,22 +2345,22 @@ updates_page_notify_counter_cb (GObject    *obj,
 
 static void
 category_page_app_clicked_cb (GsCategoryPage *page,
-                              GsApp          *app,
+                              const gchar    *key,
                               gpointer        user_data)
 {
 	GsShell *shell = GS_SHELL (user_data);
 
-	gs_shell_show_app (shell, app);
+	gs_shell_show_key (shell, key);
 }
 
 static void
 details_page_app_clicked_cb (GsDetailsPage *page,
-			     GsApp         *app,
+			     const gchar   *key,
 			     gpointer       user_data)
 {
 	GsShell *shell = GS_SHELL (user_data);
 
-	gs_shell_show_app (shell, app);
+	gs_shell_show_key (shell, key);
 }
 
 /**
@@ -2615,6 +2615,37 @@ gs_shell_show_app (GsShell *shell, GsApp *app)
 	save_back_entry (shell);
 	gs_shell_change_mode (shell, GS_SHELL_MODE_DETAILS, app, TRUE);
 	gs_shell_activate (shell);
+}
+
+/**
+ * gs_shell_show_key:
+ * @shell: a #GsShell
+ * @key: (nullable): the key of the app to show, as a view has it
+ *
+ * Shows the details of the app of @key, which a view shows (ARCHITECTURE.md,
+ * 9.3): the views pass keys, and the object the details page loads is the
+ * store's for @key, taken here. A key whose object the store no longer
+ * holds, as no view or job names it, shows nothing.
+ */
+void
+gs_shell_show_key (GsShell *shell, const gchar *key)
+{
+	g_autoptr(GRefString) interned = NULL;
+	g_autoptr(GsApp) app = NULL;
+
+	g_return_if_fail (GS_IS_SHELL (shell));
+
+	if (key == NULL)
+		return;
+
+	/* the store's tables are keyed by interned keys */
+	interned = g_ref_string_new_intern (key);
+	app = gs_store_dup_object (gs_plugin_loader_get_store (shell->plugin_loader), interned);
+	if (app == NULL) {
+		g_debug ("no object for %s to show", key);
+		return;
+	}
+	gs_shell_show_app (shell, app);
 }
 
 void

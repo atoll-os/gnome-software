@@ -11,6 +11,7 @@
 #include <gtk/gtk.h>
 
 #include "gs-app.h"
+#include "gs-app-handle.h"
 
 G_BEGIN_DECLS
 
@@ -19,6 +20,9 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (GsFeatureTile, gs_feature_tile, GS, FEATURE_TILE, GtkButton)
 
 GtkWidget	*gs_feature_tile_new			(GsApp		*app);
+GtkWidget	*gs_feature_tile_new_for_handle		(GsAppHandle	*handle,
+							 GsApp		*app);
+GRefString	*gs_feature_tile_get_key		(GsFeatureTile	*self);
 
 GsApp		*gs_feature_tile_get_app		(GsFeatureTile	*self);
 void		 gs_feature_tile_set_app		(GsFeatureTile	*self,

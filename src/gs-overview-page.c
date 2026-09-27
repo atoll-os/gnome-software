@@ -120,24 +120,27 @@ static void count_categories (GsOverviewPage    *self,
 static void
 app_activated_cb (GsOverviewPage *self, GsAppTile *tile)
 {
-	GsApp *app;
-
-	app = gs_app_tile_get_app (tile);
-
-	if (!app)
-		return;
-
-	gs_shell_show_app (self->shell, app);
+	gs_shell_show_key (self->shell, gs_app_tile_get_key (tile));
 }
 
 static void
 featured_carousel_app_clicked_cb (GsFeaturedCarousel *carousel,
-                                  GsApp              *app,
+                                  const gchar        *key,
                                   gpointer            user_data)
 {
 	GsOverviewPage *self = GS_OVERVIEW_PAGE (user_data);
+	GsAppList *apps;
 
-	gs_shell_show_app (self->shell, app);
+	if (!self->featured_overwritten) {
+		gs_shell_show_key (self->shell, key);
+		return;
+	}
+
+	/* the metainfo preview which overrides the carousel is no app the
+	 * store knows: it passes through as the object it is */
+	apps = gs_featured_carousel_get_apps (carousel);
+	if (apps != NULL && gs_app_list_length (apps) > 0)
+		gs_shell_show_app (self->shell, gs_app_list_index (apps, 0));
 }
 
 static gint
@@ -313,8 +316,6 @@ static void
 show_featured (GsOverviewPage *self,
 	       GPtrArray      *keys)
 {
-	g_autoptr(GsAppList) list = NULL;
-
 	if (self->featured_overwritten) {
 		g_debug ("Skipping set of featured apps, because being overwritten");
 		return;
@@ -328,15 +329,8 @@ show_featured (GsOverviewPage *self,
 	if (model_has_keys (self->models[SECTION_FEATURED], keys))
 		return;
 	gs_result_model_set_keys (self->models[SECTION_FEATURED], (GRefString **) keys->pdata, keys->len);
-
-	list = gs_app_list_new ();
-	for (guint i = 0; i < keys->len; i++) {
-		g_autoptr(GsApp) app = gs_store_dup_object (self->store, g_ptr_array_index (keys, i));
-
-		if (app != NULL)
-			gs_app_list_add (list, app);
-	}
-	gs_featured_carousel_set_apps (GS_FEATURED_CAROUSEL (self->featured_carousel), list);
+	gs_featured_carousel_set_keys (GS_FEATURED_CAROUSEL (self->featured_carousel), self->store,
+				       (GRefString **) keys->pdata, keys->len);
 }
 
 /* Shows the tiles of a section, a view of its model, so tiles stay while

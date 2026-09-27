@@ -70,6 +70,31 @@ GsSizeType		 gs_app_handle_get_size_or_app	(GsAppHandle		*self,
 GsAppPermissions	*gs_app_handle_dup_permissions_or_app
 							(GsAppHandle		*self,
 							 GsApp			*app);
+const gchar		*gs_app_handle_get_name_or_app	(GsAppHandle		*self,
+							 GsApp			*app);
+const gchar		*gs_app_handle_get_summary_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+const gchar		*gs_app_handle_get_description_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+const gchar		*gs_app_handle_get_developer_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+const gchar		*gs_app_handle_get_license_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+gboolean		 gs_app_handle_get_license_is_free_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+AsComponentKind		 gs_app_handle_get_kind_or_app	(GsAppHandle		*self,
+							 GsApp			*app);
+gboolean		 gs_app_handle_is_application_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+gboolean		 gs_app_handle_is_installed_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
 
 /* For GsStore only. */
 GsAppHandle		*gs_app_handle_new		(GRefString		*key,

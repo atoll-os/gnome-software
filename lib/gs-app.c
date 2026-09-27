@@ -169,6 +169,7 @@ typedef struct
 	gpointer		 observer_data;
 	GDestroyNotify		 observer_data_free;
 	GThread			*observer_thread;  /* (unowned) (nullable), the operation's thread once known */
+	GPtrArray		*pending_notify;  /* (nullable) (owned) (element-type GParamSpec), under notify_lock */
 } GsAppPrivate;
 
 typedef enum {
@@ -824,34 +825,69 @@ gs_app_to_string_append (GsApp *app, GString *str)
 	g_string_append_printf (str, "\n");
 }
 
-typedef struct {
-	GsApp *app;
-	GParamSpec *pspec;
-} AppNotifyData;
+/* The "notify" signal, looked up once in gs_app_class_init(). */
+static guint notify_signal_id = 0;
 
+/* Guards every app's pending_notify; never held while calling out. */
+static GMutex notify_lock;
+
+/* Emits the property notifications queued for one app since its idle was
+ * added, in the order they were first queued. */
 static gboolean
 notify_idle_cb (gpointer data)
 {
-	AppNotifyData *notify_data = data;
+	g_autoptr(GsApp) app = data;
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_autoptr(GPtrArray) pspecs = NULL;
 
-	g_object_notify_by_pspec (G_OBJECT (notify_data->app), notify_data->pspec);
+	g_mutex_lock (&notify_lock);
+	pspecs = g_steal_pointer (&priv->pending_notify);
+	g_mutex_unlock (&notify_lock);
 
-	g_object_unref (notify_data->app);
-	g_free (notify_data);
+	for (guint i = 0; pspecs != NULL && i < pspecs->len; i++)
+		g_object_notify_by_pspec (G_OBJECT (app), g_ptr_array_index (pspecs, i));
 
 	return G_SOURCE_REMOVE;
 }
 
+/* Whether anything listens to @pspec's notifications on @app: a handler of
+ * plain "notify" or of "notify::<name>", including property bindings and
+ * expression watches, which connect the same way. */
+static gboolean
+has_notify_listener (GsApp *app, GParamSpec *pspec)
+{
+	return g_signal_has_handler_pending (app, notify_signal_id, 0, TRUE) ||
+	       g_signal_has_handler_pending (app, notify_signal_id,
+					     g_param_spec_get_name_quark (pspec), TRUE);
+}
+
+/* Notifies @pspec on the main thread, as the setters are called from worker
+ * threads too. The views read handles, not apps (ARCHITECTURE.md, 9.3), so
+ * most apps have no listener at all: those queue nothing. The rest queue
+ * one idle per app, whatever number of properties change before it runs.
+ *
+ * A listener connected after the check reads the value the setter already
+ * wrote, so it misses nothing it could have shown: the signal lock taken by
+ * both the check and the connection orders the two. */
 static void
 gs_app_queue_notify (GsApp *app, GParamSpec *pspec)
 {
-	AppNotifyData *notify_data;
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	gboolean add_idle;
 
-	notify_data = g_new (AppNotifyData, 1);
-	notify_data->app = g_object_ref (app);
-	notify_data->pspec = pspec;
+	if (!has_notify_listener (app, pspec))
+		return;
 
-	g_idle_add (notify_idle_cb, notify_data);
+	g_mutex_lock (&notify_lock);
+	add_idle = (priv->pending_notify == NULL);
+	if (add_idle)
+		priv->pending_notify = g_ptr_array_new ();
+	if (!g_ptr_array_find (priv->pending_notify, pspec, NULL))
+		g_ptr_array_add (priv->pending_notify, pspec);
+	g_mutex_unlock (&notify_lock);
+
+	if (add_idle)
+		g_idle_add (notify_idle_cb, g_object_ref (app));
 }
 
 /**
@@ -5809,6 +5845,7 @@ gs_app_finalize (GObject *object)
 	g_clear_object (&priv->action_screenshot);
 	g_clear_object (&priv->update_permissions);
 	g_clear_object (&priv->permissions);
+	g_clear_pointer (&priv->pending_notify, g_ptr_array_unref);
 
 	G_OBJECT_CLASS (gs_app_parent_class)->finalize (object);
 }
@@ -5821,6 +5858,8 @@ gs_app_class_init (GsAppClass *klass)
 	object_class->finalize = gs_app_finalize;
 	object_class->get_property = gs_app_get_property;
 	object_class->set_property = gs_app_set_property;
+
+	notify_signal_id = g_signal_lookup ("notify", G_TYPE_OBJECT);
 
 	/**
 	 * GsApp:id:

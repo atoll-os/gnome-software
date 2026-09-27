@@ -93,14 +93,17 @@ gs_license_tile_refresh (GsLicenseTile *self)
 	gboolean is_application;
 	gboolean get_involved_visible;
 	const gchar *get_involved_label;
+	const gchar *license;
 
 	/* Widget behaviour is undefined if the app is unspecified. */
 	if (self->app == NULL)
 		return;
 
-	is_application = gs_app_is_application (self->app);
+	/* the store's record once it has them (ARCHITECTURE.md, 9.4) */
+	is_application = gs_app_handle_is_application_or_app (self->handle, self->app);
+	license = gs_app_handle_get_license_or_app (self->handle, self->app);
 
-	if (gs_app_get_license_is_free (self->app)) {
+	if (gs_app_handle_get_license_is_free_or_app (self->handle, self->app)) {
 		const gchar *license_spdx;
 		g_autofree gchar *license_url = NULL;
 
@@ -117,7 +120,7 @@ gs_license_tile_refresh (GsLicenseTile *self)
 #endif
 		get_involved_label = _("_Get Involved");
 
-		license_spdx = gs_app_get_license (self->app);
+		license_spdx = license;
 		license_url = as_get_license_url (license_spdx);
 
 		if (is_application) {
@@ -149,7 +152,7 @@ gs_license_tile_refresh (GsLicenseTile *self)
 							 "You can participate and help make it even better."),
 							 license_spdx);
 		}
-	} else if (gs_app_get_license (self->app) == NULL) {
+	} else if (license == NULL) {
 		title = _("Unknown License");
 		css_class = "grey";
 		lozenge_icon_names[0] = "community-blocked-symbolic";
@@ -167,7 +170,7 @@ gs_license_tile_refresh (GsLicenseTile *self)
 						  "\n\n"
 						  "You may or may not be able to contribute to this software."));
 		}
-	} else if (g_ascii_strncasecmp (gs_app_get_license (self->app), "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0) {
+	} else if (g_ascii_strncasecmp (license, "LicenseRef-proprietary", strlen ("LicenseRef-proprietary")) == 0) {
 		title = _("Proprietary");
 		css_class = "yellow";
 		lozenge_icon_names[0] = "community-blocked-symbolic";
@@ -189,7 +192,7 @@ gs_license_tile_refresh (GsLicenseTile *self)
 		const gchar *license_spdx;
 		g_autofree gchar *license_url = NULL;
 
-		license_spdx = gs_app_get_license (self->app);
+		license_spdx = license;
 		license_url = as_get_license_url (license_spdx);
 
 		title = _("Special License");
@@ -253,10 +256,9 @@ notify_license_or_urls_cb (GObject    *object,
 	gs_license_tile_refresh (GS_LICENSE_TILE (user_data));
 }
 
-/* The handle is only ever a change signal here: gs_license_tile_refresh()
- * reads the license off self->app, not off the record. Progress, state and
- * actions never matter to it, so they are filtered to spare a refresh on
- * every install tick. */
+/* gs_license_tile_refresh() reads the license and the kind off the record;
+ * progress, state and actions never matter to it, so they are filtered to
+ * spare a refresh on every install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
@@ -463,9 +465,9 @@ gs_license_tile_set_app (GsLicenseTile *self,
  * @self: a #GsLicenseTile
  * @store: (nullable): the #GsStore to take the app's handle from
  *
- * Makes the tile listen to the store's handle for its app
- * (ARCHITECTURE.md, 9.3), as the change signal for a refresh; the license
- * itself still comes from the app object.
+ * Makes the tile read the license and kind of its app from the store's
+ * record (ARCHITECTURE.md, 9.3), and listen to the store's handle for when
+ * they change; the URLs still come from the app object.
  */
 void
 gs_license_tile_set_store (GsLicenseTile *self,

@@ -1013,7 +1013,7 @@ update_attributes_list (GsAgeRatingContextDialog *self)
 	if (is_unknown) {
 		/* Translators: It’s unknown what age rating this app has. The
 		 * placeholder is the app name. */
-		title = g_strdup_printf (_("%s has an unknown age rating"), gs_app_get_name (self->app));
+		title = g_strdup_printf (_("%s has an unknown age rating"), gs_app_handle_get_name_or_app (self->handle, self->app));
 	} else {
 		guint age;
 
@@ -1024,32 +1024,32 @@ update_attributes_list (GsAgeRatingContextDialog *self)
 		if (age == 0)
 			/* Translators: This is a dialogue title which indicates that an app is suitable
 			 * for all ages. The placeholder is the app name. */
-			title = g_strdup_printf (_("%s is suitable for everyone"), gs_app_get_name (self->app));
+			title = g_strdup_printf (_("%s is suitable for everyone"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		else if (age <= 3)
 			/* Translators: This is a dialogue title which indicates that an app is suitable
 			 * for children up to around age 3. The placeholder is the app name. */
-			title = g_strdup_printf (_("%s is suitable for toddlers"), gs_app_get_name (self->app));
+			title = g_strdup_printf (_("%s is suitable for toddlers"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		else if (age <= 5)
 			/* Translators: This is a dialogue title which indicates that an app is suitable
 			 * for children up to around age 5. The placeholder is the app name. */
-			title = g_strdup_printf (_("%s is suitable for young children"), gs_app_get_name (self->app));
+			title = g_strdup_printf (_("%s is suitable for young children"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		else if (age <= 12)
 			/* Translators: This is a dialogue title which indicates that an app is suitable
 			 * for children up to around age 12. The placeholder is the app name. */
-			title = g_strdup_printf (_("%s is suitable for children"), gs_app_get_name (self->app));
+			title = g_strdup_printf (_("%s is suitable for children"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		else if (age <= 18)
 			/* Translators: This is a dialogue title which indicates that an app is suitable
 			 * for people up to around age 18. The placeholder is the app name. */
-			title = g_strdup_printf (_("%s is suitable for teenagers"), gs_app_get_name (self->app));
+			title = g_strdup_printf (_("%s is suitable for teenagers"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		else if (age < G_MAXUINT)
 			/* Translators: This is a dialogue title which indicates that an app is suitable
 			 * for people aged up to and over 18. The placeholder is the app name. */
-			title = g_strdup_printf (_("%s is suitable for adults"), gs_app_get_name (self->app));
+			title = g_strdup_printf (_("%s is suitable for adults"), gs_app_handle_get_name_or_app (self->handle, self->app));
 		else
 			/* Translators: This is a dialogue title which indicates that an app is suitable
 			 * for a specified age group. The first placeholder is the app name, the second
 			 * is the age group. */
-			title = g_strdup_printf (_("%s is suitable for %s"), gs_app_get_name (self->app),
+			title = g_strdup_printf (_("%s is suitable for %s"), gs_app_handle_get_name_or_app (self->handle, self->app),
 						 gs_lozenge_get_text (self->lozenge));
 	}
 
@@ -1072,8 +1072,9 @@ app_notify_cb (GObject    *obj,
 	update_attributes_list (self);
 }
 
-/* The handle is only ever a change signal here: update_attributes_list()
- * reads self->app directly, never the record. Progress, state and actions
+/* update_attributes_list() reads the name off the record and the content
+ * rating off self->app, which the record does not hold. Progress, state
+ * and actions
  * never matter to it, so they are filtered to spare a rebuild on every
  * install tick. */
 static void
