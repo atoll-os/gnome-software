@@ -489,6 +489,53 @@ Every refine calls `Sysroot.Reload` (2406) and `rpm_ostree_db_query_all()`
 (2426) on the booted commit. That only changes with a new deployment, so the
 result could be kept per commit checksum.
 
+### rpm-ostree: details pages and searches wait for an OS update to finish
+
+Found: measured, on Fedora Silverblue 45 with this fork, whose rpm-ostree
+plugin is upstream's in this respect.
+
+The plugin runs all its work on one worker thread
+(`gs_worker_thread_new()`, 522), and an update, install or metadata refresh
+holds it for the whole rpm-ostreed transaction (`update_apps_thread_cb()`,
+1442). A refine job calls the refine of every plugin, even for Flatpak apps,
+and this one is queued on that thread (`gs_plugin_rpm_ostree_refine_async()`,
+2545), so a details page opened during an OS update loads only once the
+update has finished. A search waits the same way: `list_apps_thread_cb()`
+(3489) turns the queries it doesn't support down only once it runs (3526).
+
+With the plugin's first refresh transaction held for 45 s, as a long update
+would, a details page opened 0.4 s after the refresh started loaded after
+46.9 s.
+
+### rpm-ostree: category pages wait for the daemon's lookups of available packages
+
+Found: measured, on Fedora Silverblue 45 with this fork.
+
+`gs_rpm_ostree_refine_apps()` (2336) calls `Sysroot.Reload` (2406) and, for
+the packages which are not installed, `OS.GetPackages` (2467) on every
+refine. rpm-ostreed loads all the enabled repositories for each GetPackages
+call, which takes about a second, and answers one call at a time. A
+category's refine asks about desktop apps which the plugin then hides from
+the lists anyway (2524), and about addons, which lists never show; the
+loads of other categories send more such calls, and a page's refine, its
+Reload included, waits behind them in the daemon.
+
+Categories opened right after startup took 1.5 to 2.5 s with the plugin
+and 0.1 to 0.8 s without it.
+
+### Memory freed at startup and by page loads isn't returned while the window is open
+
+Found: measured, on this fork and on upstream `main` at e6a469ccb.
+
+The heap is only trimmed right after an AppStream silo is built
+(`plugins/flatpak/gs-flatpak.c:1631`, `plugins/core/gs-plugin-appstream.c:659`,
+`lib/gs-appstream.c:3404`) and when the priority is lowered because no
+window is visible (`src/gs-application.c:298`). A start with cached silos
+builds none, so while the window is open nothing is trimmed, and glibc keeps
+what startup and the page loads allocated and freed. Upstream `main` used
+181 MB of private memory 60 s after a cached start, and 74 MB after one
+`malloc_trim (0)`, which takes 2 to 9 ms.
+
 ### Screenshots: the If-Modified-Since header is localized, so servers never answer 304
 
 Found: checked against dl.flathub.org.
