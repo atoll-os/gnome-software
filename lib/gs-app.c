@@ -229,6 +229,65 @@ static GParamSpec *obj_props[PROP_MOK_KEY_PENDING + 1] = { NULL, };
 
 G_DEFINE_TYPE_WITH_PRIVATE (GsApp, gs_app, G_TYPE_OBJECT)
 
+/* The string values of the apps' metadata, shared between the apps: most
+ * are the same for thousands of apps (the creator, the architecture, the
+ * AppStream file, a flag), and a copy each is most of what the metadata
+ * costs. An entry lives while a metadata table holds its value. */
+typedef struct {
+	GVariant	*value;		/* (owned), holds the table's key */
+	guint		 n_holders;	/* metadata tables holding @value */
+} SharedValue;
+
+static GMutex shared_values_mutex;
+static GHashTable *shared_values = NULL;  /* (element-type utf8 SharedValue), under shared_values_mutex */
+
+/* Returns the value to store for @value: the shared copy of a string,
+ * other types as they are. Release it with metadata_value_release(). */
+static GVariant *
+metadata_value_acquire (GVariant *value)
+{
+	g_autoptr(GMutexLocker) locker = NULL;
+	const gchar *str;
+	SharedValue *shared;
+
+	if (!g_variant_is_of_type (value, G_VARIANT_TYPE_STRING))
+		return g_variant_ref (value);
+
+	str = g_variant_get_string (value, NULL);
+	locker = g_mutex_locker_new (&shared_values_mutex);
+	if (shared_values == NULL)
+		shared_values = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, g_free);
+	shared = g_hash_table_lookup (shared_values, str);
+	if (shared == NULL) {
+		shared = g_new0 (SharedValue, 1);
+		shared->value = g_variant_ref_sink (g_variant_new_string (str));
+		g_hash_table_insert (shared_values,
+				     (gpointer) g_variant_get_string (shared->value, NULL),
+				     shared);
+	}
+	shared->n_holders++;
+	return g_variant_ref (shared->value);
+}
+
+static void
+metadata_value_release (GVariant *value)
+{
+	if (g_variant_is_of_type (value, G_VARIANT_TYPE_STRING)) {
+		g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&shared_values_mutex);
+		SharedValue *shared = g_hash_table_lookup (shared_values,
+							   g_variant_get_string (value, NULL));
+
+		g_assert (shared != NULL && shared->value == value);
+		if (--shared->n_holders == 0) {
+			/* the key points into the value */
+			g_hash_table_steal (shared_values, g_variant_get_string (value, NULL));
+			g_variant_unref (shared->value);
+			g_free (shared);
+		}
+	}
+	g_variant_unref (value);
+}
+
 static gboolean
 _g_set_strv (gchar ***strv_ptr, gchar **new_strv)
 {
@@ -4592,7 +4651,8 @@ gs_app_set_metadata_variant (GsApp *app, const gchar *key, GVariant *value)
 		}
 		return;
 	}
-	g_hash_table_insert (priv->metadata, g_strdup (key), g_variant_ref (value));
+	g_hash_table_insert (priv->metadata, (gpointer) g_intern_string (key),
+			     metadata_value_acquire (value));
 }
 
 /**
@@ -6491,10 +6551,11 @@ gs_app_init (GsApp *app)
 	priv->screenshots = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	priv->reviews = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	priv->provided = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
+	/* the keys are interned: a few dozen for all the apps */
 	priv->metadata = g_hash_table_new_full (g_str_hash,
 	                                        g_str_equal,
-	                                        g_free,
-	                                        (GDestroyNotify) g_variant_unref);
+	                                        NULL,
+	                                        (GDestroyNotify) metadata_value_release);
 	priv->launchables = g_hash_table_new_full (g_str_hash,
 	                                           g_str_equal,
 	                                           NULL,
