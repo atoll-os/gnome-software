@@ -146,6 +146,44 @@ The swipe row counts the swipes that ended on the Games page in three runs of
 eight touchpad swipes each, sent through mutter's remote desktop interface. Upstream's search depends on caches and the network; the
 benchmark stops waiting at 20 s, which two of the three upstream runs reached.
 
+## Memory in this fork
+
+More than half of the memory Software holds while its window is open is heap
+it has already freed. glibc keeps freed heap for reuse instead of returning it
+to the kernel, and Software only trims the heap after it built an AppStream
+cache and when its window is hidden. A start with the caches already built
+does neither, so what startup, the overview and page loads freed stays with
+the process. This is the same in upstream main.
+
+The fork trims the heap once nothing has happened for 5 seconds: after
+startup, after a page loaded, after an operation. A trim takes 1 to 12 ms and
+runs on a worker thread, so the window does not wait for it. The caches stay
+as they are; the fork is as fast as before.
+
+Private memory of the app with the window open, two runs each:
+
+| | Upstream main (e6a469ccb) | Fork before | Fork |
+|---|---|---|---|
+| 60 s after start | 181 MB | 205 to 216 MB | 90 to 91 MB |
+| After opening 10 details pages | 115 to 117 MB | | 97 to 100 MB |
+| After 5 more searches | | | 100 to 104 MB |
+
+After a trim at the same point, upstream holds 73 to 74 MB at start and 82 MB
+after the details pages, and the fork before this change 87 to 105 MB.
+
+When the AppStream data changed, about once a day, Software rebuilds its
+caches at start and briefly allocates about 250 MB. Without any trim, 458 to
+592 MB stayed with the process; with the trim after the rebuild, 222 MB; with
+the fork's trim, 90 MB, and 107 MB after the details pages and searches.
+
+How it was measured: the private (anonymous) memory in
+`/proc/PID/smaps_rollup`, on a laptop with a Core i5-10310U and Intel UHD
+Graphics, in a Fedora 45 toolbox with GTK 4.24, libadwaita 1.10, GLib 2.90
+and glibc 2.44, with the rpm-ostree, Flatpak and AppStream plugins and the
+real Flathub and Fedora data, the window open on the desktop. The trims of upstream and of the
+fork before this change were done from outside through a preloaded library.
+Details are in [#43](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/work_items/43).
+
 # Software
 
 [Software](https://apps.gnome.org/Software) allows users to easily find,

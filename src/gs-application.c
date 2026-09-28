@@ -28,7 +28,13 @@
 #include "gs-update-monitor.h"
 #include "gs-shell-search-provider.h"
 #include "gs-software-offline-updates-provider.h"
+#include "gs-store.h"
 #include "gs-ui-trace.h"
+
+/* How long the store has to go without a commit, and without a job, before
+ * the heap is trimmed. The memory freed after startup, a page load or an
+ * operation is otherwise kept by glibc: about half of what the app holds. */
+#define IDLE_TRIM_DELAY_SECONDS 5
 
 #define CODE_COPYRIGHT_YEAR 2026
 
@@ -52,6 +58,8 @@ struct _GsApplication {
 	gulong		 shell_loaded_handler_id;
 	gulong		 shell_notify_visible_handler_id;
 	gulong		 plugin_loader_notify_system_bus_connection_handler_id;
+	gulong		 store_committed_handler_id;
+	guint		 idle_trim_id;	/* trims the heap once the store is idle */
 	GsDebug		*debug;  /* (owned) (not nullable) */
 	gboolean	 restart_requested;
 
@@ -1219,6 +1227,58 @@ gs_application_add_wrapper_actions (GApplication *application)
 	}
 }
 
+#ifdef __GLIBC__
+static void
+idle_trim_thread_cb (GTask        *task,
+		     gpointer      source_object,
+		     gpointer      task_data,
+		     GCancellable *cancellable)
+{
+	gint64 start = g_get_monotonic_time ();
+	gboolean released = malloc_trim (0);
+
+	g_debug ("idle heap trim %s memory in %" G_GINT64_FORMAT " µs",
+		 released ? "released" : "released no", g_get_monotonic_time () - start);
+	g_task_return_boolean (task, TRUE);
+}
+
+/* The store has been idle for IDLE_TRIM_DELAY_SECONDS: trims the heap on a
+ * worker thread, as a trim takes a few milliseconds */
+static gboolean
+gs_application_idle_trim_cb (gpointer user_data)
+{
+	GsApplication *app = GS_APPLICATION (user_data);
+	GsStore *store = gs_plugin_loader_get_store (app->plugin_loader);
+	g_autoptr(GTask) task = NULL;
+
+	app->idle_trim_id = 0;
+
+	/* the commit of the job's end schedules the trim again */
+	if (gs_state_get_n_jobs (gs_store_get_state (store)) > 0)
+		return G_SOURCE_REMOVE;
+
+	task = g_task_new (NULL, NULL, NULL, NULL);
+	g_task_set_source_tag (task, gs_application_idle_trim_cb);
+	g_task_run_in_thread (task, idle_trim_thread_cb);
+
+	return G_SOURCE_REMOVE;
+}
+
+/* Every commit puts the trim off: it runs once the store stops changing,
+ * and not again until something changed */
+static void
+gs_application_store_committed_cb (GsStore  *store,
+				   gpointer  commit,
+				   gpointer  user_data)
+{
+	GsApplication *app = GS_APPLICATION (user_data);
+
+	g_clear_handle_id (&app->idle_trim_id, g_source_remove);
+	app->idle_trim_id = g_timeout_add_seconds (IDLE_TRIM_DELAY_SECONDS,
+						   gs_application_idle_trim_cb, app);
+}
+#endif
+
 static void startup_cb (GObject      *source_object,
                         GAsyncResult *result,
                         gpointer      user_data);
@@ -1255,6 +1315,12 @@ gs_application_startup (GApplication *application)
 	app->plugin_loader = gs_plugin_loader_new (g_application_get_dbus_connection (application), NULL);
 	if (g_file_test (LOCALPLUGINDIR, G_FILE_TEST_EXISTS))
 		gs_plugin_loader_add_location (app->plugin_loader, LOCALPLUGINDIR);
+#ifdef __GLIBC__
+	app->store_committed_handler_id = g_signal_connect (gs_plugin_loader_get_store (app->plugin_loader),
+							    "committed",
+							    G_CALLBACK (gs_application_store_committed_cb),
+							    app);
+#endif
 
 	gs_shell_search_provider_setup (app->search_provider, app->plugin_loader);
 	gs_software_offline_updates_provider_setup (app->offline_updates_provider, app->plugin_loader);
@@ -1416,6 +1482,9 @@ gs_application_dispose (GObject *object)
 	g_clear_object (&app->offline_updates_provider);
 
 	g_clear_signal_handler (&app->plugin_loader_notify_system_bus_connection_handler_id, app->plugin_loader);
+	if (app->plugin_loader != NULL)
+		g_clear_signal_handler (&app->store_committed_handler_id, gs_plugin_loader_get_store (app->plugin_loader));
+	g_clear_handle_id (&app->idle_trim_id, g_source_remove);
 	g_clear_object (&app->plugin_loader);
 
 	g_clear_object (&app->update_monitor);
