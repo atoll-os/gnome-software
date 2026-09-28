@@ -7,7 +7,7 @@ as issues in this fork's tracker, labelled
 
 We don't report them upstream. This fork, and the digging behind this list,
 was done with the help of generative AI, which GNOME Software (see
-[Use of generative AI](./README.md#use-of-generative-ai)) and libadwaita don't
+[their policy](https://gitlab.gnome.org/GNOME/gnome-software#use-of-generative-ai)) and libadwaita don't
 accept. If one of these bothers you and you want to take it upstream, please
 check it yourself and write the report in your own words, following the
 [GNOME issue reporting guidelines](https://handbook.gnome.org/issues/reporting.html).
