@@ -24,6 +24,24 @@ session bus and a Wayland or X11 display:
     tests/flows/run.sh --log /tmp/flows f3 f7      # some flows by name
     FLOWS=f3,f7 tests/flows/run.sh                 # the same
 
+Run them headless, which needs `mutter`:
+
+    tests/flows/run.sh --headless --log /tmp/flows --all
+
+Each flow then runs in a headless Mutter with a virtual 1920x1080 monitor
+(`headless-session.sh`), inside its own session bus. On the desktop the
+results depend on what else happens there: a flow's window behind other
+windows is suspended by the compositor and gets no frames, and the flows'
+waits run on the frame clock, so they time out; input can reach the window,
+and other load shows up in the frame times.
+
+The GPU driver's shader cache is kept across flows and runs, in
+`~/.cache/gnome-software-flow-tests/` or `MESA_SHADER_CACHE_DIR`. Every flow
+gets a fresh `XDG_CACHE_HOME`, and with cold shaders the first frames take
+600 to 800 ms, which the frame budget check (I5) would report. The first run
+on a machine fills the cache; run the suite a second time before judging
+frame times.
+
 `FLOW_TIME_SCALE` multiplies every time bound and wait (default 1; use 3 on
 slow machines). The log directory gets, per flow, the trace (`.jsonl`), the
 application's stdout and stderr, and the checker's report, plus a

@@ -2,9 +2,13 @@
 # Runs flow tests against the INSTALLED gnome-software, which must be built
 # with -Dui_trace=true, and checks each trace with check.py. See README.md.
 #
-# usage: run.sh [--log DIR] (--all | FLOW...)
+# usage: run.sh [--log DIR] [--headless] (--all | FLOW...)
 #   FLOW is a name such as f3-uninstall, or a path to a .flow file.
+#   --headless runs each flow in a headless Mutter (headless-session.sh).
 # env:   GS_BIN                the application (default: gnome-software)
+#        FLOW_HEADLESS         the same as --headless
+#        MESA_SHADER_CACHE_DIR the GPU shader cache, kept across flows
+#                              (default: ~/.cache/gnome-software-flow-tests/)
 #        FLOW_SESSION_WRAPPER  runs each flow in its own session; it must
 #                              provide a session bus and a display
 #                              (default: dbus-run-session --, which needs a
@@ -24,6 +28,7 @@ flows=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--log) log=$2; shift 2 ;;
+	--headless) FLOW_HEADLESS=1; shift ;;
 	--all) for f in "$here"/*.flow; do flows+=("$f"); done; shift ;;
 	--one) shift; one=$1; shift ;;
 	*) flows+=("$1"); shift ;;
@@ -36,6 +41,19 @@ fi
 [ -n "$log" ] || log=$(mktemp -d /tmp/gs-flows-XXXXXX)
 export FLOW_FRAME_BUDGET_MS=${FLOW_FRAME_BUDGET_MS-250}
 mkdir -p "$log"
+
+# Each flow gets a fresh XDG_CACHE_HOME, and with it a cold shader cache of
+# the GPU driver: its first frames would then measure compiling shaders
+# against the frame budget. Mesa's cache persists across flows and runs.
+if [ -z "${MESA_SHADER_CACHE_DIR:-}" ]; then
+	export MESA_SHADER_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/gnome-software-flow-tests/mesa-shader-cache"
+fi
+mkdir -p "$MESA_SHADER_CACHE_DIR"
+
+# --headless: each flow in a headless compositor of its own (headless-session.sh)
+if [ -n "${FLOW_HEADLESS:-}" ] && [ -z "${FLOW_SESSION_WRAPPER:-}" ]; then
+	FLOW_SESSION_WRAPPER="dbus-run-session -- $here/headless-session.sh"
+fi
 
 flow_path () {
 	case $1 in
