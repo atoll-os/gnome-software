@@ -30,13 +30,20 @@
  * SECTION:
  * Exposes rpm-ostree system updates and overlays.
  *
- * The plugin has a worker thread which all operations are delegated to, as
+ * The plugin has two worker threads which all operations are delegated to, as
  * while the rpm-ostreed API is asynchronous over D-Bus, the plugin also needs
  * to use lower level libostree APIs which are entirely synchronous.
- * Message passing to the worker thread is by gs_worker_thread_queue().
+ * Message passing to the worker threads is by gs_worker_thread_queue().
+ * One worker thread is for ‘long-running’ operations: everything which runs
+ * or waits for an rpm-ostreed transaction, such as updating, installing and
+ * refreshing the metadata. A transaction can take minutes, and refining
+ * apps, which only reads the deployments and does not wait for transactions,
+ * must not wait for it, or a details page opened during an update only
+ * loads once the update finished. The other worker thread refines apps and
+ * reads package files.
  *
  * State in the `GsPluginRpmOstree` struct is shared between the main thread and
- * worker thread, and various fields must be locked before access.
+ * worker threads, and various fields must be locked before access.
  *
  * Callbacks to the calling context (such as #GsPluginEventCallback) are done in
  * the thread-default #GMainContext at the time when the relevant async virtual
@@ -61,6 +68,7 @@ struct _GsPluginRpmOstree {
 	GsPlugin		 parent;
 
 	GsWorkerThread		*worker;  /* (owned) */
+	GsWorkerThread		*long_running_worker;  /* (owned) */
 
 	GMutex			 mutex;
 	GsRPMOSTreeOS		*os_proxy;
@@ -89,7 +97,8 @@ static void notify_cpu_priority_cb (GObject    *obj,
                                     void       *user_data);
 
 #define assert_in_worker(self) \
-	g_assert (gs_worker_thread_is_in_worker_context (self->worker))
+	g_assert (gs_worker_thread_is_in_worker_context (self->worker) || \
+		  gs_worker_thread_is_in_worker_context (self->long_running_worker))
 
 static void
 cached_sources_weak_ref_cb (gpointer user_data,
@@ -127,6 +136,7 @@ gs_plugin_rpm_ostree_dispose (GObject *object)
 	g_clear_object (&self->ot_sysroot);
 	g_clear_object (&self->ot_repo);
 	g_clear_object (&self->worker);
+	g_clear_object (&self->long_running_worker);
 	g_clear_pointer (&self->pkglist, g_ptr_array_unref);
 	g_clear_pointer (&self->pkglist_checksum, g_free);
 
@@ -197,6 +207,9 @@ notify_cpu_priority_cb (GObject    *obj,
 
 	if (connection != NULL && self->worker != NULL)
 		gs_worker_thread_update_cpu_priority (self->worker, connection,
+						      gs_plugin_get_cpu_priority (GS_PLUGIN (self)));
+	if (connection != NULL && self->long_running_worker != NULL)
+		gs_worker_thread_update_cpu_priority (self->long_running_worker, connection,
 						      gs_plugin_get_cpu_priority (GS_PLUGIN (self)));
 }
 
@@ -522,8 +535,9 @@ gs_plugin_rpm_ostree_setup_async (GsPlugin            *plugin,
 	task = g_task_new (plugin, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_setup_async);
 
-	/* Start up a worker thread to process all the plugin’s function calls. */
+	/* Start up the worker threads to process all the plugin’s function calls. */
 	self->worker = gs_worker_thread_new ("gs-plugin-rpm-ostree");
+	self->long_running_worker = gs_worker_thread_new ("gs-plugin-rpm-ostree-long");
 	notify_cpu_priority_cb (G_OBJECT (self), NULL, NULL);
 
 	/* Queue a job to set up the D-Bus proxies. While these could be set
@@ -579,7 +593,7 @@ gs_plugin_rpm_ostree_shutdown_async (GsPlugin            *plugin,
 	/* Stop checking for inactivity. */
 	g_clear_handle_id (&self->inactive_timeout_id, g_source_remove);
 
-	/* Stop the worker thread. */
+	/* Stop the worker threads. */
 	gs_worker_thread_shutdown_async (self->worker, cancellable, shutdown_cb, g_steal_pointer (&task));
 }
 
@@ -590,15 +604,27 @@ shutdown_cb (GObject      *source_object,
 {
 	g_autoptr(GTask) task = G_TASK (user_data);
 	GsPluginRpmOstree *self = g_task_get_source_object (task);
+	GCancellable *cancellable = g_task_get_cancellable (task);
 	g_autoptr(GsWorkerThread) worker = NULL;
 	g_autoptr(GError) local_error = NULL;
 
-	worker = g_steal_pointer (&self->worker);
-
-	if (!gs_worker_thread_shutdown_finish (worker, result, &local_error))
-		g_task_return_error (task, g_steal_pointer (&local_error));
+	if (self->worker != NULL)
+		worker = g_steal_pointer (&self->worker);
 	else
-		g_task_return_boolean (task, TRUE);
+		worker = g_steal_pointer (&self->long_running_worker);
+
+	if (!gs_worker_thread_shutdown_finish (worker, result, &local_error)) {
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+
+	/* Stop the other worker. */
+	if (self->long_running_worker != NULL) {
+		gs_worker_thread_shutdown_async (self->long_running_worker, cancellable, shutdown_cb, g_steal_pointer (&task));
+		return;
+	}
+
+	g_task_return_boolean (task, TRUE);
 }
 
 static gboolean
@@ -1169,7 +1195,7 @@ gs_plugin_rpm_ostree_refresh_metadata_async (GsPlugin                     *plugi
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_refresh_metadata_async);
 	g_task_set_task_data (task, gs_plugin_refresh_metadata_data_new (cache_age_secs, flags, event_callback, event_user_data), (GDestroyNotify) gs_plugin_refresh_metadata_data_free);
 
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				refresh_metadata_thread_cb, g_steal_pointer (&task));
 }
 
@@ -1460,7 +1486,7 @@ gs_plugin_rpm_ostree_update_apps_async (GsPlugin                           *plug
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_update_apps_async);
 
 	/* Queue a job to update the apps. */
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				update_apps_thread_cb, g_steal_pointer (&task));
 }
 
@@ -1802,7 +1828,7 @@ gs_plugin_rpm_ostree_trigger_upgrade_async (GsPlugin *plugin,
 	task = gs_plugin_trigger_upgrade_data_new_task (plugin, app, flags, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_trigger_upgrade_async);
 
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				trigger_upgrade_thread_cb, g_steal_pointer (&task));
 }
 
@@ -1928,7 +1954,7 @@ gs_plugin_rpm_ostree_install_apps_async (GsPlugin                           *plu
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_install_apps_async);
 
 	/* Queue a job to install the apps. */
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				install_apps_thread_cb, g_steal_pointer (&task));
 }
 
@@ -2108,7 +2134,7 @@ gs_plugin_rpm_ostree_uninstall_apps_async (GsPlugin                           *p
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_uninstall_apps_async);
 
 	/* Queue a job to uninstall the apps. */
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				uninstall_apps_thread_cb, g_steal_pointer (&task));
 }
 
@@ -2764,7 +2790,7 @@ gs_plugin_rpm_ostree_download_upgrade_async (GsPlugin *plugin,
 	task = gs_plugin_download_upgrade_data_new_task (plugin, app, flags, event_callback, event_user_data, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_download_upgrade_async);
 
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				download_upgrade_thread_cb, g_steal_pointer (&task));
 }
 
@@ -3503,6 +3529,33 @@ static void list_apps_thread_cb (GTask        *task,
                                  gpointer      task_data,
                                  GCancellable *cancellable);
 
+/* Currently only support a subset of query properties, and only one set at once. */
+static gboolean
+list_apps_query_is_supported (GsAppQuery *query)
+{
+	const gchar *provides_tag = NULL;
+	GsAppQueryTristate is_for_update;
+	GsAppQueryTristate is_historical_update;
+	const AsComponentKind *component_kinds;
+
+	if (query == NULL)
+		return FALSE;
+
+	gs_app_query_get_provides (query, &provides_tag);
+	is_for_update = gs_app_query_get_is_for_update (query);
+	is_historical_update = gs_app_query_get_is_historical_update (query);
+	component_kinds = gs_app_query_get_component_kinds (query);
+
+	return !((provides_tag == NULL &&
+		  is_for_update == GS_APP_QUERY_TRISTATE_UNSET &&
+		  is_historical_update == GS_APP_QUERY_TRISTATE_UNSET &&
+		  component_kinds == NULL) ||
+		 is_for_update == GS_APP_QUERY_TRISTATE_FALSE ||
+		 is_historical_update == GS_APP_QUERY_TRISTATE_FALSE ||
+		 (component_kinds != NULL && !gs_component_kind_array_contains (component_kinds, AS_COMPONENT_KIND_REPOSITORY)) ||
+		 gs_app_query_get_n_properties_set (query) != 1);
+}
+
 static void
 gs_plugin_rpm_ostree_list_apps_async (GsPlugin              *plugin,
                                       GsAppQuery            *query,
@@ -3522,8 +3575,17 @@ gs_plugin_rpm_ostree_list_apps_async (GsPlugin              *plugin,
 						  cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_list_apps_async);
 
+	/* Answer the other queries, such as a search, here: the supported ones
+	 * wait for transactions, so a search during an update would wait for
+	 * the update to finish. */
+	if (!list_apps_query_is_supported (query)) {
+		g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+					 "Unsupported query");
+		return;
+	}
+
 	/* Queue a job to get the apps. */
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				list_apps_thread_cb, g_steal_pointer (&task));
 }
 
@@ -3549,26 +3611,11 @@ list_apps_thread_cb (GTask        *task,
 
 	assert_in_worker (self);
 
-	if (data->query != NULL) {
-		provides_type = gs_app_query_get_provides (data->query, &provides_tag);
-		is_for_update = gs_app_query_get_is_for_update (data->query);
-		is_historical_update = gs_app_query_get_is_historical_update (data->query);
-		component_kinds = gs_app_query_get_component_kinds (data->query);
-	}
-
-	/* Currently only support a subset of query properties, and only one set at once. */
-	if ((provides_tag == NULL &&
-	     is_for_update == GS_APP_QUERY_TRISTATE_UNSET &&
-	     is_historical_update == GS_APP_QUERY_TRISTATE_UNSET &&
-	     component_kinds == NULL) ||
-	    is_for_update == GS_APP_QUERY_TRISTATE_FALSE ||
-	    is_historical_update == GS_APP_QUERY_TRISTATE_FALSE ||
-	    (component_kinds != NULL && !gs_component_kind_array_contains (component_kinds, AS_COMPONENT_KIND_REPOSITORY)) ||
-	    gs_app_query_get_n_properties_set (data->query) != 1) {
-		g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-					 "Unsupported query");
-		return;
-	}
+	/* gs_plugin_rpm_ostree_list_apps_async() only queues supported queries */
+	provides_type = gs_app_query_get_provides (data->query, &provides_tag);
+	is_for_update = gs_app_query_get_is_for_update (data->query);
+	is_historical_update = gs_app_query_get_is_historical_update (data->query);
+	component_kinds = gs_app_query_get_component_kinds (data->query);
 
 	if (!gs_rpmostree_ref_proxies (self, interactive, &os_proxy, &sysroot_proxy, cancellable, &local_error) ||
 	    !gs_rpmostree_wait_for_ongoing_transaction_end (sysroot_proxy, cancellable, &local_error)) {
@@ -3630,7 +3677,7 @@ gs_plugin_rpm_ostree_enable_repository_async (GsPlugin                     *plug
 
 	g_assert (gs_app_get_kind (repository) == AS_COMPONENT_KIND_REPOSITORY);
 
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				enable_repository_thread_cb, g_steal_pointer (&task));
 }
 
@@ -3711,7 +3758,7 @@ gs_plugin_rpm_ostree_disable_repository_async (GsPlugin                     *plu
 
 	g_assert (gs_app_get_kind (repository) == AS_COMPONENT_KIND_REPOSITORY);
 
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				disable_repository_thread_cb, g_steal_pointer (&task));
 }
 
@@ -3769,7 +3816,7 @@ gs_plugin_rpm_ostree_cancel_offline_update_async (GsPlugin                      
 	task = gs_plugin_cancel_offline_update_data_new_task (plugin, flags, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_cancel_offline_update_async);
 
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	gs_worker_thread_queue (self->long_running_worker, get_priority_for_interactivity (interactive),
 				cancel_offline_update_thread_cb, g_steal_pointer (&task));
 }
 
