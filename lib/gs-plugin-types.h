@@ -67,6 +67,12 @@ typedef enum {
  * @GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE: Look the install state up from the
  *   installation, whatever state the app has. A plugin which otherwise looks
  *   the state up only while it is unknown honours it. (Since: 51)
+ * @GS_PLUGIN_REFINE_FLAGS_FILTERED: The apps are for a list, which is filtered
+ *   with gs_plugin_loader_app_is_valid() afterwards: a plugin may leave out
+ *   what only an app the filter keeps would show, for an app the filter drops,
+ *   as an addon, or one the plugin marks with %GS_APP_QUIRK_HIDE_FROM_SEARCH. A refine
+ *   whose apps are shown unfiltered, as on the details page, does not set it.
+ *   (Since: 51)
  *
  * Flags for an operation to refine apps.
  *
@@ -82,6 +88,7 @@ typedef enum {
 	GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING	= 1 << 2,
 	GS_PLUGIN_REFINE_FLAGS_ALLOW_REPOSITORIES	= 1 << 3,
 	GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE		= 1 << 4,
+	GS_PLUGIN_REFINE_FLAGS_FILTERED			= 1 << 5,
 } GsPluginRefineFlags;
 
 /**

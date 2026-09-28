@@ -170,6 +170,20 @@ gs_plugin_job_list_apps_get_interactive (GsPluginJob *job)
 	return (self->flags & GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE) != 0;
 }
 
+/* Whether the result is filtered with filter_valid_apps(), which lists of
+ * apps are and lists of repositories are not: its refine then tells the
+ * plugins so (%GS_PLUGIN_REFINE_FLAGS_FILTERED). */
+static gboolean
+filters_valid_apps (GsPluginJobListApps *self)
+{
+	const AsComponentKind *component_kinds = NULL;
+
+	if (self->query != NULL)
+		component_kinds = gs_app_query_get_component_kinds (self->query);
+
+	return !gs_component_kind_array_contains (component_kinds, AS_COMPONENT_KIND_REPOSITORY);
+}
+
 static gboolean
 filter_valid_apps (GsApp    *app,
                    gpointer  user_data)
@@ -425,7 +439,6 @@ filter_apps (GsPluginJobListApps *self,
 	GsAppQueryLicenseType license_type = GS_APP_QUERY_LICENSE_ANY;
 	GsAppQueryDeveloperVerifiedType developer_verified_type = GS_APP_QUERY_DEVELOPER_VERIFIED_ANY;
 	GsAppQueryTristate is_for_update = GS_APP_QUERY_TRISTATE_UNSET;
-	const AsComponentKind *component_kinds = NULL;
 	GsAppListFilterFunc filter_func = NULL;
 	gpointer filter_func_data = NULL;
 
@@ -433,10 +446,9 @@ filter_apps (GsPluginJobListApps *self,
 		license_type = gs_app_query_get_license_type (self->query);
 		developer_verified_type = gs_app_query_get_developer_verified_type (self->query);
 		is_for_update = gs_app_query_get_is_for_update (self->query);
-		component_kinds = gs_app_query_get_component_kinds (self->query);
 	}
 
-	if (gs_component_kind_array_contains (component_kinds, AS_COMPONENT_KIND_REPOSITORY)) {
+	if (!filters_valid_apps (self)) {
 		/* Filtering for sources/repositories. */
 		gs_app_list_filter (list, filter_sources, self);
 	} else {
@@ -612,7 +624,8 @@ refine_next_batch (GTask *task)
 	}
 
 	refine_job = gs_plugin_job_refine_new (batch,
-					       get_refine_flags (self) | GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
+					       get_refine_flags (self) | GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING |
+					       (filters_valid_apps (self) ? GS_PLUGIN_REFINE_FLAGS_FILTERED : 0),
 					       self->require_flags);
 	/* the apps reach the store with the list's result, filtered */
 	gs_plugin_job_set_store_posting (refine_job, GS_PLUGIN_JOB_STORE_POST_NOTHING);
