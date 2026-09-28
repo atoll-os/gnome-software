@@ -26,8 +26,8 @@ what it does and why.
 ### Fedora 45 Workstation
 
 This is untested: the fork is only used and tested on Silverblue. On
-Workstation, RPMs are handled by Fedora's dnf5 plugin, which this fork does
-not contain and has never been run with it. It builds, and the installing
+Workstation, RPMs are handled by Fedora's dnf5 plugin, which is not part of
+this fork and has never run with it. It builds, and the installing
 itself is done by dnf5daemon, but expect the Updates page and offline
 updates to misbehave, and use `dnf` if they do.
 
