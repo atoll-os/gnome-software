@@ -1138,6 +1138,44 @@ script_finish (void)
 	g_action_group_activate_action (G_ACTION_GROUP (application), "quit", NULL);
 }
 
+/* Records when the compositor suspends the window, which stops its frame
+ * clock: a hidden window gets no frames. */
+static void
+toplevel_state_notify_cb (GObject    *object,
+                          GParamSpec *pspec,
+                          gpointer    user_data)
+{
+	GdkToplevelState state = gdk_toplevel_get_state (GDK_TOPLEVEL (object));
+
+	gs_ui_trace_event ("toplevel-state",
+			   (state & GDK_TOPLEVEL_STATE_SUSPENDED) ? "suspended" : "not-suspended");
+}
+
+/* "window minimize" or "window present": hides the window from the flow,
+ * as the user does by switching to another app, and shows it again. The
+ * flow's waits are checked on the frame clock, which stops while the window
+ * is hidden: use sleep meanwhile. */
+static StepResult
+step_window (const gchar *arg)
+{
+	GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (trace->shell));
+
+	if (surface != NULL && GDK_IS_TOPLEVEL (surface) &&
+	    g_object_get_data (G_OBJECT (surface), "gs-ui-trace-state") == NULL) {
+		g_signal_connect (surface, "notify::state",
+				  G_CALLBACK (toplevel_state_notify_cb), NULL);
+		g_object_set_data (G_OBJECT (surface), "gs-ui-trace-state", GINT_TO_POINTER (1));
+	}
+
+	if (g_strcmp0 (arg, "minimize") == 0)
+		gtk_window_minimize (GTK_WINDOW (trace->shell));
+	else if (g_strcmp0 (arg, "present") == 0)
+		gtk_window_present (GTK_WINDOW (trace->shell));
+	else
+		return STEP_FAILED;
+	return STEP_DONE;
+}
+
 static StepResult
 script_run_step (Step *step)
 {
@@ -1201,6 +1239,8 @@ script_run_step (Step *step)
 		g_timeout_add ((guint) g_ascii_strtoull (step->arg, NULL, 10), sleep_done_cb, NULL);
 		return STEP_PENDING;
 	}
+	if (g_str_equal (step->cmd, "window"))
+		return step_window (step->arg);
 	if (g_str_equal (step->cmd, "fake"))
 		return step_fake (step->arg);
 	if (g_str_equal (step->cmd, "scroll"))
