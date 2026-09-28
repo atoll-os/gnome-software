@@ -26,10 +26,10 @@ what it does and why.
 ### Fedora 45 Workstation
 
 This is untested: the fork is only used and tested on Silverblue. On
-Workstation, RPMs are handled by Fedora's dnf5 plugin, which is not part of
-this fork and has never run with it. It builds, and the installing
-itself is done by dnf5daemon, but expect the Updates page and offline
-updates to misbehave, and use `dnf` if they do.
+Workstation, RPMs are handled by the dnf5 plugin. The COPR includes it, from
+Fedora's package, but it has never been tested with the fork. It builds, and
+the installing itself is done by dnf5daemon, but expect the Updates page
+and offline updates to misbehave, and use `dnf` if they do.
 
 The COPR [user2f81ca72f/gnome-software-next](https://copr.fedorainfracloud.org/coprs/user2f81ca72f/gnome-software-next/)
 has Fedora's gnome-software 51.0 with the changes of this fork on top. It shows
