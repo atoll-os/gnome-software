@@ -40,7 +40,11 @@
  * apps, which only reads the deployments and does not wait for transactions,
  * must not wait for it, or a details page opened during an update only
  * loads once the update finished. The other worker thread refines apps and
- * reads package files.
+ * reads package files. It has two lanes (gs_worker_thread_new_with_lanes()):
+ * the interactive jobs run in one and the others, such as the prefetch of
+ * the categories, in the other, so a page does not wait for a background
+ * refine, whose lookup of available packages takes about a second a call.
+ * A refine claims each app while it changes it (gs_worker_thread_claim()).
  *
  * State in the `GsPluginRpmOstree` struct is shared between the main thread and
  * worker threads, and various fields must be locked before access.
@@ -64,6 +68,25 @@ G_DEFINE_AUTO_CLEANUP_FREE_FUNC(Header, headerFree, NULL)
 G_DEFINE_AUTO_CLEANUP_FREE_FUNC(rpmts, rpmtsFree, NULL);
 G_DEFINE_AUTO_CLEANUP_FREE_FUNC(rpmdbMatchIterator, rpmdbFreeIterator, NULL);
 
+/* What rpm-ostreed's GetPackages() answered for a package which is available
+ * in the enabled repositories; reference counted with g_rc_box */
+typedef struct {
+	gchar	*evr;
+	gchar	*nevra;
+	gchar	*reponame;
+	gchar	*name;
+	gchar	*summary;
+} AvailablePackage;
+
+/* One GetPackages() call, for the names the refines which wait meanwhile
+ * need (lookup_available_packages()); reference counted with g_rc_box */
+typedef struct {
+	GHashTable	*names;  /* (owned) (element-type utf8 utf8) set */
+	GHashTable	*found;  /* (owned) (element-type utf8 AvailablePackage) */
+	guint		 generation;  /* of the memory when it was made */
+	gboolean	 asked;  /* the call returned, whether it succeeded or not */
+} PackageLookup;
+
 struct _GsPluginRpmOstree {
 	GsPlugin		 parent;
 
@@ -82,7 +105,67 @@ struct _GsPluginRpmOstree {
 
 	GHashTable		*cached_sources; /* (nullable) (owned) (element-type utf8 GsApp); sources by id, each value is weak reffed */
 	GMutex			 cached_sources_mutex;
+
+	/* The daemon's answers about available packages, until the metadata
+	 * is refreshed or a repository enabled or disabled: each
+	 * GetPackages() call loads all the repositories, which takes about a
+	 * second, and the daemon answers one call at a time. */
+	GMutex			 lookup_mutex;
+	GCond			 lookup_cond;
+	GHashTable		*available_packages;  /* (owned) (element-type utf8 AvailablePackage) (nullable values: not available) */
+	guint			 lookup_generation;  /* raised when the answers are forgotten */
+	PackageLookup		*next_lookup;  /* (owned) (nullable): collects the names for the next call */
+	gboolean		 lookup_running;  /* a call runs */
 };
+
+static void
+available_package_clear (AvailablePackage *package)
+{
+	g_free (package->evr);
+	g_free (package->nevra);
+	g_free (package->reponame);
+	g_free (package->name);
+	g_free (package->summary);
+}
+
+/* Also for the NULL value of a package which is not available */
+static void
+available_package_unref (AvailablePackage *package)
+{
+	if (package != NULL)
+		g_rc_box_release_full (package, (GDestroyNotify) available_package_clear);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (AvailablePackage, available_package_unref)
+
+static PackageLookup *
+package_lookup_new (guint generation)
+{
+	PackageLookup *lookup = g_rc_box_new0 (PackageLookup);
+
+	lookup->names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	lookup->found = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+					       (GDestroyNotify) available_package_unref);
+	lookup->generation = generation;
+	return lookup;
+}
+
+static void
+package_lookup_clear (PackageLookup *lookup)
+{
+	g_hash_table_unref (lookup->names);
+	g_hash_table_unref (lookup->found);
+}
+
+static void
+package_lookup_unref (PackageLookup *lookup)
+{
+	g_rc_box_release_full (lookup, (GDestroyNotify) package_lookup_clear);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (PackageLookup, package_lookup_unref)
+
+static void forget_available_packages (GsPluginRpmOstree *self);
 
 G_DEFINE_TYPE (GsPluginRpmOstree, gs_plugin_rpm_ostree, GS_TYPE_PLUGIN)
 
@@ -163,6 +246,10 @@ gs_plugin_rpm_ostree_finalize (GObject *object)
 
 	g_mutex_clear (&self->mutex);
 	g_mutex_clear (&self->cached_sources_mutex);
+	g_mutex_clear (&self->lookup_mutex);
+	g_cond_clear (&self->lookup_cond);
+	g_clear_pointer (&self->available_packages, g_hash_table_unref);
+	g_clear_pointer (&self->next_lookup, package_lookup_unref);
 
 	G_OBJECT_CLASS (gs_plugin_rpm_ostree_parent_class)->finalize (object);
 }
@@ -172,6 +259,10 @@ gs_plugin_rpm_ostree_init (GsPluginRpmOstree *self)
 {
 	g_mutex_init (&self->mutex);
 	g_mutex_init (&self->cached_sources_mutex);
+	g_mutex_init (&self->lookup_mutex);
+	g_cond_init (&self->lookup_cond);
+	self->available_packages = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+							  (GDestroyNotify) available_package_unref);
 
 	/* only works on OSTree */
 	if (!g_file_test ("/run/ostree-booted", G_FILE_TEST_EXISTS)) {
@@ -536,7 +627,7 @@ gs_plugin_rpm_ostree_setup_async (GsPlugin            *plugin,
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_setup_async);
 
 	/* Start up the worker threads to process all the plugin’s function calls. */
-	self->worker = gs_worker_thread_new ("gs-plugin-rpm-ostree");
+	self->worker = gs_worker_thread_new_with_lanes ("gs-plugin-rpm-ostree");
 	self->long_running_worker = gs_worker_thread_new ("gs-plugin-rpm-ostree-long");
 	notify_cpu_priority_cb (G_OBJECT (self), NULL, NULL);
 
@@ -1280,6 +1371,9 @@ gs_plugin_rpm_ostree_refresh_metadata_in_worker (GsPluginRpmOstree *self,
 			gs_rpmostree_error_convert (error);
 			return FALSE;
 		}
+
+		/* the repositories' packages may have changed */
+		forget_available_packages (self);
 	}
 
 	if (data->cache_age_secs == G_MAXUINT64)
@@ -1918,6 +2012,9 @@ gs_rpmostree_repo_enable (GsPlugin *plugin,
 	else
 		gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
 
+	/* the packages of the repository came or went */
+	forget_available_packages (GS_PLUGIN_RPM_OSTREE (plugin));
+
 	gs_plugin_repository_changed (plugin, app);
 
 	return TRUE;
@@ -2385,6 +2482,187 @@ resolve_appstream_source_file_to_package_name (GsPlugin                    *plug
 	return TRUE;
 }
 
+/* Whether @app, when it is not installed, is hidden from the lists of apps
+ * (%GS_APP_QUIRK_HIDE_FROM_SEARCH): results for non-installed desktop apps
+ * are intentionally hidden (as recommended by Matthias Clasen), because app
+ * layering should be intended for power users and not a common practice on
+ * Fedora Silverblue. */
+static gboolean
+is_hidden_unless_installed (GsApp *app)
+{
+	switch (gs_app_get_kind (app)) {
+	case AS_COMPONENT_KIND_DESKTOP_APP:
+	case AS_COMPONENT_KIND_WEB_APP:
+	case AS_COMPONENT_KIND_CONSOLE_APP:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/* Asks rpm-ostreed which of the names of @lookup are available, filling in
+ * its found packages. Returns whether the daemon answered. */
+static gboolean
+run_package_lookup (GsRPMOSTreeOS *os_proxy,
+		    PackageLookup *lookup,
+		    gboolean       interactive)
+{
+	g_autofree gpointer *names = g_hash_table_get_keys_as_array (lookup->names, NULL);
+	g_autoptr(GVariant) var_packages = NULL;
+	g_autoptr(GError) local_error = NULL;
+	gsize n_children;
+
+	/* not cancellable: other refines wait for its answer */
+	if (!gs_rpmostree_os_call_get_packages_sync (os_proxy,
+						     (const gchar * const *) names,
+						     interactive ? G_DBUS_CALL_FLAGS_ALLOW_INTERACTIVE_AUTHORIZATION : G_DBUS_CALL_FLAGS_NONE,
+						     -1  /* timeout */,
+						     &var_packages,
+						     NULL,
+						     &local_error)) {
+		g_debug ("Failed to get packages: %s", local_error->message);
+		return FALSE;
+	}
+
+	n_children = g_variant_n_children (var_packages);
+	for (gsize i = 0; i < n_children; i++) {
+		g_autoptr(GVariant) value = g_variant_get_child_value (var_packages, i);
+		g_autoptr(GVariantDict) dict = g_variant_dict_new (value);
+		AvailablePackage *package;
+		const gchar *key = NULL;
+		const gchar *evr = NULL;
+		const gchar *nevra = NULL;
+		const gchar *reponame = NULL;
+		const gchar *name = NULL;
+		const gchar *summary = NULL;
+
+		if (!g_variant_dict_lookup (dict, "key", "&s", &key) ||
+		    !g_variant_dict_lookup (dict, "evr", "&s", &evr) ||
+		    !g_variant_dict_lookup (dict, "nevra", "&s", &nevra) ||
+		    !g_variant_dict_lookup (dict, "reponame", "&s", &reponame) ||
+		    !g_variant_dict_lookup (dict, "name", "&s", &name) ||
+		    !g_variant_dict_lookup (dict, "summary", "&s", &summary)) {
+			continue;
+		}
+
+		package = g_rc_box_new0 (AvailablePackage);
+		package->evr = g_strdup (evr);
+		package->nevra = g_strdup (nevra);
+		package->reponame = g_strdup (reponame);
+		package->name = g_strdup (name);
+		package->summary = g_strdup (summary);
+		g_hash_table_replace (lookup->found, g_strdup (key), package);
+	}
+
+	return TRUE;
+}
+
+/* Which of @names (element-type utf8) are available in the enabled
+ * repositories: the ones the daemon was asked about before are known, and
+ * the others are asked in the next GetPackages() call, together with the
+ * names the other refines need meanwhile. One call runs at a time, as the
+ * daemon answers them one after the other anyway, and a call costs about
+ * the same for one name as for hundreds, as it loads all the repositories:
+ * so a refine waits for at most the call which runs and its own.
+ *
+ * Returns: (transfer full) (element-type utf8 AvailablePackage): the
+ *   available packages among @names; the others, and those the daemon could
+ *   not be asked about, are missing */
+static GHashTable *
+lookup_available_packages (GsPluginRpmOstree  *self,
+			   GsRPMOSTreeOS      *os_proxy,
+			   GPtrArray          *names,
+			   gboolean            interactive,
+			   GCancellable       *cancellable,
+			   GError            **error)
+{
+	g_autoptr(GHashTable) available = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+								 (GDestroyNotify) available_package_unref);
+	g_autoptr(PackageLookup) mine = NULL;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lookup_mutex);
+
+	for (guint i = 0; i < names->len; i++) {
+		const gchar *name = g_ptr_array_index (names, i);
+		gpointer known;
+
+		if (g_hash_table_lookup_extended (self->available_packages, name, NULL, &known)) {
+			if (known != NULL)
+				g_hash_table_replace (available, g_strdup (name), g_rc_box_acquire (known));
+			continue;
+		}
+
+		if (self->next_lookup == NULL)
+			self->next_lookup = package_lookup_new (self->lookup_generation);
+		g_hash_table_add (self->next_lookup->names, g_strdup (name));
+		if (mine == NULL)
+			mine = g_rc_box_acquire (self->next_lookup);
+	}
+
+	while (mine != NULL && !mine->asked) {
+		if (!self->lookup_running) {
+			/* no call runs, so the names collected are still
+			 * waiting, with ours: ask for all of them */
+			g_autoptr(PackageLookup) lookup = g_steal_pointer (&self->next_lookup);
+			gboolean answered;
+
+			g_assert (lookup == mine);
+			self->lookup_running = TRUE;
+			g_clear_pointer (&locker, g_mutex_locker_free);
+
+			answered = run_package_lookup (os_proxy, lookup, interactive);
+
+			locker = g_mutex_locker_new (&self->lookup_mutex);
+			/* not an answer from before the repositories changed */
+			if (answered && lookup->generation == self->lookup_generation) {
+				GHashTableIter iter;
+				gpointer name;
+
+				g_hash_table_iter_init (&iter, lookup->names);
+				while (g_hash_table_iter_next (&iter, &name, NULL)) {
+					AvailablePackage *found = g_hash_table_lookup (lookup->found, name);
+
+					g_hash_table_replace (self->available_packages, g_strdup (name),
+							      found != NULL ? g_rc_box_acquire (found) : NULL);
+				}
+			}
+			lookup->asked = TRUE;
+			self->lookup_running = FALSE;
+			g_cond_broadcast (&self->lookup_cond);
+		} else {
+			/* check whether was cancelled up to three times per second */
+			g_cond_wait_until (&self->lookup_cond, &self->lookup_mutex,
+					   g_get_monotonic_time () + (G_TIME_SPAN_SECOND / 3));
+			if (g_cancellable_set_error_if_cancelled (cancellable, error))
+				return NULL;
+		}
+	}
+
+	for (guint i = 0; mine != NULL && i < names->len; i++) {
+		const gchar *name = g_ptr_array_index (names, i);
+		AvailablePackage *found = g_hash_table_lookup (mine->found, name);
+
+		if (found != NULL)
+			g_hash_table_replace (available, g_strdup (name), g_rc_box_acquire (found));
+	}
+
+	return g_steal_pointer (&available);
+}
+
+/* Forgets the daemon's answers about available packages, after the
+ * repositories changed: their metadata was refreshed, or one was enabled or
+ * disabled. */
+static void
+forget_available_packages (GsPluginRpmOstree *self)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lookup_mutex);
+
+	g_hash_table_remove_all (self->available_packages);
+	self->lookup_generation++;
+	/* the names collected meanwhile are asked with the new metadata */
+	if (self->next_lookup != NULL)
+		self->next_lookup->generation = self->lookup_generation;
+}
+
 static gboolean
 gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
                            GsAppList                   *list,
@@ -2410,13 +2688,18 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	g_auto(rpmts) ts = NULL;
 	g_autofree gchar *checksum = NULL;
 	gboolean interactive = (job_flags & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0;
+	gboolean sysroot_changed = FALSE;
 
 	/* first check whether there's any rpm-ostree-related app, to not run the proxy for nothing */
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);
+		g_autoptr(GsWorkerThreadClaim) claim = NULL;
 
 		if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD))
 			continue;
+		/* a refine in the other lane may have the same app: refining
+		 * checks what the app has, then adds to it */
+		claim = gs_worker_thread_claim (self->worker, app);
 		/* set management plugin for apps where appstream just added the source package name in refine() */
 		if (gs_app_has_management_plugin (app, NULL) &&
 		    gs_app_get_bundle_kind (app) == AS_BUNDLE_KIND_PACKAGE &&
@@ -2453,10 +2736,22 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 
 	ot_repo = g_object_ref (self->ot_repo);
 
+	/* The daemon updates its D-Bus properties after its transactions,
+	 * whichever client asked for them, and reads the sysroot again with
+	 * Reload() only for a change made without it, as by `ostree admin`,
+	 * which libostree tells from the sysroot on disk. A Reload() on every
+	 * refine waited for the daemon's current call, such as a lookup of
+	 * available packages from the background lane, which takes about a
+	 * second, although nothing had changed. */
+	if (!ostree_sysroot_load_if_changed (self->ot_sysroot, &sysroot_changed, cancellable, error)) {
+		gs_rpmostree_error_convert (error);
+		return FALSE;
+	}
+
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
-	/* ensure D-Bus properties are updated before reading them */
-	if (!gs_rpmostree_sysroot_call_reload_sync (sysroot_proxy,
+	if (sysroot_changed &&
+	    !gs_rpmostree_sysroot_call_reload_sync (sysroot_proxy,
 						    interactive ? G_DBUS_CALL_FLAGS_ALLOW_INTERACTIVE_AUTHORIZATION : G_DBUS_CALL_FLAGS_NONE,
 						    -1  /* timeout */,
 						    cancellable,
@@ -2520,85 +2815,68 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 
 	for (guint i = 0; i < gs_app_list_length (todo_apps); i++) {
 		GsApp *app = gs_app_list_index (todo_apps, i);
+		g_autoptr(GsWorkerThreadClaim) claim = gs_worker_thread_claim (self->worker, app);
 
 		/* first try to resolve from installed packages and
 		   if we didn't find anything, try resolving from available packages */
-		if (!resolve_installed_packages_app (plugin, packages, layered_packages, layered_local_packages, app))
-			g_hash_table_replace (lookup_apps, (gpointer) gs_app_get_default_source (app), app);
+		if (resolve_installed_packages_app (plugin, packages, layered_packages, layered_local_packages, app))
+			continue;
+
+		/* an app the list's filter drops whatever the daemon answers,
+		 * addons always and some apps unless installed: asking it costs
+		 * about a second a call, as it loads all the repositories each
+		 * time */
+		if ((job_flags & GS_PLUGIN_REFINE_FLAGS_FILTERED) != 0) {
+			if (gs_app_get_kind (app) == AS_COMPONENT_KIND_ADDON)
+				continue;
+			if (is_hidden_unless_installed (app)) {
+				gs_app_add_quirk (app, GS_APP_QUIRK_HIDE_FROM_SEARCH);
+				continue;
+			}
+		}
+
+		g_hash_table_replace (lookup_apps, (gpointer) gs_app_get_default_source (app), app);
 	}
 
 	if (g_hash_table_size (lookup_apps) > 0) {
-		g_autofree gpointer *names = NULL;
-		g_autoptr(GError) local_error = NULL;
-		g_autoptr(GVariant) var_packages = NULL;
+		g_autoptr(GPtrArray) names = g_hash_table_get_keys_as_ptr_array (lookup_apps);
+		g_autoptr(GHashTable) available = NULL;
+		GHashTableIter iter;
+		gpointer key, value;
 
-		names = g_hash_table_get_keys_as_array (lookup_apps, NULL);
-		if (gs_rpmostree_os_call_get_packages_sync (os_proxy,
-							    (const gchar * const *) names,
-							    interactive ? G_DBUS_CALL_FLAGS_ALLOW_INTERACTIVE_AUTHORIZATION : G_DBUS_CALL_FLAGS_NONE,
-							    -1  /* timeout */,
-							    &var_packages,
-							    cancellable,
-							    &local_error)) {
-			gsize n_children = g_variant_n_children (var_packages);
-			for (gsize i = 0; i < n_children; i++) {
-				g_autoptr(GVariant) value = g_variant_get_child_value (var_packages, i);
-				g_autoptr(GVariantDict) dict = g_variant_dict_new (value);
-				GsApp *app;
-				const gchar *key = NULL;
-				const gchar *evr = NULL;
-				const gchar *nevra = NULL;
-				const gchar *reponame = NULL;
-				const gchar *name = NULL;
-				const gchar *summary = NULL;
+		available = lookup_available_packages (self, os_proxy, names, interactive, cancellable, error);
+		if (available == NULL)
+			return FALSE;
 
-				if (!g_variant_dict_lookup (dict, "key", "&s", &key) ||
-				    !g_variant_dict_lookup (dict, "evr", "&s", &evr) ||
-				    !g_variant_dict_lookup (dict, "nevra", "&s", &nevra) ||
-				    !g_variant_dict_lookup (dict, "reponame", "&s", &reponame) ||
-				    !g_variant_dict_lookup (dict, "name", "&s", &name) ||
-				    !g_variant_dict_lookup (dict, "summary", "&s", &summary)) {
-					continue;
-				}
+		g_hash_table_iter_init (&iter, available);
+		while (g_hash_table_iter_next (&iter, &key, &value)) {
+			AvailablePackage *package = value;
+			GsApp *app = g_hash_table_lookup (lookup_apps, key);
+			g_autoptr(GsWorkerThreadClaim) claim = NULL;
 
-				app = g_hash_table_lookup (lookup_apps, key);
-				if (app == NULL)
-					continue;
+			if (app == NULL)
+				continue;
 
-				gs_app_set_version (app, evr);
-				if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
-					gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+			claim = gs_worker_thread_claim (self->worker, app);
+			gs_app_set_version (app, package->evr);
+			if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
+				gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
 
-				gs_app_set_metadata (app, "GnomeSoftware::packagename-value", nevra);
+			gs_app_set_metadata (app, "GnomeSoftware::packagename-value", package->nevra);
 
-				/* anything not part of the base system can be removed */
-				gs_app_remove_quirk (app, GS_APP_QUIRK_COMPULSORY);
+			/* anything not part of the base system can be removed */
+			gs_app_remove_quirk (app, GS_APP_QUIRK_COMPULSORY);
 
-				/* set origin */
-				if (gs_app_get_origin (app) == NULL)
-					gs_app_set_origin (app, reponame);
+			/* set origin */
+			if (gs_app_get_origin (app) == NULL)
+				gs_app_set_origin (app, package->reponame);
 
-				/* set more metadata for packages that don't have appstream data */
-				gs_app_set_name (app, GS_APP_QUALITY_LOWEST, name);
-				gs_app_set_summary (app, GS_APP_QUALITY_LOWEST, summary);
+			/* set more metadata for packages that don't have appstream data */
+			gs_app_set_name (app, GS_APP_QUALITY_LOWEST, package->name);
+			gs_app_set_summary (app, GS_APP_QUALITY_LOWEST, package->summary);
 
-				/* set hide-from-search quirk for available apps we don't want to show; results for non-installed desktop apps
-				 * are intentionally hidden (as recommended by Matthias Clasen) by a special quirk because app layering
-				 * should be intended for power users and not a common practice on Fedora Silverblue */
-				if (!gs_app_is_installed (app)) {
-					switch (gs_app_get_kind (app)) {
-					case AS_COMPONENT_KIND_DESKTOP_APP:
-					case AS_COMPONENT_KIND_WEB_APP:
-					case AS_COMPONENT_KIND_CONSOLE_APP:
-						gs_app_add_quirk (app, GS_APP_QUIRK_HIDE_FROM_SEARCH);
-						break;
-					default:
-						break;
-					}
-				}
-			}
-		} else {
-			g_debug ("Failed to get packages: %s", local_error->message);
+			if (!gs_app_is_installed (app) && is_hidden_unless_installed (app))
+				gs_app_add_quirk (app, GS_APP_QUIRK_HIDE_FROM_SEARCH);
 		}
 	}
 
