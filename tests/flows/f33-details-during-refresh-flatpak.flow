@@ -1,0 +1,37 @@
+# F33: refresh the metadata with the real Flatpak plugin, then open the
+# details page of an app while the silo is built again from the new
+# metadata; that takes 3 s here (a second or more for Flathub). The page
+# must not wait for it: the queries read the silo in use while the new one
+# is built in the background, as after an install (F31). Before "flatpak:
+# Rebuild the silo in the background after new metadata", the refresh
+# invalidated the silo, and the page waited for the rebuild: seen on
+# Silverblue as 4 s of "Loading App Details" after the refresh button of
+# the Updates page.
+
+mark open
+details org.test.Chiron
+wait details.stack=ready
+wait jobs=0 30
+back
+wait mode!=details 5
+
+mark refresh
+fake refresh
+sleep 1000
+
+mark reopen
+details org.test.Chiron
+wait details.stack=ready 30
+wait jobs=0 30
+sleep 4000
+checkpoint
+quit
+
+[expect]
+time mode=details&details.stack=ready @reopen < 1000
+eventually details.app.state=available @reopen
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+silo_rebuild_ms=3000

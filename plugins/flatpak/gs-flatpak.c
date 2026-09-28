@@ -80,6 +80,7 @@ struct _GsFlatpak {
 	gchar			*stamp_cached; /* (owned) (nullable); stamps_mutex; what the caches reflect */
 	gchar			*silo_stamp; /* (owned) (nullable); stamps_mutex; the installation the silo was built from */
 	gchar			*silo_remotes; /* (owned) (nullable); stamps_mutex; the remotes it was built from */
+	gchar			*silo_remotes_config; /* (owned) (nullable); stamps_mutex; the same without their metadata */
 	GMutex			 silo_worker_mutex;
 	GsWorkerThread		*silo_worker; /* (owned) (nullable); silo_worker_mutex; where the silo is rebuilt */
 	gint			 silo_rebuild_queued; /* (atomic) */
@@ -753,23 +754,32 @@ static void gs_flatpak_request_silo_rebuild (GsFlatpak *self,
 
 /* Rebuilds the silo if what it is built from changed since it was built,
  * as rebuilding the silo of a large remote takes a second or more. A
- * change of the remotes or of their metadata invalidates it, so that the
- * next query reads the new apps; a change of the installed apps alone, which
- * the silo only merges the desktop files of, rebuilds it in the background,
- * and the queries read the silo in use meanwhile. */
+ * change of the remotes invalidates it, so that the next query does not
+ * read the apps of a remote which was removed or disabled. New metadata of
+ * the same remotes, or a change of the installed apps, which the silo only
+ * merges the desktop files of, rebuilds it in the background, and the
+ * queries read the silo in use meanwhile; after new metadata, the plugin
+ * reloads once the new silo is in use, so the pages show it. */
 static void
 gs_flatpak_invalidate_silo_if_changed (GsFlatpak *self)
 {
 	g_autofree gchar *stamp = gs_flatpak_dup_changed_stamp (self);
 	g_autofree gchar *remotes_state = gs_flatpak_dup_remotes_state (self);
+	g_autofree gchar *remotes_config = gs_flatpak_dup_remotes_state_full (self, FALSE);
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->stamps_mutex);
+	gboolean same_config = (remotes_config != NULL && g_strcmp0 (remotes_config, self->silo_remotes_config) == 0);
 	gboolean same_remotes = (remotes_state != NULL && g_strcmp0 (remotes_state, self->silo_remotes) == 0);
 	gboolean same_stamp = (stamp != NULL && g_strcmp0 (stamp, self->silo_stamp) == 0);
 
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
-	if (!same_remotes) {
+	if (!same_config) {
 		gs_flatpak_invalidate_silo (self);
+		return;
+	}
+	if (!same_remotes) {
+		g_debug ("%s: the metadata of the remotes changed, so the silo is rebuilt in the background", gs_flatpak_get_id (self));
+		gs_flatpak_request_silo_rebuild (self, TRUE);
 		return;
 	}
 	if (!same_stamp) {
@@ -1542,18 +1552,22 @@ gs_flatpak_build_silo (GsSiloWrapper *wrapper,
 	g_autoptr(XbSilo) silo = NULL;
 	g_autofree gchar *silo_stamp = NULL;
 	g_autofree gchar *silo_remotes = NULL;
+	g_autofree gchar *silo_remotes_config = NULL;
 	g_autoptr(GMutexLocker) locker = NULL;
 	gboolean rebuild;
 
 	/* recorded first: a change while building makes them differ */
 	silo_stamp = gs_flatpak_dup_changed_stamp (self);
 	silo_remotes = gs_flatpak_dup_remotes_state (self);
+	silo_remotes_config = gs_flatpak_dup_remotes_state_full (self, FALSE);
 	locker = g_mutex_locker_new (&self->stamps_mutex);
 	rebuild = (self->silo_remotes != NULL);
 	g_free (self->silo_stamp);
 	self->silo_stamp = g_steal_pointer (&silo_stamp);
 	g_free (self->silo_remotes);
 	self->silo_remotes = g_steal_pointer (&silo_remotes);
+	g_free (self->silo_remotes_config);
+	self->silo_remotes_config = g_steal_pointer (&silo_remotes_config);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
 	/* for the flow tests: rebuilding the silo of Flathub takes a second
@@ -1906,8 +1920,9 @@ gs_flatpak_refresh_appstream (GsFlatpak              *self,
 	/* the summaries of the remotes were downloaded with the metadata */
 	gs_flatpak_drop_remote_refs_if_changed (self);
 
-	/* ensure the AppStream silo is up to date, also when the first
-	 * metadata of a remote was downloaded */
+	/* rebuild the AppStream silo with the new metadata; the queries read
+	 * the one in use meanwhile, unless the remotes changed, or there is
+	 * none yet, which the acquire then builds */
 	gs_flatpak_invalidate_silo_if_changed (self);
 	silo_handle = gs_flatpak_acquire_silo_wrapper (self, interactive, cancellable, error);
 	if (silo_handle == NULL) {
@@ -5496,6 +5511,7 @@ gs_flatpak_finalize (GObject *object)
 	g_free (self->stamp_cached);
 	g_free (self->silo_stamp);
 	g_free (self->silo_remotes);
+	g_free (self->silo_remotes_config);
 	g_mutex_clear (&self->silo_worker_mutex);
 	g_clear_object (&self->silo_worker);
 	g_free (self->stamp_reported);
