@@ -1261,6 +1261,33 @@ gs_shell_main_window_mapped_cb (GtkWidget *widget, GsShell *shell)
 #endif  /* HAVE_MOGWAI */
 }
 
+/* Whether the compositor suspended the window: one the user cannot see,
+ * as on another workspace or minimized, gets no frames, so its frame clock
+ * stops and a tick callback does not run until it is shown again. */
+static gboolean
+gs_shell_is_suspended (GsShell *shell)
+{
+	GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (shell));
+
+	return surface != NULL && GDK_IS_TOPLEVEL (surface) &&
+	       (gdk_toplevel_get_state (GDK_TOPLEVEL (surface)) & GDK_TOPLEVEL_STATE_SUSPENDED) != 0;
+}
+
+/* A tick the store asked for before the window was suspended would only
+ * run once it is shown again: flush now instead (gs_shell_store_schedule_cb()). */
+static void
+gs_shell_toplevel_state_notify_cb (GdkSurface *surface,
+				   GParamSpec *pspec,
+				   GsShell    *shell)
+{
+	if (shell->store_tick_id == 0 || !gs_shell_is_suspended (shell))
+		return;
+
+	gtk_widget_remove_tick_callback (GTK_WIDGET (shell), shell->store_tick_id);
+	shell->store_tick_id = 0;
+	gs_store_flush (gs_plugin_loader_get_store (shell->plugin_loader));
+}
+
 static void
 gs_shell_main_window_realized_cb (GtkWidget *widget, GsShell *shell)
 {
@@ -1274,6 +1301,11 @@ gs_shell_main_window_realized_cb (GtkWidget *widget, GsShell *shell)
 
 	display = gtk_widget_get_display (GTK_WIDGET (shell));
 	surface = gtk_native_get_surface (GTK_NATIVE (shell));
+
+	if (GDK_IS_TOPLEVEL (surface))
+		g_signal_connect_object (surface, "notify::state",
+					 G_CALLBACK (gs_shell_toplevel_state_notify_cb),
+					 shell, G_CONNECT_DEFAULT);
 	monitor = gdk_display_get_monitor_at_surface (display, surface);
 
 	/* adapt the window for low and medium resolution screens */
@@ -2385,7 +2417,9 @@ gs_shell_is_running (GsShell *self)
  * reduced in a frame is drawn in it. Without a mapped window, or while the
  * loading page is shown, on which nothing reads the store, the store
  * flushes at once: at startup the loads a commit asks for so start without
- * waiting for a frame each. */
+ * waiting for a frame each. So does it while the compositor suspends the
+ * window, which then gets no frames: the store has to go on, as the loads,
+ * the queued operations and the notifications wait for its commits. */
 static gboolean
 gs_shell_store_tick_cb (GtkWidget     *widget,
 			GdkFrameClock *frame_clock,
@@ -2405,7 +2439,8 @@ gs_shell_store_schedule_cb (GsStore  *store,
 	GsShell *shell = GS_SHELL (user_data);
 
 	if (!gtk_widget_get_mapped (GTK_WIDGET (shell)) ||
-	    gs_shell_get_mode (shell) == GS_SHELL_MODE_LOADING) {
+	    gs_shell_get_mode (shell) == GS_SHELL_MODE_LOADING ||
+	    gs_shell_is_suspended (shell)) {
 		gs_store_flush (store);
 		return;
 	}

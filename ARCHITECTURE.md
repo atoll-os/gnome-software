@@ -545,7 +545,12 @@ added when the inbox becomes non-empty and removes itself, so an idle app
 does not keep the frame clock running. It runs in the update phase, after
 input and before layout and paint, so everything reduced in a tick is drawn
 in the same frame. Without a mapped window (`--gapplication-service`) the
-inbox source flushes directly at `G_PRIORITY_DEFAULT`.
+inbox source flushes directly at `G_PRIORITY_DEFAULT`, and so it does while
+the compositor suspends the window (`GDK_TOPLEVEL_STATE_SUSPENDED`): a
+window the user cannot see, on another workspace or minimized, gets no
+frames, and the loads, the queued operations and the notifications must
+not wait until it is shown again. A tick asked for before the window was
+suspended is replaced by a flush when the state changes.
 
 There is no time budget per flush. A budget can split a batch but not a
 message, and the largest cost, the 763 keys of Games, arrives as one result
