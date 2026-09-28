@@ -158,6 +158,12 @@ startup, after a page loaded, after an operation. A trim takes 1 to 12 ms and
 runs on a worker thread, so the window does not wait for it. The caches stay
 as they are; the fork is as fast as before.
 
+In daily use, with the window open and after browsing the overview, categories
+and details pages, the fork settles at roughly 120 to 150 MB of private memory,
+down from about 210 MB before. What stays is mostly what the fork keeps on
+purpose: the apps of the catalogue, and the pages and rows already built. The
+scripted runs below are lower, as they visit fewer pages.
+
 Private memory of the app with the window open, two runs each:
 
 | | Upstream main (e6a469ccb) | Fork before | Fork |
