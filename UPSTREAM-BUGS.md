@@ -516,7 +516,8 @@ the packages which are not installed, `OS.GetPackages` (2467) on every
 refine. rpm-ostreed loads all the enabled repositories for each GetPackages
 call, which takes about a second, and answers one call at a time. A
 category's refine asks about desktop apps which the plugin then hides from
-the lists anyway (2524), and about addons, which lists never show; the
+the lists anyway (2524), and about addons and generic components (26 in
+Fedora's catalogue, such as Colobot in Play), which lists never show; the
 loads of other categories send more such calls, and a page's refine, its
 Reload included, waits behind them in the daemon.
 

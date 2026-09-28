@@ -2500,6 +2500,25 @@ is_hidden_unless_installed (GsApp *app)
 	}
 }
 
+/* Whether gs_plugin_loader_app_is_valid() drops @app from a list refined
+ * with @job_flags, whatever the plugin finds for it: addons always, and
+ * generic components, as some in Fedora's catalogue are, unless the list
+ * allows packages. The kind comes from the catalogue, before this plugin. */
+static gboolean
+is_dropped_from_lists (GsApp               *app,
+                       GsPluginRefineFlags  job_flags)
+{
+	switch (gs_app_get_kind (app)) {
+	case AS_COMPONENT_KIND_ADDON:
+		return TRUE;
+	case AS_COMPONENT_KIND_GENERIC:
+		return (job_flags & GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES) == 0 &&
+		       gs_app_get_special_kind (app) == GS_APP_SPECIAL_KIND_NONE;
+	default:
+		return FALSE;
+	}
+}
+
 /* Asks rpm-ostreed which of the names of @lookup are available, filling in
  * its found packages. Returns whether the daemon answered. */
 static gboolean
@@ -2823,11 +2842,10 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 			continue;
 
 		/* an app the list's filter drops whatever the daemon answers,
-		 * addons always and some apps unless installed: asking it costs
-		 * about a second a call, as it loads all the repositories each
-		 * time */
+		 * or unless installed: asking it costs a second or more a
+		 * call, as it loads all the repositories each time */
 		if ((job_flags & GS_PLUGIN_REFINE_FLAGS_FILTERED) != 0) {
-			if (gs_app_get_kind (app) == AS_COMPONENT_KIND_ADDON)
+			if (is_dropped_from_lists (app, job_flags))
 				continue;
 			if (is_hidden_unless_installed (app)) {
 				gs_app_add_quirk (app, GS_APP_QUIRK_HIDE_FROM_SEARCH);
