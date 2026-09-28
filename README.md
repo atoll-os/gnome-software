@@ -53,17 +53,21 @@ sudo dnf distro-sync gnome-software
 ### Fedora 45 Silverblue
 
 ```
-sudo curl -Lo /etc/yum.repos.d/_copr:copr.fedorainfracloud.org:user2f81ca72f:gnome-software-next.repo https://copr.fedorainfracloud.org/coprs/user2f81ca72f/gnome-software-next/repo/fedora-45/user2f81ca72f-gnome-software-next-fedora-45.repo
-echo 'excludepkgs=*.src' | sudo tee -a /etc/yum.repos.d/_copr:copr.fedorainfracloud.org:user2f81ca72f:gnome-software-next.repo
-sudo rpm-ostree override replace --experimental --from repo=copr:copr.fedorainfracloud.org:user2f81ca72f:gnome-software-next gnome-software gnome-software-rpm-ostree
+sudo curl -fLo /etc/yum.repos.d/gnome-software-next.repo \
+  https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/raw/wip/core/contrib/gnome-software-next.repo
+sudo rpm-ostree override replace --experimental --from repo=gnome-software-next \
+  gnome-software gnome-software-rpm-ostree
 systemctl reboot
 ```
 
-The `excludepkgs` line keeps rpm-ostree from picking the source package. To
-go back:
+The first command adds the COPR as a repository
+([contrib/gnome-software-next.repo](contrib/gnome-software-next.repo)), so new
+builds come with your normal updates; the second replaces Software with the
+COPR's. To go back:
 
 ```
 sudo rpm-ostree override reset gnome-software gnome-software-rpm-ostree
+sudo rm /etc/yum.repos.d/gnome-software-next.repo
 systemctl reboot
 ```
 
