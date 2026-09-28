@@ -25,6 +25,12 @@ what it does and why.
 
 ### Fedora 45 Workstation
 
+This is untested: the fork is only used and tested on Silverblue. On
+Workstation, RPMs are handled by Fedora's dnf5 plugin, which this fork does
+not contain and has never been run with it. It builds, and the installing
+itself is done by dnf5daemon, but expect the Updates page and offline
+updates to misbehave, and use `dnf` if they do.
+
 The COPR [user2f81ca72f/gnome-software-next](https://copr.fedorainfracloud.org/coprs/user2f81ca72f/gnome-software-next/)
 has Fedora's gnome-software 51.0 with the changes of this fork on top. It shows
 up as 51.0-next in the About window, and new builds come with your normal
