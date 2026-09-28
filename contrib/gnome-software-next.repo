@@ -1,0 +1,14 @@
+# The COPR user2f81ca72f/gnome-software-next with a short repository id, for
+# rpm-ostree override replace --from repo=gnome-software-next (see README.md).
+# excludepkgs keeps rpm-ostree from picking the source package.
+[gnome-software-next]
+name=GNOME Software next (COPR user2f81ca72f/gnome-software-next)
+baseurl=https://download.copr.fedorainfracloud.org/results/user2f81ca72f/gnome-software-next/fedora-$releasever-$basearch/
+type=rpm-md
+skip_if_unavailable=True
+gpgcheck=1
+gpgkey=https://download.copr.fedorainfracloud.org/results/user2f81ca72f/gnome-software-next/pubkey.gpg
+repo_gpgcheck=0
+enabled=1
+enabled_metadata=1
+excludepkgs=*.src
