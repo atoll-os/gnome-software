@@ -20,7 +20,7 @@
 Please read and understand the changes before you install this. They were
 written with generative AI, have been tested on few machines, and replace the
 app that installs and removes software on your system. The changes compared
-with upstream are listed by `git log main..wip/next`, and every commit explains
+with upstream are listed by `git log main..wip/core`, and every commit explains
 what it does and why.
 
 ### Fedora 45 Workstation
@@ -61,7 +61,7 @@ systemctl reboot
 
 ### Any distribution, next to your normal Software
 
-The CI pipeline builds a Flatpak bundle of `wip/next` which installs as
+The CI pipeline builds a Flatpak bundle of `wip/core` which installs as
 "Software (Development)" and leaves your normal Software app alone. It needs
 the GNOME nightly runtime:
 
