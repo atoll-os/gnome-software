@@ -25,11 +25,13 @@ what it does and why.
 
 ### Fedora 45 Workstation
 
-This is untested: the fork is only used and tested on Silverblue. On
-Workstation, RPMs are handled by the dnf5 plugin. The COPR includes it, from
-Fedora's package, but it has never been tested with the fork. It builds, and
-the installing itself is done by dnf5daemon, but expect the Updates page
-and offline updates to misbehave, and use `dnf` if they do.
+This is barely tested: the fork is used on Silverblue. On Workstation, RPMs
+are handled by the dnf5 plugin, which is not part of GNOME Software but of
+Fedora's package, and the COPR includes it. It has only been tested in a
+toolbox, with dnf5daemon on a private system bus, never on a real
+Workstation: searching and installing an app work there, the Updates page
+and offline updates have not been tried. The installing itself is done by
+dnf5daemon; if Software misbehaves, use `dnf`.
 
 The COPR [user2f81ca72f/gnome-software-next](https://copr.fedorainfracloud.org/coprs/user2f81ca72f/gnome-software-next/)
 has Fedora's gnome-software 51.0 with the changes of this fork on top. It shows
