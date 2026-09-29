@@ -71,6 +71,37 @@ sudo rm /etc/yum.repos.d/gnome-software-next.repo
 systemctl reboot
 ```
 
+### Debian testing
+
+This is barely tested: the packages have only been tried in a toolbox, with
+PackageKit on a private system bus, never on a real Debian desktop. Browsing,
+searching, and installing and removing an app work there; the Updates page
+has not been tried. Only Debian testing is supported: the packages are built
+against its libraries.
+
+The CI pipeline builds Debian's gnome-software packages from `wip/core`, with
+Debian's packaging ([build-aux/debian](build-aux/debian)). They replace
+Debian's own packages of the same release. There is no repository yet, so new
+builds do not come with your updates, and apt goes back to Debian's
+gnome-software as soon as Debian ships a newer version: download them again
+then.
+
+```
+curl -fLo gnome-software-next.zip 'https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/jobs/artifacts/wip/core/download?job=debian+testing+packages'
+unzip gnome-software-next.zip
+sudo apt install ./_debs/gnome-software{,-common,-plugin-deb,-plugin-flatpak,-plugin-fwupd}_*.deb
+gnome-software --quit
+```
+
+Leave out `-plugin-flatpak` or `-plugin-fwupd` if you don't have them
+installed. To go back:
+
+```
+sudo apt install --allow-downgrades gnome-software/testing gnome-software-common/testing \
+  gnome-software-plugin-deb/testing gnome-software-plugin-flatpak/testing gnome-software-plugin-fwupd/testing
+gnome-software --quit
+```
+
 ### Any distribution, next to your normal Software
 
 The CI pipeline builds a Flatpak bundle of `wip/core` which installs as

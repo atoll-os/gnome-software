@@ -128,7 +128,32 @@ flatpak bundle:
     - if: $CI_COMMIT_BRANCH == "wip/core"
     - when: manual
   allow_failure: true
-  
+
+# Debian packages to install on Debian testing, with Debian's packaging in
+# build-aux/debian, built like the flatpak bundle
+debian testing packages:
+  extends: .submodule_workaround
+  image: "debian:testing"
+  stage: build
+  needs: []
+  before_script:
+    - apt-get update -qq
+    - apt-get install --no-install-recommends -qq -y git ca-certificates
+    - !reference [".submodule_workaround", "before_script"]
+    - cp -r build-aux/debian debian
+    - apt-get build-dep --no-install-recommends -qq -y ./
+  script:
+    - .gitlab-ci/build-deb.sh
+  rules:
+    - if: $CI_COMMIT_BRANCH == "wip/core"
+    - when: manual
+  allow_failure: true
+  artifacts:
+    name: "gnome-software-debian-testing-${CI_COMMIT_SHORT_SHA}"
+    expose_as: "Debian testing packages"
+    paths:
+      - "_debs/"
+
 # Due to the `only` clause in .publish_nightly, this will only publish on-demand
 # builds to nightly.gnome.org if they are built from a commit on `main`
 nightly:
