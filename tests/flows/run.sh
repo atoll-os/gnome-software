@@ -117,6 +117,8 @@ run_one () {
 	review-server=''
 	check-timestamp=int64 $(date +%s)
 	EOF
+	# and the flow's own [settings], such as a packaging-format-preference
+	sed -n '/^\[settings\]$/,/^\[/{/^\[/d;/^#/d;/^$/d;p}' "$flow" >>"$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"
 	export GSETTINGS_BACKEND=keyfile
 
 	export GS_TEST_APPSTREAM_XML='<?xml version="1.0"?><components version="0.14" origin="flow-tests"/>'

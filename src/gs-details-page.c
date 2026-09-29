@@ -3973,6 +3973,16 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 	else
 		json_builder_add_string_value (builder, "shown");
 
+	/* the source of the app shown: its origin and scope */
+	json_builder_set_member_name (builder, "source");
+	if (self->app != NULL) {
+		g_autofree gchar *source = g_strdup_printf ("%s:%s", gs_app_get_origin (self->app),
+							    as_component_scope_to_string (gs_app_get_scope (self->app)));
+		json_builder_add_string_value (builder, source);
+	} else {
+		json_builder_add_null_value (builder);
+	}
+
 	json_builder_set_member_name (builder, "buttons");
 	json_builder_begin_array (builder);
 	gs_details_page_describe_buttons_ui (self, builder);
@@ -4007,6 +4017,31 @@ gs_details_page_click_ui (GsDetailsPage *self,
 		return gs_ui_trace_click (GTK_WIDGET (self->button_cancel));
 	if (g_strcmp0 (button, "open") == 0)
 		return gs_ui_trace_click (self->button_details_launch);
+
+	/* source:ORIGIN[:SCOPE]: pick that source in the origin popover, as
+	 * clicking its row does */
+	if (g_str_has_prefix (button, "source:")) {
+		g_auto(GStrv) parts = g_strsplit (button + strlen ("source:"), ":", 2);
+
+		if (!gtk_widget_get_visible (self->origin_box) || !gtk_widget_get_sensitive (self->origin_box))
+			return FALSE;
+		for (GtkWidget *child = gtk_widget_get_first_child (self->origin_popover_list_box);
+		     child != NULL; child = gtk_widget_get_next_sibling (child)) {
+			GsApp *app;
+
+			if (!GS_IS_ORIGIN_POPOVER_ROW (child))
+				continue;
+			app = gs_origin_popover_row_get_app (GS_ORIGIN_POPOVER_ROW (child));
+			if (g_strcmp0 (gs_app_get_origin (app), parts[0]) != 0 ||
+			    (parts[1] != NULL &&
+			     g_strcmp0 (as_component_scope_to_string (gs_app_get_scope (app)), parts[1]) != 0))
+				continue;
+			origin_popover_row_activated_cb (GTK_LIST_BOX (self->origin_popover_list_box),
+							 GTK_LIST_BOX_ROW (child), self);
+			return TRUE;
+		}
+		return FALSE;
+	}
 
 	return FALSE;
 }

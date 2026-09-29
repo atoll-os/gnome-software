@@ -56,6 +56,10 @@
  * for, and come from a repository (repository=<name>), which the flow can
  * disable.
  *
+ * The group [app <id>@<origin>] is the app <id> from another source: an
+ * alternate of the app with the origin <origin> and the packaging format
+ * flatpak, as the same app from Flathub and from Fedora's Flatpaks.
+ *
  * It runs entirely in the main thread, so it needs no locking. A flow can
  * inject failures and changes through the "fake" action of the action
  * group set as the "gs-ui-trace-fake" data of the plugin.
@@ -68,7 +72,9 @@ typedef enum {
 } CatalogState;
 
 typedef struct {
+	gchar		*key;  /* the ID, or <id>@<origin> for another source */
 	gchar		*id;
+	gchar		*origin;  /* (nullable) for the catalogue's own source */
 	gchar		*name;
 	gchar		*summary;
 	AsComponentKind	 kind;
@@ -86,8 +92,8 @@ typedef struct {
 struct _GsPluginDummyCatalog {
 	GsPlugin		 parent;
 
-	GHashTable		*entries;  /* (element-type utf8 CatalogEntry) */
-	GPtrArray		*order;  /* (element-type utf8), the IDs in file order */
+	GHashTable		*entries;  /* (element-type utf8 CatalogEntry), by key */
+	GPtrArray		*order;  /* (element-type utf8), the keys in file order */
 	GSimpleActionGroup	*fake_actions;
 
 	guint			 install_ms;
@@ -124,7 +130,9 @@ G_DEFINE_TYPE (GsPluginDummyCatalog, gs_plugin_dummy_catalog, GS_TYPE_PLUGIN)
 static void
 catalog_entry_free (CatalogEntry *entry)
 {
+	g_free (entry->key);
 	g_free (entry->id);
+	g_free (entry->origin);
 	g_free (entry->name);
 	g_free (entry->summary);
 	g_strfreev (entry->categories);
@@ -250,8 +258,10 @@ static void
 catalog_add_entry (GsPluginDummyCatalog *self,
                    CatalogEntry         *entry)
 {
-	g_hash_table_insert (self->entries, entry->id, entry);
-	g_ptr_array_add (self->order, entry->id);
+	if (entry->key == NULL)
+		entry->key = g_strdup (entry->id);
+	g_hash_table_insert (self->entries, entry->key, entry);
+	g_ptr_array_add (self->order, entry->key);
 
 	if (entry->state != CATALOG_STATE_AVAILABLE)
 		export_desktop_file (entry);
@@ -330,7 +340,13 @@ catalog_load (GsPluginDummyCatalog  *self,
 			continue;
 
 		entry = g_new0 (CatalogEntry, 1);
-		entry->id = g_strdup (groups[i] + strlen ("app "));
+		entry->key = g_strdup (groups[i] + strlen ("app "));
+		if (strchr (entry->key, '@') != NULL) {
+			entry->id = g_strndup (entry->key, strchr (entry->key, '@') - entry->key);
+			entry->origin = g_strdup (strchr (entry->key, '@') + 1);
+		} else {
+			entry->id = g_strdup (entry->key);
+		}
 		entry->name = g_key_file_get_string (key_file, groups[i], "name", NULL);
 		if (entry->name == NULL)
 			entry->name = g_strdup (entry->id);
@@ -383,9 +399,15 @@ static CatalogEntry *
 lookup_entry (GsPluginDummyCatalog *self,
               GsApp                *app)
 {
+	const gchar *origin = gs_app_get_origin (app);
+	g_autofree gchar *key = NULL;
+
 	if (gs_app_get_id (app) == NULL)
 		return NULL;
-	return g_hash_table_lookup (self->entries, gs_app_get_id (app));
+	if (origin == NULL || g_str_equal (origin, "dummy-catalog"))
+		return g_hash_table_lookup (self->entries, gs_app_get_id (app));
+	key = g_strdup_printf ("%s@%s", gs_app_get_id (app), origin);
+	return g_hash_table_lookup (self->entries, key);
 }
 
 /* Gives @app the branch of an installed app (branch_when_installed), or
@@ -408,7 +430,7 @@ get_app (GsPluginDummyCatalog *self,
          CatalogEntry         *entry)
 {
 	GsPlugin *plugin = GS_PLUGIN (self);
-	g_autoptr(GsApp) app = gs_plugin_cache_lookup (plugin, entry->id);
+	g_autoptr(GsApp) app = gs_plugin_cache_lookup (plugin, entry->key);
 	g_autoptr(GIcon) icon = NULL;
 
 	if (app != NULL)
@@ -420,7 +442,10 @@ get_app (GsPluginDummyCatalog *self,
 	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, entry->name);
 	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, entry->summary);
 	gs_app_set_description (app, GS_APP_QUALITY_NORMAL, entry->summary);
-	gs_app_set_origin (app, "dummy-catalog");
+	gs_app_set_origin (app, entry->origin != NULL ? entry->origin : "dummy-catalog");
+	/* another source is a flatpak, which a packaging-format-preference names */
+	if (entry->origin != NULL)
+		gs_app_set_metadata (app, "GnomeSoftware::PackagingFormat", "flatpak");
 	gs_app_set_version (app, "1.0");
 	gs_app_set_license (app, GS_APP_QUALITY_NORMAL, "GPL-2.0-or-later");
 	gs_app_set_metadata (app, "GnomeSoftware::Creator", gs_plugin_get_name (plugin));
@@ -444,7 +469,7 @@ get_app (GsPluginDummyCatalog *self,
 	gs_app_set_state (app, catalog_entry_get_app_state (entry));
 	set_branch (self, app, entry);
 
-	gs_plugin_cache_add (plugin, entry->id, app);
+	gs_plugin_cache_add (plugin, entry->key, app);
 	return g_steal_pointer (&app);
 }
 
@@ -1025,7 +1050,7 @@ operation_app_done (Operation *op,
 	set_branch (self, app, entry);
 
 	if (self->refresh_cached_after_op) {
-		g_autoptr(GsApp) cached = gs_plugin_cache_lookup (GS_PLUGIN (self), entry->id);
+		g_autoptr(GsApp) cached = gs_plugin_cache_lookup (GS_PLUGIN (self), entry->key);
 		if (cached != NULL && cached != app) {
 			gs_app_set_state (cached, GS_APP_STATE_UNKNOWN);
 			gs_app_set_state (cached, catalog_entry_get_app_state (entry));

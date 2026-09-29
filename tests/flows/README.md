@@ -78,7 +78,9 @@ Flow files
 
 A `.flow` file has three parts: the steps, then `[expect]`, then
 `[catalog]` and one `[app <id>]` group per app, or a `[flatpak]` group.
-Lines starting with `#` are comments.
+Lines starting with `#` are comments. An optional `[settings]` group before
+`[catalog]` sets keys of `org.gnome.software` for the flow, in the GVariant
+text format, such as `packaging-format-preference=['flatpak:fedora']`.
 
 Steps:
 
@@ -92,7 +94,7 @@ Steps:
 | `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `extras.install <id>` (the button of the app's row) |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`) |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
@@ -114,7 +116,8 @@ A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
 (in `[expect]`, several joined with `&` must all hold),
 where the path names a member of the frame (`mode`, `updates_badge` (the
 number on the Updates tab), `details.buttons`,
-`details.app.state`, `installed.stack`, `updates.n_rows`, `search.ids`,
+`details.app.state`, `details.source` (`<origin>:<scope>` of the app
+shown), `installed.stack`, `updates.n_rows`, `search.ids`,
 `category.tiles`, …; a list is compared as its items joined with commas,
 and in `[expect]` a number picks an item of a list, as in
 `extras.rows.0.app.state`)
@@ -202,7 +205,11 @@ which the carousel needs), `released_days_ago=<n>` (its release date,
 found by the overview's recent query for up to 30 days), `provides=<list>`
 (tags such as MIME types, found by the extras page) and
 `repository=<name>` (for `fake repository`). The overview shows the
-curated section with 6 apps or more and the recent one with 12.
+curated section with 6 apps or more and the recent one with 12. A group
+`[app <id>@<origin>]` is the same app from another source: an alternate
+with that origin and the packaging format `flatpak`, as an app offered by
+both Flathub and Fedora's Flatpaks (the catalogue's own source is
+`dummy-catalog`).
 
 Flatpak keys (`[flatpak]`, instead of `[catalog]`): `remote=<name>` (a test
 repository, such as `app-with-runtime`, which has `org.test.Chiron` and its
