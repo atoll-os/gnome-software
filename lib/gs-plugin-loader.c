@@ -82,6 +82,7 @@ struct _GsPluginLoader
 	GsOdrsProvider		*odrs_provider;  /* (owned) (nullable) */
 	SoupSession		*icon_downloader_soup_session; /* (owned) (not nullable) */
 	GsIconDownloader	*icon_downloader; /* (owned) (nullable) */
+	GThread			*tls_preload_thread; /* (owned) (nullable), joined in dispose */
 
 	GDBusConnection		*session_bus_connection;  /* (owned); (not nullable) after setup */
 	GDBusConnection		*system_bus_connection;  /* (owned); (not nullable) after setup */
@@ -1906,6 +1907,10 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_object (&plugin_loader->icon_downloader_soup_session);
 	g_clear_object (&plugin_loader->setup_complete_cancellable);
 
+	/* the process may exit next, which p11-kit must not do under it */
+	if (plugin_loader->tls_preload_thread != NULL)
+		g_thread_join (g_steal_pointer (&plugin_loader->tls_preload_thread));
+
 	g_clear_object (&plugin_loader->session_bus_connection);
 	g_clear_object (&plugin_loader->system_bus_connection);
 
@@ -2237,7 +2242,7 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	plugin_loader->icon_downloader_soup_session = gs_build_soup_session ();
 
 	/* so that the first download does not load it in the main context */
-	gs_download_preload_tls_database ();
+	plugin_loader->tls_preload_thread = gs_download_preload_tls_database ();
 
 	/* by default we only show project-less apps or compatible projects */
 	tmp = g_getenv ("GNOME_SOFTWARE_COMPATIBLE_PROJECTS");

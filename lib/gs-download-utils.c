@@ -51,16 +51,13 @@ gs_build_soup_session (void)
 					      NULL);
 }
 
-static void
-preload_tls_database_thread_cb (GTask        *task,
-                                gpointer      source_object,
-                                gpointer      task_data,
-                                GCancellable *cancellable)
+static gpointer
+preload_tls_database_thread_cb (gpointer data)
 {
 	/* the backend keeps it for the rest of the process */
 	g_autoptr(GTlsDatabase) database = g_tls_backend_get_default_database (g_tls_backend_get_default ());
 
-	g_task_return_boolean (task, TRUE);
+	return NULL;
 }
 
 /**
@@ -73,16 +70,17 @@ preload_tls_database_thread_cb (GTask        *task,
  * first screenshot or icon download then freezes the window.
  *
  * Call it once, early; the database is kept for the rest of the process.
+ * Join the thread before the process exits: p11-kit aborts if it is torn
+ * down while the thread still uses it.
+ *
+ * Returns: (transfer full): the thread loading the database
  *
  * Since: 51
  */
-void
+GThread *
 gs_download_preload_tls_database (void)
 {
-	g_autoptr(GTask) task = g_task_new (NULL, NULL, NULL, NULL);
-
-	g_task_set_source_tag (task, gs_download_preload_tls_database);
-	g_task_run_in_thread (task, preload_tls_database_thread_cb);
+	return g_thread_new ("gs-tls-preload", preload_tls_database_thread_cb, NULL);
 }
 
 /* See https://httpwg.org/specs/rfc7231.html#http.date
