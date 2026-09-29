@@ -1490,6 +1490,7 @@ gs_category_page_describe_ui (GsCategoryPage *self,
 	g_autoptr(GsApp) first = NULL;
 	const gchar *state = "empty";
 	gdouble end = gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment);
+	guint n_visible, n_icons_pending;
 
 	if (gtk_widget_get_visible (self->top_carousel)) {
 		GsAppList *apps = gs_featured_carousel_get_apps (GS_FEATURED_CAROUSEL (self->top_carousel));
@@ -1535,6 +1536,12 @@ gs_category_page_describe_ui (GsCategoryPage *self,
 	json_builder_add_int_value (builder, (gint64) gtk_adjustment_get_value (adjustment));
 	json_builder_set_member_name (builder, "at_end");
 	json_builder_add_boolean_value (builder, end > 0 && gtk_adjustment_get_value (adjustment) >= end - 1);
+
+	gs_ui_trace_count_visible_tiles (self->scrolledwindow_category, &n_visible, &n_icons_pending);
+	json_builder_set_member_name (builder, "visible");
+	json_builder_add_int_value (builder, n_visible);
+	json_builder_set_member_name (builder, "icons_pending");
+	json_builder_add_int_value (builder, n_icons_pending);
 
 	json_builder_set_member_name (builder, "rows");
 	json_builder_begin_array (builder);

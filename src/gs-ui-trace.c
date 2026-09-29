@@ -24,6 +24,13 @@
  *    which means the main loop was blocked, or took long to lay out and
  *    draw the window.
  *
+ * With GS_UI_TRACE_BENCH=1 set as well, for measuring rather than testing,
+ * the trace costs as little as it can: the UI is described only while a
+ * "wait" step checks its predicate, there are no "commit" lines, and each
+ * frame writes a "paint" line with the time from the frame clock's
+ * before-paint phase to its after-paint phase, which covers the layout and
+ * the drawing, without the time the trace itself took in the frame.
+ *
  * With GS_UI_SCRIPT=<file> set as well, it runs the steps of a flow script
  * inside the main loop once the shell is loaded, and quits the application
  * at the end. The script also replaces the default network monitor, so a
@@ -40,6 +47,8 @@
 #include "gs-shell.h"
 #include "gs-store.h"
 #include "gs-app-row.h"
+#include "gs-app-tile.h"
+#include "gs-screenshot-image.h"
 #include "gs-progress-button.h"
 #include "gs-ui-trace.h"
 
@@ -189,6 +198,12 @@ typedef struct {
 	guint		 n_ops;
 	gboolean	 confirm_once;
 	gboolean	 confirm_always;
+
+	/* GS_UI_TRACE_BENCH */
+	gboolean	 bench;
+	GdkFrameClock	*paint_clock;  /* (unowned) (nullable) */
+	gint64		 paint_start;
+	gint64		 trace_us;  /* the trace's own time in the frame */
 
 	/* the script */
 	GPtrArray	*steps;  /* (element-type Step) (nullable) */
@@ -434,6 +449,84 @@ gs_ui_trace_add_button (JsonBuilder *builder,
 
 	off = g_strconcat (name, "(off)", NULL);
 	json_builder_add_string_value (builder, off);
+}
+
+static void
+count_visible_tiles (GtkWidget             *widget,
+                     GtkWidget             *scrolled_window,
+                     const graphene_rect_t *view,
+                     guint                 *n_visible,
+                     guint                 *n_icons_pending)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		graphene_rect_t bounds;
+		GsApp *app;
+
+		if (!gtk_widget_is_drawable (child))
+			continue;
+		if (!GS_IS_APP_TILE (child)) {
+			count_visible_tiles (child, scrolled_window, view, n_visible, n_icons_pending);
+			continue;
+		}
+		app = gs_app_tile_get_app (GS_APP_TILE (child));
+		if (app == NULL ||
+		    !gtk_widget_compute_bounds (child, scrolled_window, &bounds) ||
+		    !graphene_rect_intersection (&bounds, view, NULL))
+			continue;
+		(*n_visible)++;
+		if (gs_app_get_icons_state (app) == GS_APP_ICONS_STATE_PENDING_DOWNLOAD ||
+		    gs_app_get_icons_state (app) == GS_APP_ICONS_STATE_DOWNLOADING)
+			(*n_icons_pending)++;
+	}
+}
+
+/**
+ * gs_ui_trace_count_visible_tiles:
+ * @scrolled_window: the scrolled window of a page
+ * @n_visible: (out): the tiles with an app inside its visible area
+ * @n_icons_pending: (out): those of them whose icons are still to be
+ *   downloaded
+ *
+ * Counts the app tiles a user sees in a page, and those still waiting for
+ * their icons, as the benchmarks measure when the icons are shown.
+ */
+void
+gs_ui_trace_count_visible_tiles (GtkWidget *scrolled_window,
+                                 guint     *n_visible,
+                                 guint     *n_icons_pending)
+{
+	graphene_rect_t view;
+
+	*n_visible = 0;
+	*n_icons_pending = 0;
+	graphene_rect_init (&view, 0, 0,
+			    gtk_widget_get_width (scrolled_window),
+			    gtk_widget_get_height (scrolled_window));
+	count_visible_tiles (scrolled_window, scrolled_window, &view, n_visible, n_icons_pending);
+}
+
+/**
+ * gs_ui_trace_screenshot_shown:
+ * @widget: a widget holding screenshots, such as the carousel of the
+ *   details page
+ *
+ * Returns: whether a screenshot in @widget shows its image rather than a
+ *   spinner or a placeholder
+ */
+gboolean
+gs_ui_trace_screenshot_shown (GtkWidget *widget)
+{
+	if (GS_IS_SCREENSHOT_IMAGE (widget))
+		return gs_screenshot_image_is_showing (GS_SCREENSHOT_IMAGE (widget));
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		if (gs_ui_trace_screenshot_shown (child))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 gboolean
@@ -1409,14 +1502,53 @@ write_gap (void)
 	trace->last_tick = now;
 }
 
+static void
+before_paint_cb (GdkFrameClock *frame_clock,
+                 gpointer       user_data)
+{
+	trace->paint_start = g_get_monotonic_time ();
+}
+
+static void
+after_paint_cb (GdkFrameClock *frame_clock,
+                gpointer       user_data)
+{
+	JsonBuilder *builder;
+
+	if (trace->paint_start == 0)
+		return;
+	builder = line_begin ("paint");
+	json_builder_set_member_name (builder, "ms");
+	/* without the time the trace itself took in the frame */
+	json_builder_add_double_value (builder, (g_get_monotonic_time () - trace->paint_start - trace->trace_us) / 1000.0);
+	line_end (builder);
+	trace->paint_start = 0;
+	trace->trace_us = 0;
+}
+
 static gboolean
 tick_cb (GtkWidget     *widget,
          GdkFrameClock *frame_clock,
          gpointer       user_data)
 {
+	gint64 start = g_get_monotonic_time ();
+
+	if (trace->bench && trace->paint_clock != frame_clock) {
+		if (trace->paint_clock != NULL) {
+			g_signal_handlers_disconnect_by_func (trace->paint_clock, before_paint_cb, NULL);
+			g_signal_handlers_disconnect_by_func (trace->paint_clock, after_paint_cb, NULL);
+		}
+		trace->paint_clock = frame_clock;
+		g_signal_connect (frame_clock, "before-paint", G_CALLBACK (before_paint_cb), NULL);
+		g_signal_connect (frame_clock, "after-paint", G_CALLBACK (after_paint_cb), NULL);
+	}
+
 	write_gap ();
-	write_frame ();
+	/* measuring, the UI is described only for the predicate of a wait */
+	if (!trace->bench || trace->wait_predicate != NULL)
+		write_frame ();
 	script_tick ();
+	trace->trace_us += g_get_monotonic_time () - start;
 	return G_SOURCE_CONTINUE;
 }
 
@@ -1474,10 +1606,16 @@ gs_ui_trace_start (GsShell        *shell,
 	trace->plugin_loader = g_object_ref (plugin_loader);
 	trace->jobs = g_hash_table_new_full (g_direct_hash, g_direct_equal, g_object_unref, NULL);
 	trace->cancellable = g_cancellable_new ();
+	trace->bench = g_strcmp0 (g_getenv ("GS_UI_TRACE_BENCH"), "1") == 0;
 	trace->time_scale = (time_scale != NULL) ? g_ascii_strtod (time_scale, NULL) : 1.0;
 	if (trace->time_scale <= 0.0)
 		trace->time_scale = 1.0;
 
+	/* the wall clock at t = 0, so a benchmark can measure from the launch */
+	{
+		g_autofree gchar *real_time = g_strdup_printf ("%" G_GINT64_FORMAT, g_get_real_time ());
+		gs_ui_trace_event ("real-time-us", real_time);
+	}
 	gs_ui_trace_event ("network-monitor", G_OBJECT_TYPE_NAME (g_network_monitor_get_default ()));
 
 	g_signal_connect (plugin_loader, "job-added",
@@ -1495,8 +1633,9 @@ gs_ui_trace_start (GsShell        *shell,
 	}
 	g_signal_connect (plugin_loader, "pending-apps-changed",
 			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "pending-apps-changed");
-	g_signal_connect (gs_plugin_loader_get_store (plugin_loader), "committed",
-			  G_CALLBACK (store_committed_cb), NULL);
+	if (!trace->bench)
+		g_signal_connect (gs_plugin_loader_get_store (plugin_loader), "committed",
+				  G_CALLBACK (store_committed_cb), NULL);
 
 	if (script != NULL) {
 		trace->steps = script_load (script, &local_error);

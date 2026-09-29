@@ -4056,6 +4056,10 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 		json_builder_add_null_value (builder);
 	}
 
+	/* a screenshot shows its image */
+	json_builder_set_member_name (builder, "screenshot");
+	json_builder_add_boolean_value (builder, gs_ui_trace_screenshot_shown (self->screenshot_carousel));
+
 	json_builder_set_member_name (builder, "buttons");
 	json_builder_begin_array (builder);
 	gs_details_page_describe_buttons_ui (self, builder);

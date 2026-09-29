@@ -43,6 +43,10 @@ void		 gs_ui_trace_add_app_row	(JsonBuilder	*builder,
 void		 gs_ui_trace_add_button		(JsonBuilder	*builder,
 						 GtkWidget	*button,
 						 const gchar	*name);
+void		 gs_ui_trace_count_visible_tiles (GtkWidget	*scrolled_window,
+						 guint		*n_visible,
+						 guint		*n_icons_pending);
+gboolean	 gs_ui_trace_screenshot_shown	(GtkWidget	*widget);
 gboolean	 gs_ui_trace_click		(GtkWidget	*button);
 gboolean	 gs_ui_trace_click_row_button	(GtkWidget	*row);
 
