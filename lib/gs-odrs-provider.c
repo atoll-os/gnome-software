@@ -91,6 +91,7 @@ struct _GsOdrsProvider
 	GVariant	*ratings;  /* (mutex ratings_mutex) (owned) (nullable), a(sau) of RATINGS_TYPE */
 	GPtrArray	*rating_ids;  /* (mutex ratings_mutex) (owned) (nullable) (element-type utf8), the app IDs in @ratings */
 	GMutex		 ratings_mutex;
+	GMutex		 load_mutex;  /* held while the ratings are loaded, so one load runs at a time */
 	guint64		 max_cache_age_secs;
 	guint		 n_results_max;
 	SoupSession	*session;  /* (owned) (not nullable) */
@@ -305,6 +306,86 @@ gs_odrs_provider_load_ratings (GsOdrsProvider  *self,
 	self->rating_ids = g_steal_pointer (&ids);
 
 	return TRUE;
+}
+
+static gboolean
+gs_odrs_provider_has_ratings (GsOdrsProvider *self)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->ratings_mutex);
+
+	return self->ratings != NULL;
+}
+
+typedef struct {
+	gchar		*filename;  /* (owned) (not nullable) */
+	gboolean	 if_unloaded;
+} LoadRatingsData;
+
+static void
+load_ratings_data_free (LoadRatingsData *data)
+{
+	g_free (data->filename);
+	g_free (data);
+}
+
+static void
+load_ratings_thread_cb (GTask        *task,
+                        gpointer      source_object,
+                        gpointer      task_data,
+                        GCancellable *cancellable)
+{
+	GsOdrsProvider *self = GS_ODRS_PROVIDER (source_object);
+	LoadRatingsData *data = task_data;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->load_mutex);
+	g_autoptr(GError) local_error = NULL;
+
+	/* a load this one waited for may have loaded them */
+	if (data->if_unloaded && gs_odrs_provider_has_ratings (self)) {
+		g_task_return_boolean (task, TRUE);
+		return;
+	}
+
+	if (!gs_odrs_provider_load_ratings (self, data->filename, &local_error)) {
+		g_autoptr(GFile) file = g_file_new_for_path (data->filename);
+
+		g_debug ("Failed to load cache file ‘%s’, deleting it", data->filename);
+		g_file_delete (file, NULL, NULL);
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+
+	g_task_return_boolean (task, TRUE);
+}
+
+/* Loads the ratings in @filename in a thread, as parsing them can take over
+ * 100 ms, and deletes the file if they cannot be loaded. With @if_unloaded,
+ * ratings loaded already are kept. One load runs at a time. */
+static void
+gs_odrs_provider_load_ratings_async (GsOdrsProvider      *self,
+                                     const gchar         *filename,
+                                     gboolean             if_unloaded,
+                                     GCancellable        *cancellable,
+                                     GAsyncReadyCallback  callback,
+                                     gpointer             user_data)
+{
+	g_autoptr(GTask) task = NULL;
+	LoadRatingsData *data = g_new0 (LoadRatingsData, 1);
+
+	data->filename = g_strdup (filename);
+	data->if_unloaded = if_unloaded;
+
+	task = g_task_new (self, cancellable, callback, user_data);
+	g_task_set_source_tag (task, gs_odrs_provider_load_ratings_async);
+	g_task_set_task_data (task, data, (GDestroyNotify) load_ratings_data_free);
+	g_task_run_in_thread (task, load_ratings_thread_cb);
+}
+
+static gboolean
+gs_odrs_provider_load_ratings_finish (GsOdrsProvider  *self,
+                                      GAsyncResult    *result,
+                                      GError         **error)
+{
+	return g_task_propagate_boolean (G_TASK (result), error);
 }
 
 static int
@@ -821,34 +902,9 @@ gs_odrs_provider_refine_ratings (GsOdrsProvider  *self,
 
 	locker = g_mutex_locker_new (&self->ratings_mutex);
 
-	if (!self->ratings) {
-		g_autofree gchar *cache_filename = NULL;
-
-		g_clear_pointer (&locker, g_mutex_locker_free);
-
-		/* Load from the local cache, if available, when in offline or
-		   when refresh/download disabled on start */
-		cache_filename = gs_utils_get_cache_filename ("odrs",
-							      "ratings.json",
-							      GS_UTILS_CACHE_FLAG_WRITEABLE |
-							      GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
-							      error);
-
-		if (!cache_filename)
-			return TRUE;
-
-		if (!gs_odrs_provider_load_ratings (self, cache_filename, NULL)) {
-			g_autoptr(GFile) cache_file = g_file_new_for_path (cache_filename);
-			g_debug ("Failed to load cache file ‘%s’, deleting it", cache_filename);
-			g_file_delete (cache_file, NULL, NULL);
-			return TRUE;
-		}
-
-		locker = g_mutex_locker_new (&self->ratings_mutex);
-
-		if (!self->ratings)
-			return TRUE;
-	}
+	/* gs_odrs_provider_refine_async() loaded them, if there are any */
+	if (!self->ratings)
+		return TRUE;
 
 	for (guint i = 0; i < reviewable_ids->len; i++) {
 		const gchar *id = g_ptr_array_index (reviewable_ids, i);
@@ -1386,6 +1442,7 @@ static void
 gs_odrs_provider_init (GsOdrsProvider *self)
 {
 	g_mutex_init (&self->ratings_mutex);
+	g_mutex_init (&self->load_mutex);
 }
 
 static void
@@ -1503,6 +1560,7 @@ gs_odrs_provider_finalize (GObject *object)
 	g_clear_pointer (&self->rating_ids, g_ptr_array_unref);
 	g_clear_pointer (&self->ratings, g_variant_unref);
 	g_mutex_clear (&self->ratings_mutex);
+	g_mutex_clear (&self->load_mutex);
 
 	G_OBJECT_CLASS (gs_odrs_provider_parent_class)->finalize (object);
 }
@@ -1633,6 +1691,9 @@ gs_odrs_provider_new (const gchar *review_server,
 			     NULL);
 }
 
+static void refresh_ratings_loaded_cb (GObject      *source_object,
+                                       GAsyncResult *result,
+                                       gpointer      user_data);
 static void download_ratings_cb (GObject      *source_object,
                                  GAsyncResult *result,
                                  gpointer      user_data);
@@ -1691,14 +1752,8 @@ gs_odrs_provider_refresh_ratings_async (GsOdrsProvider             *self,
 		if (tmp < cache_age_secs) {
 			g_debug ("%s is only %" G_GUINT64_FORMAT " seconds old, so ignoring refresh",
 				 cache_filename, tmp);
-			if (!gs_odrs_provider_load_ratings (self, cache_filename, &error_local)) {
-				g_debug ("Failed to load cache file ‘%s’, deleting it", cache_filename);
-				g_file_delete (cache_file, NULL, NULL);
-
-				g_task_return_error (task, g_steal_pointer (&error_local));
-			} else {
-				g_task_return_boolean (task, TRUE);
-			}
+			gs_odrs_provider_load_ratings_async (self, cache_filename, FALSE, cancellable,
+							     refresh_ratings_loaded_cb, g_steal_pointer (&task));
 			return;
 		}
 	}
@@ -1721,7 +1776,7 @@ download_ratings_cb (GObject      *source_object,
 	g_autoptr(GTask) task = g_steal_pointer (&user_data);
 	GsOdrsProvider *self = g_task_get_source_object (task);
 	GFile *cache_file = g_task_get_task_data (task);
-	const gchar *cache_file_path = NULL;
+	GCancellable *cancellable = g_task_get_cancellable (task);
 	g_autoptr(GError) local_error = NULL;
 
 	if (!gs_download_file_finish (soup_session, result, &local_error) &&
@@ -1732,19 +1787,23 @@ download_ratings_cb (GObject      *source_object,
 		return;
 	}
 
-	g_clear_error (&local_error);
+	gs_odrs_provider_load_ratings_async (self, g_file_peek_path (cache_file), FALSE, cancellable,
+					     refresh_ratings_loaded_cb, g_steal_pointer (&task));
+}
 
-	cache_file_path = g_file_peek_path (cache_file);
-	if (!gs_odrs_provider_load_ratings (self, cache_file_path, &local_error)) {
-		g_debug ("Failed to load cache file ‘%s’, deleting it", cache_file_path);
-		g_file_delete (cache_file, NULL, NULL);
+static void
+refresh_ratings_loaded_cb (GObject      *source_object,
+                           GAsyncResult *result,
+                           gpointer      user_data)
+{
+	GsOdrsProvider *self = GS_ODRS_PROVIDER (source_object);
+	g_autoptr(GTask) task = g_steal_pointer (&user_data);
+	g_autoptr(GError) local_error = NULL;
 
-		g_task_return_new_error (task, GS_ODRS_PROVIDER_ERROR,
-					 GS_ODRS_PROVIDER_ERROR_PARSING_DATA,
-					 "%s", local_error->message);
-	} else {
+	if (!gs_odrs_provider_load_ratings_finish (self, result, &local_error))
+		g_task_return_error (task, g_steal_pointer (&local_error));
+	else
 		g_task_return_boolean (task, TRUE);
-	}
 }
 
 /**
@@ -1772,6 +1831,11 @@ gs_odrs_provider_refresh_ratings_finish (GsOdrsProvider  *self,
 	return g_task_propagate_boolean (G_TASK (result), error);
 }
 
+static void refine_ratings_loaded_cb (GObject      *source_object,
+                                      GAsyncResult *result,
+                                      gpointer      user_data);
+static void refine_apps (GsOdrsProvider *self,
+                         GTask          *task);
 static void refine_app_op (GsOdrsProvider            *self,
                            GTask                     *task,
                            GsApp                     *app,
@@ -1830,12 +1894,11 @@ gs_odrs_provider_refine_async (GsOdrsProvider            *self,
 {
 	g_autoptr(GTask) task = NULL;
 	g_autoptr(RefineData) data = NULL;
-	RefineData *data_unowned = NULL;
 
 	task = g_task_new (self, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_odrs_provider_refine_async);
 
-	data_unowned = data = g_new0 (RefineData, 1);
+	data = g_new0 (RefineData, 1);
 	data->list = g_object_ref (list);
 	data->flags = flags;
 	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) refine_data_free);
@@ -1846,13 +1909,57 @@ gs_odrs_provider_refine_async (GsOdrsProvider            *self,
 		return;
 	}
 
+	/* Load the ratings from the local cache first, if available, when
+	 * offline or when refresh/download was disabled on start */
+	if ((flags & GS_ODRS_PROVIDER_REFINE_FLAGS_GET_RATINGS) &&
+	    !gs_odrs_provider_has_ratings (self)) {
+		g_autofree gchar *cache_filename = NULL;
+
+		cache_filename = gs_utils_get_cache_filename ("odrs",
+							      "ratings.json",
+							      GS_UTILS_CACHE_FLAG_WRITEABLE |
+							      GS_UTILS_CACHE_FLAG_CREATE_DIRECTORY,
+							      NULL);
+		if (cache_filename != NULL) {
+			gs_odrs_provider_load_ratings_async (self, cache_filename, TRUE, NULL,
+							     refine_ratings_loaded_cb, g_steal_pointer (&task));
+			return;
+		}
+	}
+
+	refine_apps (self, task);
+}
+
+static void
+refine_ratings_loaded_cb (GObject      *source_object,
+                          GAsyncResult *result,
+                          gpointer      user_data)
+{
+	GsOdrsProvider *self = GS_ODRS_PROVIDER (source_object);
+	g_autoptr(GTask) task = g_steal_pointer (&user_data);
+	g_autoptr(GError) local_error = NULL;
+
+	/* without ratings, the apps get none */
+	if (!gs_odrs_provider_load_ratings_finish (self, result, &local_error))
+		g_debug ("Failed to load the ODRS ratings: %s", local_error->message);
+
+	refine_apps (self, task);
+}
+
+static void
+refine_apps (GsOdrsProvider *self,
+             GTask          *task)
+{
+	RefineData *data = g_task_get_task_data (task);
+	GCancellable *cancellable = g_task_get_cancellable (task);
+
 	/* Mark one operation as pending while all the operations are started,
 	 * so the overall operation can’t complete while things are still being
 	 * started. */
-	data_unowned->n_pending_ops++;
+	data->n_pending_ops++;
 
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
+	for (guint i = 0; i < gs_app_list_length (data->list); i++) {
+		GsApp *app = gs_app_list_index (data->list, i);
 
 		/* not valid */
 		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_ADDON)
@@ -1860,8 +1967,8 @@ gs_odrs_provider_refine_async (GsOdrsProvider            *self,
 		if (gs_app_get_id (app) == NULL)
 			continue;
 
-		data_unowned->n_pending_ops++;
-		refine_app_op (self, task, app, flags, cancellable);
+		data->n_pending_ops++;
+		refine_app_op (self, task, app, data->flags, cancellable);
 	}
 
 	finish_refine_op (task, NULL);
