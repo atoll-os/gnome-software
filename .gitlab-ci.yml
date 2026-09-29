@@ -154,6 +154,28 @@ debian testing packages:
     paths:
       - "_debs/"
 
+# An apt repository with the packages of "debian testing packages", signed
+# and published on the project's GitLab Pages (see build-apt-repo.sh).
+# APT_SIGNING_KEY_B64 is the armored secret key, base64 encoded on one line
+# so that it can be a masked variable.
+apt repository:
+  image: "debian:testing"
+  stage: pages
+  needs: ['debian testing packages']
+  interruptible: false
+  script:
+    - apt-get update -qq
+    - apt-get install --no-install-recommends -qq -y apt-utils gnupg xz-utils
+    - echo "$APT_SIGNING_KEY_B64" | base64 -d > "$CI_BUILDS_DIR/apt-signing-key.asc"
+    - APT_SIGNING_KEY="$CI_BUILDS_DIR/apt-signing-key.asc" .gitlab-ci/build-apt-repo.sh _debs public "$CI_PAGES_URL"
+    - rm "$CI_BUILDS_DIR/apt-signing-key.asc"
+  pages: true
+  artifacts:
+    paths:
+      - "public"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "wip/core" && $APT_SIGNING_KEY_B64
+
 # Due to the `only` clause in .publish_nightly, this will only publish on-demand
 # builds to nightly.gnome.org if they are built from a commit on `main`
 nightly:

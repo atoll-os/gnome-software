@@ -80,27 +80,35 @@ has not been tried. Only Debian testing is supported: the packages are built
 against its libraries.
 
 The CI pipeline builds Debian's gnome-software packages from `wip/core`, with
-Debian's packaging ([build-aux/debian](build-aux/debian)). They replace
-Debian's own packages of the same release. There is no repository yet, so new
-builds do not come with your updates, and apt goes back to Debian's
-gnome-software as soon as Debian ships a newer version: download them again
-then.
+Debian's packaging ([build-aux/debian](build-aux/debian)), and publishes them
+as a signed apt repository on this project's
+[GitLab Pages](https://gnome-software-next-855abc.pages.gitlab.gnome.org/).
 
 ```
-curl -fLo gnome-software-next.zip 'https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/jobs/artifacts/wip/core/download?job=debian+testing+packages'
-unzip gnome-software-next.zip
-sudo apt install ./_debs/gnome-software{,-common,-plugin-deb,-plugin-flatpak,-plugin-fwupd}_*.deb
+sudo wget -O /etc/apt/sources.list.d/gnome-software-next.sources \
+  https://gnome-software-next-855abc.pages.gitlab.gnome.org/gnome-software-next.sources
+sudo wget -O /etc/apt/preferences.d/gnome-software-next.pref \
+  https://gnome-software-next-855abc.pages.gitlab.gnome.org/gnome-software-next.pref
+sudo apt update
+sudo apt install gnome-software
 gnome-software --quit
 ```
 
-Leave out `-plugin-flatpak` or `-plugin-fwupd` if you don't have them
-installed. To go back:
+The first command adds the repository, with its signing key in the file; the
+second pins it, so the fork's packages stay installed even when Debian ships a
+newer gnome-software. New builds then come with your normal updates. The
+repository only holds the latest build. To go back:
 
 ```
+sudo rm /etc/apt/sources.list.d/gnome-software-next.sources /etc/apt/preferences.d/gnome-software-next.pref
+sudo apt update
 sudo apt install --allow-downgrades gnome-software/testing gnome-software-common/testing \
   gnome-software-plugin-deb/testing gnome-software-plugin-flatpak/testing gnome-software-plugin-fwupd/testing
 gnome-software --quit
 ```
+
+Leave out `-plugin-flatpak` or `-plugin-fwupd` if you don't have them
+installed.
 
 ### Any distribution, next to your normal Software
 
