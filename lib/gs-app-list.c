@@ -429,11 +429,13 @@ gs_app_list_add_flag (GsAppList *list, GsAppListFlags flag)
 	}
 }
 
-/* Returns the ID part of a unique ID, or %NULL if the unique ID may be equal
- * to unique IDs with a different ID part, as it does not have the usual five
- * parts, or its ID part is empty or contains a wildcard. */
-static gchar *
-unique_id_dup_id_part (const gchar *unique_id)
+/* Finds the ID part of a unique ID, setting @out_len to its length, or
+ * returns %NULL if the unique ID may be equal to unique IDs with a different
+ * ID part, as it does not have the usual five parts, or its ID part is empty
+ * or contains a wildcard. */
+static const gchar *
+unique_id_find_id_part (const gchar *unique_id,
+			gsize       *out_len)
 {
 	const gchar *start = unique_id;
 	const gchar *end;
@@ -451,7 +453,8 @@ unique_id_dup_id_part (const gchar *unique_id)
 	    memchr (start, '*', end - start) != NULL)
 		return NULL;
 
-	return g_strndup (start, end - start);
+	*out_len = end - start;
+	return start;
 }
 
 /* Finds duplicates of many apps without comparing each of them with every app
@@ -460,14 +463,24 @@ unique_id_dup_id_part (const gchar *unique_id)
  * part); a wildcard is a duplicate only of a wildcard with the same unique
  * ID, and an existing wildcard keeps no app out. The index holds the unique
  * IDs the apps had when they were indexed, and is only valid while the
- * members do not change: see gs_app_list_queue_add(). */
+ * members do not change: see gs_app_list_queue_add().
+ *
+ * An index is often built on a plugin's thread and freed on the main thread,
+ * where freeing an object per app took tens of milliseconds for a large
+ * list. So it is a few allocations whatever its size: the strings are kept
+ * in one chunk, and the IDs with the same ID part are linked through
+ * @id_links rather than kept in an array each. */
 typedef struct _GsAppListDupeIndex {
 	GHashTable	*apps;		/* (element-type GsApp) (unowned) */
-	GHashTable	*wildcard_ids;	/* (element-type utf8) (owned) */
+	GStringChunk	*strings;	/* (owned), holds the strings below */
+	GHashTable	*wildcard_ids;	/* (element-type utf8) */
 	gboolean	 wildcard_null_id;
-	GPtrArray	*ids;		/* (element-type utf8) (owned), of apps which are not wildcards */
-	GHashTable	*ids_by_id_part; /* (element-type utf8 GPtrArray) (owned), borrowing from @ids */
-	GPtrArray	*loose_ids;	/* (element-type utf8) (unowned), from @ids, which have no ID part */
+	GPtrArray	*ids;		/* (element-type utf8), of apps which are not wildcards */
+	GArray		*id_links;	/* (element-type guint), for each of @ids, 1 + the index of the
+					 * one before it with the same ID part, or 0 */
+	GHashTable	*ids_by_id_part; /* (element-type utf8 guint), ID part → 1 + the index in @ids
+					  * of the last ID with it */
+	GPtrArray	*loose_ids;	/* (element-type utf8), from @ids, which have no ID part */
 } GsAppListDupeIndex;
 
 static void
@@ -477,8 +490,10 @@ gs_app_list_dupe_index_add (GsAppListDupeIndex *index,
 			    gboolean            wildcard)
 {
 	gchar *id_copy;
-	gchar *id_part;
-	GPtrArray *ids;
+	const gchar *id_part;
+	gsize id_part_len;
+	gchar *id_part_copy;
+	guint link = 0;
 
 	g_hash_table_add (index->apps, app);
 
@@ -487,30 +502,27 @@ gs_app_list_dupe_index_add (GsAppListDupeIndex *index,
 			index->wildcard_null_id = TRUE;
 			return;
 		}
-		g_hash_table_add (index->wildcard_ids, g_strdup (id));
+		g_hash_table_add (index->wildcard_ids, g_string_chunk_insert (index->strings, id));
 		return;
 	}
 
 	if (id == NULL)
 		return;
 
-	id_copy = g_strdup (id);
+	id_copy = g_string_chunk_insert (index->strings, id);
 	g_ptr_array_add (index->ids, id_copy);
 
-	id_part = unique_id_dup_id_part (id_copy);
+	id_part = unique_id_find_id_part (id_copy, &id_part_len);
 	if (id_part == NULL) {
+		g_array_append_val (index->id_links, link);
 		g_ptr_array_add (index->loose_ids, id_copy);
 		return;
 	}
 
-	ids = g_hash_table_lookup (index->ids_by_id_part, id_part);
-	if (ids == NULL) {
-		ids = g_ptr_array_new ();
-		g_hash_table_insert (index->ids_by_id_part, id_part, ids);
-	} else {
-		g_free (id_part);
-	}
-	g_ptr_array_add (ids, id_copy);
+	id_part_copy = g_string_chunk_insert_len (index->strings, id_part, id_part_len);
+	link = GPOINTER_TO_UINT (g_hash_table_lookup (index->ids_by_id_part, id_part_copy));
+	g_array_append_val (index->id_links, link);
+	g_hash_table_insert (index->ids_by_id_part, id_part_copy, GUINT_TO_POINTER (index->ids->len));
 }
 
 static GsAppListDupeIndex *
@@ -519,11 +531,12 @@ gs_app_list_dupe_index_new (GsAppList *list)
 	GsAppListDupeIndex *index = g_new0 (GsAppListDupeIndex, 1);
 
 	index->apps = g_hash_table_new (g_direct_hash, g_direct_equal);
-	index->wildcard_ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	index->strings = g_string_chunk_new (4096);
+	index->wildcard_ids = g_hash_table_new (g_str_hash, g_str_equal);
 	index->wildcard_null_id = FALSE;
-	index->ids = g_ptr_array_new_with_free_func (g_free);
-	index->ids_by_id_part = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
-						       (GDestroyNotify) g_ptr_array_unref);
+	index->ids = g_ptr_array_sized_new (list->array->len);
+	index->id_links = g_array_sized_new (FALSE, FALSE, sizeof (guint), list->array->len);
+	index->ids_by_id_part = g_hash_table_new (g_str_hash, g_str_equal);
 	index->loose_ids = g_ptr_array_new ();
 
 	for (guint i = 0; i < list->array->len; i++) {
@@ -543,7 +556,9 @@ gs_app_list_dupe_index_free (GsAppListDupeIndex *index)
 	g_hash_table_unref (index->wildcard_ids);
 	g_hash_table_unref (index->ids_by_id_part);
 	g_ptr_array_unref (index->loose_ids);
+	g_array_unref (index->id_links);
 	g_ptr_array_unref (index->ids);
+	g_string_chunk_free (index->strings);
 	g_free (index);
 }
 
@@ -557,6 +572,22 @@ unique_id_in_array (GPtrArray *ids, const gchar *unique_id)
 	return FALSE;
 }
 
+/* Whether an ID with the ID part @id_part in @index is equal to @unique_id */
+static gboolean
+id_part_has_unique_id (GsAppListDupeIndex *index,
+		       const gchar        *id_part,
+		       const gchar        *unique_id)
+{
+	guint link = GPOINTER_TO_UINT (g_hash_table_lookup (index->ids_by_id_part, id_part));
+
+	while (link > 0) {
+		if (unique_ids_equal (g_ptr_array_index (index->ids, link - 1), unique_id))
+			return TRUE;
+		link = g_array_index (index->id_links, guint, link - 1);
+	}
+	return FALSE;
+}
+
 /* Returns %TRUE if @app, of unique ID @id, is not a duplicate of an app in
  * @index */
 static gboolean
@@ -565,6 +596,8 @@ gs_app_list_dupe_index_check (GsAppListDupeIndex *index,
 			      const gchar        *id,
 			      gboolean            wildcard)
 {
+	const gchar *id_part_start;
+	gsize id_part_len;
 	g_autofree gchar *id_part = NULL;
 
 	if (g_hash_table_contains (index->apps, app))
@@ -582,11 +615,12 @@ gs_app_list_dupe_index_check (GsAppListDupeIndex *index,
 
 	/* IDs with different ID parts can only be equal if one of them
 	 * has no ID part */
-	id_part = unique_id_dup_id_part (id);
-	if (id_part == NULL)
+	id_part_start = unique_id_find_id_part (id, &id_part_len);
+	if (id_part_start == NULL)
 		return !unique_id_in_array (index->ids, id);
 
-	return !unique_id_in_array (g_hash_table_lookup (index->ids_by_id_part, id_part), id) &&
+	id_part = g_strndup (id_part_start, id_part_len);
+	return !id_part_has_unique_id (index, id_part, id) &&
 	       !unique_id_in_array (index->loose_ids, id);
 }
 
