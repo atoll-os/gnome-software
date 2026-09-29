@@ -173,9 +173,9 @@ dup_app_for_item (GsCategoryPage *self,
 	return gs_store_dup_object (self->store, gs_app_handle_get_key (GS_APP_HANDLE (item)));
 }
 
-/* The icon of @app may still be waiting to be downloaded behind the icons of
- * the categories loaded in the background, so ask for it with a higher
- * priority when its tile is shown. */
+/* Asks for the icon of @app when its tile is shown; the page's query only
+ * asks for the icons' metadata (gs_category_page_new_main_query()), so the
+ * icons downloaded are the ones on screen, and they come first. */
 static void
 queue_icon_download (GsCategoryPage *self,
                      GsApp          *app)
@@ -540,6 +540,14 @@ set_carousel (GsCategoryPage *self)
 	gtk_widget_set_visible (self->top_carousel, keys->len > 0);
 	gs_featured_carousel_set_keys (GS_FEATURED_CAROUSEL (self->top_carousel), self->store,
 				       (GRefString **) keys->pdata, keys->len);
+
+	/* the carousel shows its apps' icons too */
+	for (guint i = 0; i < keys->len; i++) {
+		g_autoptr(GsApp) app = gs_store_dup_object (self->store, g_ptr_array_index (keys, i));
+
+		if (app != NULL)
+			queue_icon_download (self, app);
+	}
 }
 
 static GtkWidget *
@@ -991,9 +999,15 @@ gs_category_page_new_main_query (GsPage     *page,
 	 * summary only) or a bare record over a handle, neither of which
 	 * reads a rating or a kudos anywhere on this page: RATING (ODRS)
 	 * and KUDOS just cost every app in the category a refine for
-	 * nothing shown. */
+	 * nothing shown.
+	 *
+	 * Only the icons' metadata: the page asks for the icons of the apps
+	 * it shows, when their tiles are shown (queue_icon_download()).
+	 * Asking for all of them here queued the icons of every app of the
+	 * category, and of every category loaded in the background, ahead
+	 * of the ones on screen. */
 	return gs_app_query_new ("category", subcategory,
-				 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+				 "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON_METADATA,
 				 "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
 						 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
 				 "license-type", gs_page_get_query_license_type (page),
