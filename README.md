@@ -80,8 +80,8 @@ has not been tried. Only Debian testing is supported: the packages are built
 against its libraries.
 
 The CI pipeline builds Debian's gnome-software packages from `wip/core`, with
-Debian's packaging ([build-aux/debian](build-aux/debian)), and publishes them
-as a signed apt repository on this project's
+Debian's packaging ([build-aux/debian](build-aux/debian)). Builds which passed
+the tests are published as a signed apt repository on this project's
 [GitLab Pages](https://gnome-software-next-855abc.pages.gitlab.gnome.org/).
 
 ```

@@ -156,6 +156,8 @@ debian testing packages:
 
 # An apt repository with the packages of "debian testing packages", signed
 # and published on the project's GitLab Pages (see build-apt-repo.sh).
+# Publishing is manual, like a Copr build: run it for a commit whose flow
+# tests passed, and skip the others; users keep the last published build.
 # APT_SIGNING_KEY_B64 is the armored secret key, base64 encoded on one line
 # so that it can be a masked variable.
 apt repository:
@@ -175,6 +177,8 @@ apt repository:
       - "public"
   rules:
     - if: $CI_COMMIT_BRANCH == "wip/core" && $APT_SIGNING_KEY_B64
+      when: manual
+      allow_failure: true
 
 # Due to the `only` clause in .publish_nightly, this will only publish on-demand
 # builds to nightly.gnome.org if they are built from a commit on `main`
