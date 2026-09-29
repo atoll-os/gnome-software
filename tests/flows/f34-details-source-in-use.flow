@@ -1,0 +1,68 @@
+# F34: an app offered by two sources, with the packaging format of the
+# other one preferred (Fedora's packaging-format-preference): the details
+# page opens on the preferred source; install the app from the catalogue's
+# own source instead, go back to the search while it installs and open the
+# app again from its result, which has the object of the preferred source.
+# The page shows the source the app is being installed from, and then
+# installed from, not the preferred one with an Install button. Picking the
+# preferred source in the popover still shows that one.
+
+mark open-first
+search Dual
+wait search.stack=results
+details org.flows.Dual
+wait details.stack=ready
+wait jobs=0
+sleep 500
+
+mark pick-own
+click details.source:dummy-catalog
+wait details.source=dummy-catalog:user
+wait details.buttons=install
+wait jobs=0
+
+mark install
+click details.install
+wait details.buttons=cancel
+back
+wait search.stack=results
+
+mark open-again
+details org.flows.Dual
+wait details.stack=ready
+sleep 1000
+
+mark installed
+wait ops=0 10
+wait jobs=0 10
+sleep 1500
+
+mark pick-preferred
+click details.source:fedora
+wait details.source=fedora:user
+sleep 1500
+quit
+
+[expect]
+sequence details.source @open-first ^fedora:user
+never details.source=fedora:user&details.buttons~install @open-again
+never details.source=fedora:user&details.buttons~install @installed
+eventually details.source=dummy-catalog:user&details.buttons=cancel @open-again
+eventually details.source=dummy-catalog:user&details.buttons~trash @installed
+eventually details.source=fedora:user&details.buttons=install @pick-preferred
+
+[settings]
+packaging-format-preference=['flatpak:fedora']
+
+[catalog]
+profile=flatpak
+install_ms=3000
+job_tail_ms=1000
+
+[app org.flows.Dual@fedora]
+name=Dual
+state=available
+
+[app org.flows.Dual]
+name=Dual
+state=available

@@ -1133,10 +1133,61 @@ gs_details_page_refresh_screenshots (GsDetailsPage *self)
 
 static void _set_app (GsDetailsPage *self, GsApp *app);
 
+/* Whether the app is installed from a source, or on its way to or from
+ * being installed from it */
+static gboolean
+app_state_is_in_use (GsAppState state)
+{
+	switch (state) {
+	case GS_APP_STATE_INSTALLED:
+	case GS_APP_STATE_UPDATABLE:
+	case GS_APP_STATE_UPDATABLE_LIVE:
+	case GS_APP_STATE_QUEUED_FOR_INSTALL:
+	case GS_APP_STATE_INSTALLING:
+	case GS_APP_STATE_DOWNLOADING:
+	case GS_APP_STATE_REMOVING:
+	case GS_APP_STATE_PENDING_INSTALL:
+	case GS_APP_STATE_PENDING_REMOVE:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/* The state the page shows for @app, the app or one of its alternates: the
+ * one the store derived for its key, as for the app (ARCHITECTURE.md, 8.4) */
+static GsAppState
+gs_details_page_get_source_state (GsDetailsPage *self,
+				  GsApp         *app)
+{
+	GsStore *store = gs_plugin_loader_get_store (self->plugin_loader);
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GsAppHandle) handle = NULL;
+	GRefString *resolved = NULL;
+
+	if (app == self->app)
+		return gs_details_page_get_app_state (self);
+
+	if (store != NULL)
+		key = gs_app_key_for_app (app);
+	if (key != NULL)
+		resolved = gs_state_resolve_key (gs_store_get_state (store), key);
+	if (resolved == NULL)
+		return gs_app_get_state (app);
+	handle = gs_store_get_handle (store, resolved);
+	return gs_app_handle_state_to_show (handle, app);
+}
+
 /* Shows @list, the alternates of the app, in the origin popover. Until they
  * were shown for this load, the page may take the instance of the app the
  * alternates have, or the one of the packaging format preferred; a later
- * result, loaded again as a source changed, only selects the app's row. */
+ * result, loaded again as a source changed, only selects the app's row.
+ *
+ * When the page picks the source itself, as it was given an app rather than
+ * a source picked in the popover, a source the app is in use from comes
+ * before the packaging format preferred: a list made before the app was
+ * installed from one source, or while it is, gives the page the object of
+ * another source. */
 static void
 gs_details_page_show_alternates (GsDetailsPage *self,
 				 GsAppList     *list)
@@ -1148,6 +1199,8 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 	GtkWidget *select_row = NULL;
 	GtkWidget *origin_row_by_packaging_format = NULL;
 	gint origin_row_by_packaging_format_index = 0;
+	GsApp *app_in_use = NULL;
+	GtkWidget *row_in_use = NULL;
 	guint n_rows = 0;
 
 	self->alternates_shown = TRUE;
@@ -1212,20 +1265,30 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 		origin_by_packaging_format = FALSE;
 	}
 
-	/* Do not allow change of the app by the packaging format when it's installed */
+	/* Do not allow change of the app by the packaging format when it's in use */
 	if (self->app != NULL) {
-		GsAppState state = gs_details_page_get_app_state (self);
-
 		origin_by_packaging_format = origin_by_packaging_format &&
-			state != GS_APP_STATE_INSTALLED &&
-			state != GS_APP_STATE_UPDATABLE &&
-			state != GS_APP_STATE_UPDATABLE_LIVE;
+			!app_state_is_in_use (gs_details_page_get_app_state (self));
 	} else {
 		origin_by_packaging_format = FALSE;
 	}
 
 	/* Sort the alternates by the user's packaging preferences and by origin name */
 	gs_app_list_sort (list, sort_by_packaging_format_preference, self);
+
+	/* Nor when the app is in use from another source: that one is shown,
+	 * the preferred one of them if there are several */
+	if (origin_by_packaging_format) {
+		for (guint i = 0; i < gs_app_list_length (list); i++) {
+			GsApp *app = gs_app_list_index (list, i);
+
+			if (app_state_is_in_use (gs_details_page_get_source_state (self, app))) {
+				app_in_use = app;
+				origin_by_packaging_format = FALSE;
+				break;
+			}
+		}
+	}
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);
@@ -1250,6 +1313,8 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 			}
 			select_row = row;
 		}
+		if (app == app_in_use)
+			row_in_use = row;
 		gtk_list_box_append (GTK_LIST_BOX (self->origin_popover_list_box), row);
 
 		if (origin_by_packaging_format) {
@@ -1258,6 +1323,14 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 				origin_row_by_packaging_format_index = index;
 				origin_row_by_packaging_format = row;
 			}
+		}
+	}
+
+	if (row_in_use != NULL) {
+		select_row = row_in_use;
+		if (app_in_use != self->app) {
+			_set_app (self, app_in_use);
+			instance_changed = TRUE;
 		}
 	}
 
