@@ -18,6 +18,7 @@
 G_BEGIN_DECLS
 
 SoupSession *gs_build_soup_session (void);
+void gs_download_preload_tls_database (void);
 
 /**
  * GsDownloadProgressCallback:

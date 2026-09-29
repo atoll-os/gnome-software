@@ -51,6 +51,40 @@ gs_build_soup_session (void)
 					      NULL);
 }
 
+static void
+preload_tls_database_thread_cb (GTask        *task,
+                                gpointer      source_object,
+                                gpointer      task_data,
+                                GCancellable *cancellable)
+{
+	/* the backend keeps it for the rest of the process */
+	g_autoptr(GTlsDatabase) database = g_tls_backend_get_default_database (g_tls_backend_get_default ());
+
+	g_task_return_boolean (task, TRUE);
+}
+
+/**
+ * gs_download_preload_tls_database:
+ *
+ * Loads the default TLS database, the system's trusted certificates, in a
+ * thread. The first TLS connection of the process loads it otherwise, and
+ * libsoup completes its connections in the main context, where loading the
+ * trust store (through p11-kit) blocks for hundreds of milliseconds: the
+ * first screenshot or icon download then freezes the window.
+ *
+ * Call it once, early; the database is kept for the rest of the process.
+ *
+ * Since: 51
+ */
+void
+gs_download_preload_tls_database (void)
+{
+	g_autoptr(GTask) task = g_task_new (NULL, NULL, NULL, NULL);
+
+	g_task_set_source_tag (task, gs_download_preload_tls_database);
+	g_task_run_in_thread (task, preload_tls_database_thread_cb);
+}
+
 /* See https://httpwg.org/specs/rfc7231.html#http.date
  * For example: Sun, 06 Nov 1994 08:49:37 GMT */
 static gchar *

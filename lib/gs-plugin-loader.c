@@ -2236,6 +2236,9 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 
 	plugin_loader->icon_downloader_soup_session = gs_build_soup_session ();
 
+	/* so that the first download does not load it in the main context */
+	gs_download_preload_tls_database ();
+
 	/* by default we only show project-less apps or compatible projects */
 	tmp = g_getenv ("GNOME_SOFTWARE_COMPATIBLE_PROJECTS");
 	if (tmp == NULL) {
