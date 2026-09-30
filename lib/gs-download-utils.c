@@ -46,8 +46,13 @@ G_DEFINE_QUARK (gs-download-error-quark, gs_download_error)
 SoupSession *
 gs_build_soup_session (void)
 {
+	/* An idle HTTP/2 connection keeps a read pending, which the I/O
+	 * timeout ends after 10 s; the requests just sent on the connection
+	 * fail with it ("Socket I/O timed out"). Closing idle connections
+	 * before that, the next request opens a new one instead. */
 	return soup_session_new_with_options ("user-agent", gs_user_agent (),
 					      "timeout", 10,
+					      "idle-timeout", 5,
 					      NULL);
 }
 
