@@ -402,6 +402,38 @@ index. Until then Open is hidden, and with no other button visible
 "Uninstall…" text button (1176). `gs_details_page_app_info_changed_cb()`
 (2246) then refreshes the buttons.
 
+### Details page shows the preferred source with Install for an app installed or being installed from another source
+
+Found: seen on a real system (Fedora 45 Silverblue, 0 A.D.), then reproduced
+on `main` at e6a469ccb (2026-09-27), on a category tile and on a search
+result, and on this fork.
+
+Related upstream: [#2983](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2983) (closed).
+
+With an app offered by two sources, such as Flathub and Fedora's Flatpaks,
+and Fedora's `packaging-format-preference` (`flatpak:fedora-testing`,
+`flatpak:fedora`, `rpm`):
+
+1. Open the app from a category or a search. The page shows Fedora's source.
+2. Pick Flathub in the source popover and install.
+3. Go back and open the app again from the same tile or search result,
+   while it installs or after.
+
+What happens: the page shows Fedora's source with an Install button, and
+keeps it after the install from Flathub is done.
+
+What I expected: Flathub's source, with Cancel and the progress while it
+installs, and Open and Remove after.
+
+The tile and the search result hold the object of the source they listed
+before the install. When the details page picks the source itself,
+`gs_details_page_get_alternates_cb()` (`src/gs-details-page.c:795`) only
+counts the object it was given as installed (889); any other source the app
+is installed or being installed from is ignored, so it keeps Fedora's
+source, or moves to it as the preferred packaging format. In a fresh session
+the lists prefer the installed source, which is why it only shows within the
+session of the install.
+
 ## GNOME Software: performance
 
 ### Scrolling a large category runs at about 6 fps because of the blurred icon shadow
@@ -584,15 +616,27 @@ When an icon download is cancelled, for example because the search changed,
 it is recorded as failed. The icon isn't tried again for a day, so the app
 shows the generic icon until then.
 
-### Icons are downloaded one at a time, so cached icons wait behind downloads
+### Icons are downloaded one at a time: each uncached icon costs a full round trip, and cached icons wait behind them
 
-Found: by reading the code.
+Found: by reading the code, then measured on `main` at e6a469ccb (2026-09-27).
 
 Related upstream: [!1607](https://gitlab.gnome.org/GNOME/gnome-software/-/merge_requests/1607) (merged), [#2966](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2966) (closed), [#3028](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/3028) (open).
 
 `lib/gs-icon-downloader.c` downloads icons one after the other with blocking
-requests. Apps whose icons are already cached wait in the same queue and show
-a placeholder until the downloads before them are done.
+requests. The category page's query asks for the icons' content of all its
+apps (`GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON` in `src/gs-category-page.c:725`),
+so the list job queues every app of the category for the icon downloader
+(`lib/gs-plugin-job-list-apps.c:547`), in no order related to what is on
+screen. With an empty icon cache the icons on screen wait behind most of the
+others: opening Socialize, `main` downloaded 550 icons at 15 to 18 per
+second, the first 9 tiles' icons were numbers 100 to 448 in that queue (the
+same every run), and the first screen took 24 to 29 s, as in #3028. Apps
+whose icons are already cached wait in the same queue too, and show a
+placeholder until the downloads before them are done.
+
+This fork downloads icons for up to 8 apps at a time, and the category page
+asks only for the icons' metadata in its query, and for the icons of the
+tiles it shows when they are shown, so those are the only ones queued.
 
 ### Icon downloads can't be cancelled
 
