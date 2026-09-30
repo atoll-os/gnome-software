@@ -214,6 +214,13 @@ gs_application_shutdown (GApplication *application)
 	g_clear_signal_handler (&app->shell_notify_visible_handler_id, app->shell);
 	g_clear_object (&app->shell);
 
+	/* Other objects may still hold the plugin loader when the process
+	 * exits, so its threads are stopped here and not when it is freed:
+	 * one still downloading (say, an icon) while the exit handlers run
+	 * crashes in the libraries it uses. */
+	if (app->plugin_loader != NULL)
+		gs_plugin_loader_shutdown (app->plugin_loader, NULL);
+
 	G_APPLICATION_CLASS (gs_application_parent_class)->shutdown (application);
 }
 

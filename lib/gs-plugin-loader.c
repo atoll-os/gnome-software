@@ -82,7 +82,7 @@ struct _GsPluginLoader
 	GsOdrsProvider		*odrs_provider;  /* (owned) (nullable) */
 	SoupSession		*icon_downloader_soup_session; /* (owned) (not nullable) */
 	GsIconDownloader	*icon_downloader; /* (owned) (nullable) */
-	GThread			*tls_preload_thread; /* (owned) (nullable), joined in dispose */
+	GThread			*tls_preload_thread; /* (owned) (nullable), joined in gs_plugin_loader_shutdown() */
 
 	GDBusConnection		*session_bus_connection;  /* (owned); (not nullable) after setup */
 	GDBusConnection		*system_bus_connection;  /* (owned); (not nullable) after setup */
@@ -1167,10 +1167,13 @@ static void icon_downloader_shutdown_cb (GObject      *source_object,
  * @plugin_loader: a #GsPluginLoader
  * @cancellable: a #GCancellable, or %NULL
  *
- * Shut down the plugins.
+ * Shut down the plugins, and stop the threads of the loader itself: the icon
+ * downloader, and the preload of the TLS database. Once it returns, none of
+ * them is working any more, so the process can exit.
  *
  * This blocks until the operation is complete. It may be refactored in future
- * to be asynchronous.
+ * to be asynchronous. Calling it again does nothing, until the plugins are
+ * set up again.
  *
  * Since: 42
  */
@@ -1221,6 +1224,10 @@ gs_plugin_loader_shutdown (GsPluginLoader *plugin_loader,
 	g_clear_object (&plugin_loader->setup_complete_cancellable);
 	plugin_loader->setup_complete_cancellable = g_cancellable_new ();
 	g_clear_object (&plugin_loader->icon_downloader);
+
+	/* the process may exit next, which p11-kit must not do under it */
+	if (plugin_loader->tls_preload_thread != NULL)
+		g_thread_join (g_steal_pointer (&plugin_loader->tls_preload_thread));
 }
 
 static void
@@ -1906,10 +1913,6 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_object (&plugin_loader->icon_downloader);
 	g_clear_object (&plugin_loader->icon_downloader_soup_session);
 	g_clear_object (&plugin_loader->setup_complete_cancellable);
-
-	/* the process may exit next, which p11-kit must not do under it */
-	if (plugin_loader->tls_preload_thread != NULL)
-		g_thread_join (g_steal_pointer (&plugin_loader->tls_preload_thread));
 
 	g_clear_object (&plugin_loader->session_bus_connection);
 	g_clear_object (&plugin_loader->system_bus_connection);
