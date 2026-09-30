@@ -15,6 +15,7 @@
 #include <gio/gdesktopappinfo.h>
 #include <gtk/gtk.h>
 #include <locale.h>
+#include <malloc.h>
 #include <sys/stat.h>
 
 #include "gs-application.h"
@@ -39,6 +40,16 @@ main (int argc, char **argv)
 		g_warning (_("Software should be run as a non-root user. Exiting…"));
 		return EXIT_FAILURE;
 	}
+
+	/* A buffer of this size or more gets a mapping of its own, returned to
+	 * the system when it is freed. glibc raises this threshold by itself,
+	 * up to 32 MiB, once such buffers were freed: the decoded images and
+	 * downloaded files then go to the heap, between the small objects
+	 * that live long, and the space they leave cannot be returned. Setting
+	 * the threshold keeps it. */
+#ifdef __GLIBC__
+	mallopt (M_MMAP_THRESHOLD, 1024 * 1024);
+#endif
 
 	debug = gs_debug_new_from_environment ();
 
