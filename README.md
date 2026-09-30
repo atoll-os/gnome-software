@@ -137,23 +137,48 @@ terminal after quitting it with `gnome-software --quit`.
 
 ## Performance in this fork
 
-Upstream main (21b578310) compared with this fork (9a7f8ffa8, in the history
-kept under the tag `archive/wip-next-pre-streamline`), median of three runs
-each:
+Upstream main (e134276e1, 2026-09-29) compared with this fork (`wip/core` at
+7387aa868), median of ten runs each, the range in brackets:
 
 | Scenario | Upstream | Fork |
 |---|---|---|
-| Start until the overview shows its apps | 3.58 s | 1.30 s |
-| Open Games for the first time: tiles shown | 0.85 s | 0.38 s |
-| Open Games for the first time: icons shown | 2.90 s | 0.38 s |
-| Open Games for the first time: longest frame | 522 ms | 102 ms |
-| Open Games again: tiles shown | 56 ms | 20 ms |
-| Scroll Games: time spent drawing each frame | 10.6 ms | 8.3 ms |
-| Scroll Games: time spent drawing the slowest 5 % of frames | 12.4 ms | 12.8 ms |
-| Swipe back from a details page to Games: swipes that land | 20 of 24 | 24 of 24 |
-| Details page of Firefox ready | 2.39 s | 0.12 s |
-| Details page of Firefox: first screenshot | 2.83 s | 0.47 s |
-| Search for "text": results shown | over 20 s | 0.18 s |
+| Start until the overview shows its apps | 3.11 s (1.52–5.07) | 0.63 s (0.61–0.80) |
+| Open Games right after the start: tiles shown | 1.15 s (0.97–3.49) | 0.26 s (0.24–0.30) |
+| Open Games right after the start: icons shown | 3.29 s (2.59–5.55) | 0.32 s (0.30–0.37) |
+| Open Games right after the start: longest frame | 505 ms (466–594) | 52 ms (33–57) |
+| Open Games for the first time: tiles shown | 0.83 s (0.81–0.89) | 0.09 s (0.09–0.10) |
+| Open Games for the first time: icons shown | 2.73 s (2.05–2.84) | 0.15 s (0.14–0.15) |
+| Open Games for the first time: longest frame | 477 ms (461–545) | 32 ms (31–34) |
+| Open Games again: tiles shown | 0.08 s (0.02–0.11) | 0.01 s (0.01–0.01) |
+| Scroll Games: time spent drawing each frame | 7.0 ms (6.1–7.5) | 4.8 ms (4.1–5.4) |
+| Scroll Games: the slowest 5 % of frames | 9.8 ms (7.4–10.6) | 9.7 ms (8.4–10.9) |
+| Scroll Games: the slowest frame | 12.8 ms (11.9–17.1) | 17.9 ms (14.8–25.7) |
+| Swipe back from a details page to Games: swipes that land (earlier measurement, see below) | 20 of 24 | 24 of 24 |
+| Details page of Firefox ready | 2.54 s (2.39–3.15) | 0.01 s (0.01–0.10) |
+| Details page of Firefox: first screenshot | 2.78 s (2.62–3.69) | 0.27 s (0.26–0.62) |
+| Search for "text": results shown | 27.9 s (26.7–29.7) | 0.15 s (0.12–0.27) |
+
+Upstream's start varies a lot, from 1.5 to 5.1 s.
+
+The first time each category is opened, right after the start and once
+Software settled for 10 s (median; tiles shown, then icons shown):
+
+| Category | Upstream, right after the start | Fork, right after the start | Upstream, settled | Fork, settled |
+|---|---|---|---|---|
+| Games | 1.15 s, 3.29 s | 0.26 s, 0.32 s | 0.83 s, 2.73 s | 0.09 s, 0.15 s |
+| Create | 1.13 s, 2.51 s | 0.26 s, 0.32 s | 0.81 s, 1.98 s | 0.09 s, 0.14 s |
+| Work | 1.73 s, 11.57 s | 0.35 s, 0.40 s | 1.30 s, 11.71 s | 0.10 s, 0.15 s |
+| Develop | 0.60 s, 1.53 s | 0.18 s, 0.25 s | 0.41 s, 1.33 s | 0.09 s, 0.14 s |
+| Learn | 0.73 s, 1.74 s | 0.21 s, 0.27 s | 0.51 s, 1.46 s | 0.09 s, 0.14 s |
+| Socialize | 0.66 s, 1.75 s | 0.21 s, 0.27 s | 0.45 s, 1.45 s | 0.09 s, 0.14 s |
+
+The longest frame while a category opens is 208 to 770 ms upstream and 28 to
+53 ms in the fork. Upstream's icons of Work took anywhere from 3 to 14 s.
+
+These runs had the icons in the cache already. With an empty icon cache, the
+first icons of Socialize took 24 to 29 s upstream and 0.4 to 0.6 s in the
+fork (see "Icons are downloaded one at a time" in
+[UPSTREAM-BUGS.md](UPSTREAM-BUGS.md)).
 
 The main causes:
 
@@ -179,21 +204,51 @@ The main causes:
   scrolling a little slower than upstream's flow box.
 - A swipe back from a details page could go on to the main leaflet and end on
   the overview. The fork swipes one leaflet at a time.
+- A category page's query asked for the icons of all its apps, and so did
+  the categories loaded in the background, so the icons on screen waited
+  behind hundreds of others; right after the start the fork too took 1.4 s
+  to show the icons of Games. The fork asks only for the icons of the tiles
+  shown.
+- The ODRS ratings, a 2 MB JSON file, were parsed on the main thread when a
+  page first needed them, which froze the window for about 0.15 s. The fork
+  keeps a parsed copy next to the file and loads the ratings in a thread.
+- The first download, often the first screenshot of a details page, loaded
+  the system's TLS certificates on the main thread, 0.1 to 0.3 s. The fork
+  loads them in a thread at the start.
 
-The fixes to the app state made since the previous measurement concern
-installs and removals, which these scenarios do not cover.
+How it was measured: an Intel Core i5-10310U laptop with 8 GB of RAM and
+Intel UHD graphics, a Fedora 45 toolbox with GTK 4.24, libadwaita 1.10 and
+mutter 51 running headless at 1920x1080, with the host's Flatpak
+installations (Flathub and Fedora's Flatpaks) and a cache each build had
+filled before, as a user who has used Software. Both builds were built the
+same way (Flatpak only) and measured by the same code: the fork's UI trace
+and flow scripts, ported to upstream for measuring only, with
+`GS_UI_TRACE_BENCH=1`, where the trace describes the UI only while a step
+waits for it and leaves its own time out of the frame times. One round was
+discarded, then the builds ran in turns, the first one swapped for every
+scenario and round. The start is measured from the launch of the process;
+"icons shown" is when no tile on screen waits for its icon any more; the
+frame rows are the time from the frame clock's before-paint phase to its
+after-paint phase, which covers layout and drawing, scrolling Games 100 px a
+step at 60 steps a second. The details page is timed from when it is opened,
+with the screenshot cache emptied; the flow finds Firefox with a search just
+before, which the fork's page then shows from the store. The caches were
+brought up to date with the Flatpak installations right before measuring,
+with the same ODRS ratings file, parsed once before as after the first start
+following a download of the ratings, and no other Software running. The
+start, details and search rows are from 2026-09-30; the category and scroll
+rows are from the night before, of the fork at 6507671de, which differs only
+in how it shuts down. In the toolbox the TLS certificates are looked up
+through p11-kit's socket to the host, so the first HTTPS connection costs
+about 90 ms more than on a normal system, where it costs about 2 ms; the
+first screenshot row includes this. The flows and scripts are in the fork's
+tooling (`gsn-tools/bench`).
 
-How it was measured: a Xeon W-2225 with 32 GB of RAM and an NVIDIA Quadro RTX
-4000, a Fedora 45 container with GTK 4.24 and libadwaita 1.10, mutter running
-headless at 1920x1080 and 60 Hz, rendering on the GPU, with the real Flathub
-data. One warm-up run per build and scenario was discarded, the builds were
-run in turns with the order swapped each round, and the screenshot and review
-caches were cleared before each details page run. Both builds scroll at 60
-frames per second; the scroll rows are the time from the frame clock's
-before-paint phase to its after-paint phase, which covers layout and drawing.
-The swipe row counts the swipes that ended on the Games page in three runs of
-eight touchpad swipes each, sent through mutter's remote desktop interface. Upstream's search depends on caches and the network; the
-benchmark stops waiting at 20 s, which two of the three upstream runs reached.
+The swipe row is from the previous measurement, of upstream main at 21b578310
+and this fork at 9a7f8ffa8 (in the history kept under the tag
+`archive/wip-next-pre-streamline`), on a Xeon W-2225 with an NVIDIA Quadro RTX
+4000: three runs of eight touchpad swipes each, sent through mutter's remote
+desktop interface, counting the swipes that ended on the Games page.
 
 ## Memory in this fork
 
