@@ -252,46 +252,68 @@ desktop interface, counting the swipes that ended on the Games page.
 
 ## Memory in this fork
 
-More than half of the memory Software holds while its window is open is heap
-it has already freed. glibc keeps freed heap for reuse instead of returning it
-to the kernel, and Software only trims the heap after it built an AppStream
-cache and when its window is hidden. A start with the caches already built
-does neither, so what startup, the overview and page loads freed stays with
-the process. This is the same in upstream main.
+Much of the memory Software holds while its window is open is heap it has
+already freed. glibc keeps freed heap for reuse instead of returning it to
+the system, and upstream only trims the heap after it built an AppStream
+cache and when its window is hidden. The fork does two things about it:
 
-The fork trims the heap once nothing has happened for 5 seconds: after
-startup, after a page loaded, after an operation. A trim takes 1 to 12 ms and
-runs on a worker thread, so the window does not wait for it. The caches stay
-as they are; the fork is as fast as before.
+- It trims the heap once nothing has happened for 5 seconds: after startup,
+  after a page loaded, after an operation. A trim takes 1 to 12 ms and runs
+  on a worker thread, so the window does not wait for it.
+- It gives every buffer of 1 MiB or more a mapping of its own, which goes
+  back to the system when the buffer is freed. glibc would otherwise raise
+  that limit by itself, and the decoded screenshots and icons and the
+  downloaded files would end up in the heap between objects that live long,
+  where even a trim cannot return the space they leave.
 
-In daily use, with the window open and after browsing the overview, categories
-and details pages, the fork settles at roughly 120 to 150 MB of private memory,
-down from about 210 MB before. What stays is mostly what the fork keeps on
-purpose: the apps of the catalogue, and the pages and rows already built. The
-scripted runs below are lower, as they visit fewer pages.
+Neither changes what Software keeps on purpose, such as the apps of the
+catalogue and the pages already built. In ten runs each with and without
+the second change, start, search and the details page were as fast as
+before; the Games category, opened right at the start, showed its tiles and
+icons 10 to 30 ms later.
 
-Private memory of the app with the window open, two runs each:
+The test case, run by a script with warm caches:
 
-| | Upstream main (e6a469ccb) | Fork before | Fork |
+1. Start Software and leave the overview alone for a minute. *Idle*
+2. Open the details pages of Firefox, GIMP, Inkscape, Blender, Krita,
+   LibreOffice, Builder and VLC, one after the other, each once it is ready
+   and shows its first screenshot, 3 seconds apart; wait 10 seconds on the
+   last one. *After eight details pages*
+3. Search for "text", "music", "photo", "game" and "video", each once the
+   results of the one before are shown, 2 seconds apart; wait 10 seconds.
+   *After five searches*
+4. Go back to the overview and wait 15 seconds. *Back on the overview*
+
+Private memory of the app at the end of each step, median and range:
+
+| | Upstream main (e134276e1) | Fork before (7387aa868) | Fork (3a278f2a8) |
 |---|---|---|---|
-| 60 s after start | 181 MB | 205 to 216 MB | 90 to 91 MB |
-| After opening 10 details pages | 115 to 117 MB | | 97 to 100 MB |
-| After 5 more searches | | | 100 to 104 MB |
+| Idle | 80 MB (79–82) | 81 MB (81) | 80 MB (80–81) |
+| After eight details pages | 102 MB (99–102) | 119 MB (116–121) | 91 MB (91) |
+| After five searches | 115 MB (112–115) | 125 MB (124–128) | 98 MB (98) |
+| Back on the overview | 115 MB (112–115) | 125 MB (124–128) | 98 MB (98) |
+| Highest while starting | 115 MB (112–115) | 141 MB (137–145) | 105 MB (101–112) |
 
-After a trim at the same point, upstream holds 73 to 74 MB at start and 82 MB
-after the details pages, and the fork before this change 87 to 105 MB.
+Five runs of each build, in turns. In three runs of the fork before and two
+of the fork, the screenshots of LibreOffice did not download within a
+minute and the run stopped after step 1, so steps 2 to 4 have three and two
+runs for those builds. Going back to the overview returns nothing in any of
+the builds: the pages visited stay built.
 
-When the AppStream data changed, about once a day, Software rebuilds its
-caches at start and briefly allocates about 250 MB. Without any trim, 458 to
-592 MB stayed with the process; with the trim after the rebuild, 222 MB; with
-the fork's trim, 90 MB, and 107 MB after the details pages and searches.
+When the catalogue has changed, about once a day, Software rebuilds its
+caches at start and briefly holds about 340 MB. The same test case right
+after such a change ends at 137 MB for upstream, 130 MB for the fork before
+and 99 MB for the fork after the searches, and at 104, 94 and 83 MB when
+idle.
 
 How it was measured: the private (anonymous) memory in
-`/proc/PID/smaps_rollup`, on a laptop with a Core i5-10310U and Intel UHD
-Graphics, in a Fedora 45 toolbox with GTK 4.24, libadwaita 1.10, GLib 2.90
-and glibc 2.44, with the rpm-ostree, Flatpak and AppStream plugins and the
-real Flathub and Fedora data, the window open on the desktop. The trims of upstream and of the
-fork before this change were done from outside through a preloaded library.
+`/proc/PID/smaps_rollup`, read twice a second, on a laptop with a Core
+i5-10310U and Intel UHD Graphics, in a Fedora 45 toolbox with GTK 4.24,
+libadwaita 1.10, GLib 2.90 and glibc 2.44, with the Flatpak and AppStream
+plugins (no rpm-ostree or firmware plugins) and the real Flathub and Fedora
+data, the window in a headless session. On a desktop with the rpm-ostree
+and firmware plugins the fork holds more: about 136 MB after browsing a
+while, measured once on the author's system. Measured on 2026-09-30.
 Details are in [#43](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/work_items/43).
 
 # Software
