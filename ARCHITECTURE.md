@@ -1747,10 +1747,15 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   installation which no operation of the application made, such as a
   disabled repository, looks up the state of the keys of that source
   which views watch (`lookup_watched_keys_of_source()`), and no other:
-  one `LOOKUP_STATE` per key and batch. The runner runs one lookup of a
-  key at a time, so a burst of changes costs one more lookup once the
-  running one ended, and an operation's own change is left to the lookup
-  at its end. PackageKit honours `LOOKUP_STATE` as
+  one `LOOKUP_STATE` per key and batch. Such a lookup waits until the
+  source reported no further change for 250 ms (at most 1 s,
+  `GsCommand.settle`): PackageKit reports one repository disabled three
+  times (two `RepoListChanged`, from its repository file monitor and
+  from the transaction's end, then `UpdatesChanged` 100 ms after it),
+  which cost two lookups of the shown app and now cost one. The runner
+  runs one lookup of a key at a time, so a change reported once a lookup
+  started costs one more once it ended, and an operation's own change is
+  left to the lookup at its end, which does not wait. PackageKit honours `LOOKUP_STATE` as
   Flatpak and the dummy plugin do: it resolves the packages of an app in
   a settled state as a reload would, and an app none of whose packages
   the enabled repositories hold is unavailable (not tested against a
