@@ -26,8 +26,10 @@
 
 #include "gs-icon-downloader.h"
 
+#include "gs-app-key.h"
 #include "gs-app-private.h"
 #include "gs-remote-icon.h"
+#include "gs-store.h"
 #include "gs-worker-thread.h"
 
 struct _GsIconDownloader
@@ -37,6 +39,7 @@ struct _GsIconDownloader
 	guint		 scale;
 	guint		 maximum_size_px;
 	SoupSession	*soup_session; /* (owned) */
+	GsStore		*store; /* (owned) (nullable), set before the first download */
 
 	GsWorkerThread	*worker; /* (owned) */
 	GCancellable	*cancellable; /* (owned) */
@@ -78,6 +81,7 @@ gs_icon_downloader_finalize (GObject *object)
 	g_clear_pointer (&self->queued, g_hash_table_unref);
 	g_mutex_clear (&self->queued_mutex);
 	g_clear_object (&self->soup_session);
+	g_clear_object (&self->store);
 
 	G_OBJECT_CLASS (gs_icon_downloader_parent_class)->finalize (object);
 }
@@ -210,6 +214,39 @@ gs_icon_downloader_new (SoupSession *soup_session,
 }
 
 /**
+ * gs_icon_downloader_set_store:
+ * @self: an icon downloader
+ * @store: the store to tell when the icons of an app can be drawn
+ *
+ * Call before the first download: each app whose icons become available
+ * posts %GS_MSG_ICON_READY to @store, whose handle of the app notifies its
+ * icons (ARCHITECTURE.md, 9.4), so no widget listens to the #GsApp.
+ */
+void
+gs_icon_downloader_set_store (GsIconDownloader *self,
+			      GsStore          *store)
+{
+	g_return_if_fail (GS_IS_ICON_DOWNLOADER (self));
+	g_return_if_fail (GS_IS_STORE (store));
+
+	g_set_object (&self->store, store);
+}
+
+/* The icons of @app are available: tells the store; any thread */
+static void
+post_icon_ready (GsIconDownloader *self,
+		 GsApp            *app)
+{
+	g_autoptr(GRefString) key = NULL;
+
+	if (self->store == NULL)
+		return;
+	key = gs_app_key_for_app (app);
+	if (key != NULL)
+		gs_store_post (self->store, gs_msg_new_icon_ready (key));
+}
+
+/**
  * gs_icon_downloader_update_priority:
  * @self: an icon downloader
  * @system_bus_connection: a connection to the D-Bus system bus
@@ -289,9 +326,13 @@ gs_icon_downloader_queue_app (GsIconDownloader *self,
 			break;
 	}
 
-	/* Nothing to download */
+	/* Nothing to download; most apps are already available, and say
+	 * nothing new */
 	if (!has_remote_icon) {
+		if (gs_app_get_icons_state (app) == GS_APP_ICONS_STATE_AVAILABLE)
+			return;
 		gs_app_set_icons_state (app, GS_APP_ICONS_STATE_AVAILABLE);
+		post_icon_ready (self, app);
 		return;
 	}
 
@@ -440,6 +481,7 @@ icon_cached_cb (GObject      *source_object,
 	g_mutex_unlock (&self->queued_mutex);
 
 	gs_app_set_icons_state (data->app, GS_APP_ICONS_STATE_AVAILABLE);
+	post_icon_ready (self, data->app);
 
 	if (!g_task_return_error_if_cancelled (task))
 		g_task_return_boolean (task, TRUE);

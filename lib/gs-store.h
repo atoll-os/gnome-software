@@ -151,4 +151,9 @@ void		 gs_plugin_loader_emit_operation_finished	(GsPluginLoader	*plugin_loader,
 void		 gs_plugin_loader_post_app_state	(GsPluginLoader	*plugin_loader,
 							 GsApp		*app);
 
+/* The store the icon downloader tells of icons ready (GS_MSG_ICON_READY). */
+typedef struct _GsIconDownloader GsIconDownloader;
+void		 gs_icon_downloader_set_store	(GsIconDownloader	*self,
+						 GsStore		*store);
+
 G_END_DECLS

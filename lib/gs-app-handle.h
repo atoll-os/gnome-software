@@ -120,6 +120,7 @@ void			 gs_app_handle_update		(GsAppHandle		*self,
 							 const GsOpState	*op);
 void			 gs_app_handle_set_moved_to	(GsAppHandle		*self,
 							 GRefString		*moved_to);
+void			 gs_app_handle_icons_ready	(GsAppHandle		*self);
 void			 gs_app_handle_set_need		(GsAppHandle		*self,
 							 const GsNeedEntry	*need);
 

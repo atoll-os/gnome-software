@@ -718,6 +718,8 @@ msg_type_to_string (GsMsgType type)
 		return "load";
 	case GS_MSG_KEY_MOVED:
 		return "key-moved";
+	case GS_MSG_ICON_READY:
+		return "icon-ready";
 	default:
 		return "unknown";
 	}
@@ -900,6 +902,10 @@ store_committed_cb (GsStore  *store,
 				json_builder_set_member_name (builder, "to");
 				json_builder_add_string_value (builder, msg->moved.to);
 			}
+			break;
+		case GS_MSG_ICON_READY:
+			json_builder_set_member_name (builder, "key");
+			json_builder_add_string_value (builder, msg->icon.key);
 			break;
 		default:
 			break;

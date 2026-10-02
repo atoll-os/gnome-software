@@ -119,10 +119,10 @@ static void gs_app_tile_app_notify_cb (GsApp      *app,
 				       GsAppTile  *self);
 
 /* A tile hears of its app's state and record from the handle once the
- * store knows the app (ARCHITECTURE.md, 9.3), and of the app moving to
- * another key. From the object it hears of its icons being downloaded,
- * which no record says, and, while the store does not know the app, of
- * what the tile shows of it then. */
+ * store knows the app (ARCHITECTURE.md, 9.3), of its icons becoming
+ * available (GS_MSG_ICON_READY) and of the app moving to another key.
+ * While the store does not know the app, it hears from the object of what
+ * the tile shows of it then. */
 static void
 gs_app_tile_connect_app (GsAppTile *self)
 {
@@ -132,8 +132,6 @@ gs_app_tile_connect_app (GsAppTile *self)
 		return;
 
 	g_signal_handlers_disconnect_by_func (priv->app, gs_app_tile_app_notify_cb, self);
-	g_signal_connect (priv->app, "notify::icons-state",
-			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
 	if (!priv->following_app)
 		return;
 

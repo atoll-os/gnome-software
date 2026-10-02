@@ -1339,6 +1339,7 @@ notify_setup_complete (GsPluginLoader *plugin_loader)
 	/* Currently a 160px icon is needed for #GsFeatureTile, at most.
 	   Scaling is applied inside the downloader. */
 	plugin_loader->icon_downloader = gs_icon_downloader_new (plugin_loader->icon_downloader_soup_session, 160);
+	gs_icon_downloader_set_store (plugin_loader->icon_downloader, plugin_loader->store);
 }
 
 /**

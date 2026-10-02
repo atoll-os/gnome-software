@@ -228,6 +228,8 @@ typedef struct {
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
 	GPtrArray	*moved;		/* (element-type GRefString), keys whose forward was added,
 					 * replaced or forgotten (gs_state_lookup_forward()) */
+	GPtrArray	*icons;		/* (element-type GRefString), keys whose icons can be drawn
+					 * now (GS_MSG_ICON_READY); nothing of the state changed */
 } GsChangeset;
 
 gboolean		 gs_changeset_has_request	(const GsChangeset	*changes,

@@ -43,6 +43,7 @@ typedef enum {
 	GS_MSG_UNWATCH,		/* it does not any more */
 	GS_MSG_LOAD,		/* about a view's watched load (GsLoadOp) */
 	GS_MSG_KEY_MOVED,	/* an object the store holds moved to another key */
+	GS_MSG_ICON_READY,	/* the icons of an app can be drawn now */
 } GsMsgType;
 
 /* How urgently a view needs something (ARCHITECTURE.md, 6.6). */
@@ -171,6 +172,9 @@ typedef struct {
 						 * GS_LOAD_OP_END: whether it loaded */
 		} load;
 		struct {
+			GRefString *key;	/* (owned), of the app whose icons were downloaded */
+		} icon;
+		struct {
 			GRefString *from;	/* (owned), the key the object had */
 			GRefString *to;		/* (owned) (nullable), the key it has now, or
 						 * %NULL when the store dropped the object of
@@ -245,6 +249,7 @@ GsMsg	*gs_msg_new_load		(GsLoadOp	 op,
 					 gboolean	 flag);
 GsMsg	*gs_msg_new_key_moved		(GRefString	*from,
 					 GRefString	*to);
+GsMsg	*gs_msg_new_icon_ready		(GRefString	*key);
 GsMsg	*gs_msg_ref			(GsMsg		*msg);
 void	 gs_msg_unref			(GsMsg		*msg);
 

@@ -360,7 +360,9 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 	 *
 	 * The metadata part's icons: an array shared with the record, never
 	 * modified. Reading the property takes a reference to the array;
-	 * gs_app_handle_get_icons() borrows it.
+	 * gs_app_handle_get_icons() borrows it. It also notifies when the
+	 * icon downloader has the icons of the app on disk, so they can be
+	 * drawn now (%GS_MSG_ICON_READY), although the array is the same.
 	 */
 	obj_props[PROP_ICONS] = g_param_spec_boxed ("icons", NULL, NULL,
 						    G_TYPE_PTR_ARRAY,
@@ -609,6 +611,23 @@ gs_app_handle_set_moved_to (GsAppHandle *self,
 	if (moved_to != NULL)
 		self->moved_to = g_ref_string_acquire (moved_to);
 	notify (self, PROP_MOVED_TO);
+}
+
+/**
+ * gs_app_handle_icons_ready:
+ * @self: a #GsAppHandle
+ *
+ * Notifies #GsAppHandle:icons: the icons of the app can be drawn now. Only
+ * #GsStore calls this, on the main thread, for the keys of the commit's
+ * %GS_MSG_ICON_READY messages.
+ */
+void
+gs_app_handle_icons_ready (GsAppHandle *self)
+{
+	g_return_if_fail (GS_IS_APP_HANDLE (self));
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	notify (self, PROP_ICONS);
 }
 
 /**

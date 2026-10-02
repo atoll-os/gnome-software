@@ -774,14 +774,15 @@ gs_feature_tile_handle_notify_cb (GObject    *object,
 	schedule_refresh (self);
 }
 
-/* A tile hears of everything but its icons from the handle once the store
- * knows the app, and of every change of the object before. */
+/* A tile hears of everything from the handle once the store knows the
+ * app, its icons becoming available included (GS_MSG_ICON_READY), and of
+ * every change of the object before. */
 static void
 gs_feature_tile_app_notify_cb (GsApp         *app,
 			       GParamSpec    *pspec,
 			       GsFeatureTile *self)
 {
-	if (!self->following_app && g_strcmp0 (pspec->name, "icons-state") != 0)
+	if (!self->following_app)
 		return;
 
 	schedule_refresh (self);
@@ -794,9 +795,8 @@ gs_feature_tile_app_notify_cb (GsApp         *app,
  *
  * Creates a tile which shows the name, summary and state of the store's
  * record of @handle (ARCHITECTURE.md, 9.3), and follows the handle for
- * their changes. The icon and the tile's decoration are not in the record,
- * and are read off @app, which the tile listens to only for its icons
- * becoming available.
+ * their changes and for the icons becoming available. The icon and the
+ * tile's decoration are not in the record, and are read off @app.
  *
  * Returns: (transfer full): a new #GsFeatureTile
  */

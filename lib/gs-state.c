@@ -45,6 +45,7 @@ struct _GsPatch {
 	guint64		 next_need_serial;	/* 0 if unchanged */
 	gint		 online;	/* -1 if unchanged */
 	gint		 metered;	/* -1 if unchanged */
+	GPtrArray	*icons;		/* (owned) (element-type GRefString), of GS_MSG_ICON_READY */
 	GPtrArray	*commands;	/* (owned) (element-type GsCommand) */
 };
 
@@ -1049,6 +1050,9 @@ gs_state_apply (GsState *state,
 	changes->requests = g_array_new (FALSE, FALSE, sizeof (GsRequestId));
 	g_array_set_clear_func (changes->requests, request_id_clear);
 	changes->moved = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	/* the patch's list is handed over whole; the patch starts a new one */
+	changes->icons = g_steal_pointer (&patch->icons);
+	patch->icons = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 
 	g_hash_table_iter_init (&iter, patch->records);
 	while (g_hash_table_iter_next (&iter, &k, &v)) {
@@ -1206,6 +1210,7 @@ gs_changeset_free (GsChangeset *changes)
 {
 	g_array_unref (changes->requests);
 	g_ptr_array_unref (changes->moved);
+	g_ptr_array_unref (changes->icons);
 	g_ptr_array_unref (changes->keys);
 	g_array_unref (changes->sources);
 	g_free (changes);
@@ -1233,6 +1238,7 @@ gs_patch_new (void)
 						 forward_value_free);
 	patch->online = -1;
 	patch->metered = -1;
+	patch->icons = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	patch->commands = g_ptr_array_new_with_free_func ((GDestroyNotify) command_free);
 	return patch;
 }
@@ -1247,6 +1253,7 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->asked);
 	g_hash_table_unref (patch->tails);
 	g_hash_table_unref (patch->forwards);
+	g_ptr_array_unref (patch->icons);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
 }
@@ -1265,6 +1272,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       patch->next_need_serial == 0 &&
 	       patch->online < 0 &&
 	       patch->metered < 0 &&
+	       patch->icons->len == 0 &&
 	       patch->commands->len == 0;
 }
 
@@ -3531,6 +3539,11 @@ gs_reduce (const GsState *state,
 		break;
 	case GS_MSG_KEY_MOVED:
 		reduce_key_moved (state, msg, patch);
+		break;
+	case GS_MSG_ICON_READY:
+		/* nothing of the state: the commit names the key, once */
+		if (!g_ptr_array_find (patch->icons, msg->icon.key, NULL))
+			g_ptr_array_add (patch->icons, g_ref_string_acquire (msg->icon.key));
 		break;
 	default:
 		g_assert_not_reached ();

@@ -150,6 +150,29 @@ test_quirk (Fixture       *fx,
 						 GS_APP_QUIRK_NEEDS_USER_ACTION));
 }
 
+/* The icons of an app becoming available change no record: the handle of
+ * its key notifies its icons, once per commit, and no other handle does */
+static void
+test_icon_ready (Fixture       *fx,
+		 gconstpointer  data)
+{
+	const GsAppRecord *record = gs_app_handle_get_record (fx->handle);
+	g_autoptr(GRefString) other_key = key_n (2);
+	g_autoptr(GsAppHandle) other = gs_store_get_handle (fx->store, other_key);
+
+	gs_store_post (fx->store, gs_msg_new_icon_ready (fx->key));
+	gs_store_post (fx->store, gs_msg_new_icon_ready (fx->key));
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "icons"), ==, 1);
+	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
+	g_assert_true (gs_app_handle_get_record (fx->handle) == record);
+
+	/* the icons of another app are that app's handle's */
+	gs_store_post (fx->store, gs_msg_new_icon_ready (other_key));
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "icons"), ==, 0);
+}
+
 static void
 test_one_per_key (Fixture       *fx,
 		  gconstpointer  data)
@@ -520,6 +543,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/or-app", Fixture, NULL, fixture_setup, test_or_app, fixture_teardown);
 	g_test_add ("/app-handle/need-status", Fixture, NULL, fixture_setup, test_need_status, fixture_teardown);
 	g_test_add ("/app-handle/quirk", Fixture, NULL, fixture_setup, test_quirk, fixture_teardown);
+	g_test_add ("/app-handle/icon-ready", Fixture, NULL, fixture_setup, test_icon_ready, fixture_teardown);
 
 	return g_test_run ();
 }

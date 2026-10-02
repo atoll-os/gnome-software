@@ -439,6 +439,16 @@ update_handles (GsStore     *self,
 		handle = g_object_ref (entry->handle);
 		gs_app_handle_set_moved_to (handle, gs_state_lookup_forward (self->state, key));
 	}
+
+	for (guint i = 0; i < changes->icons->len; i++) {
+		HandleEntry *entry = g_hash_table_lookup (self->handles, g_ptr_array_index (changes->icons, i));
+		g_autoptr(GsAppHandle) handle = NULL;
+
+		if (entry == NULL)
+			continue;
+		handle = g_object_ref (entry->handle);
+		gs_app_handle_icons_ready (handle);
+	}
 }
 
 /* Drops the specs of the queries no view watches any more, once the state
