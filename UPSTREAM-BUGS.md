@@ -30,7 +30,6 @@ Found: seen on a real system (Fedora 45, Flatpak app from Flathub, system
 installation), with this fork's build based on 51.0. The code involved is the
 same in `main`.
 
-Related upstream: [#1533](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/1533) (closed), [#2170](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2170) (closed), [#614](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/614) (closed).
 
 Steps to reproduce:
 
@@ -104,7 +103,7 @@ again on every load (`src/gs-screenshot-carousel.c:210`).
 Found: seen on a real system (two-finger touchpad swipe) while testing this
 fork. The code is the same in `main`.
 
-Related upstream: [#2168](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2168) (closed), [#2052](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2052) (closed), [#1969](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/1969) (open).
+Related upstream: [#2052](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2052) (closed), [#1969](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/1969) (open).
 
 Steps to reproduce:
 
@@ -291,7 +290,7 @@ returns FALSE for it (258), so nothing is left.
 
 Found: by reading the code, not reproduced.
 
-Related upstream: [#3004](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/3004) (closed), [#395](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/395) (closed).
+Related upstream: [#3004](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/3004) (closed).
 
 Steps that should show it:
 
@@ -840,8 +839,6 @@ more than half a second for several hundred tiles.
 ### Adding apps to a list compares each one with every entry
 
 Found: measured.
-
-Related upstream: [!1072](https://gitlab.gnome.org/GNOME/gnome-software/-/merge_requests/1072) (merged).
 
 `lib/gs-app-list.c` compares a new app's unique ID with every entry using
 `as_utils_data_id_equal()`, hundreds of wildcards included. That was about a
