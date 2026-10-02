@@ -3445,33 +3445,6 @@ gs_plugin_loader_emit_operation_finished (GsPluginLoader *plugin_loader,
 }
 
 /**
- * gs_plugin_loader_post_app_state:
- * @plugin_loader: a #GsPluginLoader
- * @app: an object of a plugin whose state the caller changed itself
- *
- * Posts what @app says now to the store, as the end of an operation does
- * (ARCHITECTURE.md, 7.3), at the current generations: for the rare state a
- * page sets on a plugin's object, such as a downloaded upgrade it learns is
- * out of date. Main thread only.
- */
-void
-gs_plugin_loader_post_app_state (GsPluginLoader *plugin_loader,
-				 GsApp          *app)
-{
-	g_autoptr(GArray) gens = NULL;
-	g_autoptr(GPtrArray) apps = NULL;
-
-	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
-	g_return_if_fail (GS_IS_APP (app));
-
-	gens = gs_store_dup_gens (plugin_loader->store);
-	apps = g_ptr_array_new ();
-	g_ptr_array_add (apps, app);
-	post_facts (plugin_loader, apps, NULL, NULL, 0, GS_PROVENANCE_OPERATION, gens,
-		    NULL, FALSE, 0);
-}
-
-/**
  * gs_plugin_loader_get_store:
  * @plugin_loader: a #GsPluginLoader
  *

@@ -45,15 +45,12 @@ struct _GsUpdatesSection
 	gulong			 committed_id;
 	gboolean		 states_changed;	/* a handle notified "state" since the last commit */
 	gboolean		 progress_changed;	/* or "progress" */
-	GPtrArray		*download_watch;	/* (owned) (nullable) (element-type GsApp), during a download */
-	guint			 download_poll_id;	/* reads their progress while it runs */
-	guint			 download_progress;	/* their progress last read */
 	GHashTable		*apps;		/* (owned) GRefString key → (owned) GsApp */
 	GPtrArray		*keys;		/* (owned) (element-type GRefString), the section's keys */
 	GHashTable		*leaving;	/* (owned) (element-type GRefString), keys whose rows are unrevealed */
 	GsStore			*store;		/* (owned) */
-	gulong			 operation_finished_id;
 	GPtrArray		*update_keys;	/* (owned) (nullable), of the Update All the store runs */
+	GPtrArray		*download_keys;	/* (owned) (nullable), of the download the store runs */
 	gboolean		 update_do_reboot;
 	gboolean		 update_do_reboot_notification;
 
@@ -322,21 +319,6 @@ gs_updates_section_get_n_rows (GsUpdatesSection *self)
 
 	return g_list_model_get_n_items (G_LIST_MODEL (self->model));
 }
-typedef struct {
-	GsUpdatesSection	*self;
-	GsPluginJob		*job;  /* (owned) */
-} GsUpdatesSectionUpdateHelper;
-
-static void
-_update_helper_free (GsUpdatesSectionUpdateHelper *helper)
-{
-	g_clear_object (&helper->job);
-	g_object_unref (helper->self);
-	g_free (helper);
-}
-
-G_DEFINE_AUTOPTR_CLEANUP_FUNC(GsUpdatesSectionUpdateHelper, _update_helper_free);
-
 static void
 _cancel_trigger_failed_cb (GObject *source, GAsyncResult *res, gpointer user_data)
 {
@@ -498,25 +480,25 @@ get_app_from_job (GsPluginJob *job)
 	return NULL;
 }
 
+static void _update_progress (GsUpdatesSection *self);
+
 /* The Update All of the section ended: what the store ran for its intent */
 static void
 _update_all_finished (GsUpdatesSection *self,
-		      GsPluginJob      *plugin_job,
-		      const GError     *error)
+		      const GsJobEnd   *end)
 {
+	GsPluginJob *plugin_job = (end->plugin_job != NULL) ? GS_PLUGIN_JOB (end->plugin_job) : NULL;
 	gboolean do_reboot = self->update_do_reboot;
 	gboolean do_reboot_notification = self->update_do_reboot_notification;
 
 	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
 
-	if (error != NULL) {
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+	if (end->outcome != GS_JOB_OUTCOME_OK) {
+		if (end->error != NULL && plugin_job != NULL)
 			gs_plugin_loader_claim_job_error (self->plugin_loader,
 							  plugin_job,
 							  get_app_from_job (plugin_job),
-							  error);
-		}
+							  end->error);
 		goto out;
 	}
 
@@ -535,124 +517,21 @@ out:
 	_update_buttons (self);
 }
 
+/* The download of the section ended: what the store ran for its intent */
 static void
-_operation_finished_cb (GsPluginLoader   *plugin_loader,
-			GsPluginJob      *plugin_job,
-			const GError     *error,
-			GsUpdatesSection *self)
+_download_finished (GsUpdatesSection *self,
+		    const GsJobEnd   *end)
 {
-	GsAppList *apps;
+	GsPluginJob *plugin_job = (end->plugin_job != NULL) ? GS_PLUGIN_JOB (end->plugin_job) : NULL;
 
-	if (self->update_keys == NULL || !GS_IS_PLUGIN_JOB_UPDATE_APPS (plugin_job))
-		return;
+	g_clear_pointer (&self->download_keys, g_ptr_array_unref);
 
-	/* the store ran the update on the objects of the section's keys */
-	apps = gs_plugin_job_update_apps_get_apps (GS_PLUGIN_JOB_UPDATE_APPS (plugin_job));
-	for (guint i = 0; apps != NULL && i < gs_app_list_length (apps); i++) {
-		g_autoptr(GRefString) key = gs_app_key_for_app (gs_app_list_index (apps, i));
-
-		if (key != NULL && g_ptr_array_find (self->update_keys, key, NULL)) {
-			_update_all_finished (self, plugin_job, error);
-			return;
-		}
-	}
-}
-
-/* The job the store runs for the section's Update All, if any */
-static const GsJobRecord *
-_lookup_update_all_job (GsUpdatesSection *self)
-{
-	const GsState *state = gs_store_get_state (self->store);
-
-	for (guint i = 0; self->update_keys != NULL && i < self->update_keys->len; i++) {
-		const GsJobRecord *job = gs_state_lookup_job_for_key (state, g_ptr_array_index (self->update_keys, i), NULL);
-
-		if (job != NULL && job->kind == GS_JOB_KIND_UPDATE)
-			return job;
-	}
-	return NULL;
-}
-
-static void
-_button_cancel_clicked_cb (GsUpdatesSection *self)
-{
-	const GsJobRecord *job = _lookup_update_all_job (self);
-
-	/* an Update All is cancelled by its job, a download by its cancellable */
-	if (job != NULL)
-		gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job->id));
-	g_cancellable_cancel (self->cancellable);
-	_update_buttons (self);
-}
-static void _update_progress (GsUpdatesSection *self);
-static guint gs_updates_section_get_progress (GsUpdatesSection *self);
-
-/* How often the section reads the progress of a download */
-#define DOWNLOAD_POLL_MS 250
-
-static gboolean
-_download_poll_cb (gpointer user_data)
-{
-	GsUpdatesSection *self = GS_UPDATES_SECTION (user_data);
-	guint progress = gs_updates_section_get_progress (self);
-
-	if (progress != self->download_progress) {
-		self->download_progress = progress;
-		_update_progress (self);
-	}
-	return G_SOURCE_CONTINUE;
-}
-
-static void
-_stop_download_watch (GsUpdatesSection *self)
-{
-	g_clear_handle_id (&self->download_poll_id, g_source_remove);
-	g_clear_pointer (&self->download_watch, g_ptr_array_unref);
-}
-
-/* A download runs outside the store, which knows nothing of its progress:
- * the plugins report it on the objects only, from their threads. While it
- * runs, the section reads the progress of its apps, their addons and their
- * related apps a few times a second, rather than listening to the objects,
- * which notify no one any more. */
-static void
-_start_download_watch (GsUpdatesSection *self)
-{
-	_stop_download_watch (self);
-	self->download_watch = g_ptr_array_new_with_free_func (g_object_unref);
-	for (guint i = 0; i < gs_app_list_length (self->list); i++) {
-		GsApp *app = gs_app_list_index (self->list, i);
-		g_autoptr(GsAppList) addons = gs_app_dup_addons (app);
-		GsAppList *related = gs_app_get_related (app);
-
-		g_ptr_array_add (self->download_watch, g_object_ref (app));
-		for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++)
-			g_ptr_array_add (self->download_watch, g_object_ref (gs_app_list_index (addons, j)));
-		for (guint j = 0; j < gs_app_list_length (related); j++)
-			g_ptr_array_add (self->download_watch, g_object_ref (gs_app_list_index (related, j)));
-	}
-	self->download_progress = gs_updates_section_get_progress (self);
-	self->download_poll_id = g_timeout_add (DOWNLOAD_POLL_MS, _download_poll_cb, self);
-	_update_progress (self);
-}
-
-static void
-_download_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
-{
-	g_autoptr(GsUpdatesSectionUpdateHelper) helper = user_data;
-	g_autoptr(GError) error = NULL;
-	GsUpdatesSection *self = helper->self;
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (object);
-
-	/* get result */
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error)) {
-		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
-		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-			gs_plugin_loader_claim_job_error (plugin_loader,
-							  helper->job,
-							  get_app_from_job (helper->job),
-							  error);
-		}
+	if (end->outcome != GS_JOB_OUTCOME_OK) {
+		if (end->error != NULL && plugin_job != NULL)
+			gs_plugin_loader_claim_job_error (self->plugin_loader,
+							  plugin_job,
+							  get_app_from_job (plugin_job),
+							  end->error);
 	} else if (!gs_page_is_active_and_focused (self->page)) {
 		g_autoptr(GNotification) notif = NULL;
 
@@ -663,20 +542,99 @@ _download_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
 		gs_application_send_notification (GS_APPLICATION (g_application_get_default ()), "updates-downloaded", notif, 60);
 	}
 
-	_stop_download_watch (self);
 	g_clear_object (&self->cancellable);
 	_update_buttons (self);
 	_update_progress (self);
 }
 
+/* Whether the job of @end ran on any of @keys */
+static gboolean
+_job_end_has_any_key (const GsJobEnd *end,
+		      GPtrArray      *keys)
+{
+	for (guint i = 0; keys != NULL && i < end->keys->len; i++) {
+		if (g_ptr_array_find (keys, g_ptr_array_index (end->keys, i), NULL))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The jobs which ended in a commit: the section follows the end of the
+ * Update All and of the download the store ran for it */
+static void
+_jobs_ended (GsUpdatesSection *self,
+	     GPtrArray        *ended)
+{
+	for (guint i = 0; ended != NULL && i < ended->len; i++) {
+		const GsJobEnd *end = g_ptr_array_index (ended, i);
+
+		if (end->kind == GS_JOB_KIND_UPDATE && _job_end_has_any_key (end, self->update_keys))
+			_update_all_finished (self, end);
+		else if (end->kind == GS_JOB_KIND_UPDATE_DOWNLOAD && _job_end_has_any_key (end, self->download_keys))
+			_download_finished (self, end);
+	}
+}
+
+/* The job of @kind the store runs for any of @keys, if any */
+static const GsJobRecord *
+_lookup_job (GsUpdatesSection *self,
+	     GPtrArray        *keys,
+	     GsJobKind         kind)
+{
+	const GsState *state = gs_store_get_state (self->store);
+
+	for (guint i = 0; keys != NULL && i < keys->len; i++) {
+		const GsJobRecord *job = gs_state_lookup_job_for_key (state, g_ptr_array_index (keys, i), NULL);
+
+		if (job != NULL && job->kind == kind)
+			return job;
+	}
+	return NULL;
+}
+
+static void
+_button_cancel_clicked_cb (GsUpdatesSection *self)
+{
+	const GsJobRecord *job = _lookup_job (self, self->update_keys, GS_JOB_KIND_UPDATE);
+
+	/* an Update All and a download are cancelled by their jobs */
+	if (job == NULL)
+		job = _lookup_job (self, self->download_keys, GS_JOB_KIND_UPDATE_DOWNLOAD);
+	if (job != NULL)
+		gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job->id));
+	g_cancellable_cancel (self->cancellable);
+	_update_buttons (self);
+}
+
+/* The keys of @apps, whose objects the store runs the operation on */
+static GPtrArray *
+_note_keys (GsUpdatesSection *self,
+	    GsAppList        *apps)
+{
+	GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+
+	for (guint i = 0; i < gs_app_list_length (apps); i++) {
+		GsApp *app = gs_app_list_index (apps, i);
+		g_autoptr(GRefString) key = gs_app_key_for_app (app);
+
+		if (key == NULL)
+			continue;
+		gs_store_note_object (self->store, key, app);
+		g_ptr_array_add (keys, g_steal_pointer (&key));
+	}
+	return keys;
+}
+
+/* Downloads the updates of the section, or of @only_app, for a later
+ * install: an intent, as an Update All (ARCHITECTURE.md, 8.2), so the
+ * store shows the progress of its apps and the section the progress of
+ * the job */
 static void
 gs_updates_section_run_download (GsUpdatesSection *self,
 				 GsApp *only_app) /* (nullable) */
 {
-	g_autoptr(GCancellable) cancellable = g_cancellable_new ();
-	g_autoptr(GsPluginJob) plugin_job = NULL;
 	g_autoptr(GsAppList) list = NULL;
-	GsUpdatesSectionUpdateHelper *helper;
+	g_autoptr(GPtrArray) keys = NULL;
 
 	g_application_withdraw_notification (g_application_get_default (), "updates-downloaded");
 
@@ -684,22 +642,26 @@ gs_updates_section_run_download (GsUpdatesSection *self,
 		list = gs_app_list_new ();
 		gs_app_list_add (list, only_app);
 	} else {
-		/* the section's list follows the store while the job runs */
-		list = gs_app_list_copy (self->list);
+		list = g_object_ref (self->list);
 	}
+	keys = _note_keys (self, list);
+	if (keys->len == 0)
+		return;
 
-	g_set_object (&self->cancellable, cancellable);
-	plugin_job = gs_plugin_job_update_apps_new (list,
-						    GS_PLUGIN_UPDATE_APPS_FLAGS_NO_APPLY | GS_PLUGIN_UPDATE_APPS_FLAGS_INTERACTIVE);
-	helper = g_new0 (GsUpdatesSectionUpdateHelper, 1);
-	helper->self = g_object_ref (self);
-	helper->job = g_object_ref (plugin_job);
-	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
-					    self->cancellable,
-					    _download_finished_cb,
-					    helper);
-	_start_download_watch (self);
+	g_clear_pointer (&self->download_keys, g_ptr_array_unref);
+	self->download_keys = g_ptr_array_ref (keys);
+	g_clear_object (&self->cancellable);
+	self->cancellable = g_cancellable_new ();
+	gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPDATES, g_steal_pointer (&keys), 0));
+
+	/* every app may be downloading already, in which case nothing runs */
+	gs_store_flush (self->store);
+	if (_lookup_job (self, self->download_keys, GS_JOB_KIND_UPDATE_DOWNLOAD) == NULL) {
+		g_clear_pointer (&self->download_keys, g_ptr_array_unref);
+		g_clear_object (&self->cancellable);
+	}
 	_update_buttons (self);
+	_update_progress (self);
 }
 
 static void
@@ -751,7 +713,7 @@ _button_update_all_clicked_cb (GsUpdatesSection *self)
 
 	/* every app may be updated already, in which case nothing runs */
 	gs_store_flush (self->store);
-	if (_lookup_update_all_job (self) == NULL) {
+	if (_lookup_job (self, self->update_keys, GS_JOB_KIND_UPDATE) == NULL) {
 		g_clear_pointer (&self->update_keys, g_ptr_array_unref);
 		g_clear_object (&self->cancellable);
 	}
@@ -859,7 +821,6 @@ gs_updates_section_dispose (GObject *object)
 	GsUpdatesSection *self = GS_UPDATES_SECTION (object);
 
 	g_clear_object (&self->cancellable);
-	_stop_download_watch (self);
 	if (self->store != NULL)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	g_clear_pointer (&self->handles, g_hash_table_unref);
@@ -870,8 +831,7 @@ gs_updates_section_dispose (GObject *object)
 	g_clear_pointer (&self->leaving, g_hash_table_unref);
 	g_clear_object (&self->store);
 	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
-	if (self->plugin_loader != NULL)
-		g_clear_signal_handler (&self->operation_finished_id, self->plugin_loader);
+	g_clear_pointer (&self->download_keys, g_ptr_array_unref);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->sizegroup_name);
 	g_clear_object (&self->sizegroup_button_label);
@@ -968,34 +928,14 @@ gs_updates_section_set_size_groups (GsUpdatesSection *self,
 	gtk_size_group_add_widget (self->sizegroup_header, self->section_header);
 }
 
-/* The average progress of @apps, unknown if any is unknown */
-static guint
-average_progress_of_apps (GPtrArray *apps)
-{
-	guint64 sum = 0;
-
-	if (apps->len == 0)
-		return GS_APP_PROGRESS_UNKNOWN;
-	for (guint i = 0; i < apps->len; i++) {
-		guint progress = gs_app_get_progress (g_ptr_array_index (apps, i));
-
-		if (progress == GS_APP_PROGRESS_UNKNOWN)
-			return GS_APP_PROGRESS_UNKNOWN;
-		sum += progress;
-	}
-	return sum / apps->len;
-}
-
-/* The progress of the section's operation: the average of the progress the
- * store derives for its updates, unknown if any is unknown, or that of the
- * objects during a download, which the store does not run */
+/* The progress of the section's operation, an Update All or a download:
+ * the average of the progress the store derives for its updates, unknown
+ * if any is unknown */
 static guint
 gs_updates_section_get_progress (GsUpdatesSection *self)
 {
 	guint64 sum = 0;
 
-	if (self->download_watch != NULL)
-		return average_progress_of_apps (self->download_watch);
 	if (self->keys->len == 0)
 		return GS_APP_PROGRESS_UNKNOWN;
 
@@ -1038,9 +978,10 @@ _handle_notify_cb (GObject          *object,
 
 static void
 _store_committed_cb (GsStore          *store,
-		     gpointer          commit,
+		     GsCommit         *commit,
 		     GsUpdatesSection *self)
 {
+	_jobs_ended (self, commit->changes->ended);
 	if (self->states_changed) {
 		self->states_changed = FALSE;
 		gs_updates_section_states_changed (self);
@@ -1092,8 +1033,9 @@ gs_updates_section_states_changed (GsUpdatesSection *self)
 		if (busy == len && busy > 0 && self->cancellable == NULL) {
 			/* this will show the "Cancel" button, instead of "Update All" */
 			self->cancellable = g_cancellable_new ();
-		} else if (busy == 0 && self->cancellable != NULL && self->update_keys == NULL) {
-			/* an Update All ends with its job */
+		} else if (busy == 0 && self->cancellable != NULL &&
+			   self->update_keys == NULL && self->download_keys == NULL) {
+			/* an Update All or a download ends with its job */
 			g_clear_object (&self->cancellable);
 		}
 
@@ -1215,8 +1157,6 @@ gs_updates_section_new (GsUpdatesSectionKind kind,
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
 	self->committed_id = g_signal_connect (self->store, "committed",
 					       G_CALLBACK (_store_committed_cb), self);
-	self->operation_finished_id = g_signal_connect (plugin_loader, "operation-finished",
-							G_CALLBACK (_operation_finished_cb), self);
 	self->page = page;
 	_setup_section_header (self);
 
@@ -1279,5 +1219,15 @@ gs_updates_section_click_cancel_ui (GsUpdatesSection *self)
 		return FALSE;
 
 	return gs_ui_trace_click (self->button_cancel);
+}
+
+gboolean
+gs_updates_section_click_download_ui (GsUpdatesSection *self)
+{
+	if (!gtk_widget_get_visible (GTK_WIDGET (self)) ||
+	    !gtk_widget_get_visible (self->button_stack))
+		return FALSE;
+
+	return gs_ui_trace_click (self->button_download);
 }
 #endif  /* ENABLE_UI_TRACE */

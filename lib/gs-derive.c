@@ -49,6 +49,10 @@ gs_compute_state (const GsAppRecord *record,
 	if (op_shows (job, op)) {
 		if (job->status == GS_JOB_QUEUED_OFFLINE)
 			return GS_APP_STATE_QUEUED_FOR_INSTALL;
+		/* an upgrade whose install is prepared is pending until the
+		 * reboot, whatever the plugin does meanwhile */
+		if (job->kind == GS_JOB_KIND_UPGRADE_TRIGGER)
+			return GS_APP_STATE_PENDING_INSTALL;
 		return state_for_op_type (op->type);
 	}
 

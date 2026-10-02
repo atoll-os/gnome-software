@@ -38,8 +38,6 @@ void		 gs_upgrade_banner_set_app		(GsUpgradeBanner	*self,
 GsApp		*gs_upgrade_banner_get_app		(GsUpgradeBanner	*self);
 void		 gs_upgrade_banner_set_store		(GsUpgradeBanner	*self,
 							 GsStore		*store);
-void		 gs_upgrade_banner_set_triggering	(GsUpgradeBanner	*self,
-							 gboolean		 triggering);
 
 #ifdef ENABLE_UI_TRACE
 void		 gs_upgrade_banner_describe_ui		(GsUpgradeBanner	*self,

@@ -20,6 +20,7 @@ typedef struct {
 	GsPatch *patch;
 	GPtrArray *commands;	/* (element-type GsCommand), of the last commit */
 	guint job_kinds;	/* of the last commit */
+	GPtrArray *ended;	/* (owned) (nullable) (element-type GsJobEnd), of the last commit */
 } Fixture;
 
 static GRefString *
@@ -55,6 +56,21 @@ facts_for (guint key, GsProvenance provenance, guint32 gen, GsAppState presence)
 	return facts;
 }
 
+/* What a list read of an operating system of @key */
+static GsMsg *
+os_facts_msg (guint key, GsAppState presence)
+{
+	GPtrArray *facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+	g_autoptr(GRefString) k = key_n (key);
+	GsAppFacts *os = gs_app_facts_new (k, AS_COMPONENT_KIND_OPERATING_SYSTEM, 0, NULL,
+					   gs_app_install_new (0, GS_PROVENANCE_CARRIED, presence));
+	GsGens gens = { 0, 0 };
+
+	os->source = SOURCE;
+	g_ptr_array_add (facts, os);
+	return gs_msg_new_facts (SOURCE, &gens, facts);
+}
+
 static GsMsg *
 facts_msg (guint key, GsProvenance provenance, guint32 gen, GsAppState presence)
 {
@@ -79,6 +95,8 @@ post (Fixture *fx, GsMsg *msg)
 	changes = gs_state_apply (fx->state, fx->patch);
 	fx->commands = commands;
 	fx->job_kinds = changes->job_kinds;
+	g_clear_pointer (&fx->ended, g_ptr_array_unref);
+	fx->ended = g_steal_pointer (&changes->ended);
 }
 
 static guint
@@ -136,6 +154,7 @@ fixture_setup (Fixture *fx, gconstpointer data)
 static void
 fixture_teardown (Fixture *fx, gconstpointer data)
 {
+	g_clear_pointer (&fx->ended, g_ptr_array_unref);
 	gs_patch_free (fx->patch);
 	gs_state_free (fx->state);
 }
@@ -486,6 +505,181 @@ test_upgrade_download (Fixture *fx, gconstpointer data)
 	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 1));
 	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 1));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 0);
+}
+
+/* The single end of the last commit */
+static const GsJobEnd *
+the_end (Fixture *fx)
+{
+	g_assert_nonnull (fx->ended);
+	g_assert_cmpuint (fx->ended->len, ==, 1);
+	return g_ptr_array_index (fx->ended, 0);
+}
+
+static void
+test_kind_changes_installation (Fixture *fx, gconstpointer data)
+{
+	g_assert_true (gs_job_kind_changes_installation (GS_JOB_KIND_INSTALL));
+	g_assert_true (gs_job_kind_changes_installation (GS_JOB_KIND_UNINSTALL));
+	g_assert_true (gs_job_kind_changes_installation (GS_JOB_KIND_UPDATE));
+	g_assert_false (gs_job_kind_changes_installation (GS_JOB_KIND_UPGRADE_DOWNLOAD));
+	g_assert_false (gs_job_kind_changes_installation (GS_JOB_KIND_UPDATE_DOWNLOAD));
+	g_assert_false (gs_job_kind_changes_installation (GS_JOB_KIND_UPGRADE_TRIGGER));
+}
+
+/* The commit of a job's end tells how it ended, although the job is gone
+ * from the table by then; a commit in which no job ended tells nothing */
+static void
+test_job_end_outcome (Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_FAILED, "no space");
+	g_autoptr(GObject) plugin_job = g_object_new (G_TYPE_OBJECT, NULL);
+	const GsJobEnd *end;
+	guint64 job;
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	g_assert_null (fx->ended);
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_ended (job, 0, GS_JOB_OUTCOME_FAILED, error, plugin_job));
+	g_assert_null (gs_state_lookup_job (fx->state, job));
+	end = the_end (fx);
+	g_assert_cmpuint (end->id, ==, job);
+	g_assert_cmpint (end->kind, ==, GS_JOB_KIND_INSTALL);
+	g_assert_cmpint (end->outcome, ==, GS_JOB_OUTCOME_FAILED);
+	g_assert_error (end->error, G_IO_ERROR, G_IO_ERROR_FAILED);
+	g_assert_true (end->plugin_job == plugin_job);
+	g_assert_cmpuint (end->keys->len, ==, 1);
+
+	/* an unknown job ends without the views hearing of it */
+	post (fx, gs_msg_new_job_finished (job, 0));
+	g_assert_null (fx->ended);
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	post (fx, gs_msg_new_job_finished (job_of (fx, 2), 0));
+	g_assert_cmpint (the_end (fx)->outcome, ==, GS_JOB_OUTCOME_OK);
+	g_assert_null (the_end (fx)->error);
+}
+
+/* The download of updates is a job: its apps show as downloading with
+ * their progress, and the download leaves them updatable, in the live
+ * results, which stay current as a download installs nothing */
+static void
+test_update_download (Fixture *fx, gconstpointer data)
+{
+	GsGens gens = { 0, 0 };
+	guint64 job;
+
+	post (fx, facts_msg (3, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (1, 3), TRUE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 3), TRUE));
+
+	post (fx, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPDATES, keys (1, 3), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
+	job = job_of (fx, 3);
+	g_assert_cmpint (gs_state_lookup_job (fx->state, job)->kind, ==, GS_JOB_KIND_UPDATE_DOWNLOAD);
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_DOWNLOADING);
+
+	/* one download per update */
+	post (fx, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPDATES, keys (1, 3), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+
+	post (fx, gs_msg_new_job_op_started (job, key_n (3), GS_OP_TYPE_DOWNLOAD));
+	post (fx, gs_msg_new_job_progress (job, key_n (3), 30, TRUE));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_DOWNLOADING);
+	g_assert_true (actions_of (fx, 3) & GS_APP_ACTIONS_CANCEL_SENSITIVE);
+
+	post (fx, gs_msg_new_job_op_done (job, key_n (3), facts_for (3, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE_LIVE)));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_UPDATABLE_LIVE);
+	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 3));
+	g_assert_true (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
+	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
+	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_FOR_UPDATE), fx->state));
+
+	post (fx, gs_msg_new_job_ended (job, 0, GS_JOB_OUTCOME_OK, NULL, NULL));
+	g_assert_cmpint (the_end (fx)->kind, ==, GS_JOB_KIND_UPDATE_DOWNLOAD);
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 0);
+}
+
+/* Preparing the install of a downloaded upgrade is a job: the upgrade is
+ * pending while it runs, whatever state the plugin passes through, can be
+ * cancelled, and is ready to install again after a cancel */
+static void
+test_upgrade_trigger (Fixture *fx, gconstpointer data)
+{
+	guint64 job;
+
+	post (fx, facts_msg (1, GS_PROVENANCE_OPERATION, 0, GS_APP_STATE_UPDATABLE));
+	post (fx, gs_msg_new_intent (GS_INTENT_TRIGGER_UPGRADE, keys (1, 1), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
+	job = job_of (fx, 1);
+	g_assert_cmpint (gs_state_lookup_job (fx->state, job)->kind, ==, GS_JOB_KIND_UPGRADE_TRIGGER);
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_PENDING_INSTALL);
+
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_PENDING_INSTALL);
+
+	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_CANCEL_JOB), ==, 1);
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE)));
+	post (fx, gs_msg_new_job_ended (job, 0, GS_JOB_OUTCOME_CANCELLED, NULL, NULL));
+	g_assert_cmpint (the_end (fx)->outcome, ==, GS_JOB_OUTCOME_CANCELLED);
+	g_assert_null (gs_state_lookup_job (fx->state, job));
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_UPDATABLE);
+}
+
+/* A downloaded distro upgrade is out of date once the updates changed: it
+ * is available to download again. Not on the first list of updates, not
+ * an operating system which is an update, and not while a job runs on it */
+static void
+test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
+{
+	GsGens gens = { 0, 0 };
+	guint64 job;
+
+	post (fx, os_facts_msg (5, GS_APP_STATE_UPDATABLE));
+	post (fx, os_facts_msg (6, GS_APP_STATE_UPDATABLE));
+	post (fx, facts_msg (3, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (2, 3, 6), TRUE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (2, 3, 6), TRUE));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_UPDATABLE);
+
+	/* the same updates again change nothing */
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (2, 6, 3), TRUE));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_UPDATABLE);
+
+	/* an update installed live leaves the updates */
+	post (fx, gs_msg_new_intent (GS_INTENT_UPDATE, keys (1, 3), 0));
+	job = job_of (fx, 3);
+	post (fx, gs_msg_new_job_op_started (job, key_n (3), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (3), facts_for (3, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpint (state_of (fx, 6), ==, GS_APP_STATE_UPDATABLE);
+
+	/* a list carries no presence over the one reset */
+	post (fx, os_facts_msg (5, GS_APP_STATE_UPDATABLE));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
+
+	/* downloaded again, and while its install is prepared, nothing
+	 * resets it */
+	post (fx, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPGRADE, keys (1, 5), 0));
+	job = job_of (fx, 5);
+	post (fx, gs_msg_new_job_op_started (job, key_n (5), GS_OP_TYPE_DOWNLOAD));
+	post (fx, gs_msg_new_job_op_done (job, key_n (5), facts_for (5, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE)));
+	post (fx, gs_msg_new_job_finished (job, 0));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_UPDATABLE);
+	post (fx, gs_msg_new_intent (GS_INTENT_TRIGGER_UPGRADE, keys (1, 5), 0));
+	job = job_of (fx, 5);
+	gs_state_get_gens (fx->state, SOURCE, &gens);
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 6), TRUE));
+	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 2));
+	post (fx, gs_msg_new_job_ended (job, 0, GS_JOB_OUTCOME_CANCELLED, NULL, NULL));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_UPDATABLE);
+
+	/* a new list of other updates resets it */
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (2, 2, 6), TRUE));
+	g_assert_true (result_has (fx, GS_QUERY_FOR_UPDATE, 2));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
 }
 
 static void
@@ -1014,6 +1208,11 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/offline-queue", test_offline_queue);
 	ADD ("/store-jobs/live-results", test_live_results);
 	ADD ("/store-jobs/upgrade-download", test_upgrade_download);
+	ADD ("/store-jobs/kind-changes-installation", test_kind_changes_installation);
+	ADD ("/store-jobs/job-end-outcome", test_job_end_outcome);
+	ADD ("/store-jobs/update-download", test_update_download);
+	ADD ("/store-jobs/upgrade-trigger", test_upgrade_trigger);
+	ADD ("/store-jobs/downloaded-upgrade-invalidated", test_downloaded_upgrade_invalidated);
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
 	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
 	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);

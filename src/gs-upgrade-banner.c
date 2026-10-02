@@ -25,7 +25,6 @@ typedef struct
 	GsStore		*store;  /* (owned) (nullable) */
 	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
 	gulong		 handle_notify_id;
-	gboolean	 triggering;  /* the page prepares the upgrade's install */
 
 	GtkWidget	*box_upgrades_info;
 	GtkWidget	*box_upgrades_download;
@@ -91,12 +90,10 @@ gs_upgrade_banner_refresh (GsUpgradeBanner *self)
 	if (priv->app == NULL)
 		return;
 
-	/* the store's state and progress: the download is one of its jobs
-	 * (ARCHITECTURE.md, 8.1). While the page prepares the install, the
-	 * upgrade shows as pending, as the plugins set it for that time. */
+	/* the store's state and progress: the download and the preparation
+	 * of the install are its jobs (ARCHITECTURE.md, 8.1), and an upgrade
+	 * whose install is prepared shows as pending */
 	state = gs_app_handle_state_to_show (priv->handle, priv->app);
-	if (priv->triggering)
-		state = GS_APP_STATE_PENDING_INSTALL;
 
 	version = gs_app_get_version (priv->app);
 
@@ -329,28 +326,6 @@ gs_upgrade_banner_set_store (GsUpgradeBanner *self,
 	g_return_if_fail (GS_IS_STORE (store));
 
 	g_set_object (&priv->store, store);
-}
-
-/**
- * gs_upgrade_banner_set_triggering:
- * @self: a #GsUpgradeBanner
- * @triggering: whether the page prepares the install of the upgrade
- *
- * The preparation is no job of the store: the page says when it runs, and
- * the banner shows the upgrade as pending meanwhile.
- */
-void
-gs_upgrade_banner_set_triggering (GsUpgradeBanner *self,
-				  gboolean         triggering)
-{
-	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
-
-	g_return_if_fail (GS_IS_UPGRADE_BANNER (self));
-
-	if (priv->triggering == triggering)
-		return;
-	priv->triggering = triggering;
-	gs_upgrade_banner_refresh (self);
 }
 
 GsApp *

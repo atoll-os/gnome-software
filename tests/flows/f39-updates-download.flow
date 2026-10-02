@@ -1,0 +1,39 @@
+# F39: the download of the updates of the Requires Restart section is a
+# job of the store (ARCHITECTURE.md, 8.1), as Update All is. The rows show
+# the download, the section's Cancel stops it, and a finished one leaves
+# the updates ready to install, with Restart & Update.
+mode updates
+wait updates.stack=view
+wait jobs=0
+
+mark cancel
+click updates.download
+wait ops=1
+sleep 600
+click updates.cancel
+wait ops=0
+sleep 500
+
+mark download
+click updates.download
+wait ops=1
+wait ops=0 20
+sleep 500
+checkpoint
+quit
+
+[expect]
+eventually updates.sections.1.button=cancel @cancel
+eventually updates.sections.1.rows.0.state=downloading @cancel
+never updates.sections.1.button=update @cancel
+sequence updates.sections.1.button @download ^download cancel update$
+eventually updates.sections.1.rows.0.state=downloading @download
+count job-added:GsPluginJobUpdateApps @download == 1
+
+[catalog]
+update_ms=3000
+
+[app org.flows.Offline]
+name=Offline App
+state=updatable
+offline=true

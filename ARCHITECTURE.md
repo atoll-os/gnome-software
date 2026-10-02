@@ -1009,7 +1009,8 @@ typedef enum {
 typedef struct {
 	gatomicrefcount	 ref_count;
 	guint64		 id;
-	GsJobKind	 kind;		/* install, uninstall, update, upgrade download, repository */
+	GsJobKind	 kind;		/* install, uninstall, update, upgrade download,
+					 * update download, upgrade trigger, repository */
 	GsJobStatus	 status;
 	GRefString	**keys;		/* what the user asked for */
 	GHashTable	*ops;		/* key → GsOpState: status, type, progress (unknown at start) */
@@ -1023,6 +1024,23 @@ not in the table, so they cannot make an app look busy; that is R1 by
 construction, where the job manager tracked every job and the details page
 had to guess which ones meant "busy".
 
+What a kind does is a property of the kind, next to the operation type
+it shows (`gs_op_type_for_job_kind()`): `gs_job_kind_changes_installation()`
+says whether its end changes the membership of the live results (9.1).
+Install, uninstall and update do; a download of updates or of a distro
+upgrade, and the preparation of an upgrade's install, only prepare a later
+change, and a distro upgrade is no app of the installation: their end
+keeps the live results as they were, and current.
+
+How a job ended reaches the views with the commit of its `JOB_FINISHED`,
+as the job may be gone from the table by then: the changeset lists a
+`GsJobEnd` per job which ended (`GsChangeset.ended`), with its kind, its
+keys, the outcome (ok, cancelled, failed), the error and the loader's job,
+which the error is claimed with. A page which shows the end of an
+operation, as the updates section does for its Update All and its
+download and the updates page for the upgrade's jobs, reads it from
+`committed`; none sniffs the loader's `operation-finished` by job type.
+
 ### 8.2 Intents
 
 `gs_page_install_app()`, `gs_page_update_app()` and `gs_page_remove_app()`
@@ -1034,6 +1052,8 @@ dispatch intents, so pages that have not moved yet take the same path.
 | `INSTALL (keys)` | at most one active job per key: a key already in one is left out (R3). Network down and the source needs it: `QUEUED_OFFLINE` plus a command to persist the queue. Otherwise `WAITING` or `RUNNING` by the installation's current job |
 | `UNINSTALL (keys)` | a `QUEUED_OFFLINE` or `WAITING` job for the key is removed (R2); otherwise a new job as above |
 | `UPDATE (keys or all)` | keys already in an active job are left out |
+| `DOWNLOAD_UPDATES (keys)` | as `UPDATE`; the job downloads the updates for a later install (`GS_JOB_KIND_UPDATE_DOWNLOAD`) |
+| `DOWNLOAD_UPGRADE (key)`, `TRIGGER_UPGRADE (key)` | the download of a distro upgrade, and the preparation of a downloaded one's install, which the reboot does (`GS_JOB_KIND_UPGRADE_DOWNLOAD`, `GS_JOB_KIND_UPGRADE_TRIGGER`) |
 | `CANCEL (job id)` | `QUEUED_OFFLINE` or `WAITING`: removed. `RUNNING`: `CANCELLING` and a command to cancel the job's `GCancellable`. By job id, so it works whatever object a page shows (the unfixed case in the races notes) |
 | `LAUNCH (key)`, `REFRESH` | command only |
 | environment: network back | each `QUEUED_OFFLINE` job moves to `WAITING` once; there is no second path that could start it again (R3) |
@@ -1094,6 +1114,19 @@ the frame the lookup is applied. The pending action, the offered buttons,
 whether Cancel is sensitive and the progress value are computed the same
 way. Nothing writes `INSTALLING` or `REMOVING`, nothing can be left in a
 helper state, and there is nothing to recover.
+
+An upgrade whose install is being prepared shows `PENDING_INSTALL` while
+its job runs, whatever state the plugin passes through meanwhile: the
+banner shows it pending, with Cancel, as the plugins set it for that time.
+The page needs no flag of its own for it.
+
+A downloaded distro upgrade is out of date once the updates change, as it
+may lack what they bring: when the keys of the live result of the updates
+change, the reducer reports every downloaded upgrade available again, as
+an operation would (provenance `OPERATION`, so a later list carrying the
+plugin's stale presence does not undo it). A downloaded upgrade is an
+operating system the plugins report updatable which is no update and on
+which no job runs. Neither the page nor the plugin's object is involved.
 
 An uninstall which is done keeps showing until its job ends, whether or
 not the lookup landed (`gs_job_record_op_shows()`). Flatpak reports the
@@ -1671,10 +1704,14 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   for the context dialogs, the license tile and the search rows; the
   tiles and rows have no fallback to the object any more. The operations
   the store does not run report their end to their page: the repository
-  row refreshes when its job ends, and the updates section reads the
-  progress of a download of updates a few times a second. Preparing the
-  install of an upgrade stays the updates page's own job, and the banner
-  shows the upgrade as pending while it runs.
+  row refreshes when its job ends. The download of updates and the
+  preparation of an upgrade's install are jobs too
+  (`GS_JOB_KIND_UPDATE_DOWNLOAD`, `GS_JOB_KIND_UPGRADE_TRIGGER`): the
+  updates section shows the download's progress from the handles, the
+  banner shows the preparation as pending from its handle, and Cancel is
+  always the `CANCEL` intent. The pages follow the end of these jobs from
+  the changeset (`GsJobEnd`, 8.1), and the reducer resets a downloaded
+  upgrade when the updates change (8.4).
 
 ### Stage 7: names and documentation
 
@@ -1858,7 +1895,7 @@ refine still visibly waits. About +800 lines, 5 days.
 | `FACTS (source, gens, facts[])` | job ends, operation observer | merge into records; drop older install facts; precedence |
 | `RESULT (query, gens, keys[], truncated)` | list, file-to-app, url-to-app job ends | store the result set; status `READY`; lookups for keys entering or leaving installed results |
 | `SOURCE_CHANGED (source, what, cause, serial)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries, but keep the live results current for an operation's change (5.3) |
-| `INTENT (kind, keys or job id)` | UI | job table (8.2); the kinds are install, uninstall, update, download of a distro upgrade, and cancel |
+| `INTENT (kind, keys or job id)` | UI | job table (8.2); the kinds are install, uninstall, update, download of updates, download of a distro upgrade, preparation of its install, and cancel |
 | `NEED (key, flags, priority)` | details page, bound rows | refine command unless fresh or in flight; one per key and batch |
 | `NEED (watch or unwatch)` | details page | count the watchers; asked for again when stale |
 | `NEED (done, key, serial, outcome)` | loader, at the end of a refine for a need; runner, with no object | the refine leaves the entry; what it read answers the need if nothing went stale since |
@@ -1869,7 +1906,7 @@ refine still visibly waits. About +800 lines, 5 days.
 | `JOB_PROGRESS (job, key, percent)` | operation observer | progress, never going down |
 | `JOB_OP_DONE (job, key, facts)` | operation observer | merge with `OPERATION`; bump the install generation; lookup if presence is unknown |
 | `JOB_OP_FAILED (job, key, error)` | loader | operation failed; the record is unchanged |
-| `JOB_FINISHED (job, serial)` | runner, at the loader job's end | job leaves the table; lookups for keys that reported no result; the change requests made by then are the job's (5.3) |
+| `JOB_FINISHED (job, serial, outcome, error)` | runner, at the loader job's end | job leaves the table; lookups for keys that reported no result; the change requests made by then are the job's (5.3); the changeset lists how it ended (`GsJobEnd`, 8.1) |
 | `REFRESH_STARTED` | loader, adding a check for updates | no change reported from then on is an operation's (5.3) |
 | `ICON_READY (key)` | icon downloader | nothing of the state; the changeset lists the key, and its handle notifies `icons` |
 | `ENVIRONMENT (change)` | network monitor, GSettings, app info monitor | environment; derived values recompute |
