@@ -481,7 +481,7 @@ test_upgrade_download (Fixture *fx, gconstpointer data)
 	g_assert_true (actions_of (fx, 1) & GS_APP_ACTIONS_CANCEL_SENSITIVE);
 
 	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE)));
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_UPDATABLE);
 	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 1));
 	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 1));
