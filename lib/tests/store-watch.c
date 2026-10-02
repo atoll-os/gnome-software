@@ -24,7 +24,6 @@ typedef struct {
 	GsState *state;
 	GsPatch *patch;
 	GPtrArray *runs;	/* (element-type utf8), the queries the last commit asked to load */
-	GPtrArray *promotes;	/* (element-type utf8), the queries it asked to promote */
 	GsQueryPriority priority;	/* of the last load asked for */
 } Fixture;
 
@@ -34,7 +33,6 @@ fixture_set_up (Fixture *fx, gconstpointer data)
 	fx->state = gs_state_new ();
 	fx->patch = gs_patch_new ();
 	fx->runs = g_ptr_array_new_with_free_func (g_free);
-	fx->promotes = g_ptr_array_new_with_free_func (g_free);
 }
 
 static void
@@ -43,7 +41,6 @@ fixture_tear_down (Fixture *fx, gconstpointer data)
 	gs_state_free (fx->state);
 	gs_patch_free (fx->patch);
 	g_ptr_array_unref (fx->runs);
-	g_ptr_array_unref (fx->promotes);
 }
 
 /* Reduces the messages as one batch, commits it and keeps the loads it
@@ -64,15 +61,10 @@ commit (Fixture *fx, GsMsg *first, ...)
 
 	changes = gs_state_apply (fx->state, fx->patch);
 	g_ptr_array_set_size (fx->runs, 0);
-	g_ptr_array_set_size (fx->promotes, 0);
 	commands = gs_patch_get_commands (fx->patch);
 	for (guint i = 0; i < commands->len; i++) {
 		const GsCommand *command = g_ptr_array_index (commands, i);
 
-		if (command->type == GS_COMMAND_PROMOTE_QUERY) {
-			g_ptr_array_add (fx->promotes, g_strdup (command->key));
-			continue;
-		}
 		if (command->type != GS_COMMAND_RUN_QUERY)
 			continue;
 		g_ptr_array_add (fx->runs, g_strdup (command->key));
@@ -310,104 +302,49 @@ test_prefetch (Fixture *fx, gconstpointer data)
 	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_READY);
 }
 
-/* The result of QUERY as a prefetch posts it: keys, no records */
-static GsMsg *
-result_keys_only (Fixture *fx, guint n_keys)
-{
-	GsMsg *msg = result (fx, n_keys);
-
-	msg->result.keys_only = TRUE;
-	return msg;
-}
-
-/* A prefetch which posted keys and no records is promoted once a view
- * shows it: its records are posted from its objects, not listed again,
- * and only once */
+/* A prefetch which ended and went stale is loaded again once a view
+ * shows it, at the view's priority */
 static void
-test_keys_only_prefetch_reloaded (Fixture *fx, gconstpointer data)
+test_prefetch_stale_reloaded (Fixture *fx, gconstpointer data)
 {
 	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
-	commit (fx, started (), NULL);
-	commit (fx, result_keys_only (fx, 5), NULL);
-	g_assert_true (lookup (fx)->keys_only);
-
-	/* another prefetch does not promote it */
-	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
-	g_assert_cmpuint (fx->runs->len, ==, 0);
-	g_assert_cmpuint (fx->promotes->len, ==, 0);
-
-	/* a view does, showing the keys meanwhile */
-	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
-	g_assert_cmpuint (fx->runs->len, ==, 0);
-	g_assert_cmpuint (fx->promotes->len, ==, 1);
-	g_assert_cmpstr (g_ptr_array_index (fx->promotes, 0), ==, QUERY);
-	g_assert_cmpuint (lookup (fx)->keys->len, ==, 5);
-	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_REFRESHING);
-
-	/* no second promote, nor a load, while it runs */
-	commit (fx, watch (GS_QUERY_PRIORITY_VISIBLE), NULL);
-	g_assert_cmpuint (fx->runs->len, ==, 0);
-	g_assert_cmpuint (fx->promotes->len, ==, 0);
-
-	/* the runner posts the records as a finished load would */
 	commit (fx, started (), NULL);
 	commit (fx, result (fx, 5), NULL);
-	g_assert_false (lookup (fx)->keys_only);
-	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_READY);
-	g_assert_cmpuint (fx->runs->len, ==, 0);
-	g_assert_cmpuint (fx->promotes->len, ==, 0);
-
-	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), NULL);
-	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
-	g_assert_cmpuint (fx->runs->len, ==, 0);
-	g_assert_cmpuint (fx->promotes->len, ==, 0);
-}
-
-/* A stale keys-only result is loaded again, not promoted: its objects
- * were read before the change */
-static void
-test_keys_only_stale_reloaded (Fixture *fx, gconstpointer data)
-{
-	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
-	commit (fx, started (), NULL);
-	commit (fx, result_keys_only (fx, 5), NULL);
 	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
 
 	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
 	g_assert_cmpuint (fx->runs->len, ==, 1);
 	g_assert_cmpint (fx->priority, ==, GS_QUERY_PRIORITY_FOCUS);
-	g_assert_cmpuint (fx->promotes->len, ==, 0);
 }
 
-/* A prefetch which ends while a view already shows it is promoted when
- * it ends; a promoted result which arrives out of date is loaded again */
+/* A prefetch which ends while a view already shows it is not loaded
+ * again; one which arrives out of date is */
 static void
-test_keys_only_promoted_when_ended (Fixture *fx, gconstpointer data)
+test_prefetch_ended_while_shown (Fixture *fx, gconstpointer data)
 {
-	GsMsg *promoted;
-
 	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
 	commit (fx, started (), NULL);
 	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
 	g_assert_cmpuint (fx->runs->len, ==, 0);
-	g_assert_cmpuint (fx->promotes->len, ==, 0);
 
-	commit (fx, result_keys_only (fx, 5), NULL);
+	commit (fx, result (fx, 5), NULL);
 	g_assert_cmpuint (fx->runs->len, ==, 0);
-	g_assert_cmpuint (fx->promotes->len, ==, 1);
+	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_READY);
 
-	/* the records, read before a change, arrive after it */
-	commit (fx, started (), NULL);
-	promoted = result (fx, 5);
-	commit (fx, changed (GS_SOURCE_CHANGED_META), promoted, NULL);
+	/* a load, read before a change, arrives after it */
+	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
+	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
+	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
 	g_assert_cmpuint (fx->runs->len, ==, 1);
-	g_assert_cmpuint (fx->promotes->len, ==, 0);
+	commit (fx, started (), NULL);
+	commit (fx, changed (GS_SOURCE_CHANGED_META), result (fx, 5), NULL);
+	g_assert_cmpuint (fx->runs->len, ==, 1);
 }
 
 /* A view which watches a prefetch that waits to start asks for it again
  * at its own priority; once it started, it waits for it */
 static void
-test_prefetch_promoted (Fixture *fx, gconstpointer data)
+test_prefetch_asked_again (Fixture *fx, gconstpointer data)
 {
 	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
 	g_assert_cmpuint (fx->runs->len, ==, 1);
@@ -585,9 +522,8 @@ main (int argc, char **argv)
 #define ADD(path, func) \
 	g_test_add ("/store-watch/" path, Fixture, NULL, fixture_set_up, func, fixture_tear_down)
 	ADD ("watch-loads", test_watch_loads);
-	ADD ("keys-only-prefetch-reloaded", test_keys_only_prefetch_reloaded);
-	ADD ("keys-only-stale-reloaded", test_keys_only_stale_reloaded);
-	ADD ("keys-only-promoted-when-ended", test_keys_only_promoted_when_ended);
+	ADD ("prefetch-stale-reloaded", test_prefetch_stale_reloaded);
+	ADD ("prefetch-ended-while-shown", test_prefetch_ended_while_shown);
 	ADD ("unwatch-keeps-keys", test_unwatch_keeps_keys);
 	ADD ("change-reloads", test_change_reloads);
 	ADD ("meta-change-reloads", test_meta_change_reloads);
@@ -595,7 +531,7 @@ main (int argc, char **argv)
 	ADD ("change-during-foreign-load", test_change_during_foreign_load);
 	ADD ("failure-not-looped", test_failure_not_looped);
 	ADD ("prefetch", test_prefetch);
-	ADD ("prefetch-promoted", test_prefetch_promoted);
+	ADD ("prefetch-asked-again", test_prefetch_asked_again);
 	ADD ("priority", test_priority);
 	ADD ("foreground-busy", test_foreground_busy);
 	ADD ("watched-not-pruned", test_watched_not_pruned);

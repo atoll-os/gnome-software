@@ -139,8 +139,6 @@ struct _GsRequest {
 			guint		 size_peak;	/* how many apps matched, at least @keys->len */
 			guint		 installed : 1;	/* whether the query lists installed apps */
 			guint		 truncated : 1;	/* more apps matched than @keys holds */
-			guint		 keys_only : 1;	/* the last load posted no records of its
-							 * keys (a prefetch) */
 		};
 		/* GS_REQUEST_NEED: the fields a refine read, whether that is
 		 * stale, the refines which run and the needs views watch. The
@@ -199,21 +197,20 @@ typedef enum {
 	GS_COMMAND_REFINE,		/* refine the key for a view's need */
 	GS_COMMAND_RUN_QUERY,		/* load the result of a watched query */
 	GS_COMMAND_RUN_LOAD,		/* load a view's watched load */
-	GS_COMMAND_PROMOTE_QUERY,	/* post the records of a keys-only result from its objects */
 } GsCommandType;
 
 typedef struct {
 	GsCommandType	 type;
 	GsSourceId	 source;
 	GRefString	*key;		/* (nullable), an app's, or the request's with
-					 * GS_COMMAND_RUN_QUERY, GS_COMMAND_PROMOTE_QUERY and
+					 * GS_COMMAND_RUN_QUERY and
 					 * GS_COMMAND_RUN_LOAD */
 	guint64		 job_id;	/* for the job commands */
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
 	guint64		 need_serial;	/* GS_COMMAND_REFINE: the refine's, for its GS_NEED_OP_DONE */
-	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY and GS_COMMAND_PROMOTE_QUERY */
+	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY */
 } GsCommand;
 
 typedef struct _GsState GsState;

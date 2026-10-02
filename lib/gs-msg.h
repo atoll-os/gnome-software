@@ -112,7 +112,6 @@ typedef struct {
 			gboolean installed;	/* whether the query lists installed apps */
 			gboolean truncated;	/* GS_MSG_RESULT: more apps matched than @keys holds */
 			guint size_peak;	/* GS_MSG_RESULT: how many matched before the truncation */
-			gboolean keys_only;	/* GS_MSG_RESULT: no facts were posted for @keys */
 			GHashTable *alternates;	/* (owned) (nullable) (element-type GRefString GPtrArray),
 						 * GS_MSG_RESULT: each key of a group of duplicates
 						 * of which the result lists the installed one →

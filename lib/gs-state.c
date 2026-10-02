@@ -2832,42 +2832,11 @@ request_run (const GsState *state,
 	}
 }
 
-/* Whether a view shows @request, a result set which is current, from keys
- * only, so that it asks for its records */
-static gboolean
-result_wants_promote (const GsRequest *request)
-{
-	return request->kind == GS_REQUEST_QUERY &&
-	       request->keys_only && !request_is_busy (request) &&
-	       request_get_priority (request) > GS_QUERY_PRIORITY_BACKGROUND;
-}
-
-/* Asks for the records of @result, the patch's, whose last load posted its
- * keys only: the runner posts them from the objects that load noted, as
- * the load would have, or loads it again. It is busy meanwhile, so it is
- * promoted once, and it is not asked for again at a higher priority, as a
- * promote does not wait in a queue. */
-static void
-result_promote (GsPatch     *patch,
-		GsResultSet *result)
-{
-	GsCommand *command = g_new0 (GsCommand, 1);
-
-	command->type = GS_COMMAND_PROMOTE_QUERY;
-	command->key = g_ref_string_acquire (result->key);
-	command->query_priority = request_get_priority (result);
-	g_ptr_array_add (patch->commands, command);
-	result->requested = TRUE;
-	result->requested_priority = GS_QUERY_PRIORITY_LAST - 1;
-	result->rerun = FALSE;
-}
-
 /* A view watches @request, the patch's, at @priority now (9.5): it is
  * asked for if it is stale and nothing runs for it. One asked for at a
  * lower priority which has not started, as a prefetch queued behind the
  * others, is asked for again at the view's, which the runner takes out of
- * its queue. A prefetch which posted no records is promoted: shown, they
- * are posted from the objects it noted. */
+ * its queue. */
 static void
 request_watched (const GsState   *state,
 		 GsPatch         *patch,
@@ -2882,8 +2851,6 @@ request_watched (const GsState   *state,
 	else if (request->kind == GS_REQUEST_QUERY && request->requested && request->n_running == 0 &&
 		 priority > (GsQueryPriority) request->requested_priority)
 		request_run (state, patch, request);
-	else if (result_wants_promote (request))
-		result_promote (patch, request);
 }
 
 /* What ran for @request, the patch's, ended (9.5): when what it reads
@@ -2906,9 +2873,6 @@ request_ended (const GsState *state,
 	if ((request->rerun || answered) && request_is_wanted (request) &&
 	    request_is_stale_at (request, &sums))
 		request_run (state, patch, request);
-	/* a prefetch which ended while a view already showed it */
-	else if (answered && result_wants_promote (request))
-		result_promote (patch, request);
 	request->rerun = FALSE;
 }
 
@@ -3052,7 +3016,6 @@ reduce_result (const GsState *state,
 		g_ptr_array_unref (result->keys);
 		result->keys = g_ptr_array_ref (msg->result.keys);
 		result->truncated = msg->result.truncated;
-		result->keys_only = msg->result.keys_only;
 		result->size_peak = MAX (msg->result.size_peak, msg->result.keys->len);
 		result->loaded = TRUE;
 		result->failed = FALSE;

@@ -20,7 +20,6 @@ void			 gs_plugin_job_cancel			(GsPluginJob	*self);
 /* What the store learns from a job (ARCHITECTURE.md, 11.1). */
 typedef enum {
 	GS_PLUGIN_JOB_STORE_POST_ALL,		/* its apps' facts, and a list's result */
-	GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY,	/* a list's result and its objects, no facts */
 	GS_PLUGIN_JOB_STORE_POST_NOTHING,
 } GsPluginJobStorePosting;
 

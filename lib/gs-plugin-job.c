@@ -224,13 +224,7 @@ gs_plugin_job_cancel (GsPluginJob *self)
  * way, such as the refine a list runs before it posts its own result, and
  * for a prefetch which fills a view's own cache.
  *
- * %GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY keeps the facts of a list's apps
- * out, and posts its result and its objects: for a prefetch, which a view
- * shows at once later. The view's own loads give the store the records of
- * what it shows.
- *
- * Either way, loading the whole catalogue ahead of time does not keep a
- * record of every app in it. The default is %GS_PLUGIN_JOB_STORE_POST_ALL.
+ * The default is %GS_PLUGIN_JOB_STORE_POST_ALL.
  */
 void
 gs_plugin_job_set_store_posting (GsPluginJob             *self,

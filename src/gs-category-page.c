@@ -499,14 +499,13 @@ record_has_hi_res_icon (GsCategoryPage    *self,
 }
 
 /* Whether @result has keys to show, or will have none: the view waits
- * while it loads for the first time, and while the records of a
- * prefetch's keys are posted, as the sections are chosen from records;
- * the store promotes a prefetch a view shows at once. */
+ * while it loads for the first time, as the sections are chosen from
+ * records. */
 static gboolean
 result_is_settled (const GsResultSet *result)
 {
 	return result != NULL &&
-	       ((result->loaded && !result->keys_only) ||
+	       (result->loaded ||
 		gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED);
 }
 
