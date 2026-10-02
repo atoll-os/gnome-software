@@ -785,9 +785,8 @@ test_own_change_keeps_live_results (Fixture *fx, gconstpointer data)
 	watch_loaded (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
 	watch_loaded (fx, OTHER_QUERY, FALSE, keys (2, 1, 2));
 	watch_loaded (fx, INSTALL_QUERY, FALSE, keys (1, 2));
-	post (fx, gs_msg_new_need_watch (GS_NEED_OP_WATCH, other, GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION,
-					 FALSE, GS_NEED_PRIORITY_FOCUS));
-	post (fx, gs_msg_new_need_done (other, refine_serial (fx), GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_watch (GS_NEED_OP_WATCH, other, GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION));
+	post (fx, gs_msg_new_need_done (other, refine_serial (fx), TRUE));
 	g_assert_cmpint (gs_need_entry_get_status (gs_state_lookup_need (fx->state, other),
 						   GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION), ==,
 			 GS_NEED_STATUS_READY);
