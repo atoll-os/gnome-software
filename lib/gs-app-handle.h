@@ -73,6 +73,10 @@ GsSizeType		 gs_app_handle_get_size_or_app	(GsAppHandle		*self,
 							 GsApp			*app,
 							 GsSizeKind		 kind,
 							 guint64		*out_size);
+GsSizeType		 gs_app_handle_get_size_download_dependencies_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app,
+							 guint64		*out_size);
 GsAppPermissions	*gs_app_handle_dup_permissions_or_app
 							(GsAppHandle		*self,
 							 GsApp			*app);

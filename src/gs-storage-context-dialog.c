@@ -169,10 +169,8 @@ update_sizes_list (GsStorageContextDialog *self)
 		GsSizeType size_download_type, size_download_dependencies_type;
 
 		size_download_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_DOWNLOAD, &size_download_bytes);
-		/* The dependencies size is a recursive computation over the
-		 * runtime and related apps; it is not in the record yet
-		 * (ARCHITECTURE.md, 4.1), so always read it from the app. */
-		size_download_dependencies_type = gs_app_get_size_download_dependencies (self->app, &size_download_dependencies_bytes);
+		size_download_dependencies_type = gs_app_handle_get_size_download_dependencies_or_app (self->handle, self->app,
+													&size_download_dependencies_bytes);
 
 		title = _("Download Size");
 		title_size_bytes = size_download_bytes;
@@ -210,23 +208,10 @@ update_sizes_list (GsStorageContextDialog *self)
 	gtk_widget_set_visible (GTK_WIDGET (self->manage_storage_label), cache_row_added);
 }
 
-/* The dependencies' download size is in no record, and is read off the
- * object (update_sizes_list()), which notifies it as its runtime or
- * related apps change. */
-static void
-app_notify_size_download_dependencies_cb (GObject    *obj,
-                                          GParamSpec *pspec,
-                                          gpointer    user_data)
-{
-	update_sizes_list (GS_STORAGE_CONTEXT_DIALOG (user_data));
-}
-
 /* The store's handle notifies "size-installed", "size-download",
- * "size-cache-data", "size-user-data" and "state" (ARCHITECTURE.md, 9.3),
- * which is every field this dialog watched app-side notify for except the
- * dependencies' download size, which the dialog still hears of from the
- * object (app_notify_size_download_dependencies_cb()). "state" is kept
- * because update_sizes_list() branches
+ * "size-cache-data", "size-user-data", "size-download-dependencies" and
+ * "state" (ARCHITECTURE.md, 9.3), every field this dialog shows. "state"
+ * is kept because update_sizes_list() branches
  * on whether the app shows as installed; progress and actions are filtered, since
  * neither is read here and both change many times a second during an
  * install. */
@@ -450,14 +435,7 @@ gs_storage_context_dialog_set_app (GsStorageContextDialog *self,
 	if (app == self->app)
 		return;
 
-	if (self->app != NULL)
-		g_signal_handlers_disconnect_by_func (self->app, app_notify_size_download_dependencies_cb, self);
-
 	g_set_object (&self->app, app);
-
-	if (self->app != NULL)
-		g_signal_connect (self->app, "notify::size-download-dependencies",
-				  G_CALLBACK (app_notify_size_download_dependencies_cb), self);
 
 	gs_storage_context_dialog_update_handle (self);
 

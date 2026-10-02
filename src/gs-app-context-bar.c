@@ -68,7 +68,6 @@ struct _GsAppContextBar
 	GsApp			*app;  /* (nullable) (owned) */
 	gulong			 app_notify_handler_relations;
 	gulong			 app_notify_handler_content_rating;
-	gulong			 app_notify_handler_size_download_dependencies;
 
 	GsStore			*store;  /* (owned) (nullable) */
 	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
@@ -188,10 +187,8 @@ update_storage_tile (GsAppContextBar *self)
 		GsSizeType app_download_size_type, dependencies_download_size_type;
 
 		app_download_size_type = gs_app_handle_get_size_or_app (self->handle, self->app, GS_SIZE_KIND_DOWNLOAD, &app_download_size_bytes);
-		/* The dependencies size is a recursive computation over the
-		 * runtime and related apps; it is not in the record yet
-		 * (ARCHITECTURE.md, 4.1), so always read it from the app. */
-		dependencies_download_size_type = gs_app_get_size_download_dependencies (self->app, &dependencies_download_size_bytes);
+		dependencies_download_size_type = gs_app_handle_get_size_download_dependencies_or_app (self->handle, self->app,
+													&dependencies_download_size_bytes);
 
 		size_bytes = app_download_size_bytes;
 		size_type = app_download_size_type;
@@ -893,17 +890,6 @@ app_notify_cb (GObject    *obj,
 	update_tiles (self);
 }
 
-/* The dependencies' download size is in no record, and is read off the
- * object (update_storage_tile()), which notifies it as its runtime or
- * related apps change. */
-static void
-app_notify_size_download_dependencies_cb (GObject    *obj,
-                                          GParamSpec *pspec,
-                                          gpointer    user_data)
-{
-	update_storage_tile (GS_APP_CONTEXT_BAR (user_data));
-}
-
 /* update_tiles() reads the record's size, quirk, permissions, kind and
  * license fields (through the helpers above) and self->app's own relations
  * and content rating directly; "state" is kept because
@@ -1025,7 +1011,6 @@ gs_app_context_bar_dispose (GObject *object)
 
 	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
 	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
-	g_clear_signal_handler (&self->app_notify_handler_size_download_dependencies, self->app);
 	g_clear_object (&self->app);
 
 	if (self->handle != NULL)
@@ -1144,7 +1129,6 @@ gs_app_context_bar_set_app (GsAppContextBar *self,
 
 	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
 	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
-	g_clear_signal_handler (&self->app_notify_handler_size_download_dependencies, self->app);
 
 	g_set_object (&self->app, app);
 
@@ -1153,15 +1137,11 @@ gs_app_context_bar_set_app (GsAppContextBar *self,
 		 * (ARCHITECTURE.md, 4.1): relations for the hardware-support
 		 * tile, content rating for the age-rating tile. Everything
 		 * else this bar shows either comes from the record already
-		 * (size, license, quirk, permissions) or barely changes at
+		 * (sizes, license, quirk, permissions) or barely changes at
 		 * runtime (kind), so it is covered by the handle's "notify"
 		 * below instead of a bare app-wide listener. */
 		self->app_notify_handler_relations = g_signal_connect (self->app, "notify::relations", G_CALLBACK (app_notify_cb), self);
 		self->app_notify_handler_content_rating = g_signal_connect (self->app, "notify::content-rating", G_CALLBACK (app_notify_cb), self);
-		/* nor is the dependencies' download size, for the storage tile */
-		self->app_notify_handler_size_download_dependencies =
-			g_signal_connect (self->app, "notify::size-download-dependencies",
-					  G_CALLBACK (app_notify_size_download_dependencies_cb), self);
 	}
 
 	gs_app_context_bar_update_handle (self);

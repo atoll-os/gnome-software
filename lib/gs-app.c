@@ -7545,6 +7545,15 @@ gs_app_snapshot_facts (GsApp                      *app,
 
 	g_mutex_unlock (&priv->mutex);
 
+	/* a recursive computation over the runtime and the related apps,
+	 * which takes their locks; only meaningful once sizes were read */
+	if (install != NULL && (have & GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE) != 0) {
+		install->size_download_dependencies_type =
+			gs_app_get_size_download_dependencies (app, &install->size_download_dependencies);
+		if (install->size_download_dependencies_type != GS_SIZE_TYPE_VALID)
+			install->size_download_dependencies = 0;
+	}
+
 	if (meta != NULL) {
 		g_autoptr(GPtrArray) addon_apps = ref_list_apps (addons);
 		g_autoptr(GPtrArray) related_apps = ref_list_apps (related);
