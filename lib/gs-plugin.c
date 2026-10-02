@@ -1199,11 +1199,14 @@ gs_plugin_states_changed (GsPlugin *plugin)
 }
 
 /* Whether @state is one a lookup reads again: no operation on the app runs
- * or waits, which would own its state */
+ * or waits, which would own its state. Unknown is one: a lookup which
+ * failed, as one PackageKit cancelled, leaves it, and the next one must
+ * still answer for an app found nowhere. */
 static gboolean
 state_is_settled (GsAppState state)
 {
-	return state == GS_APP_STATE_INSTALLED || state == GS_APP_STATE_AVAILABLE ||
+	return state == GS_APP_STATE_UNKNOWN ||
+	       state == GS_APP_STATE_INSTALLED || state == GS_APP_STATE_AVAILABLE ||
 	       state == GS_APP_STATE_UPDATABLE || state == GS_APP_STATE_UPDATABLE_LIVE ||
 	       state == GS_APP_STATE_UNAVAILABLE;
 }
