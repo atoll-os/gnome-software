@@ -124,15 +124,6 @@ gboolean	 gs_plugin_loader_app_is_compatible	(GsPluginLoader *plugin_loader,
 
 void		 gs_plugin_loader_run_adopt		(GsPluginLoader *plugin_loader,
 							 GsAppList *list);
-void		 gs_plugin_loader_post_list_facts	(GsPluginLoader *plugin_loader,
-							 GPtrArray *apps,
-							 GPtrArray *extras,
-							 GHashTable *alternates,
-							 const gchar *query,
-							 gboolean installed,
-							 guint truncated_peak,
-							 GsPluginRefineRequireFlags have,
-							 GArray *gens);
 
 int		 gs_plugin_loader_get_cpu_priority	(GsPluginLoader *self);
 void		 gs_plugin_loader_set_cpu_priority	(GsPluginLoader *self,

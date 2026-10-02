@@ -2568,15 +2568,14 @@ collect_alternates (GPtrArray   *apps,
 	*out_alternates = g_steal_pointer (&alternates);
 }
 
-/* Posts @app's facts, or with @keys_only notes its object (11.1), adding
- * them to @facts_by_source. Returns: (transfer full) (nullable): its key */
+/* Posts @app's facts, adding them to @facts_by_source.
+ * Returns: (transfer full) (nullable): its key */
 static GRefString *
 post_app (GsStore                    *store,
 	  GsApp                      *app,
 	  GsPluginRefineRequireFlags  have,
 	  GsProvenance                provenance,
 	  GArray                     *gens,
-	  gboolean                    keys_only,
 	  GHashTable                 *facts_by_source)
 {
 	g_autoptr(GsPlugin) plugin = NULL;
@@ -2584,14 +2583,6 @@ post_app (GsStore                    *store,
 	GPtrArray *source_facts;
 	GsAppFacts *app_facts;
 	GsGens app_gens;
-
-	if (keys_only) {
-		GRefString *key = gs_app_key_for_app (app);
-
-		if (key != NULL)
-			gs_store_note_object (store, key, app);
-		return key;
-	}
 
 	plugin = gs_app_dup_management_plugin (app);
 	app_source = (plugin != NULL) ? gs_store_register_source (store, gs_plugin_get_name (plugin)) : 0;
@@ -2615,8 +2606,7 @@ post_app (GsStore                    *store,
 /* Posts @apps to the store (ARCHITECTURE.md, 7.1): one FACTS message per
  * source, stamped with the generations @gens the apps were read at, and,
  * with a @query, the result set they are, truncated from @truncated_peak
- * matches unless 0. A @keys_only result notes the objects and posts no
- * facts (11.1). The @extras are posted the same way and are not in the
+ * matches unless 0. The @extras are posted the same way and are not in the
  * result: they are the duplicates the store chooses among by @alternates. */
 static void
 post_facts (GsPluginLoader             *plugin_loader,
@@ -2628,7 +2618,6 @@ post_facts (GsPluginLoader             *plugin_loader,
 	    GArray                     *gens,
 	    const gchar                *query,
 	    gboolean                    installed,
-	    gboolean                    keys_only,
 	    guint                       truncated_peak)
 {
 	GsStore *store = plugin_loader->store;
@@ -2643,11 +2632,10 @@ post_facts (GsPluginLoader             *plugin_loader,
 						 (GDestroyNotify) g_ptr_array_unref);
 	if (query != NULL)
 		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
-	keys_only = keys_only && keys != NULL;
 
 	for (guint i = 0; i < apps->len; i++) {
 		GRefString *key = post_app (store, g_ptr_array_index (apps, i), have, provenance,
-					    gens, keys_only, facts_by_source);
+					    gens, facts_by_source);
 
 		if (key == NULL)
 			continue;
@@ -2658,7 +2646,7 @@ post_facts (GsPluginLoader             *plugin_loader,
 	}
 	for (guint i = 0; extras != NULL && i < extras->len; i++) {
 		GRefString *key = post_app (store, g_ptr_array_index (extras, i), have, provenance,
-					    gens, keys_only, facts_by_source);
+					    gens, facts_by_source);
 
 		g_clear_pointer (&key, g_ref_string_release);
 	}
@@ -2686,7 +2674,6 @@ post_facts (GsPluginLoader             *plugin_loader,
 	else
 		msg = gs_msg_new_result (0, &result_gens, query,
 					 g_steal_pointer (&keys), installed);
-	msg->result.keys_only = keys_only;
 	if (alternates != NULL && g_hash_table_size (alternates) > 0) {
 		g_autoptr(GHashTable) shown = g_hash_table_new (g_direct_hash, g_direct_equal);
 		GHashTableIter alt_iter;
@@ -2707,40 +2694,6 @@ post_facts (GsPluginLoader             *plugin_loader,
 		}
 	}
 	gs_store_post (store, msg);
-}
-
-/**
- * gs_plugin_loader_post_list_facts:
- * @plugin_loader: a #GsPluginLoader
- * @apps: (element-type GsApp): the apps of the result, in order
- * @query: the key of the result set they are
- * @installed: whether the query lists installed apps
- * @truncated_peak: how many apps matched, if @apps is truncated; else 0
- * @have: what the apps were refined with
- * @gens: (element-type GsGens): the generations the apps were read at
- * @extras: (element-type GsApp) (nullable): the duplicates of @apps the
- *   result may list instead, which @alternates names
- * @alternates: (nullable): the result set's #GsResultSet:alternates
- *
- * Posts @apps to the store exactly as a finished list job of @query
- * which read them would: their facts, carried, and the result set.
- */
-void
-gs_plugin_loader_post_list_facts (GsPluginLoader             *plugin_loader,
-				  GPtrArray                  *apps,
-				  GPtrArray                  *extras,
-				  GHashTable                 *alternates,
-				  const gchar                *query,
-				  gboolean                    installed,
-				  guint                       truncated_peak,
-				  GsPluginRefineRequireFlags  have,
-				  GArray                     *gens)
-{
-	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
-	g_return_if_fail (query != NULL);
-
-	post_facts (plugin_loader, apps, extras, alternates, have, GS_PROVENANCE_CARRIED, gens,
-		    query, installed, FALSE, truncated_peak);
 }
 
 /* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
@@ -2821,9 +2774,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	if (query != NULL)
 		collect_alternates (apps, groups, &extras, &alternates);
 
-	/* a prefetch posts the keys and notes their objects, without facts (11.1) */
 	post_facts (plugin_loader, apps, extras, alternates, have, provenance, gens, query, installed,
-		    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY,
 		    truncated_peak);
 }
 
