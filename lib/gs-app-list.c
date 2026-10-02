@@ -36,7 +36,6 @@ struct _GsAppList
 	struct _GsAppListDupeIndex *pending_index; /* (owned) (nullable), the members and
 						 * @pending, see gs_app_list_queue_add() */
 	GRecMutex		 mutex;		/* see gs_app_list_lock() */
-	guint			 lock_depth;	/* protected by @mutex */
 	guint			 size_peak;
 	GsAppListFlags		 flags;
 	guint			 custom_progress; /* the progress, or %GS_APP_PROGRESS_UNKNOWN */
@@ -66,7 +65,6 @@ static GsAppListLocker *
 gs_app_list_lock_unmerged (GsAppList *list)
 {
 	g_rec_mutex_lock (&list->mutex);
-	list->lock_depth++;
 	return list;
 }
 
@@ -75,7 +73,6 @@ gs_app_list_unlock (GsAppListLocker *locker)
 {
 	GsAppList *list = locker;
 
-	list->lock_depth--;
 	g_rec_mutex_unlock (&list->mutex);
 }
 

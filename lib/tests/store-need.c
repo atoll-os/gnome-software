@@ -160,7 +160,6 @@ test_fresh_dropped (Fixture       *fx,
 	refine = need (fx, SIZE | PERMISSIONS, FALSE);
 	g_assert_nonnull (refine);
 	g_assert_true (refine->key == fx->key);
-	g_assert_cmpuint (refine->source, ==, SOURCE);
 	g_assert_cmpuint (refine->flags, ==, SIZE | PERMISSIONS);
 	g_assert_false (refine->lookup_state);
 	g_assert_cmpint (refine->priority, ==, GS_NEED_PRIORITY_FOCUS);

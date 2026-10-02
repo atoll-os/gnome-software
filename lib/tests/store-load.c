@@ -119,12 +119,12 @@ test_watch_loads (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (fx->n_runs, ==, 0);
 	g_assert_false (gs_state_load_is_running (fx->state, LOAD));
 	g_assert_true (lookup (fx)->loaded);
-	g_assert_false (gs_load_is_stale (lookup (fx), fx->state));
+	g_assert_false (gs_request_is_stale (lookup (fx), fx->state));
 
 	/* a change of what it does not read */
 	commit (fx, changed (GS_SOURCE_CHANGED_INSTALL), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
-	g_assert_false (gs_load_is_stale (lookup (fx), fx->state));
+	g_assert_false (gs_request_is_stale (lookup (fx), fx->state));
 
 	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 1);
@@ -161,7 +161,7 @@ test_burst_coalesced (Fixture *fx, gconstpointer data)
 	/* nothing changed during the second one */
 	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
-	g_assert_false (gs_load_is_stale (lookup (fx), fx->state));
+	g_assert_false (gs_request_is_stale (lookup (fx), fx->state));
 }
 
 /* An unwatched load is loaded when it is watched again, if it is stale by
@@ -181,7 +181,7 @@ test_unwatched (Fixture *fx, gconstpointer data)
 	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
 	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
-	g_assert_true (gs_load_is_stale (lookup (fx), fx->state));
+	g_assert_true (gs_request_is_stale (lookup (fx), fx->state));
 
 	commit (fx, watch (GS_SOURCE_CHANGED_META), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 1);
@@ -217,7 +217,7 @@ test_invalidate (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (fx->n_runs, ==, 1);
 	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
-	g_assert_false (gs_load_is_stale (lookup (fx), fx->state));
+	g_assert_false (gs_request_is_stale (lookup (fx), fx->state));
 }
 
 /* A declined load stays stale and is loaded when the view watches it
@@ -308,7 +308,7 @@ test_subject (Fixture *fx, gconstpointer data)
 	commit (fx, load_op (GS_LOAD_OP_UNWATCH, FALSE), NULL);
 	commit (fx, gs_msg_new_job_op_done (job_id, subject, NULL), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
-	g_assert_true (gs_load_is_stale (lookup (fx), fx->state));
+	g_assert_true (gs_request_is_stale (lookup (fx), fx->state));
 	commit (fx, gs_msg_new_job_finished (job_id, 0), NULL);
 	commit (fx, watch_subject (subject), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 1);

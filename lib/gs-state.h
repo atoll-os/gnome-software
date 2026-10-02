@@ -116,6 +116,8 @@ struct _GsRequest {
 	guint		 requested : 1;	/* a command asked for it whose job did not start yet */
 	guint		 rerun : 1;	/* what it reads changed while it ran */
 	guint		 forced : 1;	/* to be asked for even if no view watches it */
+	guint		 owns_running : 1;	/* GS_REQUEST_NEED: whether @running, and */
+	guint		 owns_watches : 1;	/* @watches, are this copy's own to change */
 	guint		 requested_priority : 2;	/* (type GsQueryPriority) the priority it
 							 * was asked for with */
 	union {
@@ -200,7 +202,6 @@ typedef enum {
 
 typedef struct {
 	GsCommandType	 type;
-	GsSourceId	 source;
 	GRefString	*key;		/* (nullable), an app's, or the request's with
 					 * GS_COMMAND_RUN_QUERY and
 					 * GS_COMMAND_RUN_LOAD */
@@ -236,7 +237,7 @@ gboolean		 gs_changeset_has_query	(const GsChangeset	*changes,
 gboolean		 gs_changeset_has_load	(const GsChangeset	*changes,
 						 const gchar		*key);
 
-gboolean		 gs_load_is_stale	(const GsLoad		*load,
+gboolean		 gs_request_is_stale	(const GsRequest	*request,
 						 const GsState		*state);
 
 GsResultStatus		 gs_result_set_get_status	(const GsResultSet	*result);
@@ -246,7 +247,6 @@ gboolean		 gs_result_set_is_stale	(const GsResultSet	*result,
 						 const GsState		*state);
 GPtrArray		*gs_result_set_get_candidates	(const GsResultSet	*result);
 GsSourceChanged		 gs_query_get_deps	(const gchar		*query);
-gboolean		 gs_result_set_is_foreground	(const GsResultSet	*result);
 
 GsState			*gs_state_new		(void);
 void			 gs_state_free		(GsState		*state);
@@ -258,9 +258,6 @@ GsResultStatus		 gs_state_get_result_status	(const GsState		*state,
 							 const gchar		*query);
 const GsNeedEntry	*gs_state_lookup_need	(const GsState		*state,
 						 GRefString		*key);
-const GsRequest		*gs_state_lookup_request	(const GsState		*state,
-							 GsRequestKind		 kind,
-							 const gchar		*key);
 const GsLoad		*gs_state_lookup_load	(const GsState		*state,
 						 const gchar		*key);
 gboolean		 gs_state_load_is_running	(const GsState		*state,
@@ -277,7 +274,6 @@ guint			 gs_state_get_n_requests	(const GsState		*state,
 							 GsRequestKind		 kind);
 guint64			 gs_state_get_version	(const GsState		*state);
 guint			 gs_state_get_n_records	(const GsState		*state);
-gboolean		 gs_state_get_online	(const GsState		*state);
 const GsJobRecord	*gs_state_lookup_job	(const GsState		*state,
 						 guint64		 job_id);
 const GsJobRecord	*gs_state_lookup_job_for_key	(const GsState		*state,

@@ -144,19 +144,12 @@ gs_compute_details_view (AsComponentKind kind,
 			 gboolean        parental_filter,
 			 GsNeedStatus    fast)
 {
-	gboolean installed;
-
 	if (fast == GS_NEED_STATUS_NEVER || fast == GS_NEED_STATUS_LOADING)
 		return GS_DETAILS_VIEW_LOADING;
 	if (kind == AS_COMPONENT_KIND_UNKNOWN || state == GS_APP_STATE_UNKNOWN)
 		return GS_DETAILS_VIEW_FAILED;
 
-	/* as gs_app_is_installed() */
-	installed = state == GS_APP_STATE_INSTALLED ||
-		    state == GS_APP_STATE_UPDATABLE ||
-		    state == GS_APP_STATE_UPDATABLE_LIVE ||
-		    state == GS_APP_STATE_REMOVING;
-	if (!installed && parental_filter)
+	if (!gs_app_state_is_installed (state) && parental_filter)
 		return GS_DETAILS_VIEW_FAILED;
 	return GS_DETAILS_VIEW_READY;
 }

@@ -264,7 +264,7 @@ test_op_ends_subject (Fixture *fx, gconstpointer data)
 	commit (fx, gs_msg_new_job_op_started (job_id, fx->other, GS_OP_TYPE_INSTALL), NULL);
 	commit (fx, gs_msg_new_job_op_done (job_id, fx->other, NULL), NULL);
 	g_assert_cmpuint (fx->n_loads + fx->n_refines, ==, 0);
-	g_assert_false (gs_load_is_stale (gs_state_lookup_load (fx->state, LOAD), fx->state));
+	g_assert_false (gs_request_is_stale (gs_state_lookup_load (fx->state, LOAD), fx->state));
 
 	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	g_ptr_array_add (keys, g_ref_string_acquire (fx->app));

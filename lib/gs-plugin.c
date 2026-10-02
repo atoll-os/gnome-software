@@ -1099,17 +1099,42 @@ gs_plugin_app_launch_filtered_finish (GsPlugin *plugin,
 	return launch_app_info (data->appinfo, error);
 }
 
+/* The serial of a new change request (gs_plugin_get_change_serial()) */
+static guint
+next_change_serial (void)
+{
+	return (guint) g_atomic_int_add (&change_serial, 1) + 1;
+}
+
+/* Emits @signal_id of @plugin as the report of the change request @serial
+ * (gs_plugin_get_emitted_change_serial()); with @repository for
+ * #GsPlugin::repository-changed. Main thread. */
+static void
+emit_change (GsPlugin *plugin,
+	     guint     signal_id,
+	     guint     serial,
+	     GsApp    *repository)
+{
+	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+
+	priv->emitted_serial = serial;
+	if (repository != NULL)
+		g_signal_emit (plugin, signals[signal_id], 0, repository);
+	else
+		g_signal_emit (plugin, signals[signal_id], 0);
+	priv->emitted_serial = 0;
+}
+
 static gboolean
 gs_plugin_updates_changed_cb (void *user_data)
 {
 	GsPlugin *plugin = GS_PLUGIN (user_data);
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
+	guint serial = priv->updates_changed_serial;
 
-	priv->emitted_serial = priv->updates_changed_serial;
 	g_clear_pointer (&locker, g_mutex_locker_free);
-	g_signal_emit (plugin, signals[SIGNAL_UPDATES_CHANGED], 0);
-	priv->emitted_serial = 0;
+	emit_change (plugin, SIGNAL_UPDATES_CHANGED, serial, NULL);
 
 	locker = g_mutex_locker_new (&priv->emission_mutex);
 	g_clear_pointer (&priv->updates_changed_source, g_source_unref);
@@ -1136,7 +1161,7 @@ gs_plugin_updates_changed (GsPlugin *plugin)
 	if (priv->shut_down)
 		return;
 	/* a request while one is pending joins its emission */
-	priv->updates_changed_serial = (guint) g_atomic_int_add (&change_serial, 1) + 1;
+	priv->updates_changed_serial = next_change_serial ();
 	if (priv->updates_changed_source != NULL)
 		return;
 
@@ -1154,11 +1179,10 @@ gs_plugin_reload_cb (gpointer user_data)
 	GsPlugin *plugin = GS_PLUGIN (user_data);
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
+	guint serial = priv->reload_serial;
 
-	priv->emitted_serial = priv->reload_serial;
 	g_clear_pointer (&locker, g_mutex_locker_free);
-	g_signal_emit (plugin, signals[SIGNAL_RELOAD], 0);
-	priv->emitted_serial = 0;
+	emit_change (plugin, SIGNAL_RELOAD, serial, NULL);
 
 	locker = g_mutex_locker_new (&priv->emission_mutex);
 	g_clear_pointer (&priv->reload_source, g_source_unref);
@@ -1188,7 +1212,7 @@ gs_plugin_reload (GsPlugin *plugin)
 	if (priv->shut_down)
 		return;
 	/* a request while one is pending joins its emission */
-	priv->reload_serial = (guint) g_atomic_int_add (&change_serial, 1) + 1;
+	priv->reload_serial = next_change_serial ();
 	if (priv->reload_source != NULL)
 		return;
 
@@ -1872,18 +1896,12 @@ gs_plugin_repository_changed_cb (gpointer user_data)
 {
 	GsPluginRepositoryChangedHelper *helper = user_data;
 	g_autoptr(GsPlugin) plugin = NULL;
-	GsPluginPrivate *priv;
 
 	plugin = g_weak_ref_get (&helper->plugin_weak);
 	if (plugin == NULL)
 		return G_SOURCE_REMOVE;
 
-	priv = gs_plugin_get_instance_private (plugin);
-	priv->emitted_serial = helper->serial;
-	g_signal_emit (plugin,
-		       signals[SIGNAL_REPOSITORY_CHANGED], 0,
-		       helper->repository);
-	priv->emitted_serial = 0;
+	emit_change (plugin, SIGNAL_REPOSITORY_CHANGED, helper->serial, helper->repository);
 
 	return G_SOURCE_REMOVE;
 }
@@ -1946,7 +1964,7 @@ gs_plugin_repository_changed (GsPlugin *plugin,
 	helper = g_slice_new0 (GsPluginRepositoryChangedHelper);
 	g_weak_ref_init (&helper->plugin_weak, plugin);
 	helper->repository = g_object_ref (repository);
-	helper->serial = (guint) g_atomic_int_add (&change_serial, 1) + 1;
+	helper->serial = next_change_serial ();
 
 	idle_source = g_idle_source_new ();
 	g_source_set_callback (idle_source, gs_plugin_repository_changed_cb, g_steal_pointer (&helper), (GDestroyNotify) gs_plugin_repository_changed_helper_free);

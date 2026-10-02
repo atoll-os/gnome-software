@@ -47,6 +47,24 @@ gs_app_state_is_presence (GsAppState state)
 	}
 }
 
+/**
+ * gs_app_state_is_installed:
+ * @state: a #GsAppState
+ *
+ * Whether an app in @state shows as installed: installed, with or without
+ * an update, or being removed.
+ *
+ * Returns: %TRUE if @state is an installed one
+ */
+gboolean
+gs_app_state_is_installed (GsAppState state)
+{
+	return state == GS_APP_STATE_INSTALLED ||
+	       state == GS_APP_STATE_UPDATABLE ||
+	       state == GS_APP_STATE_UPDATABLE_LIVE ||
+	       state == GS_APP_STATE_REMOVING;
+}
+
 /* ------------------------------------------------------------------------ */
 /* the install part */
 
@@ -170,12 +188,6 @@ gs_app_meta_unref (GsAppMeta *meta)
 	g_free (meta);
 }
 
-/**
- * gs_app_urls_new:
- *
- * Returns: (transfer full) (element-type GRefString): the URLs of a
- *   metadata part, %AS_URL_KIND_LAST of them by #AsUrlKind, all unset
- */
 static void
 ref_string_release_nullable (gpointer str)
 {
@@ -183,6 +195,12 @@ ref_string_release_nullable (gpointer str)
 		g_ref_string_release (str);
 }
 
+/**
+ * gs_app_urls_new:
+ *
+ * Returns: (transfer full) (element-type GRefString): the URLs of a
+ *   metadata part, %AS_URL_KIND_LAST of them by #AsUrlKind, all unset
+ */
 GPtrArray *
 gs_app_urls_new (void)
 {
@@ -291,13 +309,17 @@ meta_merge_into (const GsAppMeta *old,
 	MERGE_LATEST_STR (id)
 #undef MERGE_LATEST_STR
 
-	if (c->permissions != NULL && c->permissions != old->permissions) {
-		changed = TRUE;
-		if (m != NULL)
-			m->permissions = g_object_ref (c->permissions);
-	} else if (m != NULL) {
-		m->permissions = old->permissions != NULL ? g_object_ref (old->permissions) : NULL;
+	/* references: a reported one which differs (@differs) replaces the
+	 * one there, an unset one keeps it, as the setters do */
+#define MERGE_LATEST_REF(field, differs, ref) \
+	if (c->field != NULL && (differs)) { \
+		changed = TRUE; \
+		if (m != NULL) \
+			m->field = ref (c->field); \
+	} else if (m != NULL) { \
+		m->field = old->field != NULL ? ref (old->field) : NULL; \
 	}
+	MERGE_LATEST_REF (permissions, c->permissions != old->permissions, g_object_ref)
 
 	/* plain scalar: a reported value replaces the one there, as the quirk
 	 * bitmask has no quality of its own */
@@ -324,30 +346,12 @@ meta_merge_into (const GsAppMeta *old,
 	MERGE_LATEST_SET (rating, -1)
 #undef MERGE_LATEST_SET
 
-	/* the relations, the content rating and the URLs a plugin read: a
-	 * reported set replaces the one there, an unset one keeps it, as the
-	 * setters do */
-	if (c->relations != NULL && !objects_equal (c->relations, old->relations)) {
-		changed = TRUE;
-		if (m != NULL)
-			m->relations = g_ptr_array_ref (c->relations);
-	} else if (m != NULL) {
-		m->relations = old->relations != NULL ? g_ptr_array_ref (old->relations) : NULL;
-	}
-	if (c->content_rating != NULL && c->content_rating != old->content_rating) {
-		changed = TRUE;
-		if (m != NULL)
-			m->content_rating = g_object_ref (c->content_rating);
-	} else if (m != NULL) {
-		m->content_rating = old->content_rating != NULL ? g_object_ref (old->content_rating) : NULL;
-	}
-	if (c->urls != NULL && !urls_equal (c->urls, old->urls)) {
-		changed = TRUE;
-		if (m != NULL)
-			m->urls = g_ptr_array_ref (c->urls);
-	} else if (m != NULL) {
-		m->urls = old->urls != NULL ? g_ptr_array_ref (old->urls) : NULL;
-	}
+	/* the relations, the content rating and the URLs a plugin read are
+	 * references too */
+	MERGE_LATEST_REF (relations, !objects_equal (c->relations, old->relations), g_ptr_array_ref)
+	MERGE_LATEST_REF (content_rating, c->content_rating != old->content_rating, g_object_ref)
+	MERGE_LATEST_REF (urls, !urls_equal (c->urls, old->urls), g_ptr_array_ref)
+#undef MERGE_LATEST_REF
 
 	/* lists: the first one reported stays */
 #define MERGE_FIRST_LIST(field) \

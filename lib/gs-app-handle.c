@@ -76,6 +76,9 @@ meta_of (const GsAppRecord *record)
 	return (record != NULL) ? record->meta : NULL;
 }
 
+/* @field of @meta, which may be %NULL, or @unset */
+#define META_FIELD(meta, field, unset) (((meta) != NULL) ? (meta)->field : (unset))
+
 static const GsAppInstall *
 install_of (const GsAppRecord *record)
 {
@@ -185,24 +188,24 @@ notify_meta (GsAppHandle     *self,
 			       meta_string (new, meta_strings[i].offset)) != 0)
 			notify (self, meta_strings[i].prop);
 	}
-	if (!icons_equal (old != NULL ? old->icons : NULL, new != NULL ? new->icons : NULL))
+	if (!icons_equal (META_FIELD (old, icons, NULL), META_FIELD (new, icons, NULL)))
 		notify (self, PROP_ICONS);
 
-	if ((old != NULL ? old->quirk : 0) != (new != NULL ? new->quirk : 0))
+	if (META_FIELD (old, quirk, 0) != META_FIELD (new, quirk, 0))
 		notify (self, PROP_QUIRK);
 
 	/* the sealed permissions object is replaced, never modified in place
 	 * (gs-app-record.c, meta_merge_into()), so a pointer compare is enough;
 	 * so are the relations, the content rating and the URLs */
-	if ((old != NULL ? old->permissions : NULL) != (new != NULL ? new->permissions : NULL))
+	if (META_FIELD (old, permissions, NULL) != META_FIELD (new, permissions, NULL))
 		notify (self, PROP_PERMISSIONS);
-	if ((old != NULL ? old->rating : -1) != (new != NULL ? new->rating : -1))
+	if (META_FIELD (old, rating, -1) != META_FIELD (new, rating, -1))
 		notify (self, PROP_RATING);
-	if ((old != NULL ? old->relations : NULL) != (new != NULL ? new->relations : NULL))
+	if (META_FIELD (old, relations, NULL) != META_FIELD (new, relations, NULL))
 		notify (self, PROP_RELATIONS);
-	if ((old != NULL ? old->content_rating : NULL) != (new != NULL ? new->content_rating : NULL))
+	if (META_FIELD (old, content_rating, NULL) != META_FIELD (new, content_rating, NULL))
 		notify (self, PROP_CONTENT_RATING);
-	if ((old != NULL ? old->urls : NULL) != (new != NULL ? new->urls : NULL))
+	if (META_FIELD (old, urls, NULL) != META_FIELD (new, urls, NULL))
 		notify (self, PROP_URLS);
 }
 
@@ -244,6 +247,7 @@ gs_app_handle_get_property (GObject    *object,
 			    GParamSpec *pspec)
 {
 	GsAppHandle *self = GS_APP_HANDLE (object);
+	const GsAppMeta *meta = meta_of (self->record);
 
 	switch ((GsAppHandleProperty) prop_id) {
 	case PROP_KEY:
@@ -298,22 +302,22 @@ gs_app_handle_get_property (GObject    *object,
 		g_value_set_uint (value, record_kind (self->record));
 		break;
 	case PROP_QUIRK:
-		g_value_set_uint64 (value, meta_of (self->record) != NULL ? meta_of (self->record)->quirk : 0);
+		g_value_set_uint64 (value, META_FIELD (meta, quirk, 0));
 		break;
 	case PROP_PERMISSIONS:
-		g_value_set_object (value, meta_of (self->record) != NULL ? meta_of (self->record)->permissions : NULL);
+		g_value_set_object (value, META_FIELD (meta, permissions, NULL));
 		break;
 	case PROP_RATING:
-		g_value_set_int (value, meta_of (self->record) != NULL ? meta_of (self->record)->rating : -1);
+		g_value_set_int (value, META_FIELD (meta, rating, -1));
 		break;
 	case PROP_RELATIONS:
-		g_value_set_boxed (value, meta_of (self->record) != NULL ? meta_of (self->record)->relations : NULL);
+		g_value_set_boxed (value, META_FIELD (meta, relations, NULL));
 		break;
 	case PROP_CONTENT_RATING:
-		g_value_set_object (value, meta_of (self->record) != NULL ? meta_of (self->record)->content_rating : NULL);
+		g_value_set_object (value, META_FIELD (meta, content_rating, NULL));
 		break;
 	case PROP_URLS:
-		g_value_set_boxed (value, meta_of (self->record) != NULL ? meta_of (self->record)->urls : NULL);
+		g_value_set_boxed (value, META_FIELD (meta, urls, NULL));
 		break;
 	case PROP_NEED:
 		g_value_set_pointer (value, self->need);
@@ -1173,13 +1177,24 @@ gboolean
 gs_app_handle_is_installed_or_app (GsAppHandle *self,
 				   GsApp       *app)
 {
-	GsAppState state;
-
 	if (!gs_app_handle_is_known (self) && app == NULL)
 		return FALSE;
-	state = gs_app_handle_state_to_show (self, app);
-	return state == GS_APP_STATE_INSTALLED ||
-	       state == GS_APP_STATE_UPDATABLE ||
-	       state == GS_APP_STATE_UPDATABLE_LIVE ||
-	       state == GS_APP_STATE_REMOVING;
+	return gs_app_state_is_installed (gs_app_handle_state_to_show (self, app));
+}
+
+/**
+ * gs_app_handle_pspec_is_op:
+ * @pspec: a property of a #GsAppHandle, as a notify handler gets it
+ *
+ * Whether @pspec is #GsAppHandle:progress or #GsAppHandle:actions, which
+ * change many times a second while an operation runs: a view which shows
+ * neither filters them, to spare a refresh on every tick.
+ *
+ * Returns: %TRUE if @pspec is the progress or the actions
+ */
+gboolean
+gs_app_handle_pspec_is_op (GParamSpec *pspec)
+{
+	return g_strcmp0 (pspec->name, "progress") == 0 ||
+	       g_strcmp0 (pspec->name, "actions") == 0;
 }

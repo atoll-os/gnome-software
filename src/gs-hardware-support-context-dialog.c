@@ -782,9 +782,7 @@ handle_notify_cb (GObject    *obj,
 {
 	GsHardwareSupportContextDialog *self = GS_HARDWARE_SUPPORT_CONTEXT_DIALOG (user_data);
 
-	if (g_strcmp0 (pspec->name, "progress") == 0 ||
-	    g_strcmp0 (pspec->name, "state") == 0 ||
-	    g_strcmp0 (pspec->name, "actions") == 0)
+	if (gs_app_handle_pspec_is_op (pspec) || g_strcmp0 (pspec->name, "state") == 0)
 		return;
 
 	update_relations_list (self);
