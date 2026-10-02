@@ -2587,7 +2587,7 @@ invalidate_downloaded_upgrades (const GsState *state,
 		gs_patch_get_gens (patch, state, record->source, &gens);
 		patch_report_install (state, patch, record, record->key, record->kind, record->source,
 				      record->install, GS_APP_STATE_AVAILABLE, &gens);
-		patch_add_command (patch, GS_COMMAND_RESET_UPGRADE, record->source, record->key, 0);
+		patch_add_command (patch, GS_COMMAND_RESET_UPGRADE, record->key, 0);
 	}
 }
 
