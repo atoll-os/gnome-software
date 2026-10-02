@@ -1,0 +1,47 @@
+# F35: live updates, as every Flatpak update is, never ask for a restart.
+# The page lists the updates, which change while it loads them, as in F16,
+# and updates them all: no row is ever in the Requires Restart section,
+# whose button is Restart & Update, and nothing reboots or notifies that a
+# restart is needed. The page used to show the updates there while the
+# store knew their keys but not yet their records, between a list which
+# posted the keys only and the records of its objects.
+
+mark load
+mode updates
+sleep 300
+fake updatable org.flows.Later
+fake reload
+wait updates.stack=view
+wait updates.n_rows=2 10
+wait jobs=0
+sleep 500
+
+mark update
+click updates.update-all
+wait ops=0 20
+wait updates.stack=uptodate 10
+wait jobs=0
+sleep 1000
+checkpoint
+quit
+
+[expect]
+# the sections are offline-firmware, offline, online, online-firmware
+never updates.sections.0.visible=true
+never updates.sections.1.visible=true
+eventually updates.sections.2.visible=true&updates.sections.2.button=update @load
+count reboot == 0
+count notification:restart-required == 0
+
+[catalog]
+list_updates_ms=1500
+update_ms=1000
+job_tail_ms=300
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Later]
+name=Later
+state=installed

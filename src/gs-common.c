@@ -19,6 +19,7 @@
 
 #include "gs-common.h"
 #include "gs-shell.h"
+#include "gs-ui-trace.h"
 
 #include <langinfo.h>
 
@@ -1525,6 +1526,8 @@ gs_utils_invoke_reboot_async (GCancellable *cancellable,
 
 	if (!ready_callback)
 		ready_callback = gs_utils_reboot_call_done_cb;
+
+	GS_UI_TRACE_EVENT ("reboot", "session-manager");
 
 	task = g_task_new (NULL, cancellable, ready_callback, user_data);
 	g_task_set_source_tag (task, gs_utils_invoke_reboot_async);

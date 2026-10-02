@@ -1800,6 +1800,7 @@ gs_application_send_notification (GsApplication *self,
 	g_return_if_fail (G_IS_NOTIFICATION (notification));
 	g_return_if_fail (timeout_minutes < G_MAXUINT / 60);
 
+	GS_UI_TRACE_EVENT ("notification", notification_id);
 	g_application_send_notification (G_APPLICATION (self), notification_id, notification);
 
 	if (timeout_minutes > 0) {

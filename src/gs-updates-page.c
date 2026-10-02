@@ -160,28 +160,13 @@ record_is_update (const GsAppRecord *record)
 		record->install->presence == GS_APP_STATE_UPDATABLE_LIVE);
 }
 
-/* The section of an update by stable facts (ARCHITECTURE.md, 9.1): its
- * kind and whether it is live or offline, as the store's record says
- * rather than the state an operation gives the object; while the record
- * is not an update, the state derived from it and the key's job */
+/* The section of an update of @kind, which needs a reboot or not, in
+ * @app_state */
 static GsUpdatesSectionKind
-_get_app_section (const GsState     *state,
-		  GRefString        *key,
-		  const GsAppRecord *record)
+section_for_update (AsComponentKind kind,
+		    gboolean        needs_reboot,
+		    GsAppState      app_state)
 {
-	AsComponentKind kind = (record != NULL) ? record->kind : AS_COMPONENT_KIND_UNKNOWN;
-	gboolean needs_reboot = (record != NULL) && gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT);
-	GsAppState app_state;
-
-	if (record_is_update (record)) {
-		app_state = record->install->presence;
-	} else {
-		const GsOpState *op = NULL;
-		const GsJobRecord *job = gs_state_lookup_job_for_key (state, key, &op);
-
-		app_state = gs_compute_state (record, job, op);
-	}
-
 	if (kind == AS_COMPONENT_KIND_OPERATING_SYSTEM && needs_reboot)
 		return GS_UPDATES_SECTION_KIND_OFFLINE;
 
@@ -196,6 +181,44 @@ _get_app_section (const GsState     *state,
 	if (kind == AS_COMPONENT_KIND_FIRMWARE)
 		return GS_UPDATES_SECTION_KIND_OFFLINE_FIRMWARE;
 	return GS_UPDATES_SECTION_KIND_OFFLINE;
+}
+
+/* The section of an update by stable facts (ARCHITECTURE.md, 9.1): its
+ * kind and whether it is live or offline, as the store's record says
+ * rather than the state an operation gives the object; while the record
+ * is not an update, the state derived from it and the key's job.
+ *
+ * A result can list keys before the store has their records: a load
+ * which posted its keys only, until the records of its objects are
+ * posted. The derived state is then unknown, which is no update at all,
+ * and must not put a live update into the offline section, under
+ * Requires Restart and with Restart & Update; the object @app the result
+ * listed says what the update is, as it always does upstream. */
+static GsUpdatesSectionKind
+_get_app_section (const GsState     *state,
+		  GRefString        *key,
+		  const GsAppRecord *record,
+		  GsApp             *app)
+{
+	const GsOpState *op = NULL;
+	const GsJobRecord *job = NULL;
+	GsAppState app_state;
+
+	if (record_is_update (record))
+		return section_for_update (record->kind,
+					   gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT),
+					   record->install->presence);
+
+	job = gs_state_lookup_job_for_key (state, key, &op);
+	app_state = gs_compute_state (record, job, op);
+	if (app_state == GS_APP_STATE_UNKNOWN || record == NULL)
+		return section_for_update (gs_app_get_kind (app),
+					   gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT),
+					   (app_state != GS_APP_STATE_UNKNOWN) ? app_state : gs_app_get_state (app));
+
+	return section_for_update (record->kind,
+				   gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT),
+				   app_state);
 }
 
 static gchar *
@@ -603,7 +626,7 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 		    g_hash_table_lookup_extended (old_sections, rkey, NULL, &old_section))
 			section = GPOINTER_TO_UINT (old_section);
 		else
-			section = _get_app_section (state, rkey, record);
+			section = _get_app_section (state, rkey, record, item.app);
 		g_hash_table_insert (self->sections_by_key, g_ref_string_acquire (rkey), GUINT_TO_POINTER (section));
 		g_array_append_val (sections[section], item);
 	}
