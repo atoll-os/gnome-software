@@ -132,9 +132,6 @@ struct _GsStore {
 	GHashTable		*sources;	/* (owned) utf8 name → GsSourceId */
 	GArray			*gens;		/* (owned) (element-type GsGens), as of the last commit */
 	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
-	GHashTable		*splits;	/* (owned) (element-type GRefString) keys whose object
-						 * came to have the key of another object, logged
-						 * once each (note_split_locked()) */
 	guint64			 n_drains;	/* inboxes drained by gs_store_flush() */
 
 	GHashTable		*result_keys;	/* (owned) GRefString query → (owned) GPtrArray, the keys
@@ -237,7 +234,6 @@ gs_store_finalize (GObject *object)
 	g_hash_table_unref (self->sources);
 	g_array_unref (self->gens);
 	g_hash_table_unref (self->objects);
-	g_hash_table_unref (self->splits);
 	gs_patch_free (self->patch);
 	gs_state_free (self->state);
 	g_hash_table_unref (self->loads);
@@ -282,8 +278,6 @@ gs_store_init (GsStore *self)
 	self->objects = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release,
 					       (GDestroyNotify) object_entry_free);
-	self->splits = g_hash_table_new_full (g_direct_hash, g_direct_equal,
-					      (GDestroyNotify) g_ref_string_release, NULL);
 	self->result_keys = g_hash_table_new_full (g_str_hash, g_str_equal,
 						   (GDestroyNotify) g_ref_string_release,
 						   (GDestroyNotify) g_ptr_array_unref);
@@ -952,13 +946,6 @@ gs_store_handle_item_func (GRefString *key,
 	return G_OBJECT (gs_store_get_handle (GS_STORE (store), key));
 }
 
-static gboolean point_handle (GsStore      *self,
-			      GRefString   *key,
-			      GsAppHandle **handle,
-			      gulong       *notify_id,
-			      GCallback     notify_cb,
-			      gpointer      user_data);
-
 /**
  * gs_store_bind_handle:
  * @self: (nullable): a #GsStore
@@ -987,18 +974,7 @@ gs_store_bind_handle (GsStore      *self,
 
 	if (self != NULL && app != NULL)
 		key = gs_app_key_for_app (app);
-	return point_handle (self, key, handle, notify_id, notify_cb, user_data);
-}
 
-/* Points *@handle at @key, or at none; returns whether it changed. */
-static gboolean
-point_handle (GsStore      *self,
-	      GRefString   *key,
-	      GsAppHandle **handle,
-	      gulong       *notify_id,
-	      GCallback     notify_cb,
-	      gpointer      user_data)
-{
 	if (*handle != NULL && key != NULL && gs_app_handle_get_key (*handle) == key)
 		return FALSE;
 	if (*handle == NULL && key == NULL)
@@ -1016,47 +992,11 @@ point_handle (GsStore      *self,
 	return TRUE;
 }
 
-/* Logs, once per key, that the object of @key has come to have the unique
- * ID @unique_id, which another object the store holds has as its key: the
- * app is split across two keys (ARCHITECTURE.md, 5.1). Called with the
- * store's lock held. */
-static void
-note_split_locked (GsStore    *self,
-		   GRefString *key,
-		   const gchar *unique_id)
-{
-	g_autoptr(GRefString) other = NULL;
-
-	if (unique_id == NULL || g_strcmp0 (unique_id, key) == 0)
-		return;
-	other = g_ref_string_new_intern (unique_id);
-	if (!g_hash_table_contains (self->objects, other))
-		return;
-	if (!g_hash_table_add (self->splits, g_ref_string_acquire (key)))
-		return;
-	g_debug ("split: the object of %s is %s now, another object's key (%u splits)",
-		 key, unique_id, g_hash_table_size (self->splits));
-}
-
-/**
- * gs_store_note_object:
- * @self: a #GsStore
- * @key: the key of @app
- * @app: an object a plugin returned for @key
- *
- * Records @app as the object to run the next job for @key on, and, in a
- * build with the UI trace, counts it among the objects seen for @key. The
- * store keeps it while a result set, a handle or a job names @key, so post
- * what names @key right after (prune_objects()).
- *
- * The key of an object does not change (ARCHITECTURE.md, 5.1), so a
- * handle never has to follow it to another. Safe from any thread.
- */
+/* Records @app as the object of @key; called with the store's lock held */
 static ObjectEntry *
-note_object_locked (GsStore     *self,
-		    GRefString  *key,
-		    GsApp       *app,
-		    const gchar *unique_id)
+note_object_locked (GsStore    *self,
+		    GRefString *key,
+		    GsApp      *app)
 {
 	ObjectEntry *entry = g_hash_table_lookup (self->objects, key);
 
@@ -1075,25 +1015,33 @@ note_object_locked (GsStore     *self,
 #ifdef ENABLE_UI_TRACE
 	object_entry_add_seen (entry, app);
 #endif
-	note_split_locked (self, key, unique_id);
 	return entry;
 }
 
+/**
+ * gs_store_note_object:
+ * @self: a #GsStore
+ * @key: the key of @app
+ * @app: an object a plugin returned for @key
+ *
+ * Records @app as the object to run the next job for @key on, and, in a
+ * build with the UI trace, counts it among the objects seen for @key. The
+ * store keeps it while a result set, a handle or a job names @key, so post
+ * what names @key right after (prune_objects()).
+ *
+ * @key is the key @app had when it was first seen, which it keeps
+ * (ARCHITECTURE.md, 5.1). Safe from any thread.
+ */
 void
 gs_store_note_object (GsStore    *self,
 		      GRefString *key,
 		      GsApp      *app)
 {
-	const gchar *unique_id;
-
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
 
-	/* read before taking the store's lock, so no app is read under it */
-	unique_id = gs_app_get_unique_id (app);
-
 	g_mutex_lock (&self->mutex);
-	note_object_locked (self, key, app, unique_id);
+	note_object_locked (self, key, app);
 	g_mutex_unlock (&self->mutex);
 }
 
@@ -1153,17 +1101,14 @@ gs_store_note_facts (GsStore          *self,
 		     GsApp            *app,
 		     const GsAppFacts *facts)
 {
-	const gchar *unique_id;
 	ObjectEntry *entry;
 
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
 	g_return_if_fail (facts != NULL);
 
-	unique_id = gs_app_get_unique_id (app);
-
 	g_mutex_lock (&self->mutex);
-	entry = note_object_locked (self, facts->key, app, unique_id);
+	entry = note_object_locked (self, facts->key, app);
 	if (facts->meta != NULL) {
 		if (!entry->has_meta || entry->meta_gen != facts->meta->gen) {
 			entry->has_meta = TRUE;

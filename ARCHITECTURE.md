@@ -448,8 +448,7 @@ and if another object already holds the complete unique ID as its key,
 the app is split across two keys. Each key gets its own facts from its own
 object, so both converge on the next refine or lookup, but a transient
 state (an install's progress) shows only under the key its job runs on.
-The store logs each split once (`split:` in the debug output of
-`note_split_locked()`) so the cost can be measured. Until 2026-10 the store
+Until 2026-10 the store
 forwarded the old key to the new one instead (`KEY_MOVED`, a forwards
 table in the state and `GsAppHandle:moved-to`); the owner chose the split
 over that machinery.
@@ -1821,9 +1820,9 @@ refine still visibly waits. About +800 lines, 5 days.
 - **Key drift (01-C4).** An object whose unique ID changes keeps its key
   (5.1), so a view of it never has to follow it. What remains is the split:
   an object whose unique ID comes to be another object's key leaves the app
-  under two keys. The `split:` debug line counts it; flow F30 shows one (an
-  installed list's object of `org.flows.Second` beside the details page's
-  object without its branch).
+  under two keys. Flow F30 shows one (an installed list's object of
+  `org.flows.Second` beside the details page's object without its
+  branch).
 - **Out-of-tree plugins.** Signatures stay; a plugin that relied on the UI
   seeing its objects directly would show stale data until a lookup. None is
   known in tree.
