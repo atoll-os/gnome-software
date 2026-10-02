@@ -51,6 +51,8 @@ struct _GsPatch {
 	GPtrArray	*icons;		/* (owned) (element-type GRefString), of GS_MSG_ICON_READY */
 	GPtrArray	*ended;		/* (owned) (nullable) (element-type GsJobEnd), of
 					 * GS_MSG_JOB_FINISHED; %NULL while none ended */
+	GArray		*refused;	/* (owned) (nullable) (element-type guint64), of
+					 * GS_MSG_INTENT; %NULL while none was refused */
 	GHashTable	*icons_seen;	/* (unowned) GRefString set of @icons */
 	GPtrArray	*commands;	/* (owned) (element-type GsCommand) */
 };
@@ -974,6 +976,7 @@ gs_state_apply (GsState *state,
 	changes->icons = g_steal_pointer (&patch->icons);
 	patch->icons = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	changes->ended = g_steal_pointer (&patch->ended);
+	changes->refused = g_steal_pointer (&patch->refused);
 	g_hash_table_remove_all (patch->icons_seen);
 
 	g_hash_table_iter_init (&iter, patch->records);
@@ -1130,6 +1133,7 @@ gs_changeset_free (GsChangeset *changes)
 	g_array_unref (changes->requests);
 	g_ptr_array_unref (changes->icons);
 	g_clear_pointer (&changes->ended, g_ptr_array_unref);
+	g_clear_pointer (&changes->refused, g_array_unref);
 	g_ptr_array_unref (changes->keys);
 	g_array_unref (changes->sources);
 	g_free (changes);
@@ -1174,6 +1178,7 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->upgrades);
 	g_ptr_array_unref (patch->icons);
 	g_clear_pointer (&patch->ended, g_ptr_array_unref);
+	g_clear_pointer (&patch->refused, g_array_unref);
 	g_hash_table_unref (patch->icons_seen);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
@@ -1196,6 +1201,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       !patch->prune &&
 	       patch->icons->len == 0 &&
 	       patch->ended == NULL &&
+	       patch->refused == NULL &&
 	       patch->commands->len == 0;
 }
 
@@ -1425,14 +1431,31 @@ patch_get_can_run_queued (const GsPatch *patch,
 	return patch_get_online (patch, state) && !metered;
 }
 
+/* The id of the job @msg, an operation intent, makes: the one the store
+ * chose when it was posted, or the next one if it chose none */
 static guint64
 patch_take_job_id (GsPatch       *patch,
-		   const GsState *state)
+		   const GsState *state,
+		   const GsMsg   *msg)
 {
-	guint64 id = (patch->next_job_id != 0) ? patch->next_job_id : state->next_job_id;
+	guint64 next = (patch->next_job_id != 0) ? patch->next_job_id : state->next_job_id;
+	guint64 id = (msg->intent.job_id != 0) ? msg->intent.job_id : next;
 
-	patch->next_job_id = id + 1;
+	patch->next_job_id = MAX (next, id + 1);
 	return id;
+}
+
+/* @msg, an operation intent, makes no job: the views which posted it learn
+ * so from the commit by the id the store chose for it */
+static void
+patch_refuse_intent (GsPatch     *patch,
+		     const GsMsg *msg)
+{
+	if (msg->intent.job_id == 0)
+		return;
+	if (patch->refused == NULL)
+		patch->refused = g_array_new (FALSE, FALSE, sizeof (guint64));
+	g_array_append_val (patch->refused, msg->intent.job_id);
 }
 
 /* Calls @func for every job as the patch leaves it. */
@@ -1556,8 +1579,10 @@ reduce_operation_intent (const GsState *state,
 	GsSourceId source = 0;
 	GsJobRecord *job;
 
-	if (asked == NULL)
+	if (asked == NULL) {
+		patch_refuse_intent (patch, msg);
 		return;
+	}
 
 	switch (msg->intent.kind) {
 	case GS_INTENT_INSTALL:
@@ -1599,8 +1624,10 @@ reduce_operation_intent (const GsState *state,
 		if (source == 0 && record != NULL)
 			source = record->source;
 	}
-	if (keys->len == 0)
+	if (keys->len == 0) {
+		patch_refuse_intent (patch, msg);
 		return;
+	}
 
 	/* the plugin runs the operations on one installation one at a time,
 	 * as its long running worker always did, while the rest of a job, such
@@ -1611,7 +1638,7 @@ reduce_operation_intent (const GsState *state,
 	else
 		status = GS_JOB_RUNNING;
 
-	job = gs_job_record_new (patch_take_job_id (patch, state), kind, status, source, keys);
+	job = gs_job_record_new (patch_take_job_id (patch, state, msg), kind, status, source, keys);
 	if (status == GS_JOB_QUEUED_OFFLINE)
 		patch_add_command (patch, GS_COMMAND_PERSIST_OFFLINE_QUEUE, NULL, 0);
 	else if (status == GS_JOB_RUNNING)

@@ -122,7 +122,9 @@ typedef struct {
 		struct {
 			GsIntentKind kind;
 			GPtrArray *keys;	/* (element-type GRefString) (owned) (nullable) */
-			guint64 job_id;		/* for GS_INTENT_CANCEL */
+			guint64 job_id;		/* GS_INTENT_CANCEL: the job to cancel;
+						 * otherwise the id of the job it makes,
+						 * which the store chooses, or 0 */
 		} intent;
 		struct {
 			guint64 job_id;

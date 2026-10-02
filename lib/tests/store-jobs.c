@@ -21,6 +21,7 @@ typedef struct {
 	GPtrArray *commands;	/* (element-type GsCommand), of the last commit */
 	guint job_kinds;	/* of the last commit */
 	GPtrArray *ended;	/* (owned) (nullable) (element-type GsJobEnd), of the last commit */
+	GArray *refused;	/* (owned) (nullable) (element-type guint64), of the last commit */
 } Fixture;
 
 static GRefString *
@@ -97,6 +98,8 @@ post (Fixture *fx, GsMsg *msg)
 	fx->job_kinds = changes->job_kinds;
 	g_clear_pointer (&fx->ended, g_ptr_array_unref);
 	fx->ended = g_steal_pointer (&changes->ended);
+	g_clear_pointer (&fx->refused, g_array_unref);
+	fx->refused = g_steal_pointer (&changes->refused);
 }
 
 static guint
@@ -155,6 +158,7 @@ static void
 fixture_teardown (Fixture *fx, gconstpointer data)
 {
 	g_clear_pointer (&fx->ended, g_ptr_array_unref);
+	g_clear_pointer (&fx->refused, g_array_unref);
 	gs_patch_free (fx->patch);
 	gs_state_free (fx->state);
 }
@@ -558,6 +562,29 @@ test_job_end_outcome (Fixture *fx, gconstpointer data)
 	post (fx, gs_msg_new_job_finished (job_of (fx, 2), 0));
 	g_assert_cmpint (the_end (fx)->outcome, ==, GS_JOB_OUTCOME_OK);
 	g_assert_null (the_end (fx)->error);
+}
+
+/* An intent which the store posted carries the id of the job it makes,
+ * which the reducer gives the job, so the view knows it before the flush;
+ * one which makes none, as every app has a job already, is refused by that
+ * id in the commit */
+static void
+test_intent_job_id (Fixture *fx, gconstpointer data)
+{
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 7));
+	g_assert_cmpuint (job_of (fx, 1), ==, 7);
+	g_assert_null (fx->refused);
+
+	/* the reducer's own ids, of an intent without one, follow it */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	g_assert_cmpuint (job_of (fx, 2), ==, 8);
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (2, 1, 2), 9));
+	g_assert_null (gs_state_lookup_job (fx->state, 9));
+	g_assert_nonnull (fx->refused);
+	g_assert_cmpuint (fx->refused->len, ==, 1);
+	g_assert_cmpuint (g_array_index (fx->refused, guint64, 0), ==, 9);
+	g_assert_cmpuint (job_of (fx, 1), ==, 7);
 }
 
 /* The download of updates is a job: its apps show as downloading with
@@ -1305,6 +1332,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/upgrade-download", test_upgrade_download);
 	ADD ("/store-jobs/kind-changes-installation", test_kind_changes_installation);
 	ADD ("/store-jobs/job-end-outcome", test_job_end_outcome);
+	ADD ("/store-jobs/intent-job-id", test_intent_job_id);
 	ADD ("/store-jobs/update-download", test_update_download);
 	ADD ("/store-jobs/upgrade-trigger", test_upgrade_trigger);
 	ADD ("/store-jobs/downloaded-upgrade-invalidated", test_downloaded_upgrade_invalidated);

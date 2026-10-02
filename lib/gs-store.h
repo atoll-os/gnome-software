@@ -112,7 +112,7 @@ gboolean	 gs_store_bind_handle		(GsStore		*self,
 						 gpointer		 user_data);
 void		 gs_store_unbind_handle		(GsAppHandle		**handle,
 						 gulong			*notify_id);
-GPtrArray	*gs_store_post_intent_for_apps	(GsStore		*self,
+guint64		 gs_store_post_intent_for_apps	(GsStore		*self,
 						 GsIntentKind		 kind,
 						 GsApp * const		*apps,
 						 guint			 n_apps);

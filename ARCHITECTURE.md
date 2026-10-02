@@ -1058,9 +1058,18 @@ Every intent for apps goes through one store call, which notes each
 object as the one its job runs on (7.1) and posts the keys:
 
 ```c
-GPtrArray	*gs_store_post_intent_for_apps	(GsStore *self, GsIntentKind kind,
+guint64		 gs_store_post_intent_for_apps	(GsStore *self, GsIntentKind kind,
 						 GsApp * const *apps, guint n_apps);
 ```
+
+It returns the id of the job the intent makes, which the store chooses
+when it posts the intent and carries on it, so a view which follows its
+job, as the updates section follows its Update All and its downloads,
+knows the job without a flush and without searching the table. The
+reducer gives the job that id; it chooses one itself only for an intent
+posted without one, as the unit tests post them. An intent whose keys all
+have a job already makes none: the commit lists its id in
+`GsChangeset.refused`, and the view stops following it.
 
 | Intent | Reducer |
 |---|---|
@@ -1914,7 +1923,7 @@ refine still visibly waits. About +800 lines, 5 days.
 | `FACTS (source, gens, facts[])` | job ends, operation observer | merge into records; drop older install facts; precedence |
 | `RESULT (query, gens, keys[], truncated)` | list, file-to-app, url-to-app job ends | store the result set; status `READY`; lookups for keys entering or leaving installed results |
 | `SOURCE_CHANGED (source, what, cause, serial)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries, but keep the live results current for an operation's change (5.3) |
-| `INTENT (kind, keys or job id)` | UI | job table (8.2); the kinds are install, uninstall, update, download of updates, download of a distro upgrade, preparation of its install, and cancel |
+| `INTENT (kind, keys, job id)` | UI | job table (8.2); the id of the job it makes, or the job to cancel; the kinds are install, uninstall, update, download of updates, download of a distro upgrade, preparation of its install, and cancel |
 | `NEED (watch or unwatch, key, flags)` | details page | count the watches; a refine command unless fresh or in flight, one per key and batch; asked for again when stale |
 | `NEED (done, key, serial, ok)` | loader, at the end of a refine for a need; runner, with no object | the refine leaves the entry; what it read answers the need if nothing went stale since |
 | `WATCH (query, priority)`, `UNWATCH` | views of result sets | count the watchers; a load (`RUN_QUERY`) if stale and none runs; the keys stay on unwatch |

@@ -415,11 +415,11 @@ test_post_intent_for_apps (void)
 	g_autoptr(GsApp) app = gs_app_new ("org.example.App0");
 	g_autoptr(GsApp) keyless = gs_app_new (NULL);
 	g_autoptr(GRefString) key = NULL;
-	g_autoptr(GPtrArray) keys = NULL;
 	g_autoptr(GPtrArray) intents = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_msg_unref);
 	g_autoptr(GsApp) object = NULL;
 	GsApp *apps[2];
 	GsMsg *msg;
+	guint64 job;
 
 	set_up_flathub_app (app);
 	key = gs_app_key_for_app (app);
@@ -428,13 +428,12 @@ test_post_intent_for_apps (void)
 
 	/* without a key, nothing */
 	apps[0] = keyless;
-	g_assert_null (gs_store_post_intent_for_apps (store, GS_INTENT_INSTALL, apps, 1));
+	g_assert_cmpuint (gs_store_post_intent_for_apps (store, GS_INTENT_INSTALL, apps, 1), ==, 0);
 
+	/* the id of its job is known before the flush */
 	apps[1] = app;
-	keys = gs_store_post_intent_for_apps (store, GS_INTENT_INSTALL, apps, 2);
-	g_assert_nonnull (keys);
-	g_assert_cmpuint (keys->len, ==, 1);
-	g_assert_true (g_ptr_array_index (keys, 0) == key);
+	job = gs_store_post_intent_for_apps (store, GS_INTENT_INSTALL, apps, 2);
+	g_assert_cmpuint (job, !=, 0);
 	object = gs_store_dup_object (store, key);
 	g_assert_true (object == app);
 
@@ -444,6 +443,10 @@ test_post_intent_for_apps (void)
 	g_assert_cmpint (msg->intent.kind, ==, GS_INTENT_INSTALL);
 	g_assert_cmpuint (msg->intent.keys->len, ==, 1);
 	g_assert_true (g_ptr_array_index (msg->intent.keys, 0) == key);
+	g_assert_cmpuint (msg->intent.job_id, ==, job);
+	g_assert_nonnull (gs_state_lookup_job (gs_store_get_state (store), job));
+	g_assert_true (gs_state_lookup_job_for_key (gs_store_get_state (store), key, NULL) ==
+		       gs_state_lookup_job (gs_store_get_state (store), job));
 
 	g_signal_handlers_disconnect_by_func (store, intent_committed_cb, intents);
 }
