@@ -2,10 +2,13 @@
 # changed and the results are looked up again. The rows and the scroll
 # position stay, and the page never shows the spinner (02-S15).
 #
-# Expected to fail until Stage 5 (commit 5.3, the search page on the
-# store's result model): the page's reload removes every row and makes
-# them again (gs_search_page_get_search_cb()), and the reload runs 6 list
-# jobs on the base (wip/stage4), one per page.
+# The base (wip/stage4) removed every row on the page's reload and made
+# them again (gs_search_page_get_search_cb()), and ran 6 list jobs, one
+# per page. The rows pass since Stage 5; the job bound does not: the
+# change comes from no operation of the application, as another program
+# installing an app would, so the Installed and Updates lists, which
+# their pages watch in the background, load again with the search. The
+# Updates list must, as the tab badge counts it (F17).
 #
 # "search tile" matches all 120 generated apps, "Tile 001" on; the page
 # asks for 50 at most, so it shows the row saying how many more there are.
