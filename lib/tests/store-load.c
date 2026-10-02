@@ -62,7 +62,7 @@ commit (Fixture *fx, GsMsg *first, ...)
 	for (guint i = 0; i < commands->len; i++) {
 		const GsCommand *command = g_ptr_array_index (commands, i);
 
-		if (command->type == GS_COMMAND_RUN_LOAD && g_str_equal (command->load, LOAD))
+		if (command->type == GS_COMMAND_RUN_LOAD && g_str_equal (command->key, LOAD))
 			fx->n_runs++;
 	}
 	g_ptr_array_set_size (commands, 0);
@@ -218,34 +218,6 @@ test_invalidate (Fixture *fx, gconstpointer data)
 	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
 	g_assert_false (gs_load_is_stale (lookup (fx), fx->state));
-}
-
-/* A load the view starts itself makes the load current as of its start */
-static void
-test_begin (Fixture *fx, gconstpointer data)
-{
-	commit (fx, load_op (GS_LOAD_OP_BEGIN, FALSE), NULL);
-	g_assert_cmpuint (fx->n_runs, ==, 0);
-	g_assert_true (gs_state_load_is_running (fx->state, LOAD));
-
-	/* the view watches it only once its own load ended */
-	commit (fx, load_op (GS_LOAD_OP_END, TRUE), watch (GS_SOURCE_CHANGED_META), NULL);
-	g_assert_cmpuint (fx->n_runs, ==, 0);
-	g_assert_false (gs_load_is_stale (lookup (fx), fx->state));
-
-	/* a change during a load the view started, then another start
-	 * which drops the first: current as of the second */
-	commit (fx, load_op (GS_LOAD_OP_UNWATCH, FALSE), load_op (GS_LOAD_OP_BEGIN, FALSE), NULL);
-	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
-	commit (fx, load_op (GS_LOAD_OP_BEGIN, FALSE), NULL);
-	commit (fx, load_op (GS_LOAD_OP_END, TRUE), watch (GS_SOURCE_CHANGED_META), NULL);
-	g_assert_cmpuint (fx->n_runs, ==, 0);
-
-	/* a change during it */
-	commit (fx, load_op (GS_LOAD_OP_UNWATCH, FALSE), load_op (GS_LOAD_OP_BEGIN, FALSE), NULL);
-	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
-	commit (fx, load_op (GS_LOAD_OP_END, TRUE), watch (GS_SOURCE_CHANGED_META), NULL);
-	g_assert_cmpuint (fx->n_runs, ==, 1);
 }
 
 /* A declined load stays stale and is loaded when the view watches it
@@ -505,7 +477,6 @@ main (int argc, char **argv)
 	ADD ("burst-coalesced", test_burst_coalesced);
 	ADD ("unwatched", test_unwatched);
 	ADD ("invalidate", test_invalidate);
-	ADD ("begin", test_begin);
 	ADD ("declined", test_declined);
 	ADD ("subject", test_subject);
 	ADD ("remove", test_remove);

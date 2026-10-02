@@ -70,12 +70,12 @@ commit (Fixture *fx, GsMsg *first, ...)
 		const GsCommand *command = g_ptr_array_index (commands, i);
 
 		if (command->type == GS_COMMAND_PROMOTE_QUERY) {
-			g_ptr_array_add (fx->promotes, g_strdup (command->query));
+			g_ptr_array_add (fx->promotes, g_strdup (command->key));
 			continue;
 		}
 		if (command->type != GS_COMMAND_RUN_QUERY)
 			continue;
-		g_ptr_array_add (fx->runs, g_strdup (command->query));
+		g_ptr_array_add (fx->runs, g_strdup (command->key));
 		fx->priority = command->query_priority;
 	}
 	g_ptr_array_set_size (commands, 0);
@@ -141,7 +141,7 @@ test_watch_loads (Fixture *fx, gconstpointer data)
 	g_assert_cmpstr (g_ptr_array_index (fx->runs, 0), ==, QUERY);
 	g_assert_cmpint (fx->priority, ==, GS_QUERY_PRIORITY_FOCUS);
 	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_LOADING);
-	g_assert_cmpuint (gs_result_set_get_n_watchers (lookup (fx)), ==, 1);
+	g_assert_cmpuint (gs_request_get_n_watchers (lookup (fx)), ==, 1);
 
 	/* a second view before the job started: no second load */
 	commit (fx, watch (GS_QUERY_PRIORITY_VISIBLE), NULL);
@@ -163,7 +163,7 @@ test_unwatch_keeps_keys (Fixture *fx, gconstpointer data)
 	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), started (), NULL);
 	commit (fx, result (fx, 3), NULL);
 	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), NULL);
-	g_assert_cmpuint (gs_result_set_get_n_watchers (lookup (fx)), ==, 0);
+	g_assert_cmpuint (gs_request_get_n_watchers (lookup (fx)), ==, 0);
 	g_assert_cmpuint (lookup (fx)->keys->len, ==, 3);
 
 	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS), NULL);
@@ -298,7 +298,7 @@ test_prefetch (Fixture *fx, gconstpointer data)
 	commit (fx, watch (GS_QUERY_PRIORITY_BACKGROUND), unwatch (GS_QUERY_PRIORITY_BACKGROUND), NULL);
 	g_assert_cmpuint (fx->runs->len, ==, 1);
 	g_assert_cmpint (fx->priority, ==, GS_QUERY_PRIORITY_BACKGROUND);
-	g_assert_cmpuint (gs_result_set_get_n_watchers (lookup (fx)), ==, 0);
+	g_assert_cmpuint (gs_request_get_n_watchers (lookup (fx)), ==, 0);
 
 	commit (fx, started (), NULL);
 	commit (fx, result (fx, 5), NULL);
@@ -449,7 +449,7 @@ test_priority (Fixture *fx, gconstpointer data)
 
 	/* an unwatch at a priority nobody watches with changes nothing */
 	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), NULL);
-	g_assert_cmpuint (gs_result_set_get_n_watchers (lookup (fx)), ==, 2);
+	g_assert_cmpuint (gs_request_get_n_watchers (lookup (fx)), ==, 2);
 }
 
 /* The foreground is busy, and the runner holds the prefetch, while a view
@@ -530,12 +530,12 @@ test_watched_not_pruned (Fixture *fx, gconstpointer data)
 
 	load_other_results (fx, 0, GS_STATE_MAX_UNWATCHED_RESULTS + 5);
 	g_assert_nonnull (gs_state_lookup_result (fx->state, QUERY));
-	g_assert_cmpuint (gs_state_get_n_results (fx->state), ==, GS_STATE_MAX_UNWATCHED_RESULTS + 1);
+	g_assert_cmpuint (gs_state_get_n_requests (fx->state, GS_REQUEST_QUERY), ==, GS_STATE_MAX_UNWATCHED_RESULTS + 1);
 
 	/* unwatched now, so used now: the oldest other result goes */
 	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), NULL);
 	g_assert_nonnull (gs_state_lookup_result (fx->state, QUERY));
-	g_assert_cmpuint (gs_state_get_n_results (fx->state), ==, GS_STATE_MAX_UNWATCHED_RESULTS);
+	g_assert_cmpuint (gs_state_get_n_requests (fx->state, GS_REQUEST_QUERY), ==, GS_STATE_MAX_UNWATCHED_RESULTS);
 
 	load_other_results (fx, 1000, GS_STATE_MAX_UNWATCHED_RESULTS);
 	g_assert_null (gs_state_lookup_result (fx->state, QUERY));

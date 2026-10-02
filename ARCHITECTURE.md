@@ -410,10 +410,9 @@ internal cache and gets its fixes inside the plugin (14.2).
 ```c
 struct _GsState {
 	GHashTable	*records;	/* GRefString key → GsAppRecord */
-	GHashTable	*results;	/* GsQueryKey → GsResultSet: keys, status, gens */
+	GHashTable	*requests;	/* (kind, key) → GsRequest: result sets, needs, loads (6.7) */
 	GsJobTable	*jobs;		/* 8.1 */
 	GArray		*sources;	/* GsSourceId → GsGens */
-	GHashTable	*needs;		/* key → GsNeedEntry: fields read, refines running, watches (6.6) */
 	GsEnvironment	*environment;	/* network, metered, filters, app info serial */
 	guint64		 version;	/* increases with every commit */
 };
@@ -613,8 +612,9 @@ cheap to keep (R10).
 **What the state keeps per key.** The record holds only some fields
 (`GS_APP_RECORD_FIELDS`): the reviews, the history, the URLs or the setup
 action are never in it. So the state keeps a need entry per key a need
-asked for (`GsNeedEntry`): the fields a refine read since the entry was
-last stale, the refines which run, and the needs views watch. The entry
+asked for (`GsNeedEntry`, a request of kind `NEED`, 6.7): the fields a
+refine read since the entry was last stale, the refines which run, and
+the needs views watch. The entry
 goes stale when a source's metadata changes or an operation on the key
 ends; a need is fresh if the record and the entry have its fields between
 them. A refine asked for a need is tagged with its serial, and the loader
@@ -641,6 +641,65 @@ commit which replaced it), and says the status of the fields a view needs:
 `NEVER`, `LOADING` (the first refine runs), `READY`, `REFRESHING` (stale,
 a refine runs; what was read is shown meanwhile) or `FAILED`, as a result
 set's status does (9.5).
+
+### 6.7 One table of requests
+
+A view asks the store for three kinds of thing: the result set of a
+query (9.1), the fields of an app (6.6) and a watched load, something it
+loads itself which is not a list, as the overview's categories, the
+distro upgrades or the repositories (9.5). Each is a request
+(`GsRequest`), and the state keeps one table of them, found by kind and
+key:
+
+```c
+struct _GsRequest {
+	GsRequestKind	 kind;		/* QUERY, NEED or LOAD */
+	GRefString	*key;		/* interned: the query's, the app's, the view's name */
+	GsSourceChanged	 deps;		/* the generations its answer can change with */
+	GsGens		 gens;		/* the sums of the generations its answer read */
+	guint		 serial;	/* increases when what it read changed otherwise */
+	guint		 answered_serial;
+	guint		 n_running;	/* jobs dispatched and not ended */
+	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];
+	guint64		 last_used;
+	guint		 loaded : 1, failed : 1, requested : 1, rerun : 1, forced : 1;
+	union {
+		struct { GPtrArray *keys; GHashTable *alternates; ... };	/* QUERY */
+		struct { answered, ever, failed_fields, stale, running, watches };	/* NEED */
+		struct { GRefString *subject; GsGens started_gens; ... };	/* LOAD */
+	};
+};
+```
+
+What every kind shares is reduced once:
+
+- **Staleness.** A request is stale if it was never answered, if its
+  answer read a generation older than the sums of the sources' current
+  ones in a part it depends on (`deps`), or if its `serial` passed the
+  one its answer started at: the end of an operation on its app, or an
+  invalidation of a load, increases it.
+- **Watching.** Views count per priority. A watch asks for a stale
+  request nothing runs for; one asked for at a lower priority which did
+  not start is asked for again at the view's; an unwatch keeps the
+  answer.
+- **Rerun.** A change asks again for every watched request it made
+  stale, and marks one which runs to run once more after it ended: a
+  burst of changes during a run costs one more run. A run which failed is
+  tried again only after a change.
+- **The batch.** A second ask of the same request in one batch merges
+  into the first command, at the higher priority (and, for a need, with
+  the union of the fields).
+- **Pruning.** What no view watches and nothing runs for may be dropped,
+  by kind: up to `GS_STATE_MAX_UNWATCHED_RESULTS` result sets stay, the
+  least recently used dropped first; a need entry goes once what it read
+  is stale; a load only when its view removes it.
+
+Only what a kind answers is its own: a result set's keys, duplicate
+groups and truncation; a need's fields read, its refines and its
+watches, which are per field (6.6) and so go stale by an event rather
+than by a comparison of generations; a load's subject and what the load
+which runs started at. The changeset lists the requests a commit
+replaced or removed (`gs_changeset_has_request()`).
 
 ## 7. The plugin boundary
 
@@ -1605,6 +1664,7 @@ refine still visibly waits. About +800 lines, 5 days.
 | `NEED (watch or unwatch)` | details page | count the watchers; asked for again when stale |
 | `NEED (done, key, serial, outcome)` | loader, at the end of a refine for a need; runner, with no object | the refine leaves the entry; what it read answers the need if nothing went stale since |
 | `WATCH (query, priority)`, `UNWATCH` | views of result sets | count the watchers; a load (`RUN_QUERY`) if stale and none runs; the keys stay on unwatch |
+| `LOAD (watch, unwatch, invalidate, end, remove)` | views with a watched load | as a watched query (6.7); a load (`RUN_LOAD`) the view runs itself |
 | `JOB_STARTED (job, kind, keys)` | loader, when an operation job starts | job `RUNNING` |
 | `JOB_OP_STARTED (job, key, op type)` | operation observer | operation running, progress unknown |
 | `JOB_PROGRESS (job, key, percent)` | operation observer | progress, never going down |

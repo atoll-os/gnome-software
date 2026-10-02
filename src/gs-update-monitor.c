@@ -752,7 +752,7 @@ dup_current_updates (GsUpdateMonitor *monitor)
 	const GsResultSet *result = gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE);
 	g_autoptr(GsAppList) apps = NULL;
 
-	if (result == NULL || result->n_loading > 0 || !gs_result_set_is_current (result, state))
+	if (result == NULL || result->n_running > 0 || !gs_result_set_is_current (result, state))
 		return NULL;
 
 	apps = gs_app_list_new ();

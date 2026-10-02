@@ -45,62 +45,6 @@ typedef enum {
 	GS_RESULT_STATUS_FAILED,	/* the last load failed; the keys are the last ones, if any */
 } GsResultStatus;
 
-typedef struct {
-	gatomicrefcount	 ref_count;
-	gchar		*query;
-	GsSourceChanged	 deps;		/* the generations its keys can change with, from
-					 * @query alone (ARCHITECTURE.md, 9.1) */
-	GsSourceId	 source;
-	GsGens		 gens;		/* the sums of the generations of every source the
-					 * result was read at, both whatever @deps says */
-	gboolean	 installed;	/* whether the query lists installed apps */
-	GPtrArray	*keys;		/* (element-type GRefString), in order, never modified */
-	GHashTable	*alternates;	/* (nullable) (element-type GRefString GPtrArray), never
-					 * modified: each key of a group of duplicates of which
-					 * @keys holds the installed one → the group's keys,
-					 * in the order of priority; the reducer chooses from
-					 * the records (9.1) */
-	GPtrArray	*candidates;	/* (nullable) (element-type GRefString), never modified:
-					 * every key of the load, @keys as it listed them and the
-					 * other keys of @alternates; %NULL without @alternates */
-	gboolean	 truncated;	/* more apps matched than @keys holds */
-	guint		 size_peak;	/* how many apps matched, at least @keys->len */
-	gboolean	 loaded;	/* whether a load ever returned keys */
-	gboolean	 keys_only;	/* the last load posted no records of its keys (a prefetch) */
-	gboolean	 failed;	/* whether the last load which ended failed */
-	guint		 n_loading;	/* list jobs dispatched and not ended */
-	guint64		 last_used;	/* when a load or a view last used it, to prune */
-	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views showing it, per priority */
-	gboolean	 requested;	/* a GS_COMMAND_RUN_QUERY whose job did not start yet,
-					 * or a GS_COMMAND_PROMOTE_QUERY */
-	GsQueryPriority	 requested_priority;	/* the priority it was asked for with */
-	gboolean	 rerun;		/* a source changed while it loaded */
-} GsResultSet;
-
-/* A view's watched load (ARCHITECTURE.md, 9.5): something a view loads
- * itself which is not the result of a list-apps query, such as the
- * overview's categories or the distro upgrades. The view says what it
- * reads, and the store says when to load it: while a view watches it and
- * it is stale, one load at a time, so that a burst of changes during a
- * load costs one more load. The view does the loading and keeps what it
- * loaded; the state keeps only when it was loaded. */
-typedef struct {
-	gchar		*key;
-	GsSourceChanged	 deps;		/* the generations it reads */
-	GRefString	*subject;	/* (nullable), an app whose operations change what it reads */
-	gboolean	 watched;	/* a view shows it */
-	gboolean	 loaded;	/* a load ended */
-	GsGens		 gens;		/* the sums of the generations the last ended load
-					 * started at */
-	guint		 serial;	/* increases when what it reads changed otherwise:
-					 * invalidated, or an operation on @subject ended */
-	guint		 loaded_serial;	/* @serial when the last ended load started */
-	gboolean	 running;	/* a load was asked for, or begun, and did not end */
-	gboolean	 forced;	/* invalidated to load even if unwatched */
-	GsGens		 started_gens;	/* @gens and @serial when the last load started */
-	guint		 started_serial;
-} GsLoad;
-
 /* What a view shows of the fields it needs of a key (ARCHITECTURE.md,
  * 6.6), as a result set's status says what it shows of its keys (9.5).
  * Only LOADING is a reason for a spinner: REFRESHING has what was read
@@ -119,7 +63,7 @@ typedef struct {
 	GsPluginRefineRequireFlags	 flags;
 	gboolean			 lookup_state;
 	GsGens				 sums;	/* the sums of the sources' generations when asked for */
-	guint				 ops;	/* the entry's @ops when asked for */
+	guint				 serial_at;	/* the entry's @serial when asked for */
 } GsNeedRefine;
 
 /* A need a view watches: asked for again whenever it goes stale */
@@ -130,28 +74,120 @@ typedef struct {
 	guint				 n_watchers;
 } GsNeedWatch;
 
-/* What the needs of the views know of one key (ARCHITECTURE.md, 6.6): the
- * fields a refine read, whether that is stale, the refines which run and
- * the needs views watch. The record says what the fields are, as far as it
- * holds them; this says what was read, also of the fields it does not
- * hold, such as the reviews. Immutable once published; the reducer
- * replaces it. */
-typedef struct {
-	gatomicrefcount			 ref_count;
-	GRefString			*key;
-	GsPluginRefineRequireFlags	 answered;	/* read since the entry was last stale */
-	GsPluginRefineRequireFlags	 ever;		/* read by any refine */
-	GsPluginRefineRequireFlags	 failed;	/* asked for by a refine which failed, since
-							 * the entry was last stale and not read since */
-	gboolean			 stale;		/* the metadata changed, or an operation on the
-							 * key ended, since @answered was asked for */
-	guint				 ops;		/* operations on the key which ended */
-	GArray				*running;	/* (element-type GsNeedRefine) */
-	GArray				*watches;	/* (element-type GsNeedWatch) */
-} GsNeedEntry;
+/* What a view asks the store for (ARCHITECTURE.md, 6.7): a request. The
+ * state keeps one table of them, found by kind and key; what is common to
+ * every kind, being watched, going stale, running and ending, is reduced
+ * once for all of them, and only what a kind answers is its own. A
+ * request is immutable once published; the reducer replaces it. */
+typedef enum {
+	GS_REQUEST_QUERY,	/* the result set of a query (9.1); @key is the query's */
+	GS_REQUEST_NEED,	/* the fields views need of an app (6.6); @key is the app's */
+	GS_REQUEST_LOAD,	/* a view's watched load (9.5); @key is the view's name for it */
+} GsRequestKind;
 
-GsNeedEntry		*gs_need_entry_ref	(GsNeedEntry		*entry);
-void			 gs_need_entry_unref	(GsNeedEntry		*entry);
+/* What the table finds a request by */
+typedef struct {
+	GsRequestKind	 kind;
+	GRefString	*key;
+} GsRequestId;
+
+typedef struct _GsRequest GsRequest;
+
+struct _GsRequest {
+	union {
+		GsRequestId	 id;
+		struct {
+			GsRequestKind	 kind;
+			GRefString	*key;
+		};
+	};
+	gatomicrefcount	 ref_count;
+	GsSourceChanged	 deps;		/* the generations its answer can change with */
+	GsGens		 gens;		/* the sums of the generations of every source its
+					 * answer was read at, both whatever @deps says */
+	guint		 serial;	/* increases when what it read changed otherwise than
+					 * by a generation: an operation on its app ended, or
+					 * it was invalidated */
+	guint		 answered_serial;	/* @serial when what answered it started */
+	guint		 n_running;	/* jobs for it dispatched and not ended */
+	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views watching it, per priority */
+	guint64		 last_used;	/* when a view last used it, to prune */
+	guint		 loaded : 1;	/* whether it was ever answered */
+	guint		 failed : 1;	/* whether the last job for it which ended failed */
+	guint		 requested : 1;	/* a command asked for it whose job did not start yet */
+	guint		 rerun : 1;	/* what it reads changed while it ran */
+	guint		 forced : 1;	/* to be asked for even if no view watches it */
+	guint		 requested_priority : 2;	/* (type GsQueryPriority) the priority it
+							 * was asked for with */
+	union {
+		/* GS_REQUEST_QUERY: the keys of the last load, @deps from
+		 * the query's key alone (9.1) */
+		struct {
+			GPtrArray	*keys;		/* (element-type GRefString), in order,
+							 * never modified */
+			GHashTable	*alternates;	/* (nullable) (element-type GRefString
+							 * GPtrArray), never modified: each key of
+							 * a group of duplicates of which @keys
+							 * holds the installed one → the group's
+							 * keys, in the order of priority; the
+							 * reducer chooses from the records (9.1) */
+			GPtrArray	*candidates;	/* (nullable) (element-type GRefString),
+							 * never modified: every key of the load,
+							 * @keys as it listed them and the other
+							 * keys of @alternates; %NULL without
+							 * @alternates */
+			guint		 size_peak;	/* how many apps matched, at least @keys->len */
+			guint		 installed : 1;	/* whether the query lists installed apps */
+			guint		 truncated : 1;	/* more apps matched than @keys holds */
+			guint		 keys_only : 1;	/* the last load posted no records of its
+							 * keys (a prefetch) */
+		};
+		/* GS_REQUEST_NEED: the fields a refine read, whether that is
+		 * stale, the refines which run and the needs views watch. The
+		 * record says what the fields are, as far as it holds them;
+		 * this says what was read, also of the fields it does not
+		 * hold, such as the reviews. */
+		struct {
+			GsPluginRefineRequireFlags	 answered;	/* read since it was last stale */
+			GsPluginRefineRequireFlags	 ever;		/* read by any refine */
+			GsPluginRefineRequireFlags	 failed_fields;	/* asked for by a refine which
+									 * failed, since it was last
+									 * stale and not read since */
+			gboolean			 stale;		/* the metadata changed, or an
+									 * operation on the key ended,
+									 * since @answered was asked for */
+			GArray				*running;	/* (element-type GsNeedRefine) */
+			GArray				*watches;	/* (element-type GsNeedWatch) */
+		};
+		/* GS_REQUEST_LOAD: something a view loads itself which is
+		 * not the result of a list-apps query, such as the overview's
+		 * categories or the distro upgrades. The view says what it
+		 * reads, and the store says when to load it: while a view
+		 * watches it and it is stale, one load at a time, so that a
+		 * burst of changes during a load costs one more load. The
+		 * view does the loading and keeps what it loaded; the state
+		 * keeps only when it was loaded. */
+		struct {
+			GRefString	*subject;	/* (nullable), an app whose operations
+							 * change what it reads */
+			GsGens		 started_gens;	/* the sums of the generations, and */
+			guint		 started_serial;	/* @serial, when the last load started */
+		};
+	};
+};
+
+/* What the needs of the views know of one key */
+typedef GsRequest GsNeedEntry;
+
+/* The result set of a query, which a view shows (9.1) */
+typedef GsRequest GsResultSet;
+
+/* A view's watched load (9.5) */
+typedef GsRequest GsLoad;
+
+GsRequest		*gs_request_ref		(GsRequest		*request);
+guint			 gs_request_get_n_watchers	(const GsRequest	*request);
+void			 gs_request_unref	(GsRequest		*request);
 GsNeedStatus		 gs_need_entry_get_status	(const GsNeedEntry	*entry,
 							 GsPluginRefineRequireFlags flags);
 
@@ -169,16 +205,15 @@ typedef enum {
 typedef struct {
 	GsCommandType	 type;
 	GsSourceId	 source;
-	GRefString	*key;		/* (nullable) */
+	GRefString	*key;		/* (nullable), an app's, or the request's with
+					 * GS_COMMAND_RUN_QUERY, GS_COMMAND_PROMOTE_QUERY and
+					 * GS_COMMAND_RUN_LOAD */
 	guint64		 job_id;	/* for the job commands */
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
 	guint64		 need_serial;	/* GS_COMMAND_REFINE: the refine's, for its GS_NEED_OP_DONE */
-	gchar		*query;		/* (nullable), GS_COMMAND_RUN_QUERY and
-					 * GS_COMMAND_PROMOTE_QUERY: the query's key */
 	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY and GS_COMMAND_PROMOTE_QUERY */
-	gchar		*load;		/* (nullable), GS_COMMAND_RUN_LOAD: the load's key */
 } GsCommand;
 
 typedef struct _GsState GsState;
@@ -186,15 +221,18 @@ typedef struct _GsPatch GsPatch;
 
 /* What a commit changed. */
 typedef struct {
-	GPtrArray	*keys;		/* (element-type GRefString), records replaced, or in a changed job */
-	GPtrArray	*queries;	/* (element-type utf8), result sets replaced */
+	GPtrArray	*keys;		/* (element-type GRefString), records replaced, in a changed
+					 * job, or whose need entry was replaced */
+	GArray		*requests;	/* (element-type GsRequestId), requests replaced or removed */
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
-	GPtrArray	*loads;		/* (element-type utf8), watched loads replaced or removed */
 	GPtrArray	*moved;		/* (element-type GRefString), keys whose forward was added,
 					 * replaced or forgotten (gs_state_lookup_forward()) */
 } GsChangeset;
 
+gboolean		 gs_changeset_has_request	(const GsChangeset	*changes,
+							 GsRequestKind		 kind,
+							 const gchar		*key);
 gboolean		 gs_changeset_has_query	(const GsChangeset	*changes,
 						 const gchar		*query);
 gboolean		 gs_changeset_has_load	(const GsChangeset	*changes,
@@ -203,14 +241,11 @@ gboolean		 gs_changeset_has_load	(const GsChangeset	*changes,
 gboolean		 gs_load_is_stale	(const GsLoad		*load,
 						 const GsState		*state);
 
-GsResultSet		*gs_result_set_ref	(GsResultSet		*result);
-void			 gs_result_set_unref	(GsResultSet		*result);
 GsResultStatus		 gs_result_set_get_status	(const GsResultSet	*result);
 gboolean		 gs_result_set_is_current	(const GsResultSet	*result,
 							 const GsState		*state);
 gboolean		 gs_result_set_is_stale	(const GsResultSet	*result,
 						 const GsState		*state);
-guint			 gs_result_set_get_n_watchers	(const GsResultSet	*result);
 GPtrArray		*gs_result_set_get_candidates	(const GsResultSet	*result);
 GsSourceChanged		 gs_query_get_deps	(const gchar		*query);
 gboolean		 gs_result_set_is_foreground	(const GsResultSet	*result);
@@ -229,6 +264,9 @@ GsResultStatus		 gs_state_get_result_status	(const GsState		*state,
 							 const gchar		*query);
 const GsNeedEntry	*gs_state_lookup_need	(const GsState		*state,
 						 GRefString		*key);
+const GsRequest		*gs_state_lookup_request	(const GsState		*state,
+							 GsRequestKind		 kind,
+							 const gchar		*key);
 const GsLoad		*gs_state_lookup_load	(const GsState		*state,
 						 const gchar		*key);
 gboolean		 gs_state_load_is_running	(const GsState		*state,
@@ -242,7 +280,8 @@ void			 gs_state_get_gens	(const GsState		*state,
 GArray			*gs_state_dup_gens	(const GsState		*state);
 guint32			 gs_gens_array_sum_install	(GArray		*gens_array);
 guint32			 gs_gens_array_sum_meta	(GArray		*gens_array);
-guint			 gs_state_get_n_results	(const GsState		*state);
+guint			 gs_state_get_n_requests	(const GsState		*state,
+							 GsRequestKind		 kind);
 guint64			 gs_state_get_version	(const GsState		*state);
 guint			 gs_state_get_n_records	(const GsState		*state);
 gboolean		 gs_state_get_online	(const GsState		*state);
@@ -286,8 +325,7 @@ void			 gs_reduce		(const GsState		*state,
 						 const GsMsg		*msg,
 						 GsPatch		*patch);
 
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsResultSet, gs_result_set_unref)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsNeedEntry, gs_need_entry_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsRequest, gs_request_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsState, gs_state_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsPatch, gs_patch_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsChangeset, gs_changeset_free)

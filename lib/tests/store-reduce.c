@@ -202,7 +202,7 @@ test_result_status (void)
 	result = gs_state_lookup_result (state, "is-installed");
 	g_assert_cmpint (gs_result_set_get_status (result), ==, GS_RESULT_STATUS_LOADING);
 	g_assert_cmpuint (result->keys->len, ==, 0);
-	g_assert_cmpuint (c1->queries->len, ==, 1);
+	g_assert_true (gs_changeset_has_query (c1, "is-installed"));
 
 	c2 = commit (state, patch, 1, loaded);
 	result = gs_state_lookup_result (state, "is-installed");
@@ -350,7 +350,7 @@ test_results_pruned (void)
 		}
 	}
 
-	g_assert_cmpuint (gs_state_get_n_results (state), ==, GS_STATE_MAX_UNWATCHED_RESULTS + 3);
+	g_assert_cmpuint (gs_state_get_n_requests (state, GS_REQUEST_QUERY), ==, GS_STATE_MAX_UNWATCHED_RESULTS + 3);
 	g_assert_nonnull (gs_state_lookup_result (state, GS_QUERY_INSTALLED));
 	g_assert_nonnull (gs_state_lookup_result (state, GS_QUERY_FOR_UPDATE));
 	g_assert_nonnull (gs_state_lookup_result (state, "keywords=loading"));

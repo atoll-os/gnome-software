@@ -61,7 +61,7 @@ gs_msg_new_result (GsSourceId    source,
 {
 	GsMsg *msg = msg_new (GS_MSG_RESULT, source, gens);
 
-	msg->result.query = g_strdup (query);
+	msg->result.query = g_ref_string_new_intern (query);
 	msg->result.keys = keys;
 	msg->result.installed = installed;
 	msg->result.size_peak = keys->len;
@@ -113,7 +113,7 @@ gs_msg_new_result_started (const gchar *query,
 {
 	GsMsg *msg = msg_new (GS_MSG_RESULT_STARTED, 0, NULL);
 
-	msg->result.query = g_strdup (query);
+	msg->result.query = g_ref_string_new_intern (query);
 	msg->result.installed = installed;
 	return msg;
 }
@@ -131,7 +131,7 @@ gs_msg_new_result_failed (const gchar *query)
 {
 	GsMsg *msg = msg_new (GS_MSG_RESULT_FAILED, 0, NULL);
 
-	msg->result.query = g_strdup (query);
+	msg->result.query = g_ref_string_new_intern (query);
 	return msg;
 }
 
@@ -382,7 +382,7 @@ gs_msg_new_watch (const gchar     *query,
 {
 	GsMsg *msg = msg_new (GS_MSG_WATCH, 0, NULL);
 
-	msg->watch.query = g_strdup (query);
+	msg->watch.query = g_ref_string_new_intern (query);
 	msg->watch.installed = installed;
 	msg->watch.priority = priority;
 	return msg;
@@ -401,7 +401,7 @@ gs_msg_new_unwatch (const gchar     *query,
 {
 	GsMsg *msg = msg_new (GS_MSG_UNWATCH, 0, NULL);
 
-	msg->watch.query = g_strdup (query);
+	msg->watch.query = g_ref_string_new_intern (query);
 	msg->watch.priority = priority;
 	return msg;
 }
@@ -427,7 +427,7 @@ gs_msg_new_load (GsLoadOp         op,
 {
 	GsMsg *msg = msg_new (GS_MSG_LOAD, 0, NULL);
 
-	msg->load.key = g_strdup (key);
+	msg->load.key = g_ref_string_new_intern (key);
 	msg->load.op = op;
 	msg->load.deps = deps;
 	msg->load.subject = (subject != NULL) ? g_ref_string_acquire (subject) : NULL;
@@ -481,7 +481,7 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_RESULT:
 	case GS_MSG_RESULT_STARTED:
 	case GS_MSG_RESULT_FAILED:
-		g_free (msg->result.query);
+		g_clear_pointer (&msg->result.query, g_ref_string_release);
 		g_clear_pointer (&msg->result.keys, g_ptr_array_unref);
 		g_clear_pointer (&msg->result.alternates, g_hash_table_unref);
 		g_clear_pointer (&msg->result.candidates, g_ptr_array_unref);
@@ -504,10 +504,10 @@ gs_msg_unref (GsMsg *msg)
 		break;
 	case GS_MSG_WATCH:
 	case GS_MSG_UNWATCH:
-		g_free (msg->watch.query);
+		g_clear_pointer (&msg->watch.query, g_ref_string_release);
 		break;
 	case GS_MSG_LOAD:
-		g_free (msg->load.key);
+		g_clear_pointer (&msg->load.key, g_ref_string_release);
 		g_clear_pointer (&msg->load.subject, g_ref_string_release);
 		break;
 	case GS_MSG_KEY_MOVED:

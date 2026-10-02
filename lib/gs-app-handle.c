@@ -312,7 +312,7 @@ gs_app_handle_finalize (GObject *object)
 	g_clear_pointer (&self->key, g_ref_string_release);
 	g_clear_pointer (&self->record, gs_app_record_unref);
 	g_clear_pointer (&self->moved_to, g_ref_string_release);
-	g_clear_pointer (&self->need, gs_need_entry_unref);
+	g_clear_pointer (&self->need, gs_request_unref);
 
 	G_OBJECT_CLASS (gs_app_handle_parent_class)->finalize (object);
 }
@@ -629,9 +629,9 @@ gs_app_handle_set_need (GsAppHandle       *self,
 	/* entries are replaced, never modified, so compared by pointer */
 	if (self->need == need)
 		return;
-	g_clear_pointer (&self->need, gs_need_entry_unref);
+	g_clear_pointer (&self->need, gs_request_unref);
 	if (need != NULL)
-		self->need = gs_need_entry_ref ((GsNeedEntry *) need);
+		self->need = gs_request_ref ((GsRequest *) need);
 	notify (self, PROP_NEED);
 }
 
