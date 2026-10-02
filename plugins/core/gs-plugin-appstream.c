@@ -90,17 +90,9 @@ gs_plugin_appstream_build_silo (GsSiloWrapper *wrapper,
 static void
 gs_plugin_appstream_init (GsPluginAppstream *self)
 {
-	GApplication *application = g_application_get_default ();
-
 	/* require settings */
 	self->settings = g_settings_new ("org.gnome.software");
 	self->silo_wrapper = gs_silo_wrapper_new (gs_plugin_appstream_build_silo, self, NULL);
-
-	/* Can be NULL when running the tests */
-	if (application) {
-		g_signal_connect_object (application, "repository-changed",
-			G_CALLBACK (gs_plugin_update_cache_state_for_repository), self, G_CONNECT_SWAPPED);
-	}
 
 	g_signal_connect (self, "notify::cpu-priority",
 			  G_CALLBACK (notify_cpu_priority_cb), NULL);

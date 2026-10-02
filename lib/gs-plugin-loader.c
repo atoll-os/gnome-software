@@ -966,7 +966,6 @@ gs_plugin_loader_repository_changed_cb (GsPlugin *plugin,
 					GsPluginLoader *plugin_loader)
 {
 	GApplication *application = g_application_get_default ();
-	GsPlugin *appstream;
 
 	/* Can be NULL when running the tests */
 	if (application) {
@@ -976,11 +975,9 @@ gs_plugin_loader_repository_changed_cb (GsPlugin *plugin,
 	}
 
 	/* the apps of the repository change state, not what is known about
-	 * them; AppStream has updated the state it caches for them above */
+	 * them: the store looks up the ones views show, and the plugin's
+	 * objects keep their state until then */
 	gs_plugin_loader_post_source_changed (plugin_loader, plugin, GS_SOURCE_CHANGED_INSTALL);
-	appstream = gs_plugin_loader_find_plugin (plugin_loader, "appstream");
-	if (appstream != NULL && appstream != plugin)
-		gs_plugin_loader_post_source_changed_by (plugin_loader, appstream, GS_SOURCE_CHANGED_INSTALL, plugin);
 }
 
 static void
