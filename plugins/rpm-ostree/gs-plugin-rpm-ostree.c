@@ -755,6 +755,9 @@ typedef struct {
 	GError *error;
 	GMainContext *context;
 	GsApp *app;
+	/* the apps downloading, which show the download's progress; it
+	 * reaches them on the thread running the transaction, as the signals
+	 * are dispatched in its thread-default context */
 	GsAppList *download_progress_list;
 	gboolean complete;
 	gboolean owner_changed;
@@ -788,8 +791,6 @@ static void
 transaction_progress_end (TransactionProgress *self)
 {
 	self->complete = TRUE;
-	if (self->download_progress_list)
-		gs_app_list_override_progress (self->download_progress_list, GS_APP_PROGRESS_UNKNOWN);
 	g_main_context_wakeup (self->context);
 }
 
@@ -827,8 +828,8 @@ on_transaction_progress (GDBusProxy *proxy,
 
 		if (tp->app != NULL)
 			gs_app_set_progress (tp->app, (guint) percentage);
-		if (tp->download_progress_list)
-			gs_app_list_override_progress (tp->download_progress_list, (guint) percentage);
+		for (guint i = 0; tp->download_progress_list != NULL && i < gs_app_list_length (tp->download_progress_list); i++)
+			gs_app_set_progress (gs_app_list_index (tp->download_progress_list, i), (guint) percentage);
 	} else if (g_strcmp0 (signal_name, "Finished") == 0) {
 		if (tp->error == NULL) {
 			g_autofree gchar *error_message = NULL;
@@ -1584,6 +1585,62 @@ gs_plugin_rpm_ostree_update_apps_async (GsPlugin                           *plug
 				update_apps_thread_cb, g_steal_pointer (&task));
 }
 
+/* Sets the apps of @apps downloading, as an upgrade download does, so the
+ * store follows the download of updates as an operation on them; its
+ * progress is reported on them (TransactionProgress). Returns the apps, with
+ * their states before in @out_prior_states. */
+static GsAppList *
+set_apps_downloading (GsAppList  *apps,
+		      GArray    **out_prior_states)
+{
+	GsAppList *downloading = gs_app_list_new ();
+	GArray *prior_states;
+
+	for (guint i = 0; i < gs_app_list_length (apps); i++) {
+		GsApp *app = gs_app_list_index (apps, i);
+
+		if (!gs_app_has_quirk (app, GS_APP_QUIRK_IS_PROXY))
+			gs_app_list_add (downloading, app);
+	}
+
+	prior_states = g_array_sized_new (FALSE, FALSE, sizeof (GsAppState),
+					  gs_app_list_length (downloading));
+	for (guint i = 0; i < gs_app_list_length (downloading); i++) {
+		GsApp *app = gs_app_list_index (downloading, i);
+		GsAppState state = gs_app_get_state (app);
+
+		g_array_append_val (prior_states, state);
+		gs_app_set_state (app, GS_APP_STATE_DOWNLOADING);
+	}
+
+	*out_prior_states = prior_states;
+	return downloading;
+}
+
+/* The apps of set_apps_downloading() leave the download state: the one
+ * they had on success, the recovered one on failure or cancellation, as
+ * after a failed upgrade download. @downloading is %NULL if no app was set
+ * downloading. */
+static void
+unset_apps_downloading (GsAppList *downloading,
+			GArray    *prior_states,
+			gboolean   success)
+{
+	if (downloading == NULL)
+		return;
+
+	for (guint i = 0; i < gs_app_list_length (downloading); i++) {
+		GsApp *app = gs_app_list_index (downloading, i);
+
+		if (!success) {
+			gs_app_set_state_recover (app);
+			continue;
+		}
+		gs_app_set_progress (app, GS_APP_PROGRESS_UNKNOWN);
+		gs_app_set_state (app, g_array_index (prior_states, GsAppState, i));
+	}
+}
+
 /* Run in @worker. */
 static void
 update_apps_thread_cb (GTask        *task,
@@ -1610,6 +1667,8 @@ update_apps_thread_cb (GTask        *task,
 		g_autofree gchar *transaction_address = NULL;
 		g_autoptr(GVariant) options = NULL;
 		g_autoptr(TransactionProgress) tp = transaction_progress_new ();
+		g_autoptr(GsAppList) downloading = NULL;
+		g_autoptr(GArray) prior_states = NULL;
 		gboolean done;
 
 		if (!gs_rpmostree_wait_for_ongoing_transaction_end (sysroot_proxy, cancellable, &local_error)) {
@@ -1617,7 +1676,13 @@ update_apps_thread_cb (GTask        *task,
 			return;
 		}
 
-		tp->download_progress_list = g_object_ref (data->apps);
+		/* only a download is an operation of its own: an update
+		 * which applies its download keeps the apps updatable, which
+		 * is what decides the trigger below, until it is applied */
+		if (data->flags & GS_PLUGIN_UPDATE_APPS_FLAGS_NO_APPLY) {
+			downloading = set_apps_downloading (data->apps, &prior_states);
+			tp->download_progress_list = g_object_ref (downloading);
+		}
 		tp->plugin = g_object_ref (plugin);
 
 		/* respect the NO_APPLY flag for user-initiated updates, and prepare the update
@@ -1639,12 +1704,14 @@ update_apps_thread_cb (GTask        *task,
 				if (g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_BUSY)) {
 					g_clear_error (&local_error);
 					if (!gs_rpmostree_wait_for_ongoing_transaction_end (sysroot_proxy, cancellable, &local_error)) {
+						unset_apps_downloading (downloading, prior_states, FALSE);
 						gs_rpm_ostree_task_return_error_with_gui (self, task, data->event_callback, data->event_user_data, g_steal_pointer (&local_error), _("Failed to wait on transaction end before download: "), interactive);
 						return;
 					}
 					done = FALSE;
 					continue;
 				}
+				unset_apps_downloading (downloading, prior_states, FALSE);
 				gs_rpmostree_error_convert (&local_error);
 				gs_rpm_ostree_task_return_error_with_gui (self, task, data->event_callback, data->event_user_data, g_steal_pointer (&local_error), _("Failed to download updates: "), interactive);
 				return;
@@ -1657,13 +1724,11 @@ update_apps_thread_cb (GTask        *task,
 								 interactive,
 		                                                 cancellable,
 		                                                 &local_error)) {
-			gs_app_list_override_progress (data->apps, GS_APP_PROGRESS_UNKNOWN);
+			unset_apps_downloading (downloading, prior_states, FALSE);
 			gs_rpmostree_error_convert (&local_error);
 			gs_rpm_ostree_task_return_error_with_gui (self, task, data->event_callback, data->event_user_data, g_steal_pointer (&local_error), _("Failed to download updates: "), interactive);
 			return;
 		}
-
-		gs_app_list_override_progress (data->apps, GS_APP_PROGRESS_UNKNOWN);
 
 		for (guint i = 0; i < gs_app_list_length (data->apps); i++) {
 			GsApp *app = gs_app_list_index (data->apps, i);
@@ -1680,6 +1745,9 @@ update_apps_thread_cb (GTask        *task,
 					gs_app_set_size_download (app_tmp, GS_SIZE_TYPE_VALID, 0);
 			}
 		}
+
+		/* after the sizes, so the end of the download reports them */
+		unset_apps_downloading (downloading, prior_states, TRUE);
 	}
 
 	/* Doing updates is only a case of triggering the deploy of a
