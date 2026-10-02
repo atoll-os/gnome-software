@@ -217,13 +217,16 @@ request_value_free (gpointer value)
  * gs_request_get_n_watchers:
  * @request: a request
  *
- * Returns: how many views watch @request, at any priority
+ * Returns: how many views watch @request, at any priority; for a need
+ *   entry, how many different needs of it views watch
  */
 guint
 gs_request_get_n_watchers (const GsRequest *request)
 {
 	guint n = 0;
 
+	if (request->kind == GS_REQUEST_NEED)
+		return request->watches->len;
 	for (guint i = 0; i < GS_QUERY_PRIORITY_LAST; i++)
 		n += request->n_watchers[i];
 	return n;
@@ -1354,6 +1357,20 @@ patch_add_command (GsPatch       *patch,
 	g_ptr_array_add (patch->commands, command);
 }
 
+/* Whether the batch asks for a lookup of @key already */
+static gboolean
+patch_asks_lookup (const GsPatch *patch,
+		   GRefString    *key)
+{
+	for (guint i = 0; i < patch->commands->len; i++) {
+		const GsCommand *command = g_ptr_array_index (patch->commands, i);
+
+		if (command->type == GS_COMMAND_LOOKUP_STATE && command->key == key)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static gboolean
 patch_get_online (const GsPatch *patch,
 		  const GsState *state)
@@ -2135,33 +2152,22 @@ patch_next_need_serial (GsPatch       *patch,
 	return serial;
 }
 
-/* The fields @record has, read at @current, and with @lookup_state only
- * if its state was looked up at @current too */
+/* The fields @record has, read at @current */
 static GsPluginRefineRequireFlags
 need_record_has (const GsAppRecord *record,
-		 gboolean           lookup_state,
 		 const GsGens      *current)
 {
 	if (record == NULL || record->meta->gen < current->meta)
 		return 0;
-	if (!lookup_state)
-		return record->have;
-	if (record->install == NULL ||
-	    record->install->provenance < GS_PROVENANCE_LOOKUP ||
-	    record->install->gen < current->install)
-		return 0;
 	return record->have;
 }
 
-/* Whether a refine read @flags of @entry's key since it was last stale; a
- * looked-up state is fresh only by the record (need_record_has()) */
+/* Whether a refine read @flags of @entry's key since it was last stale */
 static gboolean
 need_entry_covers (const GsNeedEntry          *entry,
-		   GsPluginRefineRequireFlags  flags,
-		   gboolean                    lookup_state)
+		   GsPluginRefineRequireFlags  flags)
 {
-	return entry != NULL && !lookup_state && !entry->stale &&
-	       (entry->answered & flags) == flags;
+	return entry != NULL && !entry->stale && (entry->answered & flags) == flags;
 }
 
 /* Whether @refine, of @entry, reads what the sources hold at @sums, and
@@ -2169,12 +2175,9 @@ need_entry_covers (const GsNeedEntry          *entry,
 static gboolean
 need_refine_is_current (const GsNeedRefine *refine,
 			const GsNeedEntry  *entry,
-			const GsGens       *sums,
-			gboolean            lookup_state)
+			const GsGens       *sums)
 {
-	return refine->sums.meta >= sums->meta &&
-	       refine->serial_at == entry->serial &&
-	       (!lookup_state || refine->sums.install >= sums->install);
+	return refine->sums.meta >= sums->meta && refine->serial_at == entry->serial;
 }
 
 /* Whether a refine of @entry runs which reads @flags; with @sums, only
@@ -2182,15 +2185,14 @@ need_refine_is_current (const GsNeedRefine *refine,
 static gboolean
 need_refine_runs_for (const GsNeedEntry          *entry,
 		      GsPluginRefineRequireFlags  flags,
-		      gboolean                    lookup_state,
 		      const GsGens               *sums)
 {
 	for (guint i = 0; entry != NULL && i < entry->running->len; i++) {
 		const GsNeedRefine *refine = &g_array_index (entry->running, GsNeedRefine, i);
 
-		if (sums != NULL && !need_refine_is_current (refine, entry, sums, lookup_state))
+		if (sums != NULL && !need_refine_is_current (refine, entry, sums))
 			continue;
-		if ((refine->flags & flags) == flags && (refine->lookup_state || !lookup_state))
+		if ((refine->flags & flags) == flags)
 			return TRUE;
 	}
 	return FALSE;
@@ -2228,15 +2230,13 @@ need_entry_find_refine (const GsNeedEntry *entry,
 
 /* Asks for a refine of @flags of @entry, an unpublished copy. The batch
  * asks for one refine per key: a second need of the key adds its fields
- * to it, and its priority if higher (6.6). The refine runs after the
- * commit, so it reads what the sources hold as the patch leaves them. */
+ * to it (6.6). The refine runs after the commit, so it reads what the
+ * sources hold as the patch leaves them. */
 static void
 patch_add_need_refine (GsPatch                    *patch,
 		       const GsState              *state,
 		       GsNeedEntry                *entry,
 		       GsPluginRefineRequireFlags  flags,
-		       gboolean                    lookup_state,
-		       GsNeedPriority              priority,
 		       const GsGens               *sums)
 {
 	GsCommand *command = patch_find_asked (patch, &entry->id);
@@ -2247,10 +2247,7 @@ patch_add_need_refine (GsPatch                    *patch,
 		GsNeedRefine *refine = &g_array_index (need_entry_edit_running (entry), GsNeedRefine, pos);
 
 		command->flags |= flags;
-		command->lookup_state = command->lookup_state || lookup_state;
-		command->priority = MAX (command->priority, priority);
 		refine->flags = command->flags;
-		refine->lookup_state = command->lookup_state;
 		refine->sums = *sums;
 		refine->serial_at = entry->serial;
 		return;
@@ -2258,7 +2255,6 @@ patch_add_need_refine (GsPatch                    *patch,
 
 	added.serial = patch_next_need_serial (patch, state);
 	added.flags = flags;
-	added.lookup_state = lookup_state;
 	added.sums = *sums;
 	added.serial_at = entry->serial;
 	g_array_append_val (need_entry_edit_running (entry), added);
@@ -2267,8 +2263,6 @@ patch_add_need_refine (GsPatch                    *patch,
 	command->type = GS_COMMAND_REFINE;
 	command->key = g_ref_string_acquire (entry->key);
 	command->flags = flags;
-	command->lookup_state = lookup_state;
-	command->priority = priority;
 	command->need_serial = added.serial;
 	patch_add_asked (patch, &entry->id, command);
 }
@@ -2285,8 +2279,6 @@ need_ask (const GsState              *state,
 	  GsPatch                    *patch,
 	  GRefString                 *key,
 	  GsPluginRefineRequireFlags  flags,
-	  gboolean                    lookup_state,
-	  GsNeedPriority              priority,
 	  gboolean                    watched)
 {
 	const GsAppRecord *record = gs_patch_lookup_record (patch, state, key);
@@ -2297,7 +2289,7 @@ need_ask (const GsState              *state,
 	GsGens current;
 	GsGens sums;
 
-	if (need_entry_covers (old, flags, lookup_state))
+	if (need_entry_covers (old, flags))
 		return;
 	if (watched && old != NULL && (old->failed_fields & flags) != 0)
 		return;
@@ -2305,8 +2297,8 @@ need_ask (const GsState              *state,
 	/* the record and the refines have them between them: read now, as
 	 * far as the status says */
 	gs_patch_get_gens (patch, state, source, &current);
-	have = need_record_has (record, lookup_state, &current);
-	if (!lookup_state && old != NULL && !old->stale)
+	have = need_record_has (record, &current);
+	if (old != NULL && !old->stale)
 		have |= old->answered;
 	if ((flags & ~have) == 0) {
 		need_entry_answer (patch_edit_request (patch, state, GS_REQUEST_NEED, key), flags);
@@ -2314,20 +2306,13 @@ need_ask (const GsState              *state,
 	}
 
 	patch_sum_gens (patch, state, &sums);
-	if (need_refine_runs_for (old, flags, lookup_state, &sums)) {
-		GsCommand *command = (old != NULL) ? patch_find_asked (patch, &old->id) : NULL;
-
-		/* a refine this batch asks for runs at the priority of its
-		 * most urgent need */
-		if (command != NULL)
-			command->priority = MAX (command->priority, priority);
+	if (need_refine_runs_for (old, flags, &sums))
 		return;
-	}
-	if (watched && need_refine_runs_for (old, flags, lookup_state, NULL))
+	if (watched && need_refine_runs_for (old, flags, NULL))
 		return;
 
 	entry = patch_edit_request (patch, state, GS_REQUEST_NEED, key);
-	patch_add_need_refine (patch, state, entry, flags, lookup_state, priority, &sums);
+	patch_add_need_refine (patch, state, entry, flags, &sums);
 }
 
 /* Asks for the needs views watch of @key again, as far as they are stale
@@ -2348,27 +2333,8 @@ need_run_watches (const GsState *state,
 	for (guint i = 0; i < watches->len; i++) {
 		const GsNeedWatch *watch = &g_array_index (watches, GsNeedWatch, i);
 
-		need_ask (state, patch, key, watch->flags, watch->lookup_state, watch->priority, TRUE);
+		need_ask (state, patch, key, watch->flags, TRUE);
 	}
-}
-
-/* Asks for a lookup of the state of @key, which a view watches, at the
- * priority of its most urgent watch. As a watched need, it waits for a
- * lookup which runs, and the end of that asks again if the installation
- * changed meanwhile (reduce_need_done()). */
-static void
-need_ask_lookup (const GsState *state,
-		 GsPatch       *patch,
-		 GRefString    *key)
-{
-	const GsNeedEntry *entry = patch_lookup_request (patch, state, GS_REQUEST_NEED, key);
-	GsNeedPriority priority = GS_NEED_PRIORITY_VISIBLE;
-
-	if (entry == NULL || entry->watches->len == 0)
-		return;
-	for (guint i = 0; i < entry->watches->len; i++)
-		priority = MAX (priority, g_array_index (entry->watches, GsNeedWatch, i).priority);
-	need_ask (state, patch, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID, TRUE, priority, TRUE);
 }
 
 /* A refine asked for a need ended (GS_NEED_OP_DONE). What it read answers
@@ -2396,23 +2362,20 @@ reduce_need_done (const GsState *state,
 	g_array_remove_index (need_entry_edit_running (entry), pos);
 	patch_sum_gens (patch, state, &sums);
 
-	if (msg->need.outcome != GS_NEED_DONE_OK) {
+	if (!msg->need.ok) {
 		/* a refine which failed, or was cancelled, is not asked for
 		 * again by a watch until the fields go stale */
 		entry->failed_fields |= refine.flags & ~(entry->stale ? 0 : entry->answered);
 	} else {
 		entry->ever |= refine.flags;
-		if (need_refine_is_current (&refine, entry, &sums, FALSE))
+		if (need_refine_is_current (&refine, entry, &sums))
 			need_entry_answer (entry, refine.flags);
 	}
 
 	/* a watched need which went stale while the refine ran, or which
-	 * waited for it, is asked for again now; so is a lookup which a
-	 * change of the installation outran */
+	 * waited for it, is asked for again now */
 	if (entry->watches->len > 0) {
 		need_run_watches (state, patch, msg->need.key);
-		if (refine.lookup_state && refine.sums.install < sums.install)
-			need_ask_lookup (state, patch, msg->need.key);
 		return;
 	}
 	patch->prune = TRUE;
@@ -2441,13 +2404,6 @@ need_go_stale (const GsState *state,
 	need_run_watches (state, patch, entry->key);
 }
 
-/* Where a watch at @priority counts in #GsRequest:n_watchers */
-static GsQueryPriority
-need_priority_index (GsNeedPriority priority)
-{
-	return (priority == GS_NEED_PRIORITY_FOCUS) ? GS_QUERY_PRIORITY_FOCUS : GS_QUERY_PRIORITY_VISIBLE;
-}
-
 /* The watch of @entry the need of @msg names, if any */
 static gboolean
 need_entry_find_watch (const GsNeedEntry *entry,
@@ -2457,9 +2413,7 @@ need_entry_find_watch (const GsNeedEntry *entry,
 	for (guint i = 0; i < entry->watches->len; i++) {
 		const GsNeedWatch *watch = &g_array_index (entry->watches, GsNeedWatch, i);
 
-		if (watch->flags != msg->need.flags ||
-		    watch->lookup_state != msg->need.lookup_state ||
-		    watch->priority != msg->need.priority)
+		if (watch->flags != msg->need.flags)
 			continue;
 		*out_pos = i;
 		return TRUE;
@@ -2481,13 +2435,11 @@ reduce_need_watch (const GsState *state,
 	if (need_entry_find_watch (entry, msg, &pos)) {
 		g_array_index (need_entry_edit_watches (entry), GsNeedWatch, pos).n_watchers++;
 	} else {
-		GsNeedWatch watch = { msg->need.flags, msg->need.lookup_state, msg->need.priority, 1 };
+		GsNeedWatch watch = { msg->need.flags, 1 };
 
 		g_array_append_val (need_entry_edit_watches (entry), watch);
 	}
-	entry->n_watchers[need_priority_index (msg->need.priority)]++;
-	need_ask (state, patch, msg->need.key, msg->need.flags,
-		  msg->need.lookup_state, msg->need.priority, FALSE);
+	need_ask (state, patch, msg->need.key, msg->need.flags, FALSE);
 }
 
 static void
@@ -2506,7 +2458,6 @@ reduce_need_unwatch (const GsState *state,
 	watch = &g_array_index (need_entry_edit_watches (entry), GsNeedWatch, pos);
 	if (--watch->n_watchers == 0)
 		g_array_remove_index (entry->watches, pos);
-	entry->n_watchers[need_priority_index (msg->need.priority)]--;
 	patch->prune = TRUE;
 }
 
@@ -2516,10 +2467,6 @@ reduce_need (const GsState *state,
 	     GsPatch       *patch)
 {
 	switch (msg->need.op) {
-	case GS_NEED_OP_NEED:
-		need_ask (state, patch, msg->need.key, msg->need.flags,
-			  msg->need.lookup_state, msg->need.priority, FALSE);
-		break;
 	case GS_NEED_OP_WATCH:
 		reduce_need_watch (state, msg, patch);
 		break;
@@ -2618,9 +2565,10 @@ record_is_downloaded_upgrade (const GsState     *state,
 
 /* The updates changed from @old_keys to @new_keys: a downloaded distro
  * upgrade may lack what the new updates bring, so it is available to be
- * downloaded again (ARCHITECTURE.md, 8.1), as an operation would report.
- * The plugins' objects are not touched: a list carries no presence over
- * the one an operation reported (5.3). */
+ * downloaded again (ARCHITECTURE.md, 8.4), as an operation would report.
+ * The plugin's object is told too (GS_COMMAND_RESET_UPGRADE): a plugin
+ * which recovers the object's state after a failed or cancelled download
+ * would otherwise recover the stale download, and a lookup would read it. */
 static void
 invalidate_downloaded_upgrades (const GsState *state,
 				GsPatch       *patch,
@@ -2653,6 +2601,7 @@ invalidate_downloaded_upgrades (const GsState *state,
 		gs_patch_get_gens (patch, state, record->source, &gens);
 		patch_report_install (state, patch, record, record->key, record->kind, record->source,
 				      record->install, GS_APP_STATE_AVAILABLE, &gens);
+		patch_add_command (patch, GS_COMMAND_RESET_UPGRADE, record->key, 0);
 	}
 }
 
@@ -3194,12 +3143,6 @@ update_live_results_full (const GsState *state,
 	set_live_membership (state, patch, GS_QUERY_FOR_UPDATE, key, updatable, FALSE, before);
 }
 
-static gboolean
-presence_is_updatable (GsAppState presence)
-{
-	return presence == GS_APP_STATE_UPDATABLE || presence == GS_APP_STATE_UPDATABLE_LIVE;
-}
-
 /* A lookup found @key with @presence */
 static void
 update_live_results_for_presence (const GsState *state,
@@ -3207,7 +3150,7 @@ update_live_results_for_presence (const GsState *state,
 				  GRefString    *key,
 				  GsAppState     presence)
 {
-	gboolean updatable = presence_is_updatable (presence);
+	gboolean updatable = gs_app_state_is_updatable (presence);
 
 	update_live_results_full (state, patch, key,
 				  updatable || presence == GS_APP_STATE_INSTALLED,
@@ -3225,7 +3168,7 @@ update_live_results (const GsState     *state,
 		     GsAppState         presence,
 		     const GsGens      *before)
 {
-	gboolean updatable = presence_is_updatable (presence);
+	gboolean updatable = gs_app_state_is_updatable (presence);
 
 	/* a download, or anything done to a distro upgrade, which is no app
 	 * of the installation, changes no app's membership: the results hold
@@ -3307,8 +3250,11 @@ keep_live_results_current (const GsState *state,
 
 /* The state of an app a view shows may have changed with the installation
  * of its @source, as when a repository is disabled: the keys of @source
- * which views watch are looked up, and no other. A plugin's objects keep
- * the state they had until a lookup asks for it (ARCHITECTURE.md, 5.3). */
+ * which views watch are looked up, and no other, once per batch however
+ * many changes it holds. The runner runs one lookup of a key at a time,
+ * and one more after it for the lookups asked meanwhile. A plugin's
+ * objects keep the state they had until a lookup asks for it
+ * (ARCHITECTURE.md, 5.3). */
 static void
 lookup_watched_keys_of_source (const GsState *state,
 			       GsPatch       *patch,
@@ -3325,7 +3271,9 @@ lookup_watched_keys_of_source (const GsState *state,
 		record = gs_patch_lookup_record (patch, state, entry->key);
 		if (record == NULL || record->source != source)
 			continue;
-		need_ask_lookup (state, patch, entry->key);
+		if (patch_asks_lookup (patch, entry->key))
+			continue;
+		patch_add_command (patch, GS_COMMAND_LOOKUP_STATE, entry->key, 0);
 	}
 }
 
@@ -3333,28 +3281,35 @@ lookup_watched_keys_of_source (const GsState *state,
  * the application (change_is_own()) is taken as the operation's own, which
  * the reducer applied to the live results when the operation reported its
  * end (JOB_OP_DONE, or the lookup at DONE_AWAITING_FACTS): they are not
- * loaded again for it. The metadata part of such a change, as a plugin's
- * reload carries both, is taken with it. A change of metadata alone, and
- * any other change, as another program installing an app, loads them
- * again; the other watched results are loaded again either way. Such
- * another change of the installation also looks up the watched keys of
- * the source, which an operation's change leaves to its own lookup. */
+ * loaded again for it. An operation changes the installation, not the
+ * catalogues: the metadata part of such a change, which a plugin's reload
+ * carries as it cannot say which changed, is no change, so it neither
+ * makes the needs stale nor loads a result which selects by the
+ * catalogues alone. The other watched results which select by the
+ * installation are loaded again. A change of metadata alone, and any
+ * other change, as another program installing an app, loads every
+ * watched result it makes stale; such another change of the installation
+ * also looks up the watched keys of the source, which an operation's
+ * change leaves to its own lookup. */
 static void
 reduce_source_changed (const GsState *state,
 		       const GsMsg   *msg,
 		       GsPatch       *patch)
 {
+	GsSourceChanged what = msg->source_changed.what;
 	GsGens before;
-	gboolean own = (msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL) &&
+	gboolean own = (what & GS_SOURCE_CHANGED_INSTALL) &&
 		       change_is_own (state, patch, msg->source_changed.cause,
 				      msg->source_changed.serial);
 
+	if (own)
+		what = GS_SOURCE_CHANGED_INSTALL;
 	patch_sum_gens (patch, state, &before);
-	patch_bump_gens (patch, state, msg->source, msg->source_changed.what);
+	patch_bump_gens (patch, state, msg->source, what);
 	if (own)
 		keep_live_results_current (state, patch, &before);
 	rerun_stale_requests (state, patch, (1u << GS_REQUEST_QUERY) | (1u << GS_REQUEST_LOAD));
-	if (msg->source_changed.what & GS_SOURCE_CHANGED_META)
+	if (what & GS_SOURCE_CHANGED_META)
 		requests_invalidated (state, patch, NULL);
 	if ((msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL) && !own)
 		lookup_watched_keys_of_source (state, patch, msg->source);

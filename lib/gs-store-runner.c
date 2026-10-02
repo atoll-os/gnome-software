@@ -30,7 +30,8 @@ struct _GsStoreRunner {
 	GHashTable	*running;	/* (owned) guint64 job id → (owned) RunningJob */
 	GQueue		 background;	/* (owned) (element-type QueryRun), waiting to load */
 	gboolean	 background_running;	/* a background query loads */
-	RunnerRef	*self_ref;	/* (owned), for the callback of a background load */
+	RunnerRef	*self_ref;	/* (owned), for the callbacks of a background load and a lookup */
+	GHashTable	*lookups;	/* (owned) GRefString key → whether to look up again */
 };
 
 /* A load of a watched query's result (ARCHITECTURE.md, 9.5), with what the
@@ -282,49 +283,88 @@ cancel_job (GsStoreRunner *runner,
 		g_cancellable_cancel (running->cancellable);
 }
 
+typedef struct {
+	RunnerRef	*ref;	/* (owned) */
+	GRefString	*key;	/* (owned) */
+} LookupRun;
+
+static void lookup_state (GsStoreRunner *runner,
+			  GRefString    *key);
+
+static void
+lookup_state_done_cb (GObject      *source_object,
+		      GAsyncResult *result,
+		      gpointer      user_data)
+{
+	LookupRun *run = user_data;
+	GsStoreRunner *runner = run->ref->runner;
+	g_autoptr(GRefString) key = run->key;
+	g_autoptr(GError) local_error = NULL;
+	gpointer again;
+
+	gs_plugin_loader_job_process_finish (GS_PLUGIN_LOADER (source_object), result, NULL, &local_error);
+	g_rc_box_release (run->ref);
+	g_free (run);
+	if (runner == NULL)
+		return;
+
+	/* a lookup asked for while this one ran may have come after what it
+	 * read: one more reads it */
+	again = g_hash_table_lookup (runner->lookups, key);
+	g_hash_table_remove (runner->lookups, key);
+	if (GPOINTER_TO_INT (again))
+		lookup_state (runner, key);
+}
+
 /* A refine which looks the app's install state up; its facts reach the
- * store as looked up, as every job's do. */
+ * store as looked up, as every job's do. One lookup of a key runs at a
+ * time: those asked for while it runs cost one more after it, so a burst
+ * of changes does not cost a lookup each. */
 static void
 lookup_state (GsStoreRunner *runner,
 	      GRefString    *key)
 {
-	g_autoptr(GsApp) app = gs_store_dup_object (runner->store, key);
+	g_autoptr(GsApp) app = NULL;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
+	LookupRun *run;
 
+	if (g_hash_table_contains (runner->lookups, key)) {
+		g_hash_table_insert (runner->lookups, g_ref_string_acquire (key), GINT_TO_POINTER (TRUE));
+		return;
+	}
+	app = gs_store_dup_object (runner->store, key);
 	if (app == NULL)
 		return;
 	plugin_job = gs_plugin_job_refine_new_for_app (app,
 						       GS_PLUGIN_REFINE_FLAGS_INTERACTIVE |
 						       GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE,
 						       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
-	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL, NULL, NULL);
+	g_hash_table_insert (runner->lookups, g_ref_string_acquire (key), GINT_TO_POINTER (FALSE));
+	run = g_new0 (LookupRun, 1);
+	run->ref = g_rc_box_acquire (runner->self_ref);
+	run->key = g_ref_string_acquire (key);
+	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL,
+					    lookup_state_done_cb, run);
 }
 
 /* A refine for what a view needs (ARCHITECTURE.md, 6.6); its facts reach
  * the store as every job's do, and then its end (GS_NEED_OP_DONE), which
- * the loader posts. The subject of the page the user looks at is refined
- * interactively, a row or tile on screen in the background. */
+ * the loader posts. A need is the subject of the page the user looks at,
+ * so it is refined interactively. */
 static void
 refine_for_need (GsStoreRunner   *runner,
 		 const GsCommand *command)
 {
 	g_autoptr(GsApp) app = gs_store_dup_object (runner->store, command->key);
 	g_autoptr(GsPluginJob) plugin_job = NULL;
-	GsPluginRefineFlags flags = GS_PLUGIN_REFINE_FLAGS_NONE;
 
 	/* nothing to refine: the need ends, so it is not taken for running */
 	if (app == NULL) {
 		g_debug ("no object for %s to refine", command->key);
-		gs_store_post (runner->store,
-			       gs_msg_new_need_done (command->key, command->need_serial,
-						     GS_NEED_DONE_FAILED));
+		gs_store_post (runner->store, gs_msg_new_need_done (command->key, command->need_serial, FALSE));
 		return;
 	}
-	if (command->priority == GS_NEED_PRIORITY_FOCUS)
-		flags |= GS_PLUGIN_REFINE_FLAGS_INTERACTIVE;
-	if (command->lookup_state)
-		flags |= GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE;
-	plugin_job = gs_plugin_job_refine_new_for_app (app, flags, command->flags);
+	plugin_job = gs_plugin_job_refine_new_for_app (app, GS_PLUGIN_REFINE_FLAGS_INTERACTIVE, command->flags);
 	gs_plugin_job_set_store_need (plugin_job, command->key, command->need_serial);
 	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL, NULL, NULL);
 }
@@ -670,6 +710,22 @@ gs_store_runner_load_offline_queue (GsStoreRunner *runner)
 					    load_offline_queue_refined_cb, g_steal_pointer (&load));
 }
 
+/* The reducer reset the downloaded upgrade of @key, which the updates made
+ * stale: its object says so too, as a plugin recovers the state of the
+ * object after a failed or cancelled download, and must not recover the
+ * stale download. On the main thread, where no operation runs on it. */
+static void
+reset_upgrade (GsStoreRunner *runner,
+	       GRefString    *key)
+{
+	g_autoptr(GsApp) app = gs_store_dup_object (runner->store, key);
+
+	if (app == NULL || gs_app_get_state (app) != GS_APP_STATE_UPDATABLE)
+		return;
+	g_debug ("resetting %s to available as the updates have changed", key);
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+}
+
 static void
 committed_cb (GsStore  *store,
 	      GsCommit *commit,
@@ -698,6 +754,9 @@ committed_cb (GsStore  *store,
 			break;
 		case GS_COMMAND_RUN_QUERY:
 			run_query (runner, command);
+			break;
+		case GS_COMMAND_RESET_UPGRADE:
+			reset_upgrade (runner, command->key);
 			break;
 		default:
 			break;
@@ -739,6 +798,8 @@ gs_store_runner_new (GsPluginLoader *plugin_loader,
 	runner->self_ref->runner = runner;
 	runner->running = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free,
 						 (GDestroyNotify) running_job_free);
+	runner->lookups = g_hash_table_new_full (g_str_hash, g_str_equal,
+						 (GDestroyNotify) g_ref_string_release, NULL);
 	runner->committed_id = g_signal_connect (store, "committed", G_CALLBACK (committed_cb), runner);
 	runner->network_id = g_signal_connect (plugin_loader, "notify::network-available",
 					       G_CALLBACK (network_available_notify_cb), runner);
@@ -754,6 +815,7 @@ gs_store_runner_free (GsStoreRunner *runner)
 	g_clear_signal_handler (&runner->network_id, runner->plugin_loader);
 	g_clear_signal_handler (&runner->metered_id, runner->plugin_loader);
 	g_hash_table_unref (runner->running);
+	g_hash_table_unref (runner->lookups);
 	g_queue_clear_full (&runner->background, (GDestroyNotify) query_run_free);
 	runner->self_ref->runner = NULL;
 	g_rc_box_release (runner->self_ref);

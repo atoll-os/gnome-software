@@ -65,6 +65,20 @@ gs_app_state_is_installed (GsAppState state)
 	       state == GS_APP_STATE_REMOVING;
 }
 
+/**
+ * gs_app_state_is_updatable:
+ * @state: a #GsAppState
+ *
+ * Whether an app in @state has an update, applied online or not.
+ *
+ * Returns: %TRUE if @state is an updatable one
+ */
+gboolean
+gs_app_state_is_updatable (GsAppState state)
+{
+	return state == GS_APP_STATE_UPDATABLE || state == GS_APP_STATE_UPDATABLE_LIVE;
+}
+
 /* ------------------------------------------------------------------------ */
 /* the install part */
 

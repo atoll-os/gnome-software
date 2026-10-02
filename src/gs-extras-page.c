@@ -144,9 +144,7 @@ entry_free (Entry *entry)
 	if (entry->ref_key != NULL)
 		g_ref_string_release (entry->ref_key);
 	g_clear_object (&entry->app);
-	if (entry->handle != NULL)
-		g_clear_signal_handler (&entry->handle_notify_id, entry->handle);
-	g_clear_object (&entry->handle);
+	gs_store_unbind_handle (&entry->handle, &entry->handle_notify_id);
 	g_clear_object (&entry->row);
 	g_free (entry);
 }

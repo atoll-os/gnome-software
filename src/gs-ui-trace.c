@@ -858,17 +858,13 @@ store_committed_cb (GsStore  *store,
 			json_builder_add_string_value (builder, msg->need.key);
 			json_builder_set_member_name (builder, "flags");
 			json_builder_add_int_value (builder, (gint64) msg->need.flags);
-			json_builder_set_member_name (builder, "lookup_state");
-			json_builder_add_boolean_value (builder, msg->need.lookup_state);
-			json_builder_set_member_name (builder, "priority");
-			json_builder_add_int_value (builder, msg->need.priority);
 			json_builder_set_member_name (builder, "op");
 			json_builder_add_int_value (builder, msg->need.op);
 			if (msg->need.op == GS_NEED_OP_DONE) {
 				json_builder_set_member_name (builder, "serial");
 				json_builder_add_int_value (builder, (gint64) msg->need.serial);
-				json_builder_set_member_name (builder, "outcome");
-				json_builder_add_int_value (builder, msg->need.outcome);
+				json_builder_set_member_name (builder, "ok");
+				json_builder_add_boolean_value (builder, msg->need.ok);
 			}
 			break;
 		case GS_MSG_WATCH:

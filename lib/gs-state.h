@@ -60,7 +60,6 @@ typedef enum {
 typedef struct {
 	guint64				 serial;
 	GsPluginRefineRequireFlags	 flags;
-	gboolean			 lookup_state;
 	GsGens				 sums;	/* the sums of the sources' generations when asked for */
 	guint				 serial_at;	/* the entry's @serial when asked for */
 } GsNeedRefine;
@@ -68,8 +67,6 @@ typedef struct {
 /* A need a view watches: asked for again whenever it goes stale */
 typedef struct {
 	GsPluginRefineRequireFlags	 flags;
-	gboolean			 lookup_state;
-	GsNeedPriority			 priority;
 	guint				 n_watchers;
 } GsNeedWatch;
 
@@ -198,6 +195,8 @@ typedef enum {
 	GS_COMMAND_REFINE,		/* refine the key for a view's need */
 	GS_COMMAND_RUN_QUERY,		/* load the result of a watched query */
 	GS_COMMAND_RUN_LOAD,		/* load a view's watched load */
+	GS_COMMAND_RESET_UPGRADE,	/* the key's object, a downloaded distro upgrade
+					 * the reducer reset, is available again */
 } GsCommandType;
 
 typedef struct {
@@ -207,8 +206,6 @@ typedef struct {
 					 * GS_COMMAND_RUN_LOAD */
 	guint64		 job_id;	/* for the job commands */
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
-	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
-	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
 	guint64		 need_serial;	/* GS_COMMAND_REFINE: the refine's, for its GS_NEED_OP_DONE */
 	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY */
 } GsCommand;

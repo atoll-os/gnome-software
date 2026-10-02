@@ -2464,7 +2464,7 @@ store_query_for_job (GsPluginJob *plugin_job,
 	g_autoptr(GsAppQuery) query = NULL;
 
 	if (!GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job) ||
-	    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_NOTHING)
+	    gs_plugin_job_get_store_posts_nothing (plugin_job))
 		return NULL;
 	g_object_get (plugin_job, "query", &query, NULL);
 	if (query == NULL)
@@ -2750,7 +2750,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	guint truncated_peak = 0;
 
 	/* its apps reach the store another way, or not at all (11.1) */
-	if (gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_NOTHING)
+	if (gs_plugin_job_get_store_posts_nothing (plugin_job))
 		return;
 
 	if (GS_IS_PLUGIN_JOB_LIST_APPS (plugin_job)) {
@@ -2820,14 +2820,14 @@ post_job_facts (GsPluginLoader *plugin_loader,
 static void
 post_need_done (GsPluginLoader *plugin_loader,
 		GsPluginJob    *plugin_job,
-		GsNeedOutcome   outcome)
+		gboolean        ok)
 {
 	guint64 serial = 0;
 	GRefString *key = gs_plugin_job_get_store_need (plugin_job, &serial);
 
 	if (key == NULL)
 		return;
-	gs_store_post (plugin_loader->store, gs_msg_new_need_done (key, serial, outcome));
+	gs_store_post (plugin_loader->store, gs_msg_new_need_done (key, serial, ok));
 }
 
 static void
@@ -2860,8 +2860,7 @@ run_job_cb (GObject      *source_object,
 		g_task_return_error (task, g_steal_pointer (&local_error));
 		if (query != NULL)
 			gs_store_post (plugin_loader->store, gs_msg_new_result_failed (query));
-		post_need_done (plugin_loader, plugin_job,
-				cancelled ? GS_NEED_DONE_CANCELLED : GS_NEED_DONE_FAILED);
+		post_need_done (plugin_loader, plugin_job, FALSE);
 		return;
 	}
 
@@ -2897,7 +2896,7 @@ run_job_cb (GObject      *source_object,
 	/* after the caller has its result, which it should not wait for this */
 	post_job_facts (plugin_loader, plugin_job,
 			((JobProcessData *) g_task_get_task_data (task))->gens);
-	post_need_done (plugin_loader, plugin_job, GS_NEED_DONE_OK);
+	post_need_done (plugin_loader, plugin_job, TRUE);
 }
 
 typedef struct {

@@ -630,9 +630,23 @@ test_upgrade_trigger (Fixture *fx, gconstpointer data)
 /* A downloaded distro upgrade is out of date once the updates changed: it
  * is available to download again. Not on the first list of updates, not
  * an operating system which is an update, and not while a job runs on it */
+/* The key of the first command of @type of the last commit */
+static GRefString *
+command_key (Fixture *fx, GsCommandType type)
+{
+	for (guint i = 0; i < fx->commands->len; i++) {
+		GsCommand *command = g_ptr_array_index (fx->commands, i);
+
+		if (command->type == type)
+			return command->key;
+	}
+	return NULL;
+}
+
 static void
 test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
 {
+	g_autoptr(GRefString) upgrade = key_n (5);
 	GsGens gens = { 0, 0 };
 	guint64 job;
 
@@ -655,6 +669,9 @@ test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
 	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
 	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
 	g_assert_cmpint (state_of (fx, 6), ==, GS_APP_STATE_UPDATABLE);
+	/* and its object, which a plugin recovers after a failed download */
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 1);
+	g_assert_true (command_key (fx, GS_COMMAND_RESET_UPGRADE) == upgrade);
 
 	/* a list carries no presence over the one reset */
 	post (fx, os_facts_msg (5, GS_APP_STATE_UPDATABLE));
@@ -680,6 +697,7 @@ test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
 	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (2, 2, 6), TRUE));
 	g_assert_true (result_has (fx, GS_QUERY_FOR_UPDATE, 2));
 	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 1);
 }
 
 static void
@@ -716,6 +734,7 @@ n_runs (Fixture *fx, const gchar *query)
 }
 
 #define OTHER_QUERY "keywords=example"
+#define INSTALL_QUERY "alternate-of=example"
 
 /* A load of @query starts and returns @keys (transfer full), read at the
  * current generations */
@@ -737,17 +756,40 @@ watch_loaded (Fixture *fx, const gchar *query, gboolean installed, GPtrArray *ke
 	load (fx, query, installed, keys);
 }
 
+/* The serial of the refine the last commit asked for, or 0 */
+static guint64
+refine_serial (Fixture *fx)
+{
+	for (guint i = 0; i < fx->commands->len; i++) {
+		const GsCommand *command = g_ptr_array_index (fx->commands, i);
+
+		if (command->type == GS_COMMAND_REFINE)
+			return command->need_serial;
+	}
+	return 0;
+}
+
 /* The source's reload after an install the store observed changes nothing
- * the live results do not have: they are not loaded again, the other
- * watched results are */
+ * the live results do not have: they are not loaded again. Its metadata
+ * part is no change either: a result which selects by the catalogues alone
+ * is not loaded again, and what a view needs of another app does not go
+ * stale. The other watched results which select by the installation are
+ * loaded again */
 static void
 test_own_change_keeps_live_results (Fixture *fx, gconstpointer data)
 {
+	g_autoptr(GRefString) other = key_n (2);
 	guint64 job;
 
 	watch_loaded (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
 	watch_loaded (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
 	watch_loaded (fx, OTHER_QUERY, FALSE, keys (2, 1, 2));
+	watch_loaded (fx, INSTALL_QUERY, FALSE, keys (1, 2));
+	post (fx, gs_msg_new_need_watch (GS_NEED_OP_WATCH, other, GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION));
+	post (fx, gs_msg_new_need_done (other, refine_serial (fx), TRUE));
+	g_assert_cmpint (gs_need_entry_get_status (gs_state_lookup_need (fx->state, other),
+						   GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION), ==,
+			 GS_NEED_STATUS_READY);
 
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
 	job = job_of (fx, 1);
@@ -759,7 +801,13 @@ test_own_change_keeps_live_results (Fixture *fx, gconstpointer data)
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
-	g_assert_cmpuint (n_runs (fx, OTHER_QUERY), ==, 1);
+	g_assert_cmpuint (n_runs (fx, OTHER_QUERY), ==, 0);
+	g_assert_cmpuint (n_runs (fx, INSTALL_QUERY), ==, 1);
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_REFINE), ==, 0);
+	g_assert_false (gs_result_set_is_stale (gs_state_lookup_result (fx->state, OTHER_QUERY), fx->state));
+	g_assert_cmpint (gs_need_entry_get_status (gs_state_lookup_need (fx->state, other),
+						   GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION), ==,
+			 GS_NEED_STATUS_READY);
 	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
 	g_assert_false (gs_result_set_is_stale (gs_state_lookup_result (fx->state, GS_QUERY_FOR_UPDATE), fx->state));
 

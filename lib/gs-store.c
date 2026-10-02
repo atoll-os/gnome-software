@@ -132,9 +132,6 @@ struct _GsStore {
 	GHashTable		*sources;	/* (owned) utf8 name → GsSourceId */
 	GArray			*gens;		/* (owned) (element-type GsGens), as of the last commit */
 	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
-	GHashTable		*splits;	/* (owned) (element-type GRefString) keys whose object
-						 * came to have the key of another object, logged
-						 * once each (note_split_locked()) */
 	guint64			 n_drains;	/* inboxes drained by gs_store_flush() */
 
 	GHashTable		*result_keys;	/* (owned) GRefString query → (owned) GPtrArray, the keys
@@ -237,7 +234,6 @@ gs_store_finalize (GObject *object)
 	g_hash_table_unref (self->sources);
 	g_array_unref (self->gens);
 	g_hash_table_unref (self->objects);
-	g_hash_table_unref (self->splits);
 	gs_patch_free (self->patch);
 	gs_state_free (self->state);
 	g_hash_table_unref (self->loads);
@@ -282,8 +278,6 @@ gs_store_init (GsStore *self)
 	self->objects = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release,
 					       (GDestroyNotify) object_entry_free);
-	self->splits = g_hash_table_new_full (g_direct_hash, g_direct_equal,
-					      (GDestroyNotify) g_ref_string_release, NULL);
 	self->result_keys = g_hash_table_new_full (g_str_hash, g_str_equal,
 						   (GDestroyNotify) g_ref_string_release,
 						   (GDestroyNotify) g_ptr_array_unref);
@@ -717,46 +711,20 @@ gs_store_get_handle (GsStore    *self,
 }
 
 /**
- * gs_store_need:
- * @self: a #GsStore
- * @key: the app a view shows
- * @flags: the fields the view needs
- * @lookup_state: whether the view needs a looked-up state (ARCHITECTURE.md, 7.2)
- * @priority: how urgently
- *
- * Posts what a view needs of @key (ARCHITECTURE.md, 6.6). The reducer
- * drops the need if the record already has it at the source's current
- * generations, or if a refine asked for at those generations covers it;
- * otherwise it asks for a %GS_COMMAND_REFINE. A need is never released:
- * a refine asked for finishes, and its facts land in the store. Main
- * thread only.
- */
-void
-gs_store_need (GsStore                    *self,
-	       GRefString                 *key,
-	       GsPluginRefineRequireFlags  flags,
-	       gboolean                    lookup_state,
-	       GsNeedPriority              priority)
-{
-	g_return_if_fail (GS_IS_STORE (self));
-	g_return_if_fail (key != NULL);
-	g_assert (g_main_context_is_owner (g_main_context_default ()));
-
-	gs_store_post (self, gs_msg_new_need (key, flags, lookup_state, priority));
-}
-
-/**
  * gs_store_watch_need:
  * @self: a #GsStore
  * @key: the app a view shows
  * @app: (nullable): the object of @key the view shows, which the refines
  *   of the fields run on (gs_store_note_object())
  * @flags: the fields the view needs
- * @lookup_state: whether the view needs a looked-up state (ARCHITECTURE.md, 7.2)
- * @priority: how urgently
  *
- * As gs_store_need(), and the store asks for the fields again whenever
- * they go stale, until gs_store_unwatch_need() with the same arguments:
+ * Posts what a view needs of @key (ARCHITECTURE.md, 6.6). The reducer
+ * drops the need if the record already has it at the source's current
+ * generations, or if a refine asked for at those generations covers it;
+ * otherwise it asks for a %GS_COMMAND_REFINE, which runs interactively, as
+ * for the subject of the page the user looks at. The store asks for the
+ * fields again whenever they go stale, until gs_store_unwatch_need() with
+ * the same arguments:
  * when a source's metadata changed, or an operation on @key ended. One
  * refine of them runs at a time; a change while it runs asks for one more
  * once it ended. The status of the fields is on the handle of @key
@@ -767,9 +735,7 @@ void
 gs_store_watch_need (GsStore                    *self,
 		     GRefString                 *key,
 		     GsApp                      *app,
-		     GsPluginRefineRequireFlags  flags,
-		     gboolean                    lookup_state,
-		     GsNeedPriority              priority)
+		     GsPluginRefineRequireFlags  flags)
 {
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (key != NULL);
@@ -778,7 +744,7 @@ gs_store_watch_need (GsStore                    *self,
 
 	if (app != NULL)
 		gs_store_note_object (self, key, app);
-	gs_store_post (self, gs_msg_new_need_watch (GS_NEED_OP_WATCH, key, flags, lookup_state, priority));
+	gs_store_post (self, gs_msg_new_need_watch (GS_NEED_OP_WATCH, key, flags));
 }
 
 /**
@@ -786,8 +752,6 @@ gs_store_watch_need (GsStore                    *self,
  * @self: a #GsStore
  * @key: the app a view showed
  * @flags: the fields gs_store_watch_need() was called with
- * @lookup_state: as for gs_store_watch_need()
- * @priority: as for gs_store_watch_need()
  *
  * The view does not show the fields any more: the store does not ask for
  * them again when they go stale. A refine of them which runs goes on, and
@@ -796,15 +760,13 @@ gs_store_watch_need (GsStore                    *self,
 void
 gs_store_unwatch_need (GsStore                    *self,
 		       GRefString                 *key,
-		       GsPluginRefineRequireFlags  flags,
-		       gboolean                    lookup_state,
-		       GsNeedPriority              priority)
+		       GsPluginRefineRequireFlags  flags)
 {
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (key != NULL);
 	g_assert (g_main_context_is_owner (g_main_context_default ()));
 
-	gs_store_post (self, gs_msg_new_need_watch (GS_NEED_OP_UNWATCH, key, flags, lookup_state, priority));
+	gs_store_post (self, gs_msg_new_need_watch (GS_NEED_OP_UNWATCH, key, flags));
 }
 
 /**
@@ -984,13 +946,6 @@ gs_store_handle_item_func (GRefString *key,
 	return G_OBJECT (gs_store_get_handle (GS_STORE (store), key));
 }
 
-static gboolean point_handle (GsStore      *self,
-			      GRefString   *key,
-			      GsAppHandle **handle,
-			      gulong       *notify_id,
-			      GCallback     notify_cb,
-			      gpointer      user_data);
-
 /**
  * gs_store_bind_handle:
  * @self: (nullable): a #GsStore
@@ -1019,27 +974,13 @@ gs_store_bind_handle (GsStore      *self,
 
 	if (self != NULL && app != NULL)
 		key = gs_app_key_for_app (app);
-	return point_handle (self, key, handle, notify_id, notify_cb, user_data);
-}
 
-/* Points *@handle at @key, or at none; returns whether it changed. */
-static gboolean
-point_handle (GsStore      *self,
-	      GRefString   *key,
-	      GsAppHandle **handle,
-	      gulong       *notify_id,
-	      GCallback     notify_cb,
-	      gpointer      user_data)
-{
 	if (*handle != NULL && key != NULL && gs_app_handle_get_key (*handle) == key)
 		return FALSE;
 	if (*handle == NULL && key == NULL)
 		return FALSE;
 
-	if (*handle != NULL) {
-		g_clear_signal_handler (notify_id, *handle);
-		g_clear_object (handle);
-	}
+	gs_store_unbind_handle (handle, notify_id);
 	if (key == NULL)
 		return TRUE;
 
@@ -1048,47 +989,29 @@ point_handle (GsStore      *self,
 	return TRUE;
 }
 
-/* Logs, once per key, that the object of @key has come to have the unique
- * ID @unique_id, which another object the store holds has as its key: the
- * app is split across two keys (ARCHITECTURE.md, 5.1). Called with the
- * store's lock held. */
-static void
-note_split_locked (GsStore    *self,
-		   GRefString *key,
-		   const gchar *unique_id)
+/**
+ * gs_store_unbind_handle:
+ * @handle: (inout) (nullable) (transfer full): a widget's handle, from
+ *   gs_store_bind_handle()
+ * @notify_id: (inout): the widget's handler of @handle's #GObject::notify
+ *
+ * Disconnects the widget's handler and drops its handle, if it has one.
+ */
+void
+gs_store_unbind_handle (GsAppHandle **handle,
+			gulong       *notify_id)
 {
-	g_autoptr(GRefString) other = NULL;
-
-	if (unique_id == NULL || g_strcmp0 (unique_id, key) == 0)
+	if (*handle == NULL)
 		return;
-	other = g_ref_string_new_intern (unique_id);
-	if (!g_hash_table_contains (self->objects, other))
-		return;
-	if (!g_hash_table_add (self->splits, g_ref_string_acquire (key)))
-		return;
-	g_debug ("split: the object of %s is %s now, another object's key (%u splits)",
-		 key, unique_id, g_hash_table_size (self->splits));
+	g_clear_signal_handler (notify_id, *handle);
+	g_clear_object (handle);
 }
 
-/**
- * gs_store_note_object:
- * @self: a #GsStore
- * @key: the key of @app
- * @app: an object a plugin returned for @key
- *
- * Records @app as the object to run the next job for @key on, and, in a
- * build with the UI trace, counts it among the objects seen for @key. The
- * store keeps it while a result set, a handle or a job names @key, so post
- * what names @key right after (prune_objects()).
- *
- * The key of an object does not change (ARCHITECTURE.md, 5.1), so a
- * handle never has to follow it to another. Safe from any thread.
- */
+/* Records @app as the object of @key; called with the store's lock held */
 static ObjectEntry *
-note_object_locked (GsStore     *self,
-		    GRefString  *key,
-		    GsApp       *app,
-		    const gchar *unique_id)
+note_object_locked (GsStore    *self,
+		    GRefString *key,
+		    GsApp      *app)
 {
 	ObjectEntry *entry = g_hash_table_lookup (self->objects, key);
 
@@ -1107,25 +1030,33 @@ note_object_locked (GsStore     *self,
 #ifdef ENABLE_UI_TRACE
 	object_entry_add_seen (entry, app);
 #endif
-	note_split_locked (self, key, unique_id);
 	return entry;
 }
 
+/**
+ * gs_store_note_object:
+ * @self: a #GsStore
+ * @key: the key of @app
+ * @app: an object a plugin returned for @key
+ *
+ * Records @app as the object to run the next job for @key on, and, in a
+ * build with the UI trace, counts it among the objects seen for @key. The
+ * store keeps it while a result set, a handle or a job names @key, so post
+ * what names @key right after (prune_objects()).
+ *
+ * @key is the key @app had when it was first seen, which it keeps
+ * (ARCHITECTURE.md, 5.1). Safe from any thread.
+ */
 void
 gs_store_note_object (GsStore    *self,
 		      GRefString *key,
 		      GsApp      *app)
 {
-	const gchar *unique_id;
-
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
 
-	/* read before taking the store's lock, so no app is read under it */
-	unique_id = gs_app_get_unique_id (app);
-
 	g_mutex_lock (&self->mutex);
-	note_object_locked (self, key, app, unique_id);
+	note_object_locked (self, key, app);
 	g_mutex_unlock (&self->mutex);
 }
 
@@ -1185,17 +1116,14 @@ gs_store_note_facts (GsStore          *self,
 		     GsApp            *app,
 		     const GsAppFacts *facts)
 {
-	const gchar *unique_id;
 	ObjectEntry *entry;
 
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (GS_IS_APP (app));
 	g_return_if_fail (facts != NULL);
 
-	unique_id = gs_app_get_unique_id (app);
-
 	g_mutex_lock (&self->mutex);
-	entry = note_object_locked (self, facts->key, app, unique_id);
+	entry = note_object_locked (self, facts->key, app);
 	if (facts->meta != NULL) {
 		if (!entry->has_meta || entry->meta_gen != facts->meta->gen) {
 			entry->has_meta = TRUE;

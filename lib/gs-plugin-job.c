@@ -19,7 +19,7 @@ typedef struct
 {
 	gint64			 time_created;
 	GCancellable		*cancellable; /* (nullable) (owned) */
-	GsPluginJobStorePosting	 store_posting;
+	gboolean		 store_posts_nothing;
 	gchar			*store_query; /* (nullable) (owned) */
 	GRefString		*store_need; /* (nullable) (owned) */
 	guint64			 store_need_serial;
@@ -212,39 +212,38 @@ gs_plugin_job_cancel (GsPluginJob *self)
 }
 
 /**
- * gs_plugin_job_set_store_posting:
+ * gs_plugin_job_set_store_posts_nothing:
  * @self: a #GsPluginJob
- * @posting: what the store learns from the job
+ * @posts_nothing: whether to keep what the job returns out of the store
  *
- * Keeps what the job returns out of the store, or part of it
- * (ARCHITECTURE.md, 11.1).
+ * Keeps what the job returns out of the store (ARCHITECTURE.md, 11.1):
+ * neither its apps' facts nor, for a list, its result are posted. For a
+ * job whose apps reach the store another way, such as the refine a list
+ * runs before it posts its own result, and for a prefetch which fills a
+ * view's own cache.
  *
- * %GS_PLUGIN_JOB_STORE_POST_NOTHING posts neither its apps' facts nor,
- * for a list, its result: for a job whose apps reach the store another
- * way, such as the refine a list runs before it posts its own result, and
- * for a prefetch which fills a view's own cache.
- *
- * The default is %GS_PLUGIN_JOB_STORE_POST_ALL.
+ * The default is %FALSE: the store learns its apps' facts, and a list's
+ * result.
  */
 void
-gs_plugin_job_set_store_posting (GsPluginJob             *self,
-				 GsPluginJobStorePosting  posting)
+gs_plugin_job_set_store_posts_nothing (GsPluginJob *self,
+				       gboolean     posts_nothing)
 {
 	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
 
 	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
 
-	priv->store_posting = posting;
+	priv->store_posts_nothing = posts_nothing;
 }
 
-GsPluginJobStorePosting
-gs_plugin_job_get_store_posting (GsPluginJob *self)
+gboolean
+gs_plugin_job_get_store_posts_nothing (GsPluginJob *self)
 {
 	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
 
-	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), GS_PLUGIN_JOB_STORE_POST_ALL);
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), FALSE);
 
-	return priv->store_posting;
+	return priv->store_posts_nothing;
 }
 
 /**
