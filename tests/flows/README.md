@@ -57,7 +57,9 @@ How it works
   JSON object per line: a `frame` whenever the visible state differs from
   the previous frame (so every recorded state was on screen), job manager and
   plugin loader `event`s, a `toast` event with the title of each in-app
-  notification, such as an error, and the `step`s of the script. The pages describe
+  notification, such as an error, a `notification` event with the ID of
+  each desktop notification, a `reboot` event for each call to the session
+  manager to reboot, and the `step`s of the script. The pages describe
   themselves in `gs_*_page_describe_ui()`.
 - With `GS_UI_SCRIPT=<flow file>`, the same module runs the flow's steps in
   the main loop and quits the application at the end.
@@ -260,6 +262,7 @@ The flows
 | F30b the same with the real Flatpak plugin | the same, while the installation's file monitor fires after the install |
 | F31 details during a rebuild of the silo | the details page opened after an install waiting for the silo to be built again for the installed app (real Flatpak) |
 | F32 uninstall shown while it runs | an app shown available, with Install, on the details and Installed pages as soon as the operation on it is done, while its uninstall job still runs |
+| F35 live updates never ask for a restart | a live update, such as every Flatpak update, shown under Requires Restart with Restart & Update while the store has its key but not yet its record; a reboot or a restart-required notification after updating live updates |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
