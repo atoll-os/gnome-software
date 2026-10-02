@@ -122,9 +122,17 @@ typedef struct {
 	guint				 ops;	/* the entry's @ops when asked for */
 } GsNeedRefine;
 
+/* A need a view watches: asked for again whenever it goes stale */
+typedef struct {
+	GsPluginRefineRequireFlags	 flags;
+	gboolean			 lookup_state;
+	GsNeedPriority			 priority;
+	guint				 n_watchers;
+} GsNeedWatch;
+
 /* What the needs of the views know of one key (ARCHITECTURE.md, 6.6): the
- * fields a refine read, whether that is stale, and the refines which run.
- * The record says what the fields are, as far as it
+ * fields a refine read, whether that is stale, the refines which run and
+ * the needs views watch. The record says what the fields are, as far as it
  * holds them; this says what was read, also of the fields it does not
  * hold, such as the reviews. Immutable once published; the reducer
  * replaces it. */
@@ -139,6 +147,7 @@ typedef struct {
 							 * key ended, since @answered was asked for */
 	guint				 ops;		/* operations on the key which ended */
 	GArray				*running;	/* (element-type GsNeedRefine) */
+	GArray				*watches;	/* (element-type GsNeedWatch) */
 } GsNeedEntry;
 
 GsNeedEntry		*gs_need_entry_ref	(GsNeedEntry		*entry);

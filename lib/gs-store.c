@@ -420,7 +420,10 @@ update_handles (GsStore     *self,
 		/* a notify handler may drop the last other reference */
 		handle = g_object_ref (entry->handle);
 		job = gs_state_lookup_job_for_key (self->state, key, &op);
+		g_object_freeze_notify (G_OBJECT (handle));
 		gs_app_handle_update (handle, gs_state_lookup_record (self->state, key), job, op);
+		gs_app_handle_set_need (handle, gs_state_lookup_need (self->state, key));
+		g_object_thaw_notify (G_OBJECT (handle));
 	}
 
 	/* after the records: a widget following a move takes the handle of
@@ -734,6 +737,7 @@ gs_store_get_handle (GsStore    *self,
 	entry->key = g_ref_string_acquire (key);
 	entry->handle = gs_app_handle_new (key, gs_state_lookup_record (self->state, key), job, op);
 	gs_app_handle_set_moved_to (entry->handle, gs_state_lookup_forward (self->state, key));
+	gs_app_handle_set_need (entry->handle, gs_state_lookup_need (self->state, key));
 	g_hash_table_insert (self->handles, entry->key, entry);
 	g_object_weak_ref (G_OBJECT (entry->handle), handle_gone_cb, entry);
 	return entry->handle;
@@ -766,6 +770,62 @@ gs_store_need (GsStore                    *self,
 	g_assert (g_main_context_is_owner (g_main_context_default ()));
 
 	gs_store_post (self, gs_msg_new_need (key, flags, lookup_state, priority));
+}
+
+/**
+ * gs_store_watch_need:
+ * @self: a #GsStore
+ * @key: the app a view shows
+ * @flags: the fields the view needs
+ * @lookup_state: whether the view needs a looked-up state (ARCHITECTURE.md, 7.2)
+ * @priority: how urgently
+ *
+ * As gs_store_need(), and the store asks for the fields again whenever
+ * they go stale, until gs_store_unwatch_need() with the same arguments:
+ * when a source's metadata changed, or an operation on @key ended. One
+ * refine of them runs at a time; a change while it runs asks for one more
+ * once it ended. The status of the fields is on the handle of @key
+ * (gs_app_handle_get_need_status()). Every call needs its own unwatch.
+ * Main thread only.
+ */
+void
+gs_store_watch_need (GsStore                    *self,
+		     GRefString                 *key,
+		     GsPluginRefineRequireFlags  flags,
+		     gboolean                    lookup_state,
+		     GsNeedPriority              priority)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	gs_store_post (self, gs_msg_new_need_watch (GS_NEED_OP_WATCH, key, flags, lookup_state, priority));
+}
+
+/**
+ * gs_store_unwatch_need:
+ * @self: a #GsStore
+ * @key: the app a view showed
+ * @flags: the fields gs_store_watch_need() was called with
+ * @lookup_state: as for gs_store_watch_need()
+ * @priority: as for gs_store_watch_need()
+ *
+ * The view does not show the fields any more: the store does not ask for
+ * them again when they go stale. A refine of them which runs goes on, and
+ * what it reads lands in the store. Main thread only.
+ */
+void
+gs_store_unwatch_need (GsStore                    *self,
+		       GRefString                 *key,
+		       GsPluginRefineRequireFlags  flags,
+		       gboolean                    lookup_state,
+		       GsNeedPriority              priority)
+{
+	g_return_if_fail (GS_IS_STORE (self));
+	g_return_if_fail (key != NULL);
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	gs_store_post (self, gs_msg_new_need_watch (GS_NEED_OP_UNWATCH, key, flags, lookup_state, priority));
 }
 
 /**

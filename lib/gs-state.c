@@ -90,6 +90,7 @@ need_entry_new (GRefString *key)
 	g_atomic_ref_count_init (&entry->ref_count);
 	entry->key = g_ref_string_acquire (key);
 	entry->running = g_array_new (FALSE, FALSE, sizeof (GsNeedRefine));
+	entry->watches = g_array_new (FALSE, FALSE, sizeof (GsNeedWatch));
 	return entry;
 }
 
@@ -105,6 +106,7 @@ need_entry_copy (const GsNeedEntry *old)
 	entry->stale = old->stale;
 	entry->ops = old->ops;
 	g_array_append_vals (entry->running, old->running->data, old->running->len);
+	g_array_append_vals (entry->watches, old->watches->data, old->watches->len);
 	return entry;
 }
 
@@ -122,6 +124,7 @@ gs_need_entry_unref (GsNeedEntry *entry)
 		return;
 	g_ref_string_release (entry->key);
 	g_array_unref (entry->running);
+	g_array_unref (entry->watches);
 	g_free (entry);
 }
 
@@ -2025,13 +2028,13 @@ patch_edit_need (GsPatch       *patch,
 }
 
 /* Drops @entry, the patch's, once it knows nothing worth keeping: no
- * refine of it runs, none failed, and what it read is stale or nothing.
- * @entry is freed. */
+ * view watches it, no refine of it runs, none failed, and what it read is
+ * stale or nothing. @entry is freed. */
 static void
 need_maybe_prune (GsPatch     *patch,
 		  GsNeedEntry *entry)
 {
-	if (entry->running->len > 0 || entry->failed != 0)
+	if (entry->watches->len > 0 || entry->running->len > 0 || entry->failed != 0)
 		return;
 	if (!entry->stale && entry->answered != 0)
 		return;
@@ -2189,16 +2192,36 @@ patch_add_need_refine (GsPatch                    *patch,
 	g_hash_table_replace (patch->refines, command->key, command);
 }
 
+/* Whether a refine of @entry runs which reads @flags, current or not */
+static gboolean
+need_refine_runs_for (const GsNeedEntry          *entry,
+		      GsPluginRefineRequireFlags  flags,
+		      gboolean                    lookup_state)
+{
+	for (guint i = 0; entry != NULL && i < entry->running->len; i++) {
+		const GsNeedRefine *refine = &g_array_index (entry->running, GsNeedRefine, i);
+
+		if ((refine->flags & flags) == flags && (refine->lookup_state || !lookup_state))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* A view needs @flags of @key: dropped if the record or a refine read them
  * since they were last stale, or a refine which runs reads them now, else
- * refined */
+ * refined. A @watched need, which the store asks for again itself as it
+ * goes stale, waits for a refine of the same fields which runs to end,
+ * however stale it is: its end asks again, so a burst of changes costs one
+ * more refine, not one per change. And it is not asked for again after a
+ * refine of it failed, until it goes stale again. */
 static void
 need_ask (const GsState              *state,
 	  GsPatch                    *patch,
 	  GRefString                 *key,
 	  GsPluginRefineRequireFlags  flags,
 	  gboolean                    lookup_state,
-	  GsNeedPriority              priority)
+	  GsNeedPriority              priority,
+	  gboolean                    watched)
 {
 	const GsAppRecord *record = gs_patch_lookup_record (patch, state, key);
 	GsSourceId source = (record != NULL) ? record->source : 0;
@@ -2209,6 +2232,8 @@ need_ask (const GsState              *state,
 	GsGens sums;
 
 	if (need_entry_covers (old, flags, lookup_state))
+		return;
+	if (watched && old != NULL && (old->failed & flags) != 0)
 		return;
 
 	/* the record and the refines have them between them: read now, as
@@ -2232,9 +2257,33 @@ need_ask (const GsState              *state,
 			command->priority = MAX (command->priority, priority);
 		return;
 	}
+	if (watched && need_refine_runs_for (old, flags, lookup_state))
+		return;
 
 	entry = patch_edit_need (patch, state, key);
 	patch_add_need_refine (patch, state, entry, source, flags, lookup_state, priority, &sums);
+}
+
+/* Asks for the needs views watch of @key again, as far as they are stale
+ * and no refine of them runs */
+static void
+need_run_watches (const GsState *state,
+		  GsPatch       *patch,
+		  GRefString    *key)
+{
+	const GsNeedEntry *entry = patch_lookup_need (patch, state, key);
+	g_autoptr(GArray) watches = NULL;
+
+	if (entry == NULL || entry->watches->len == 0)
+		return;
+
+	/* asking changes the entry */
+	watches = g_array_copy (entry->watches);
+	for (guint i = 0; i < watches->len; i++) {
+		const GsNeedWatch *watch = &g_array_index (watches, GsNeedWatch, i);
+
+		need_ask (state, patch, key, watch->flags, watch->lookup_state, watch->priority, TRUE);
+	}
 }
 
 /* A refine asked for a need ended (GS_NEED_OP_DONE). What it read answers
@@ -2264,24 +2313,29 @@ reduce_need_done (const GsState *state,
 
 	if (msg->need.outcome != GS_NEED_DONE_OK) {
 		/* a refine which failed, or was cancelled, is not asked for
-		 * again until the fields go stale */
+		 * again by a watch until the fields go stale */
 		entry->failed |= refine.flags & ~(entry->stale ? 0 : entry->answered);
-		need_maybe_prune (patch, entry);
-		return;
+	} else {
+		entry->ever |= refine.flags;
+		if (need_refine_is_current (&refine, entry, &sums, FALSE))
+			need_entry_answer (entry, refine.flags);
 	}
-
-	entry->ever |= refine.flags;
-	if (need_refine_is_current (&refine, entry, &sums, FALSE))
-		need_entry_answer (entry, refine.flags);
 
 	/* the refine gave the object another key: what it read is the new
 	 * key's too, which the view follows the object to */
-	if (msg->need.moved_to != NULL && refine.sums.meta >= sums.meta) {
+	if (msg->need.outcome == GS_NEED_DONE_OK &&
+	    msg->need.moved_to != NULL && refine.sums.meta >= sums.meta) {
 		GsNeedEntry *moved = patch_edit_need (patch, state, msg->need.moved_to);
 
 		need_entry_answer (moved, refine.flags);
 	}
 
+	/* a watched need which went stale while the refine ran, or which
+	 * waited for it, is asked for again now */
+	if (entry->watches->len > 0) {
+		need_run_watches (state, patch, msg->need.key);
+		return;
+	}
 	need_maybe_prune (patch, entry);
 }
 
@@ -2308,6 +2362,10 @@ need_go_stale (GsPatch       *patch,
 
 		refine->sums = *sums;
 		refine->ops = entry->ops;
+	}
+	if (entry->watches->len > 0) {
+		need_run_watches (state, patch, key);
+		return;
 	}
 	need_maybe_prune (patch, entry);
 }
@@ -2383,6 +2441,66 @@ needs_key_moved (const GsState *state,
 	entry->ever = old->ever;
 }
 
+/* The watch of @entry the need of @msg names, if any */
+static gboolean
+need_entry_find_watch (const GsNeedEntry *entry,
+		       const GsMsg       *msg,
+		       guint             *out_pos)
+{
+	for (guint i = 0; i < entry->watches->len; i++) {
+		const GsNeedWatch *watch = &g_array_index (entry->watches, GsNeedWatch, i);
+
+		if (watch->flags != msg->need.flags ||
+		    watch->lookup_state != msg->need.lookup_state ||
+		    watch->priority != msg->need.priority)
+			continue;
+		*out_pos = i;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* A view shows the fields of a need, and needs them again whenever they
+ * go stale: a watched need is asked for now as any need is, so a view
+ * which comes back to the key tries again what failed before */
+static void
+reduce_need_watch (const GsState *state,
+		   const GsMsg   *msg,
+		   GsPatch       *patch)
+{
+	GsNeedEntry *entry = patch_edit_need (patch, state, msg->need.key);
+	guint pos;
+
+	if (need_entry_find_watch (entry, msg, &pos)) {
+		g_array_index (entry->watches, GsNeedWatch, pos).n_watchers++;
+	} else {
+		GsNeedWatch watch = { msg->need.flags, msg->need.lookup_state, msg->need.priority, 1 };
+
+		g_array_append_val (entry->watches, watch);
+	}
+	need_ask (state, patch, msg->need.key, msg->need.flags,
+		  msg->need.lookup_state, msg->need.priority, FALSE);
+}
+
+static void
+reduce_need_unwatch (const GsState *state,
+		     const GsMsg   *msg,
+		     GsPatch       *patch)
+{
+	const GsNeedEntry *old = patch_lookup_need (patch, state, msg->need.key);
+	GsNeedEntry *entry;
+	GsNeedWatch *watch;
+	guint pos;
+
+	if (old == NULL || !need_entry_find_watch (old, msg, &pos))
+		return;
+	entry = patch_edit_need (patch, state, msg->need.key);
+	watch = &g_array_index (entry->watches, GsNeedWatch, pos);
+	if (--watch->n_watchers == 0)
+		g_array_remove_index (entry->watches, pos);
+	need_maybe_prune (patch, entry);
+}
+
 static void
 reduce_need (const GsState *state,
 	     const GsMsg   *msg,
@@ -2391,13 +2509,17 @@ reduce_need (const GsState *state,
 	switch (msg->need.op) {
 	case GS_NEED_OP_NEED:
 		need_ask (state, patch, msg->need.key, msg->need.flags,
-			  msg->need.lookup_state, msg->need.priority);
+			  msg->need.lookup_state, msg->need.priority, FALSE);
+		break;
+	case GS_NEED_OP_WATCH:
+		reduce_need_watch (state, msg, patch);
+		break;
+	case GS_NEED_OP_UNWATCH:
+		reduce_need_unwatch (state, msg, patch);
 		break;
 	case GS_NEED_OP_DONE:
 		reduce_need_done (state, msg, patch);
 		break;
-	case GS_NEED_OP_WATCH:
-	case GS_NEED_OP_UNWATCH:
 	default:
 		g_assert_not_reached ();
 	}

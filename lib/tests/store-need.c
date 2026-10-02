@@ -473,6 +473,150 @@ count_refines_cb (GsStore  *store,
 	}
 }
 
+/* Posts a watch, or with @unwatch an unwatch, of @fx's key; returns the
+ * refine it asked for, if any. */
+static const GsCommand *
+watch (Fixture                    *fx,
+       GsPluginRefineRequireFlags  flags,
+       gboolean                    unwatch)
+{
+	post (fx, gs_msg_new_need_watch (unwatch ? GS_NEED_OP_UNWATCH : GS_NEED_OP_WATCH,
+					 fx->key, flags, FALSE, GS_NEED_PRIORITY_FOCUS));
+	return last_refine (fx);
+}
+
+static void
+test_watch_meta (Fixture       *fx,
+		 gconstpointer  data)
+{
+	const GsCommand *refine = watch (fx, REVIEWS, FALSE);
+	guint64 serial;
+
+	/* a watch is a need */
+	g_assert_nonnull (refine);
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
+	done (fx, refine, GS_NEED_DONE_OK);
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
+
+	/* the metadata changed: refined again in the same commit, what was
+	 * read is shown meanwhile */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	refine = last_refine (fx);
+	g_assert_nonnull (refine);
+	serial = refine->need_serial;
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_REFRESHING);
+	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK, NULL));
+	g_assert_null (last_refine (fx));
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
+
+	/* a change of the installation alone is not one of the fields */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_null (last_refine (fx));
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
+}
+
+static void
+test_watch_op (Fixture       *fx,
+	       gconstpointer  data)
+{
+	const GsCommand *refine = watch (fx, REVIEWS, FALSE);
+	guint64 job;
+
+	done (fx, refine, GS_NEED_DONE_OK);
+	job = start_install (fx);
+	g_assert_null (last_refine (fx));
+
+	/* the operation on the key ended: refined again */
+	post (fx, gs_msg_new_job_op_done (job, fx->key, NULL));
+	refine = last_refine (fx);
+	g_assert_nonnull (refine);
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_REFRESHING);
+	done (fx, refine, GS_NEED_DONE_OK);
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
+}
+
+static void
+test_watch_one_at_a_time (Fixture       *fx,
+			  gconstpointer  data)
+{
+	const GsCommand *refine = watch (fx, REVIEWS, FALSE);
+	guint64 serial = refine->need_serial;
+
+	/* changes while the refine runs ask for no second one */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	g_assert_null (last_refine (fx));
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	g_assert_null (last_refine (fx));
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
+
+	/* but one more once it ended, as it read the old metadata */
+	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK, NULL));
+	refine = last_refine (fx);
+	g_assert_nonnull (refine);
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_REFRESHING);
+	done (fx, refine, GS_NEED_DONE_OK);
+	g_assert_null (last_refine (fx));
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
+}
+
+static void
+test_watch_failed (Fixture       *fx,
+		   gconstpointer  data)
+{
+	const GsCommand *refine = watch (fx, REVIEWS, FALSE);
+
+	/* a failure is not asked for again at once, which would loop */
+	done (fx, refine, GS_NEED_DONE_FAILED);
+	g_assert_null (last_refine (fx));
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_FAILED);
+
+	/* but once the fields go stale */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	g_assert_nonnull (last_refine (fx));
+}
+
+static void
+test_watch_merge (Fixture       *fx,
+		  gconstpointer  data)
+{
+	const GsCommand *refine;
+
+	/* a view watches two needs of the key, as the details page does */
+	done (fx, watch (fx, SIZE, FALSE), GS_NEED_DONE_OK);
+	done (fx, watch (fx, REVIEWS, FALSE), GS_NEED_DONE_OK);
+
+	/* both go stale at once: one refine of both */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	refine = last_refine (fx);
+	g_assert_nonnull (refine);
+	g_assert_cmpuint (refine->flags, ==, SIZE | REVIEWS);
+	done (fx, refine, GS_NEED_DONE_OK);
+	g_assert_cmpint (status (fx, SIZE), ==, GS_NEED_STATUS_READY);
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
+}
+
+static void
+test_unwatch (Fixture       *fx,
+	      gconstpointer  data)
+{
+	/* watched twice, as by two views */
+	done (fx, watch (fx, REVIEWS, FALSE), GS_NEED_DONE_OK);
+	g_assert_null (watch (fx, REVIEWS, FALSE));
+
+	/* one stops watching: still asked for again */
+	watch (fx, REVIEWS, TRUE);
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	done (fx, last_refine (fx), GS_NEED_DONE_OK);
+
+	/* both stopped: nothing is asked for, and what was read is not kept
+	 * once it is stale */
+	watch (fx, REVIEWS, TRUE);
+	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
+	g_assert_null (last_refine (fx));
+	g_assert_null (gs_state_lookup_need (fx->state, fx->key));
+}
+
 static void
 test_store_need (void)
 {
@@ -516,6 +660,12 @@ main (int argc, char **argv)
 	g_test_add ("/store-need/moved", Fixture, NULL, fixture_setup, test_moved, fixture_teardown);
 	g_test_add ("/store-need/batch", Fixture, NULL, fixture_setup, test_batch, fixture_teardown);
 	g_test_add ("/store-need/merge", Fixture, NULL, fixture_setup, test_merge, fixture_teardown);
+	g_test_add ("/store-need/watch-meta", Fixture, NULL, fixture_setup, test_watch_meta, fixture_teardown);
+	g_test_add ("/store-need/watch-op", Fixture, NULL, fixture_setup, test_watch_op, fixture_teardown);
+	g_test_add ("/store-need/watch-one-at-a-time", Fixture, NULL, fixture_setup, test_watch_one_at_a_time, fixture_teardown);
+	g_test_add ("/store-need/watch-failed", Fixture, NULL, fixture_setup, test_watch_failed, fixture_teardown);
+	g_test_add ("/store-need/watch-merge", Fixture, NULL, fixture_setup, test_watch_merge, fixture_teardown);
+	g_test_add ("/store-need/unwatch", Fixture, NULL, fixture_setup, test_unwatch, fixture_teardown);
 	g_test_add_func ("/store-need/store", test_store_need);
 
 	return g_test_run ();

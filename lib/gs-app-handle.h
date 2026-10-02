@@ -12,6 +12,7 @@
 #include "gs-app-record.h"
 #include "gs-derive.h"
 #include "gs-job-record.h"
+#include "gs-state.h"
 
 G_BEGIN_DECLS
 
@@ -44,6 +45,8 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle		*self);
 GPtrArray		*gs_app_handle_get_icons	(GsAppHandle		*self);
 
 gboolean		 gs_app_handle_is_known		(GsAppHandle		*self);
+GsNeedStatus		 gs_app_handle_get_need_status	(GsAppHandle		*self,
+							 GsPluginRefineRequireFlags flags);
 GsAppState		 gs_app_handle_state_to_show	(GsAppHandle		*self,
 							 GsApp			*app);
 guint			 gs_app_handle_progress_to_show	(GsAppHandle		*self,
@@ -113,5 +116,7 @@ void			 gs_app_handle_update		(GsAppHandle		*self,
 							 const GsOpState	*op);
 void			 gs_app_handle_set_moved_to	(GsAppHandle		*self,
 							 GRefString		*moved_to);
+void			 gs_app_handle_set_need		(GsAppHandle		*self,
+							 const GsNeedEntry	*need);
 
 G_END_DECLS
