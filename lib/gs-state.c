@@ -2591,6 +2591,13 @@ reduce_facts (const GsState *state,
 		 * are dropped by the merge too */
 		if (facts->install != NULL && facts->install->gen >= current.install)
 			settle_awaiting_ops (state, facts, patch);
+		/* a distro upgrade its list reports updatable is downloaded,
+		 * also by a previous run of the application (8.4); unless the
+		 * record keeps another presence, as after a reset */
+		if (msg->facts.upgrades &&
+		    facts->install != NULL && facts->install->presence == GS_APP_STATE_UPDATABLE &&
+		    merged->install != NULL && merged->install->presence == GS_APP_STATE_UPDATABLE)
+			patch_set_upgrade_downloaded (patch, state, facts->key, TRUE);
 		if (merged == old)
 			continue;
 

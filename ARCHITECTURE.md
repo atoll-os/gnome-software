@@ -1151,17 +1151,19 @@ an operation would (provenance `OPERATION`, so a later list carrying the
 plugin's stale presence does not undo it). The reducer does not guess
 which records are downloaded upgrades from their shape: the state keeps
 the keys whose `GS_JOB_KIND_UPGRADE_DOWNLOAD` job reported its operation
-done, and drops a key when the preparation of its install is done, when
-the reset or anything else gives it a presence other than updatable (a
-lookup which finds it available), or when the updates reset it. The keys
+done, and the keys the list of the distro upgrades reports updatable, as
+it reports an upgrade a previous run of the application downloaded (the
+loader flags the `FACTS` of that job, `facts.upgrades`; not while the
+record keeps another presence, as after a reset). It drops a key when the
+preparation of its install is done, when the reset or anything else gives
+it a presence other than updatable (a lookup which finds it available),
+or when the updates reset it. The keys
 sit beside the records, so the records stay shared. One on which a job
 runs is left to the job's end. The page is not involved. The reducer also
 asks the runner to set the plugin's object available
 (`GS_COMMAND_RESET_UPGRADE`): a plugin recovers the object's state after
 a failed or cancelled download, and must not recover the stale one, which
-its observer would report as the download's end. An upgrade which a
-previous run of the application downloaded is not known to be one, and
-is not reset.
+its observer would report as the download's end.
 
 An uninstall which is done keeps showing until its job ends, whether or
 not the lookup landed (`gs_job_record_op_shows()`). Flatpak reports the

@@ -774,6 +774,39 @@ test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 0);
 }
 
+/* An upgrade a previous run of the application downloaded is one too: the
+ * list of the distro upgrades reports it updatable, and a change of the
+ * updates resets it. An operating system another list reports updatable
+ * is none, and the list of the upgrades does not undo the reset */
+static void
+test_upgrade_downloaded_before (Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GRefString) upgrade = key_n (5);
+	GsGens gens = { 0, 0 };
+	GsMsg *msg;
+
+	post (fx, os_facts_msg (6, GS_APP_STATE_UPDATABLE));
+	msg = os_facts_msg (5, GS_APP_STATE_UPDATABLE);
+	msg->facts.upgrades = TRUE;
+	post (fx, msg);
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 3), TRUE));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 0);
+
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (2, 3, 2), TRUE));
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpint (state_of (fx, 6), ==, GS_APP_STATE_UPDATABLE);
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 1);
+	g_assert_true (command_key (fx, GS_COMMAND_RESET_UPGRADE) == upgrade);
+
+	/* the plugin's stale presence, listed again, marks nothing */
+	msg = os_facts_msg (5, GS_APP_STATE_UPDATABLE);
+	msg->facts.upgrades = TRUE;
+	post (fx, msg);
+	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 3), TRUE));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 0);
+}
+
 static void
 test_lookup_keeps_results_live (Fixture *fx, gconstpointer data)
 {
@@ -1336,6 +1369,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/update-download", test_update_download);
 	ADD ("/store-jobs/upgrade-trigger", test_upgrade_trigger);
 	ADD ("/store-jobs/downloaded-upgrade-invalidated", test_downloaded_upgrade_invalidated);
+	ADD ("/store-jobs/upgrade-downloaded-before", test_upgrade_downloaded_before);
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
 	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
 	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);

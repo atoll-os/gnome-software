@@ -95,6 +95,8 @@ typedef struct {
 	union {
 		struct {
 			GPtrArray *facts;	/* (element-type GsAppFacts) (owned) */
+			gboolean upgrades;	/* the facts are of the distro upgrades
+						 * a list of them returned */
 		} facts;
 		struct {
 			GRefString *query;	/* (owned), the query's canonical description, interned */
