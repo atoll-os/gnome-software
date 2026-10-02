@@ -40,6 +40,139 @@ section 5).
 15. Risks and open questions
 16. Appendix: messages
 
+The diagrams (data flow, the details page, an install) come before section 1.
+
+## Diagrams
+
+Three pictures of the store as it is built. They show the
+names in the code (`lib/gs-store.c`, `lib/gs-state.c`, `lib/gs-msg.h`,
+`lib/gs-store-runner.c`); the text of the sections they link to is the
+reference. GitLab renders them.
+
+### Data flow
+
+Everything that changes app state is a message in the inbox. The main
+thread reduces the inbox once per frame, and the result goes out three ways:
+commands to the runner, changes to the models and handles. Sections
+[4](#4-the-design-in-one-page), [6](#6-the-store) and
+[16](#16-appendix-messages) explain the parts.
+
+```mermaid
+flowchart TD
+    subgraph UI["Main thread: widgets"]
+        PAGES["Pages and widgets"]
+        VIEW["GsQueryView and GsResultModel<br/>lists of keys"]
+        HANDLE["GsAppHandle<br/>state, progress, need status, icons"]
+    end
+
+    subgraph CORE["Main thread: GsStore"]
+        INBOX["inbox"]
+        FLUSH["per-frame flush<br/>gs_store_flush"]
+        REDUCE["gs_reduce<br/>pure: GsState + msg to patch"]
+        STATE["GsState<br/>records, request table, job table, gens"]
+        CHANGES["changeset"]
+        RUNNER["GsStoreRunner<br/>runs commands"]
+    end
+
+    subgraph WORKERS["Workers"]
+        LOADER["GsPluginLoader<br/>interactive lane, background lane"]
+        PLUGINS["Plugins<br/>own GsApp objects, per-object claims"]
+    end
+
+    PAGES -->|"INTENT, NEED, WATCH, LOAD"| INBOX
+    LOADER -->|"FACTS, RESULT, SOURCE_CHANGED,<br/>JOB_*, NEED done, ICON_READY"| INBOX
+    INBOX --> FLUSH
+    FLUSH --> REDUCE
+    REDUCE <--> STATE
+    REDUCE -->|"commands"| RUNNER
+    REDUCE --> CHANGES
+    RUNNER -->|"list, refine, operation jobs"| LOADER
+    LOADER --> PLUGINS
+    PLUGINS -.->|"job ends: snapshot facts<br/>operation observers: progress"| LOADER
+    CHANGES -->|"keyed diff, items-changed"| VIEW
+    CHANGES -->|"notify changed properties"| HANDLE
+    VIEW --> PAGES
+    HANDLE --> PAGES
+```
+
+Pages hold no `GsApp`: `GsApp` notifies nothing, and a page reads a record
+through its `GsAppHandle` and a list through its `GsQueryView`.
+
+### Opening a details page
+
+The page watches two needs of its key, at focus priority: the fast fields,
+then the slow fields with the ratings and reviews. It shows the spinner
+until the fast fields are there. See 6.6 (needs), 6.7 (requests) and 9.5
+(the details page).
+
+```mermaid
+sequenceDiagram
+    participant P as Details page
+    participant S as GsStore
+    participant R as Reducer
+    participant X as Runner
+    participant L as Loader, interactive lane
+    participant G as Plugins
+
+    P->>S: bind handle of the key
+    P->>S: gs_store_watch_need, fast fields, FOCUS
+    Note over P: need status is not settled: spinner
+    S->>R: NEED watch, at the next frame
+    R-->>X: command REFINE for the key
+    X->>L: refine job, interactive
+    L->>G: refine the store's object of the key
+    G-->>L: fields read
+    L->>S: FACTS, snapshot of the object
+    L->>S: NEED done, serial
+    S->>R: FACTS, NEED done in one flush
+    R-->>S: record replaced, need entry answered
+    S-->>P: handle notifies, need status READY
+    Note over P: the page shows the app, spinner removed
+    P->>S: gs_store_watch_need, slow fields and reviews, FOCUS
+    S->>R: NEED watch
+    R-->>X: command REFINE for the slow fields
+    X->>L: refine job, interactive
+    L->>S: FACTS, NEED done
+    S-->>P: handle notifies, page refreshes in place
+```
+
+### Installing an app
+
+An install is an intent. The reducer puts it in the job table, and the
+state the button shows is derived from that table. The change the plugin
+reports after the job ended is recognised as the operation's own by its
+serial, so the Installed and Updates lists are kept current and not loaded
+again. See 5.3, 7.3 and 8.1 to 8.4.
+
+```mermaid
+sequenceDiagram
+    participant U as Page or button
+    participant S as GsStore
+    participant R as Reducer
+    participant X as Runner
+    participant L as Loader
+    participant G as Plugin
+
+    U->>S: INTENT install, keys
+    S->>R: flush
+    R-->>S: job in the job table, WAITING or RUNNING
+    S-->>U: handle derives INSTALLING or pending
+    R-->>X: command RUN_JOB
+    X->>L: install job, operation observer on its objects
+    L->>G: install
+    G-->>L: state INSTALLING, progress
+    L->>S: JOB_OP_STARTED, JOB_PROGRESS via the observer
+    S-->>U: handle notifies progress
+    G-->>L: state INSTALLED
+    L->>S: JOB_OP_DONE with facts, provenance OPERATION
+    Note over R: install generation up, installed and updates results updated
+    L->>S: JOB_FINISHED with the change serial
+    R-->>S: job leaves the table, source remembers the serial
+    G->>S: SOURCE_CHANGED with the request serial, later from an idle
+    Note over R: serial at or below the remembered one: our own change, no reload
+    S-->>U: handle derives INSTALLED
+```
+
 ## 1. Principles
 
 These are the owner's rules. Every part of this document is held to them.
