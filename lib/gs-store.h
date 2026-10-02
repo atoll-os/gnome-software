@@ -62,22 +62,13 @@ void		 gs_store_flush			(GsStore		*self);
 const GsState	*gs_store_get_state		(GsStore		*self);
 GsAppHandle	*gs_store_get_handle		(GsStore		*self,
 						 GRefString		*key);
-void		 gs_store_need			(GsStore		*self,
-						 GRefString		*key,
-						 GsPluginRefineRequireFlags flags,
-						 gboolean		 lookup_state,
-						 GsNeedPriority		 priority);
 void		 gs_store_watch_need		(GsStore		*self,
 						 GRefString		*key,
 						 GsApp			*app,
-						 GsPluginRefineRequireFlags flags,
-						 gboolean		 lookup_state,
-						 GsNeedPriority		 priority);
+						 GsPluginRefineRequireFlags flags);
 void		 gs_store_unwatch_need		(GsStore		*self,
 						 GRefString		*key,
-						 GsPluginRefineRequireFlags flags,
-						 gboolean		 lookup_state,
-						 GsNeedPriority		 priority);
+						 GsPluginRefineRequireFlags flags);
 gchar		*gs_store_watch_query		(GsStore		*self,
 						 GsAppQuery		*query,
 						 GsPluginListAppsFlags	 flags,

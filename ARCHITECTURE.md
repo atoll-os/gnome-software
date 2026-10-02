@@ -754,35 +754,31 @@ Memoisation is used where a cost was measured:
 
 ### 6.6 What a view needs: `need`
 
-A view does not start refines. It posts what it needs:
+A view does not start refines. It watches what it needs:
 
 ```c
-/* Main thread. @lookup_state: refine with GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE (7.2). */
-void	gs_store_need	(GsStore			*self,
-			 GRefString			*key,
-			 GsPluginRefineRequireFlags	 flags,
-			 gboolean			 lookup_state,
-			 GsNeedPriority			 priority);	/* FOCUS or VISIBLE */
+/* Main thread. Every watch needs one unwatch with the same arguments. */
+void	gs_store_watch_need	(GsStore *self, GRefString *key, GsApp *app,
+				 GsPluginRefineRequireFlags flags);
+void	gs_store_unwatch_need	(GsStore *self, GRefString *key, GsPluginRefineRequireFlags flags);
+GsNeedStatus	gs_app_handle_get_need_status	(GsAppHandle *self, GsPluginRefineRequireFlags flags);
 ```
 
 The reducer drops what is already fresh or in flight at the current
 generation, and merges the rest per key into one refine command per
-flush, of all the fields asked for, at the highest priority; the runner
-refines interactively only at `FOCUS`. Three places post needs:
-
-- the details page, for its subject, at `FOCUS` (the fields the slow
-  refine fetches today: permissions, sizes, addons, related, runtime,
-  reviews);
-- the reducer itself, for the lookups of 5.3 and 8.4 (after an operation,
-  at the end of a job, when a key enters or leaves an installed list);
-- a row or tile bound to a key whose install part is stale, at `VISIBLE`.
+flush, of all the fields asked for. The only view which watches needs is
+the details page, for its subject (the fields the slow refine fetches
+today: permissions, sizes, addons, related, runtime, reviews), so the
+runner refines interactively. The lookups of 5.3 and 8.4 (after an
+operation, at the end of a job) are not needs: the reducer asks for them
+as `GS_COMMAND_LOOKUP_STATE`.
 
 Lists keep their own refine flags, `REFINE_AS_NEEDED` and the search
 presort as they are: those carry the measured startup and search numbers
 (07d8019c3, 6d74b9c0a), and a tile already gets its data from the list.
-A need is not released when a view goes away: a refine that is already
-queued finishes and its facts land in the store, where they are correct and
-cheap to keep (R10).
+A refine that is already queued when a view stops watching finishes and
+its facts land in the store, where they are correct and cheap to keep
+(R10).
 
 **What the state keeps per key.** The record holds only some fields
 (`GS_APP_RECORD_FIELDS`): the reviews, the history, the URLs or the setup
@@ -799,17 +795,7 @@ ones, so one which failed does not block the need, and a list which read
 the key meanwhile does not end it. An entry no view watches is dropped
 once what it read is stale.
 
-```c
-void	gs_store_watch_need	(GsStore *self, GRefString *key, GsApp *app,
-				 GsPluginRefineRequireFlags flags,
-				 gboolean lookup_state, GsNeedPriority priority);
-void	gs_store_unwatch_need	(GsStore *self, GRefString *key, GsPluginRefineRequireFlags flags,
-				 gboolean lookup_state, GsNeedPriority priority);
-GsNeedStatus	gs_app_handle_get_need_status	(GsAppHandle *self, GsPluginRefineRequireFlags flags);
-```
-
-A view which shows the fields watches the need, and the reducer asks for
-it again whenever it goes stale: one refine of it at a time, one more
+The reducer asks for a watched need again whenever it goes stale: one refine of it at a time, one more
 after it if it went stale meanwhile, none after one which failed until it
 goes stale again. Needs of a key which go stale together are refined
 together. The handle holds the entry (`GsAppHandle:need`, notified in the
@@ -1118,7 +1104,7 @@ gs_compute_state (const GsAppRecord *record,
 An uninstall knows the app is gone but not whether it can be installed
 again ("we don't actually know if this app is re-installable",
 `_transaction_operation_done()`). So `JOB_OP_DONE` with presence unknown
-marks the operation `DONE_AWAITING_FACTS` and posts a lookup at `FOCUS`.
+marks the operation `DONE_AWAITING_FACTS` and asks for a lookup (`GS_COMMAND_LOOKUP_STATE`).
 That status is not one of the two the function treats as finished, so the
 uninstall's own state and its indeterminate progress stay until the lookup
 lands: the header is never empty (R7, invariant I2), and Install appears in
@@ -1326,7 +1312,7 @@ function, `waiting`, `action_cnt`, `loading_*` flags or stamps.
 
 | Page | Models and derived values | What it no longer does |
 |---|---|---|
-| Details | one handle; result models for alternates, addons, developer apps, reviews; derived header actions and context bars; needs at `FOCUS`. It shows as soon as the record has what a tile shows, which the clicked tile already had | stage 1 and 2 loads, the slow refine and its cancellable, the remembered unique ID (9aa3735b5), switching to another GsApp from the alternates callback, the per-notify `refresh_all()` idles (02-S12), the full reload on "back" (02-S11), the reload after an install (02-S14) |
+| Details | one handle; result models for alternates, addons, developer apps, reviews; derived header actions and context bars; watched needs. It shows as soon as the record has what a tile shows, which the clicked tile already had | stage 1 and 2 loads, the slow refine and its cancellable, the remembered unique ID (9aa3735b5), switching to another GsApp from the alternates callback, the per-notify `refresh_all()` idles (02-S12), the full reload on "back" (02-S11), the reload after an install (02-S14) |
 | Installed | `is-installed` model, sections by stable facts; sort keys and the origin index memoised | clearing rows and the spinner on reload (02-S1), unrevealed rows (02-S2), `waiting` (02-S5), the keep-row-while-unknown and reload-after-invalidation fixes, the per-row sort key qdata |
 | Updates | `is-for-update` model, sections by kind and live or offline; distro upgrade and OS update from their result sets | both reload paths, the 6 s rule, `action_cnt`, the ignore-reload-during-update fix, section rebuilds (02-S6, S8) |
 | Search | model of the `keywords` query, sorted by match value; "more results" from the result's truncated flag | re-searching on every reload, list rebuilds (02-S15), stale results while hidden (01, cache 15) |
@@ -1437,7 +1423,7 @@ These are estimates; the merge gate measures the real ones.
 |---|---|
 | `REFINE_AS_NEEDED`, search presort (07d8019c3, 6d74b9c0a, 7f1d14d8b) | kept as they are; lists keep their refine flags |
 | Remote refs cache (eba8a58cd, 12222545d, 19687a381, 96d48a266) | kept in Flatpak; its staleness fixes are 14.2 |
-| Early details page (9694eb927) | its effect becomes the default: the page shows from the record, slow fields at `FOCUS` |
+| Early details page (9694eb927) | its effect becomes the default: the page shows from the record, slow fields as a watched need |
 | Category prefetch (65ff7bef8) | kept, as background work (15.2) |
 | Category cache (8966314ab) | replaced by result sets in the store |
 | Icon downloader (da1e73d0f, cd14cd05b, 542cfcdbb) | kept; completion posts `ICON_READY` |

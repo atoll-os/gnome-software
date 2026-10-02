@@ -45,16 +45,10 @@ typedef enum {
 	GS_MSG_ICON_READY,	/* the icons of an app can be drawn now */
 } GsMsgType;
 
-/* How urgently a view needs something (ARCHITECTURE.md, 6.6). */
-typedef enum {
-	GS_NEED_PRIORITY_VISIBLE,	/* a row or tile on screen */
-	GS_NEED_PRIORITY_FOCUS,		/* the subject of the page the user looks at */
-} GsNeedPriority;
-
 /* What a %GS_MSG_NEED says (ARCHITECTURE.md, 6.6) */
 typedef enum {
-	GS_NEED_OP_NEED,	/* a view needs the fields now */
-	GS_NEED_OP_WATCH,	/* and again whenever they go stale, until unwatched */
+	GS_NEED_OP_WATCH,	/* a view needs the fields now, and again whenever
+				 * they go stale, until unwatched */
 	GS_NEED_OP_UNWATCH,	/* it does not watch them any more */
 	GS_NEED_OP_DONE,	/* a refine asked for a need ended */
 } GsNeedOp;
@@ -160,8 +154,6 @@ typedef struct {
 			GRefString *key;	/* (owned) */
 			GsNeedOp op;
 			GsPluginRefineRequireFlags flags;
-			gboolean lookup_state;	/* refine with a state lookup (7.2) */
-			GsNeedPriority priority;
 			guint64 serial;		/* GS_NEED_OP_DONE: the refine's (GsNeedRefine) */
 			GsNeedOutcome outcome;	/* GS_NEED_OP_DONE */
 		} need;
@@ -233,15 +225,9 @@ GsMsg	*gs_msg_new_job_ended		(guint64	 job_id,
 GsMsg	*gs_msg_new_refresh_started	(void);
 GsMsg	*gs_msg_new_environment		(gboolean	 online,
 					 gboolean	 metered);
-GsMsg	*gs_msg_new_need		(GRefString	*key,
-					 GsPluginRefineRequireFlags flags,
-					 gboolean	 lookup_state,
-					 GsNeedPriority	 priority);
 GsMsg	*gs_msg_new_need_watch		(GsNeedOp	 op,
 					 GRefString	*key,
-					 GsPluginRefineRequireFlags flags,
-					 gboolean	 lookup_state,
-					 GsNeedPriority	 priority);
+					 GsPluginRefineRequireFlags flags);
 GsMsg	*gs_msg_new_need_done		(GRefString	*key,
 					 guint64	 serial,
 					 GsNeedOutcome	 outcome);

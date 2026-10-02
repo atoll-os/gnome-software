@@ -132,7 +132,7 @@ watch_one_of_each (Fixture *fx)
 	commit (fx,
 		gs_msg_new_watch (QUERY, FALSE, GS_QUERY_PRIORITY_FOCUS),
 		watch_load (fx->app),
-		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, REVIEWS, FALSE, GS_NEED_PRIORITY_FOCUS),
+		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, REVIEWS),
 		NULL);
 	g_assert_cmpuint (fx->n_queries, ==, 1);
 	g_assert_cmpuint (fx->n_loads, ==, 1);
@@ -156,7 +156,7 @@ test_table (Fixture *fx, gconstpointer data)
 	commit (fx,
 		gs_msg_new_watch (LOAD, FALSE, GS_QUERY_PRIORITY_VISIBLE),
 		watch_load (NULL),
-		gs_msg_new_need (same, REVIEWS, FALSE, GS_NEED_PRIORITY_VISIBLE),
+		gs_msg_new_need_watch (GS_NEED_OP_WATCH, same, REVIEWS),
 		NULL);
 	g_assert_true (gs_changeset_has_request (fx->changes, GS_REQUEST_QUERY, LOAD));
 	g_assert_true (gs_changeset_has_request (fx->changes, GS_REQUEST_LOAD, LOAD));
@@ -214,7 +214,7 @@ static void
 test_failure_not_looped (Fixture *fx, gconstpointer data)
 {
 	commit (fx, gs_msg_new_watch (QUERY, FALSE, GS_QUERY_PRIORITY_FOCUS),
-		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, REVIEWS, FALSE, GS_NEED_PRIORITY_FOCUS),
+		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, REVIEWS),
 		NULL);
 	commit (fx, gs_msg_new_result_started (QUERY, FALSE), gs_msg_new_result_failed (QUERY),
 		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_FAILED),
@@ -238,8 +238,8 @@ test_batch_merged (Fixture *fx, gconstpointer data)
 	commit (fx,
 		gs_msg_new_watch (QUERY, FALSE, GS_QUERY_PRIORITY_BACKGROUND),
 		gs_msg_new_watch (QUERY, FALSE, GS_QUERY_PRIORITY_FOCUS),
-		gs_msg_new_need (fx->app, REVIEWS, FALSE, GS_NEED_PRIORITY_VISIBLE),
-		gs_msg_new_need (fx->app, GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE, FALSE, GS_NEED_PRIORITY_FOCUS),
+		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, REVIEWS),
+		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE),
 		NULL);
 	g_assert_cmpuint (fx->n_queries, ==, 1);
 	g_assert_cmpint (fx->priority, ==, GS_QUERY_PRIORITY_FOCUS);
@@ -290,7 +290,8 @@ test_prune_by_kind (Fixture *fx, gconstpointer data)
 {
 	commit (fx,
 		watch_load (NULL),
-		gs_msg_new_need (fx->app, REVIEWS, FALSE, GS_NEED_PRIORITY_VISIBLE),
+		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, REVIEWS),
+		gs_msg_new_need_watch (GS_NEED_OP_UNWATCH, fx->app, REVIEWS),
 		NULL);
 	commit (fx, gs_msg_new_load (GS_LOAD_OP_UNWATCH, LOAD, 0, NULL, FALSE), end_load (),
 		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_OK),

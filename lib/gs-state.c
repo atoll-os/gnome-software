@@ -217,13 +217,16 @@ request_value_free (gpointer value)
  * gs_request_get_n_watchers:
  * @request: a request
  *
- * Returns: how many views watch @request, at any priority
+ * Returns: how many views watch @request, at any priority; for a need
+ *   entry, how many different needs of it views watch
  */
 guint
 gs_request_get_n_watchers (const GsRequest *request)
 {
 	guint n = 0;
 
+	if (request->kind == GS_REQUEST_NEED)
+		return request->watches->len;
 	for (guint i = 0; i < GS_QUERY_PRIORITY_LAST; i++)
 		n += request->n_watchers[i];
 	return n;
@@ -2135,33 +2138,22 @@ patch_next_need_serial (GsPatch       *patch,
 	return serial;
 }
 
-/* The fields @record has, read at @current, and with @lookup_state only
- * if its state was looked up at @current too */
+/* The fields @record has, read at @current */
 static GsPluginRefineRequireFlags
 need_record_has (const GsAppRecord *record,
-		 gboolean           lookup_state,
 		 const GsGens      *current)
 {
 	if (record == NULL || record->meta->gen < current->meta)
 		return 0;
-	if (!lookup_state)
-		return record->have;
-	if (record->install == NULL ||
-	    record->install->provenance < GS_PROVENANCE_LOOKUP ||
-	    record->install->gen < current->install)
-		return 0;
 	return record->have;
 }
 
-/* Whether a refine read @flags of @entry's key since it was last stale; a
- * looked-up state is fresh only by the record (need_record_has()) */
+/* Whether a refine read @flags of @entry's key since it was last stale */
 static gboolean
 need_entry_covers (const GsNeedEntry          *entry,
-		   GsPluginRefineRequireFlags  flags,
-		   gboolean                    lookup_state)
+		   GsPluginRefineRequireFlags  flags)
 {
-	return entry != NULL && !lookup_state && !entry->stale &&
-	       (entry->answered & flags) == flags;
+	return entry != NULL && !entry->stale && (entry->answered & flags) == flags;
 }
 
 /* Whether @refine, of @entry, reads what the sources hold at @sums, and
@@ -2169,12 +2161,9 @@ need_entry_covers (const GsNeedEntry          *entry,
 static gboolean
 need_refine_is_current (const GsNeedRefine *refine,
 			const GsNeedEntry  *entry,
-			const GsGens       *sums,
-			gboolean            lookup_state)
+			const GsGens       *sums)
 {
-	return refine->sums.meta >= sums->meta &&
-	       refine->serial_at == entry->serial &&
-	       (!lookup_state || refine->sums.install >= sums->install);
+	return refine->sums.meta >= sums->meta && refine->serial_at == entry->serial;
 }
 
 /* Whether a refine of @entry runs which reads @flags; with @sums, only
@@ -2182,15 +2171,14 @@ need_refine_is_current (const GsNeedRefine *refine,
 static gboolean
 need_refine_runs_for (const GsNeedEntry          *entry,
 		      GsPluginRefineRequireFlags  flags,
-		      gboolean                    lookup_state,
 		      const GsGens               *sums)
 {
 	for (guint i = 0; entry != NULL && i < entry->running->len; i++) {
 		const GsNeedRefine *refine = &g_array_index (entry->running, GsNeedRefine, i);
 
-		if (sums != NULL && !need_refine_is_current (refine, entry, sums, lookup_state))
+		if (sums != NULL && !need_refine_is_current (refine, entry, sums))
 			continue;
-		if ((refine->flags & flags) == flags && (refine->lookup_state || !lookup_state))
+		if ((refine->flags & flags) == flags)
 			return TRUE;
 	}
 	return FALSE;
@@ -2228,15 +2216,13 @@ need_entry_find_refine (const GsNeedEntry *entry,
 
 /* Asks for a refine of @flags of @entry, an unpublished copy. The batch
  * asks for one refine per key: a second need of the key adds its fields
- * to it, and its priority if higher (6.6). The refine runs after the
- * commit, so it reads what the sources hold as the patch leaves them. */
+ * to it (6.6). The refine runs after the commit, so it reads what the
+ * sources hold as the patch leaves them. */
 static void
 patch_add_need_refine (GsPatch                    *patch,
 		       const GsState              *state,
 		       GsNeedEntry                *entry,
 		       GsPluginRefineRequireFlags  flags,
-		       gboolean                    lookup_state,
-		       GsNeedPriority              priority,
 		       const GsGens               *sums)
 {
 	GsCommand *command = patch_find_asked (patch, &entry->id);
@@ -2247,10 +2233,7 @@ patch_add_need_refine (GsPatch                    *patch,
 		GsNeedRefine *refine = &g_array_index (need_entry_edit_running (entry), GsNeedRefine, pos);
 
 		command->flags |= flags;
-		command->lookup_state = command->lookup_state || lookup_state;
-		command->priority = MAX (command->priority, priority);
 		refine->flags = command->flags;
-		refine->lookup_state = command->lookup_state;
 		refine->sums = *sums;
 		refine->serial_at = entry->serial;
 		return;
@@ -2258,7 +2241,6 @@ patch_add_need_refine (GsPatch                    *patch,
 
 	added.serial = patch_next_need_serial (patch, state);
 	added.flags = flags;
-	added.lookup_state = lookup_state;
 	added.sums = *sums;
 	added.serial_at = entry->serial;
 	g_array_append_val (need_entry_edit_running (entry), added);
@@ -2267,8 +2249,6 @@ patch_add_need_refine (GsPatch                    *patch,
 	command->type = GS_COMMAND_REFINE;
 	command->key = g_ref_string_acquire (entry->key);
 	command->flags = flags;
-	command->lookup_state = lookup_state;
-	command->priority = priority;
 	command->need_serial = added.serial;
 	patch_add_asked (patch, &entry->id, command);
 }
@@ -2285,8 +2265,6 @@ need_ask (const GsState              *state,
 	  GsPatch                    *patch,
 	  GRefString                 *key,
 	  GsPluginRefineRequireFlags  flags,
-	  gboolean                    lookup_state,
-	  GsNeedPriority              priority,
 	  gboolean                    watched)
 {
 	const GsAppRecord *record = gs_patch_lookup_record (patch, state, key);
@@ -2297,7 +2275,7 @@ need_ask (const GsState              *state,
 	GsGens current;
 	GsGens sums;
 
-	if (need_entry_covers (old, flags, lookup_state))
+	if (need_entry_covers (old, flags))
 		return;
 	if (watched && old != NULL && (old->failed_fields & flags) != 0)
 		return;
@@ -2305,8 +2283,8 @@ need_ask (const GsState              *state,
 	/* the record and the refines have them between them: read now, as
 	 * far as the status says */
 	gs_patch_get_gens (patch, state, source, &current);
-	have = need_record_has (record, lookup_state, &current);
-	if (!lookup_state && old != NULL && !old->stale)
+	have = need_record_has (record, &current);
+	if (old != NULL && !old->stale)
 		have |= old->answered;
 	if ((flags & ~have) == 0) {
 		need_entry_answer (patch_edit_request (patch, state, GS_REQUEST_NEED, key), flags);
@@ -2314,20 +2292,13 @@ need_ask (const GsState              *state,
 	}
 
 	patch_sum_gens (patch, state, &sums);
-	if (need_refine_runs_for (old, flags, lookup_state, &sums)) {
-		GsCommand *command = (old != NULL) ? patch_find_asked (patch, &old->id) : NULL;
-
-		/* a refine this batch asks for runs at the priority of its
-		 * most urgent need */
-		if (command != NULL)
-			command->priority = MAX (command->priority, priority);
+	if (need_refine_runs_for (old, flags, &sums))
 		return;
-	}
-	if (watched && need_refine_runs_for (old, flags, lookup_state, NULL))
+	if (watched && need_refine_runs_for (old, flags, NULL))
 		return;
 
 	entry = patch_edit_request (patch, state, GS_REQUEST_NEED, key);
-	patch_add_need_refine (patch, state, entry, flags, lookup_state, priority, &sums);
+	patch_add_need_refine (patch, state, entry, flags, &sums);
 }
 
 /* Asks for the needs views watch of @key again, as far as they are stale
@@ -2348,7 +2319,7 @@ need_run_watches (const GsState *state,
 	for (guint i = 0; i < watches->len; i++) {
 		const GsNeedWatch *watch = &g_array_index (watches, GsNeedWatch, i);
 
-		need_ask (state, patch, key, watch->flags, watch->lookup_state, watch->priority, TRUE);
+		need_ask (state, patch, key, watch->flags, TRUE);
 	}
 }
 
@@ -2383,7 +2354,7 @@ reduce_need_done (const GsState *state,
 		entry->failed_fields |= refine.flags & ~(entry->stale ? 0 : entry->answered);
 	} else {
 		entry->ever |= refine.flags;
-		if (need_refine_is_current (&refine, entry, &sums, FALSE))
+		if (need_refine_is_current (&refine, entry, &sums))
 			need_entry_answer (entry, refine.flags);
 	}
 
@@ -2419,13 +2390,6 @@ need_go_stale (const GsState *state,
 	need_run_watches (state, patch, entry->key);
 }
 
-/* Where a watch at @priority counts in #GsRequest:n_watchers */
-static GsQueryPriority
-need_priority_index (GsNeedPriority priority)
-{
-	return (priority == GS_NEED_PRIORITY_FOCUS) ? GS_QUERY_PRIORITY_FOCUS : GS_QUERY_PRIORITY_VISIBLE;
-}
-
 /* The watch of @entry the need of @msg names, if any */
 static gboolean
 need_entry_find_watch (const GsNeedEntry *entry,
@@ -2435,9 +2399,7 @@ need_entry_find_watch (const GsNeedEntry *entry,
 	for (guint i = 0; i < entry->watches->len; i++) {
 		const GsNeedWatch *watch = &g_array_index (entry->watches, GsNeedWatch, i);
 
-		if (watch->flags != msg->need.flags ||
-		    watch->lookup_state != msg->need.lookup_state ||
-		    watch->priority != msg->need.priority)
+		if (watch->flags != msg->need.flags)
 			continue;
 		*out_pos = i;
 		return TRUE;
@@ -2459,13 +2421,11 @@ reduce_need_watch (const GsState *state,
 	if (need_entry_find_watch (entry, msg, &pos)) {
 		g_array_index (need_entry_edit_watches (entry), GsNeedWatch, pos).n_watchers++;
 	} else {
-		GsNeedWatch watch = { msg->need.flags, msg->need.lookup_state, msg->need.priority, 1 };
+		GsNeedWatch watch = { msg->need.flags, 1 };
 
 		g_array_append_val (need_entry_edit_watches (entry), watch);
 	}
-	entry->n_watchers[need_priority_index (msg->need.priority)]++;
-	need_ask (state, patch, msg->need.key, msg->need.flags,
-		  msg->need.lookup_state, msg->need.priority, FALSE);
+	need_ask (state, patch, msg->need.key, msg->need.flags, FALSE);
 }
 
 static void
@@ -2484,7 +2444,6 @@ reduce_need_unwatch (const GsState *state,
 	watch = &g_array_index (need_entry_edit_watches (entry), GsNeedWatch, pos);
 	if (--watch->n_watchers == 0)
 		g_array_remove_index (entry->watches, pos);
-	entry->n_watchers[need_priority_index (msg->need.priority)]--;
 	patch->prune = TRUE;
 }
 
@@ -2494,10 +2453,6 @@ reduce_need (const GsState *state,
 	     GsPatch       *patch)
 {
 	switch (msg->need.op) {
-	case GS_NEED_OP_NEED:
-		need_ask (state, patch, msg->need.key, msg->need.flags,
-			  msg->need.lookup_state, msg->need.priority, FALSE);
-		break;
 	case GS_NEED_OP_WATCH:
 		reduce_need_watch (state, msg, patch);
 		break;

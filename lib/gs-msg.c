@@ -331,27 +331,16 @@ gs_msg_new_environment (gboolean online,
 	return msg;
 }
 
-/**
- * gs_msg_new_need:
- * @key: the app
- * @flags: the fields needed
- * @lookup_state: whether its state has to be looked up (ARCHITECTURE.md, 7.2)
- * @priority: how urgently
- *
- * Returns: (transfer full): a new message
- */
-GsMsg *
-gs_msg_new_need (GRefString                 *key,
-		 GsPluginRefineRequireFlags  flags,
-		 gboolean                    lookup_state,
-		 GsNeedPriority              priority)
+static GsMsg *
+msg_new_need (GsNeedOp                    op,
+	      GRefString                 *key,
+	      GsPluginRefineRequireFlags  flags)
 {
 	GsMsg *msg = msg_new (GS_MSG_NEED, 0, NULL);
 
+	msg->need.op = op;
 	msg->need.key = g_ref_string_acquire (key);
 	msg->need.flags = flags;
-	msg->need.lookup_state = lookup_state;
-	msg->need.priority = priority;
 	return msg;
 }
 
@@ -360,8 +349,6 @@ gs_msg_new_need (GRefString                 *key,
  * @op: %GS_NEED_OP_WATCH or %GS_NEED_OP_UNWATCH
  * @key: the app
  * @flags: the fields watched
- * @lookup_state: whether its state has to be looked up (ARCHITECTURE.md, 7.2)
- * @priority: how urgently
  *
  * A view shows @flags of @key from now on, and needs them again whenever
  * they go stale; or it stops doing so. Every watch needs one unwatch with
@@ -372,16 +359,11 @@ gs_msg_new_need (GRefString                 *key,
 GsMsg *
 gs_msg_new_need_watch (GsNeedOp                    op,
 		       GRefString                 *key,
-		       GsPluginRefineRequireFlags  flags,
-		       gboolean                    lookup_state,
-		       GsNeedPriority              priority)
+		       GsPluginRefineRequireFlags  flags)
 {
-	GsMsg *msg = gs_msg_new_need (key, flags, lookup_state, priority);
+	g_return_val_if_fail (op == GS_NEED_OP_WATCH || op == GS_NEED_OP_UNWATCH, NULL);
 
-	g_return_val_if_fail (op == GS_NEED_OP_WATCH || op == GS_NEED_OP_UNWATCH, msg);
-
-	msg->need.op = op;
-	return msg;
+	return msg_new_need (op, key, flags);
 }
 
 /**
@@ -399,9 +381,8 @@ gs_msg_new_need_done (GRefString    *key,
 		      guint64        serial,
 		      GsNeedOutcome  outcome)
 {
-	GsMsg *msg = gs_msg_new_need (key, 0, FALSE, GS_NEED_PRIORITY_VISIBLE);
+	GsMsg *msg = msg_new_need (GS_NEED_OP_DONE, key, 0);
 
-	msg->need.op = GS_NEED_OP_DONE;
 	msg->need.serial = serial;
 	msg->need.outcome = outcome;
 	return msg;

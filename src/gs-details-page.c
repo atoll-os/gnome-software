@@ -2460,28 +2460,24 @@ gs_details_page_update_needs (GsDetailsPage *self)
 		if (key != NULL) {
 			self->watched_key = g_ref_string_acquire (key);
 			self->subject_changed = FALSE;
-			gs_store_watch_need (self->store, key, self->app, GS_DETAILS_PAGE_FAST_NEED,
-					     FALSE, GS_NEED_PRIORITY_FOCUS);
+			gs_store_watch_need (self->store, key, self->app, GS_DETAILS_PAGE_FAST_NEED);
 			if (slow)
-				gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED,
-						     FALSE, GS_NEED_PRIORITY_FOCUS);
+				gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED);
 			self->slow_watched = slow;
 		}
 		if (old_key != NULL) {
-			gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_FAST_NEED,
-					       FALSE, GS_NEED_PRIORITY_FOCUS);
+			gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_FAST_NEED);
 			if (old_slow)
-				gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_SLOW_NEED,
-						       FALSE, GS_NEED_PRIORITY_FOCUS);
+				gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_SLOW_NEED);
 		}
 	}
 
 	if (key == NULL || slow == self->slow_watched)
 		return;
 	if (slow)
-		gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
+		gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED);
 	else
-		gs_store_unwatch_need (self->store, key, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
+		gs_store_unwatch_need (self->store, key, GS_DETAILS_PAGE_SLOW_NEED);
 	self->slow_watched = slow;
 }
 
