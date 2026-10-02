@@ -980,16 +980,31 @@ gs_store_bind_handle (GsStore      *self,
 	if (*handle == NULL && key == NULL)
 		return FALSE;
 
-	if (*handle != NULL) {
-		g_clear_signal_handler (notify_id, *handle);
-		g_clear_object (handle);
-	}
+	gs_store_unbind_handle (handle, notify_id);
 	if (key == NULL)
 		return TRUE;
 
 	*handle = gs_store_get_handle (self, key);
 	*notify_id = g_signal_connect (*handle, "notify", notify_cb, user_data);
 	return TRUE;
+}
+
+/**
+ * gs_store_unbind_handle:
+ * @handle: (inout) (nullable) (transfer full): a widget's handle, from
+ *   gs_store_bind_handle()
+ * @notify_id: (inout): the widget's handler of @handle's #GObject::notify
+ *
+ * Disconnects the widget's handler and drops its handle, if it has one.
+ */
+void
+gs_store_unbind_handle (GsAppHandle **handle,
+			gulong       *notify_id)
+{
+	if (*handle == NULL)
+		return;
+	g_clear_signal_handler (notify_id, *handle);
+	g_clear_object (handle);
 }
 
 /* Records @app as the object of @key; called with the store's lock held */

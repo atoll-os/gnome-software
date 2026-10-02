@@ -18,6 +18,7 @@
 #include "gs-layout-manager.h"
 #include "gs-common.h"
 #include "gs-css.h"
+#include "gs-store.h"
 
 #define GS_TYPE_FEATURE_TILE_LAYOUT (gs_feature_tile_layout_get_type ())
 G_DECLARE_FINAL_TYPE (GsFeatureTileLayout, gs_feature_tile_layout, GS, FEATURE_TILE_LAYOUT, GsLayoutManager)
@@ -170,9 +171,7 @@ gs_feature_tile_dispose (GObject *object)
 	GsFeatureTile *tile = GS_FEATURE_TILE (object);
 
 	gs_feature_tile_set_app (tile, NULL);
-	if (tile->handle != NULL)
-		g_clear_signal_handler (&tile->handle_notify_id, tile->handle);
-	g_clear_object (&tile->handle);
+	gs_store_unbind_handle (&tile->handle, &tile->handle_notify_id);
 
 	g_clear_object (&tile->tile_provider);
 	g_clear_object (&tile->title_provider);

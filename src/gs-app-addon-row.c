@@ -274,9 +274,7 @@ gs_app_addon_row_dispose (GObject *object)
 {
 	GsAppAddonRow *row = GS_APP_ADDON_ROW (object);
 
-	if (row->handle != NULL)
-		g_clear_signal_handler (&row->handle_notify_id, row->handle);
-	g_clear_object (&row->handle);
+	gs_store_unbind_handle (&row->handle, &row->handle_notify_id);
 	g_clear_object (&row->store);
 	g_clear_handle_id (&row->refresh_id, g_source_remove);
 

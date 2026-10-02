@@ -1038,9 +1038,7 @@ gs_app_row_dispose (GObject *object)
 	GsAppRow *app_row = GS_APP_ROW (object);
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
 
-	if (priv->handle != NULL)
-		g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
-	g_clear_object (&priv->handle);
+	gs_store_unbind_handle (&priv->handle, &priv->handle_notify_id);
 	g_clear_object (&priv->store);
 	g_clear_object (&priv->app);
 	g_clear_handle_id (&priv->pending_refresh_id, g_source_remove);
