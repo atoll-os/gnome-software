@@ -399,6 +399,22 @@ typedef struct {
 - A plugin posts `SOURCE_CHANGED` only after its own caches reflect the
   change. That is already the order in `gs_flatpak_claim_changed_idle_cb()`
   (invalidate, then reload); it becomes the documented rule.
+- A change of the installation which an operation of the application made
+  does not load the Installed and Updates lists again: the operation
+  applied it to them (9.5). A plugin often reports it after the job
+  ended, from an idle (the dummy plugin's reload, Flatpak's after its
+  busy period), so the reducer attributes it by generation, not by time.
+  Every change request (`gs_plugin_reload()`, `gs_plugin_updates_changed()`,
+  `gs_plugin_repository_changed()`) takes a serial from one counter of all
+  plugins, and requests made while an emission is pending join it.
+  `JOB_FINISHED` carries the counter at the job's end and `SOURCE_CHANGED`
+  the serial of the request it reports; the reducer keeps, per source, the
+  serial at the end of its last job whose operation started. A report of
+  a request made by then is the operation's, however late it comes; one
+  made after it, or of an unknown request (serial 0), is another's, as
+  another program installing an app, and loads the lists again. This is
+  one number per source, so nothing waits to be consumed; a check for
+  updates starting drops them all, as what it finds is no operation's.
 
 There is no remote generation. The remote refs cache (01-F3) is Flatpak's
 internal cache and gets its fixes inside the plugin (14.2).
@@ -1665,7 +1681,7 @@ refine still visibly waits. About +800 lines, 5 days.
 |---|---|---|
 | `FACTS (source, gens, facts[])` | job ends, operation observer | merge into records; drop older install facts; precedence |
 | `RESULT (query, gens, keys[], truncated)` | list, file-to-app, url-to-app job ends | store the result set; status `READY`; lookups for keys entering or leaving installed results |
-| `SOURCE_CHANGED (source, what)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries |
+| `SOURCE_CHANGED (source, what, cause, serial)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries, but keep the live results current for an operation's change (5.3) |
 | `INTENT (kind, keys or job id)` | UI | job table (8.2) |
 | `NEED (key, flags, priority)` | details page, bound rows | refine command unless fresh or in flight; one per key and batch |
 | `NEED (watch or unwatch)` | details page | count the watchers; asked for again when stale |
@@ -1677,7 +1693,8 @@ refine still visibly waits. About +800 lines, 5 days.
 | `JOB_PROGRESS (job, key, percent)` | operation observer | progress, never going down |
 | `JOB_OP_DONE (job, key, facts)` | operation observer | merge with `OPERATION`; bump the install generation; lookup if presence is unknown |
 | `JOB_OP_FAILED (job, key, error)` | loader | operation failed; the record is unchanged |
-| `JOB_FINISHED (job, result)` | loader | job leaves the table; lookups for keys that reported no result |
+| `JOB_FINISHED (job, serial)` | runner, at the loader job's end | job leaves the table; lookups for keys that reported no result; the change requests made by then are the job's (5.3) |
+| `REFRESH_STARTED` | loader, adding a check for updates | no change reported from then on is an operation's (5.3) |
 | `ICON_READY (key)` | icon downloader | the handle notifies `icon` |
 | `ENVIRONMENT (change)` | network monitor, GSettings, app info monitor | environment; derived values recompute |
 | `KEY_MOVED (old, new or none)` | store, noting an object it holds under another key; store, dropping the object of `old` | forward `old → new`, none from `new`; or forget it; the handle of `old` notifies `moved-to` (9.3) |

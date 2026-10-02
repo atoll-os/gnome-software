@@ -16,8 +16,9 @@ struct _GsState {
 	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord */
 	GHashTable	*requests;	/* (owned) GsRequestId → (owned) GsRequest, keyed by
 					 * the request's own id */
-	GHashTable	*tails;		/* (owned) guint64 id → source + 1, of the operation jobs
-					 * whose tail runs (reduce_job_finished()) */
+	GHashTable	*op_ends;	/* (owned) GsSourceId → the last change request of any
+					 * plugin when an operation job of the source whose
+					 * operation started ended (reduce_job_finished()) */
 	GHashTable	*forwards;	/* (owned) GRefString key → (owned) GRefString, the key
 					 * the object of a key moved to (reduce_key_moved()) */
 	guint64		 next_job_id;
@@ -37,7 +38,7 @@ struct _GsPatch {
 	GHashTable	*asked;		/* (owned) GsRequestId → (unowned) GsCommand, what the
 					 * batch asks for a request, until it is committed:
 					 * a second ask merges into it (patch_find_asked()) */
-	GHashTable	*tails;		/* (owned) guint64 id → source + 1, or NULL to remove it */
+	GHashTable	*op_ends;	/* (owned) GsSourceId → change request, or NULL to remove it */
 	GHashTable	*forwards;	/* (owned) GRefString key → (owned) GRefString, or
 					 * &forward_removed */
 	guint64		 next_job_id;	/* 0 if unchanged */
@@ -531,7 +532,7 @@ gs_state_new (void)
 	state->jobs = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, job_value_free);
 	state->requests = g_hash_table_new_full (request_id_hash, request_id_equal, NULL,
 						 (GDestroyNotify) gs_request_unref);
-	state->tails = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
+	state->op_ends = g_hash_table_new (g_direct_hash, g_direct_equal);
 	state->forwards = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						 (GDestroyNotify) g_ref_string_release,
 						 (GDestroyNotify) g_ref_string_release);
@@ -549,7 +550,7 @@ gs_state_free (GsState *state)
 	g_array_unref (state->sources);
 	g_hash_table_unref (state->jobs);
 	g_hash_table_unref (state->requests);
-	g_hash_table_unref (state->tails);
+	g_hash_table_unref (state->op_ends);
 	g_hash_table_unref (state->forwards);
 	g_free (state);
 }
@@ -1107,15 +1108,15 @@ gs_state_apply (GsState *state,
 	 * commands: a later batch asks for its own */
 	g_hash_table_remove_all (patch->asked);
 
-	/* a tail changes nothing a view shows */
-	g_hash_table_iter_init (&iter, patch->tails);
+	/* the end of an operation changes nothing a view shows */
+	g_hash_table_iter_init (&iter, patch->op_ends);
 	while (g_hash_table_iter_next (&iter, &k, &v)) {
 		if (v == NULL)
-			g_hash_table_remove (state->tails, k);
+			g_hash_table_remove (state->op_ends, k);
 		else
-			g_hash_table_replace (state->tails, job_id_key (*(guint64 *) k), v);
+			g_hash_table_replace (state->op_ends, k, v);
 	}
-	g_hash_table_remove_all (patch->tails);
+	g_hash_table_remove_all (patch->op_ends);
 
 	/* the handle of a key whose object moved, or whose move was
 	 * forgotten, says so; its record did not change */
@@ -1227,7 +1228,7 @@ gs_patch_new (void)
 	patch->requests = g_hash_table_new_full (request_id_hash, request_id_equal,
 						 request_id_free, request_value_free);
 	patch->asked = g_hash_table_new_full (request_id_hash, request_id_equal, request_id_free, NULL);
-	patch->tails = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
+	patch->op_ends = g_hash_table_new (g_direct_hash, g_direct_equal);
 	patch->forwards = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						 (GDestroyNotify) g_ref_string_release,
 						 forward_value_free);
@@ -1245,7 +1246,7 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->jobs);
 	g_hash_table_unref (patch->requests);
 	g_hash_table_unref (patch->asked);
-	g_hash_table_unref (patch->tails);
+	g_hash_table_unref (patch->op_ends);
 	g_hash_table_unref (patch->forwards);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
@@ -1258,7 +1259,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       g_hash_table_size (patch->gens) == 0 &&
 	       g_hash_table_size (patch->jobs) == 0 &&
 	       g_hash_table_size (patch->requests) == 0 &&
-	       g_hash_table_size (patch->tails) == 0 &&
+	       g_hash_table_size (patch->op_ends) == 0 &&
 	       g_hash_table_size (patch->forwards) == 0 &&
 	       patch->next_job_id == 0 &&
 	       patch->next_use == 0 &&
@@ -1859,6 +1860,20 @@ job_has_started_op (const GsJobRecord *job)
 	return FALSE;
 }
 
+/* The last change request when an operation job of @source ended whose
+ * operation started, or 0 */
+static guint
+patch_lookup_op_end (const GsPatch *patch,
+		     const GsState *state,
+		     GsSourceId     source)
+{
+	gpointer value;
+
+	if (g_hash_table_lookup_extended (patch->op_ends, GUINT_TO_POINTER (source), NULL, &value))
+		return GPOINTER_TO_UINT (value);
+	return GPOINTER_TO_UINT (g_hash_table_lookup (state->op_ends, GUINT_TO_POINTER (source)));
+}
+
 static void
 reduce_job_finished (const GsState *state,
 		     const GsMsg   *msg,
@@ -1910,51 +1925,30 @@ reduce_job_finished (const GsState *state,
 	/* as after an operation which reported no presence (reduce_job_op_done()) */
 	keep_live_results_current (state, patch, &before);
 
-	/* the plugin reports the change the job made after the job ended,
-	 * until the runner ends the job's tail */
-	if (job_has_started_op (job))
-		g_hash_table_replace (patch->tails, job_id_key (job->id), GUINT_TO_POINTER (source + 1));
+	/* the plugin may report the change the job made after the job ended:
+	 * a report of a change requested by its end is the job's
+	 * (change_is_own()) */
+	if (job_has_started_op (job) && msg->job.serial > patch_lookup_op_end (patch, state, source))
+		g_hash_table_replace (patch->op_ends, GUINT_TO_POINTER (source), GUINT_TO_POINTER (msg->job.serial));
 	set_or_remove_job (patch, job);
 	rerun_stale_requests (state, patch, 1u << GS_REQUEST_LOAD);
 }
 
+/* A change requested after a check for updates started is the check's;
+ * so, conservatively, is one requested before it and reported after */
 static void
-end_every_tail (const GsState *state,
-		GsPatch       *patch)
+reduce_refresh_started (const GsState *state,
+			GsPatch       *patch)
 {
-	g_autoptr(GPtrArray) ids = g_ptr_array_new ();
 	GHashTableIter iter;
-	gpointer id, value;
+	gpointer source;
 
-	g_hash_table_iter_init (&iter, patch->tails);
-	while (g_hash_table_iter_next (&iter, &id, &value)) {
-		if (value != NULL)
-			g_ptr_array_add (ids, id);
-	}
-	g_hash_table_iter_init (&iter, state->tails);
-	while (g_hash_table_iter_next (&iter, &id, &value)) {
-		if (!g_hash_table_contains (patch->tails, id))
-			g_ptr_array_add (ids, id);
-	}
-	for (guint i = 0; i < ids->len; i++)
-		g_hash_table_replace (patch->tails, job_id_key (*(guint64 *) g_ptr_array_index (ids, i)), NULL);
-}
-
-static void
-reduce_job_tail_ended (const GsState *state,
-		       const GsMsg   *msg,
-		       GsPatch       *patch)
-{
-	guint64 id = msg->job.job_id;
-
-	if (id == 0) {
-		end_every_tail (state, patch);
-		return;
-	}
-	if (g_hash_table_lookup (patch->tails, &id) == NULL &&
-	    !g_hash_table_contains (state->tails, &id))
-		return;
-	g_hash_table_replace (patch->tails, job_id_key (id), NULL);
+	g_hash_table_iter_init (&iter, state->op_ends);
+	while (g_hash_table_iter_next (&iter, &source, NULL))
+		g_hash_table_replace (patch->op_ends, source, NULL);
+	g_hash_table_iter_init (&iter, patch->op_ends);
+	while (g_hash_table_iter_next (&iter, &source, NULL))
+		g_hash_table_iter_replace (&iter, NULL);
 }
 
 /* Facts with an install part settle an operation which waited for them. */
@@ -3211,29 +3205,22 @@ find_operation_cb (const GsJobRecord *job,
 		data->found = TRUE;
 }
 
-/* Whether @source runs an operation of the application which started,
- * not one which waits, or ran one whose job is not settled yet or whose
- * tail runs */
+/* Whether a change @source reports is an operation's of the application:
+ * one which runs and started, not one which waits, or one whose job is not
+ * settled yet; or one whose job ended after the change was requested, at
+ * @serial, as a plugin reports the change from an idle after the job's
+ * end, however late. A report of an unknown request, at 0, is no ended
+ * operation's. */
 static gboolean
-source_has_operation (const GsState *state,
-		      const GsPatch *patch,
-		      GsSourceId     source)
+change_is_own (const GsState *state,
+	       const GsPatch *patch,
+	       GsSourceId     source,
+	       guint          serial)
 {
 	FindOperationData data = { source, FALSE };
-	GHashTableIter iter;
-	gpointer id, value;
 
-	g_hash_table_iter_init (&iter, patch->tails);
-	while (g_hash_table_iter_next (&iter, &id, &value)) {
-		if (GPOINTER_TO_UINT (value) == source + 1)
-			return TRUE;
-	}
-	g_hash_table_iter_init (&iter, state->tails);
-	while (g_hash_table_iter_next (&iter, &id, &value)) {
-		if (!g_hash_table_contains (patch->tails, id) &&
-		    GPOINTER_TO_UINT (value) == source + 1)
-			return TRUE;
-	}
+	if (serial != 0 && serial <= patch_lookup_op_end (patch, state, source))
+		return TRUE;
 	patch_foreach_job (patch, state, find_operation_cb, &data);
 	return data.found;
 }
@@ -3267,14 +3254,14 @@ keep_live_results_current (const GsState *state,
 	keep_live_result_current (state, patch, GS_QUERY_FOR_UPDATE, before);
 }
 
-/* A change of the installation which a source reports while it runs an
- * operation of the application is taken as the operation's own, which the
- * reducer applied to the live results when the operation reported its end
- * (JOB_OP_DONE, or the lookup at DONE_AWAITING_FACTS): they are not loaded
- * again for it. The metadata part of such a change, as a plugin's reload
- * carries both, is taken with it. A change of metadata alone, and any
- * change while no operation runs, as another program installing an app,
- * loads them again; the other watched results are loaded again either way. */
+/* A change of the installation which a source reports for an operation of
+ * the application (change_is_own()) is taken as the operation's own, which
+ * the reducer applied to the live results when the operation reported its
+ * end (JOB_OP_DONE, or the lookup at DONE_AWAITING_FACTS): they are not
+ * loaded again for it. The metadata part of such a change, as a plugin's
+ * reload carries both, is taken with it. A change of metadata alone, and
+ * any other change, as another program installing an app, loads them
+ * again; the other watched results are loaded again either way. */
 static void
 reduce_source_changed (const GsState *state,
 		       const GsMsg   *msg,
@@ -3283,7 +3270,8 @@ reduce_source_changed (const GsState *state,
 	GsGens *gens = g_new0 (GsGens, 1);
 	GsGens before;
 	gboolean own = (msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL) &&
-		       source_has_operation (state, patch, msg->source_changed.cause);
+		       change_is_own (state, patch, msg->source_changed.cause,
+				      msg->source_changed.serial);
 
 	patch_sum_gens (patch, state, &before);
 	gs_patch_get_gens (patch, state, msg->source, gens);
@@ -3466,8 +3454,8 @@ gs_reduce (const GsState *state,
 	case GS_MSG_JOB_FINISHED:
 		reduce_job_finished (state, msg, patch);
 		break;
-	case GS_MSG_JOB_TAIL_ENDED:
-		reduce_job_tail_ended (state, msg, patch);
+	case GS_MSG_REFRESH_STARTED:
+		reduce_refresh_started (state, patch);
 		break;
 	case GS_MSG_ENVIRONMENT:
 		reduce_environment (state, msg, patch);

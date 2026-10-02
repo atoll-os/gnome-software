@@ -326,8 +326,10 @@ After 5.9 no page reloads, and only what is shown is loaded again. The
 Installed and Updates pages watch their lists in the background for the
 tab badge (5.8), and the reducer keeps both current across a change of
 the installation which a source reports while it runs an operation of
-the application, or in the 2 s after its job ended: the operation
-already applied it to them. F24 passes with that. Still failing:
+the application, or after its job ended for a change requested before
+the end, however late the report comes (ARCHITECTURE.md, 5.3): the
+operation already applied it to them. F24 passes with that. Still
+failing:
 
 - F23 counts 3 list jobs (search, installed, updates) against 1: its
   change comes from no operation, as another program installing an app
