@@ -114,6 +114,7 @@ gboolean		 gs_app_handle_is_application_or_app
 gboolean		 gs_app_handle_is_installed_or_app
 							(GsAppHandle		*self,
 							 GsApp			*app);
+gboolean		 gs_app_handle_pspec_is_op	(GParamSpec		*pspec);
 
 /* For GsStore only. */
 GsAppHandle		*gs_app_handle_new		(GRefString		*key,
