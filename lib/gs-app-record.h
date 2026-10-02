@@ -81,6 +81,7 @@ typedef struct {
 	GRefString		*id;		/* (nullable), the component ID, interned */
 	guint64			 release_date;	/* seconds since the epoch, 0 if unknown */
 	GsAppSpecialKind	 special_kind;
+	gint			 rating;	/* 0–100 from the review ratings, -1 if unknown */
 	GPtrArray		*relations;	/* (nullable) (element-type AsRelation), shared, never modified */
 	AsContentRating		*content_rating;	/* (nullable), never modified */
 	GPtrArray		*urls;		/* (nullable) (element-type GRefString), AS_URL_KIND_LAST

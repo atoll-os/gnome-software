@@ -419,6 +419,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 	const gchar *tmp;
 	gboolean missing_search_result;
 	gboolean is_markup = FALSE;
+	gint rating;
 	guint64 size_installed_bytes = 0;
 	GsSizeType size_installed_type = GS_SIZE_TYPE_UNKNOWN;
 	g_autoptr(GIcon) icon = NULL;
@@ -559,14 +560,14 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 		gtk_widget_set_visible (priv->star, FALSE);
 	} else {
 		gtk_widget_set_visible (priv->version_box, FALSE);
-		if (missing_search_result || gs_app_get_rating (priv->app) <= 0 ||
+		rating = gs_app_handle_get_rating_or_app (priv->handle, priv->app);
+		if (missing_search_result || rating <= 0 ||
 		    !priv->show_rating || !gs_app_get_show_reviews (priv->app)) {
 			gtk_widget_set_visible (priv->star, FALSE);
 		} else {
 			gtk_widget_set_visible (priv->star, TRUE);
 			gtk_widget_set_sensitive (priv->star, FALSE);
-			gs_star_widget_set_rating (GS_STAR_WIDGET (priv->star),
-						   gs_app_get_rating (priv->app));
+			gs_star_widget_set_rating (GS_STAR_WIDGET (priv->star), rating);
 		}
 	}
 
@@ -850,11 +851,11 @@ static void gs_app_row_notify_props_changed_cb (GsApp      *app,
 						GParamSpec *pspec,
 						GsAppRow   *app_row);
 
-/* A row hears of its app's state, progress, actions and record from the
- * handle once the store knows the app (ARCHITECTURE.md, 9.3), and of the
- * app moving to another key. From the object it hears of the rating, which
- * no record holds, and, while the store does not know the app, as in the
- * dialogs which show apps no store knows, of what it shows. */
+/* A row hears of its app's state, progress, actions and record, its
+ * rating included, from the handle once the store knows the app
+ * (ARCHITECTURE.md, 9.3), and of the app moving to another key. While the
+ * store does not know the app, as in the dialogs which show apps no store
+ * knows, it hears of what it shows from the object. */
 static void
 gs_app_row_connect_app (GsAppRow *app_row)
 {
@@ -864,9 +865,6 @@ gs_app_row_connect_app (GsAppRow *app_row)
 		return;
 
 	g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
-	g_signal_connect_object (priv->app, "notify::rating",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
 	if (!priv->following_app)
 		return;
 

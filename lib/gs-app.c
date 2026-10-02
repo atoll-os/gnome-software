@@ -7545,8 +7545,11 @@ gs_app_snapshot_facts (GsApp                      *app,
 	key = g_ref_string_new_intern (priv->unique_id);
 	kind = priv->kind;
 
-	if (with_meta)
+	if (with_meta) {
 		meta = snapshot_meta_unlocked (priv, gens->meta, &addons, &related, &runtime);
+		/* computed from the review ratings; takes no lock */
+		meta->rating = gs_app_get_rating (app);
+	}
 
 	if (gs_app_state_is_presence (priv->state)) {
 		install = gs_app_install_new (gens->install, provenance, priv->state);

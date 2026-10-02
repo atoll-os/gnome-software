@@ -193,6 +193,29 @@ test_dialog_fields (Fixture       *fx,
 	g_assert_cmpuint (n_notified (fx, "urls"), ==, 0);
 }
 
+/* A rating reaches the handle with the facts which carry one, and facts
+ * without one keep it */
+static void
+test_rating (Fixture       *fx,
+	     gconstpointer  data)
+{
+	GsAppMeta *meta = meta_new ("App", "Does things");
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App1");
+
+	g_assert_cmpint (gs_app_handle_get_rating_or_app (fx->handle, app), ==, -1);
+
+	meta->rating = 80;
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "rating"), ==, 1);
+	g_assert_cmpint (gs_app_handle_get_rating_or_app (fx->handle, app), ==, 80);
+
+	post_facts (fx, meta_new ("App", "Does things"), NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "rating"), ==, 0);
+	g_assert_cmpint (gs_app_handle_get_rating_or_app (fx->handle, app), ==, 80);
+}
+
 /* The icons of an app becoming available change no record: the handle of
  * its key notifies its icons, once per commit, and no other handle does */
 static void
@@ -588,6 +611,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/quirk", Fixture, NULL, fixture_setup, test_quirk, fixture_teardown);
 	g_test_add ("/app-handle/icon-ready", Fixture, NULL, fixture_setup, test_icon_ready, fixture_teardown);
 	g_test_add ("/app-handle/dialog-fields", Fixture, NULL, fixture_setup, test_dialog_fields, fixture_teardown);
+	g_test_add ("/app-handle/rating", Fixture, NULL, fixture_setup, test_rating, fixture_teardown);
 
 	return g_test_run ();
 }

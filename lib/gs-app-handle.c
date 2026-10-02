@@ -49,6 +49,7 @@ typedef enum {
 	PROP_KIND,
 	PROP_QUIRK,
 	PROP_PERMISSIONS,
+	PROP_RATING,
 	PROP_RELATIONS,
 	PROP_CONTENT_RATING,
 	PROP_URLS,
@@ -197,6 +198,8 @@ notify_meta (GsAppHandle     *self,
 	 * so are the relations, the content rating and the URLs */
 	if ((old != NULL ? old->permissions : NULL) != (new != NULL ? new->permissions : NULL))
 		notify (self, PROP_PERMISSIONS);
+	if ((old != NULL ? old->rating : -1) != (new != NULL ? new->rating : -1))
+		notify (self, PROP_RATING);
 	if ((old != NULL ? old->relations : NULL) != (new != NULL ? new->relations : NULL))
 		notify (self, PROP_RELATIONS);
 	if ((old != NULL ? old->content_rating : NULL) != (new != NULL ? new->content_rating : NULL))
@@ -301,6 +304,9 @@ gs_app_handle_get_property (GObject    *object,
 		break;
 	case PROP_PERMISSIONS:
 		g_value_set_object (value, meta_of (self->record) != NULL ? meta_of (self->record)->permissions : NULL);
+		break;
+	case PROP_RATING:
+		g_value_set_int (value, meta_of (self->record) != NULL ? meta_of (self->record)->rating : -1);
 		break;
 	case PROP_RELATIONS:
 		g_value_set_boxed (value, meta_of (self->record) != NULL ? meta_of (self->record)->relations : NULL);
@@ -463,6 +469,16 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 	obj_props[PROP_PERMISSIONS] = g_param_spec_object ("permissions", NULL, NULL,
 							   GS_TYPE_APP_PERMISSIONS,
 							   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:rating:
+	 *
+	 * The metadata part's rating, 0–100 from the review ratings, or -1 if
+	 * unknown.
+	 */
+	obj_props[PROP_RATING] = g_param_spec_int ("rating", NULL, NULL,
+						   -1, 100, -1,
+						   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsAppHandle:relations: (type GPtrArray(AsRelation))
@@ -948,6 +964,27 @@ gs_app_handle_dup_permissions_or_app (GsAppHandle *self,
 	if (meta != NULL && meta->permissions != NULL)
 		return g_object_ref (meta->permissions);
 	return gs_app_dup_permissions (app);
+}
+
+/**
+ * gs_app_handle_get_rating_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ *
+ * The record's rating, once the store has one, or @app's own otherwise
+ * (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: the rating, 0–100, or -1 if unknown
+ */
+gint
+gs_app_handle_get_rating_or_app (GsAppHandle *self,
+				 GsApp       *app)
+{
+	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
+
+	if (meta != NULL && meta->rating >= 0)
+		return meta->rating;
+	return gs_app_get_rating (app);
 }
 
 /**

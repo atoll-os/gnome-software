@@ -135,6 +135,7 @@ gs_app_meta_new (guint32 gen)
 
 	g_atomic_ref_count_init (&meta->ref_count);
 	meta->gen = gen;
+	meta->rating = -1;
 	return meta;
 }
 
@@ -320,6 +321,7 @@ meta_merge_into (const GsAppMeta *old,
 	}
 	MERGE_LATEST_SET (release_date, 0)
 	MERGE_LATEST_SET (special_kind, GS_APP_SPECIAL_KIND_NONE)
+	MERGE_LATEST_SET (rating, -1)
 #undef MERGE_LATEST_SET
 
 	/* the relations, the content rating and the URLs a plugin read: a

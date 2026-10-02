@@ -28,13 +28,14 @@ typedef struct {
 	/* the metadata the store was sent from @last, to send it only once;
 	 * the fields no refine flag asks for are compared by value, as they
 	 * change without a new generation or field (a quirk the provenance
-	 * plugin adds, a release date) */
+	 * plugin adds, a release date, a rating from new review ratings) */
 	gboolean	 has_meta;
 	guint32		 meta_gen;
 	GsPluginRefineRequireFlags meta_have;
 	guint64		 meta_quirk;
 	guint64		 meta_release_date;
 	GsAppSpecialKind meta_special_kind;
+	gint		 meta_rating;
 #ifdef ENABLE_UI_TRACE
 	GPtrArray	*seen;		/* (owned) (element-type GWeakRef) */
 #endif
@@ -1231,6 +1232,7 @@ gs_store_note_facts (GsStore          *self,
 		entry->meta_quirk = facts->meta->quirk;
 		entry->meta_release_date = facts->meta->release_date;
 		entry->meta_special_kind = facts->meta->special_kind;
+		entry->meta_rating = facts->meta->rating;
 	}
 	g_mutex_unlock (&self->mutex);
 
@@ -1268,6 +1270,7 @@ gs_store_has_meta_from (GsStore                    *self,
 	guint64 quirk;
 	guint64 release_date;
 	GsAppSpecialKind special_kind;
+	gint rating;
 
 	g_return_val_if_fail (GS_IS_STORE (self), FALSE);
 	g_return_val_if_fail (GS_IS_APP (app), FALSE);
@@ -1276,6 +1279,7 @@ gs_store_has_meta_from (GsStore                    *self,
 	quirk = gs_app_get_quirks (app);
 	release_date = gs_app_get_release_date (app);
 	special_kind = gs_app_get_special_kind (app);
+	rating = gs_app_get_rating (app);
 
 	locker = g_mutex_locker_new (&self->mutex);
 	entry = g_hash_table_lookup (self->objects, key);
@@ -1286,7 +1290,8 @@ gs_store_has_meta_from (GsStore                    *self,
 	       (have & ~entry->meta_have) == 0 &&
 	       entry->meta_quirk == quirk &&
 	       entry->meta_release_date == release_date &&
-	       entry->meta_special_kind == special_kind;
+	       entry->meta_special_kind == special_kind &&
+	       entry->meta_rating == rating;
 }
 
 /**
