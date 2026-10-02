@@ -108,7 +108,7 @@ typedef struct {
 			GPtrArray *facts;	/* (element-type GsAppFacts) (owned) */
 		} facts;
 		struct {
-			gchar *query;		/* (owned), the query's canonical description */
+			GRefString *query;	/* (owned), the query's canonical description, interned */
 			GPtrArray *keys;	/* (element-type GRefString) (owned), NULL unless GS_MSG_RESULT */
 			gboolean installed;	/* whether the query lists installed apps */
 			gboolean truncated;	/* GS_MSG_RESULT: more apps matched than @keys holds */
@@ -118,7 +118,7 @@ typedef struct {
 						 * GS_MSG_RESULT: each key of a group of duplicates
 						 * of which the result lists the installed one →
 						 * the group's keys, in the order of priority
-						 * (GsResultSet.alternates) */
+						 * (GsRequest.alternates) */
 			GPtrArray *candidates;	/* (owned) (nullable) (element-type GRefString),
 						 * GS_MSG_RESULT: @keys and the other keys of
 						 * @alternates; %NULL without @alternates */
@@ -157,7 +157,7 @@ typedef struct {
 						 * the object refined has now, if not @key */
 		} need;
 		struct {
-			gchar *query;		/* (owned), the query's key */
+			GRefString *query;	/* (owned), the query's key, interned */
 			gboolean installed;	/* whether the query lists installed apps */
 			GsQueryPriority priority;
 		} watch;

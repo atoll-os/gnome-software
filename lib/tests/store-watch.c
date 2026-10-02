@@ -70,12 +70,12 @@ commit (Fixture *fx, GsMsg *first, ...)
 		const GsCommand *command = g_ptr_array_index (commands, i);
 
 		if (command->type == GS_COMMAND_PROMOTE_QUERY) {
-			g_ptr_array_add (fx->promotes, g_strdup (command->query));
+			g_ptr_array_add (fx->promotes, g_strdup (command->key));
 			continue;
 		}
 		if (command->type != GS_COMMAND_RUN_QUERY)
 			continue;
-		g_ptr_array_add (fx->runs, g_strdup (command->query));
+		g_ptr_array_add (fx->runs, g_strdup (command->key));
 		fx->priority = command->query_priority;
 	}
 	g_ptr_array_set_size (commands, 0);
@@ -530,12 +530,12 @@ test_watched_not_pruned (Fixture *fx, gconstpointer data)
 
 	load_other_results (fx, 0, GS_STATE_MAX_UNWATCHED_RESULTS + 5);
 	g_assert_nonnull (gs_state_lookup_result (fx->state, QUERY));
-	g_assert_cmpuint (gs_state_get_n_results (fx->state), ==, GS_STATE_MAX_UNWATCHED_RESULTS + 1);
+	g_assert_cmpuint (gs_state_get_n_requests (fx->state, GS_REQUEST_QUERY), ==, GS_STATE_MAX_UNWATCHED_RESULTS + 1);
 
 	/* unwatched now, so used now: the oldest other result goes */
 	commit (fx, unwatch (GS_QUERY_PRIORITY_FOCUS), NULL);
 	g_assert_nonnull (gs_state_lookup_result (fx->state, QUERY));
-	g_assert_cmpuint (gs_state_get_n_results (fx->state), ==, GS_STATE_MAX_UNWATCHED_RESULTS);
+	g_assert_cmpuint (gs_state_get_n_requests (fx->state, GS_REQUEST_QUERY), ==, GS_STATE_MAX_UNWATCHED_RESULTS);
 
 	load_other_results (fx, 1000, GS_STATE_MAX_UNWATCHED_RESULTS);
 	g_assert_null (gs_state_lookup_result (fx->state, QUERY));

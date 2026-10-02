@@ -916,7 +916,7 @@ store_committed_cb (GsStore  *store,
 		const GsCommand *command = g_ptr_array_index (commit->commands, i);
 
 		if (command->type == GS_COMMAND_RUN_QUERY)
-			json_builder_add_string_value (builder, command->query);
+			json_builder_add_string_value (builder, command->key);
 	}
 	json_builder_end_array (builder);
 	json_builder_set_member_name (builder, "a0");

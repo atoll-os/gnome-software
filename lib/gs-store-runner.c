@@ -451,17 +451,17 @@ run_query (GsStoreRunner   *runner,
 {
 	g_autoptr(QueryRun) run = g_new0 (QueryRun, 1);
 
-	run->query = gs_store_dup_query_spec (runner->store, command->query, &run->flags,
+	run->query = gs_store_dup_query_spec (runner->store, command->key, &run->flags,
 					      &run->presort_func, &run->presort_data);
 	/* the store keeps a spec until the commit after the last unwatch,
 	 * so there always is one; if not, the load asked for ends */
 	if (run->query == NULL) {
-		g_warning ("no query to run for %s", command->query);
-		gs_store_post (runner->store, gs_msg_new_result_started (command->query, FALSE));
-		gs_store_post (runner->store, gs_msg_new_result_failed (command->query));
+		g_warning ("no query to run for %s", command->key);
+		gs_store_post (runner->store, gs_msg_new_result_started (command->key, FALSE));
+		gs_store_post (runner->store, gs_msg_new_result_failed (command->key));
 		return;
 	}
-	run->key = g_strdup (command->query);
+	run->key = g_strdup (command->key);
 
 	if (command->query_priority == GS_QUERY_PRIORITY_BACKGROUND) {
 		g_queue_push_tail (&runner->background, g_steal_pointer (&run));
@@ -492,8 +492,8 @@ static void
 promote_query (GsStoreRunner   *runner,
 	       const GsCommand *command)
 {
-	const GsResultSet *current = gs_state_lookup_result (gs_store_get_state (runner->store), command->query);
-	g_autoptr(GsResultSet) result = NULL;
+	const GsResultSet *current = gs_state_lookup_result (gs_store_get_state (runner->store), command->key);
+	g_autoptr(GsRequest) result = NULL;
 	g_autoptr(GsAppQuery) query = NULL;
 	g_autoptr(GArray) gens = NULL;
 	g_autoptr(GPtrArray) apps = NULL;
@@ -508,9 +508,9 @@ promote_query (GsStoreRunner   *runner,
 		return;
 	}
 	/* posting commits: keep what the state held */
-	result = gs_result_set_ref ((GsResultSet *) current);
+	result = gs_request_ref ((GsRequest *) current);
 
-	query = gs_store_dup_query_spec (runner->store, command->query, &flags,
+	query = gs_store_dup_query_spec (runner->store, command->key, &flags,
 					 &presort_func, &presort_data);
 	gens = gs_store_dup_gens (runner->store);
 	if (query == NULL ||
@@ -551,9 +551,9 @@ promote_query (GsStoreRunner   *runner,
 		g_ptr_array_add (extras, app);
 	}
 
-	gs_store_post (runner->store, gs_msg_new_result_started (command->query, result->installed));
+	gs_store_post (runner->store, gs_msg_new_result_started (command->key, result->installed));
 	gs_plugin_loader_post_list_facts (runner->plugin_loader, apps, extras, result->alternates,
-					  command->query,
+					  command->key,
 					  result->installed,
 					  result->truncated ? MAX (result->size_peak, 1) : 0,
 					  gs_app_query_get_refine_require_flags (query),

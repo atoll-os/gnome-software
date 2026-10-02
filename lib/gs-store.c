@@ -138,7 +138,7 @@ struct _GsStore {
 						 * was posted from and not forgotten since */
 	guint64			 n_drains;	/* inboxes drained by gs_store_flush() */
 
-	GHashTable		*result_keys;	/* (owned) utf8 query → (owned) GPtrArray, the keys
+	GHashTable		*result_keys;	/* (owned) GRefString query → (owned) GPtrArray, the keys
 						 * each result set may list as of the last commit
 						 * (gs_result_set_get_candidates()), main thread only */
 	GHashTable		*result_refs;	/* (owned) GRefString key → count of the result sets
@@ -288,7 +288,8 @@ gs_store_init (GsStore *self)
 						   (GDestroyNotify) g_ref_string_release);
 	self->moved = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					     (GDestroyNotify) g_ref_string_release, NULL);
-	self->result_keys = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+	self->result_keys = g_hash_table_new_full (g_str_hash, g_str_equal,
+						   (GDestroyNotify) g_ref_string_release,
 						   (GDestroyNotify) g_ptr_array_unref);
 	self->result_refs = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						   (GDestroyNotify) g_ref_string_release, NULL);
@@ -500,20 +501,24 @@ static void
 update_result_refs (GsStore     *self,
 		    GsChangeset *changes)
 {
-	for (guint i = 0; i < changes->queries->len; i++) {
-		const gchar *query = g_ptr_array_index (changes->queries, i);
-		const GsResultSet *result = gs_state_lookup_result (self->state, query);
-		GPtrArray *keys = (result != NULL) ? gs_result_set_get_candidates (result) : NULL;
-		g_autofree gchar *old_query = NULL;
+	for (guint i = 0; i < changes->requests->len; i++) {
+		const GsRequestId *id = &g_array_index (changes->requests, GsRequestId, i);
+		const GsResultSet *result;
+		GPtrArray *keys;
+		g_autoptr(GRefString) old_query = NULL;
 		g_autoptr(GPtrArray) old = NULL;
 
-		if (g_hash_table_lookup (self->result_keys, query) == keys)
+		if (id->kind != GS_REQUEST_QUERY)
 			continue;
-		g_hash_table_steal_extended (self->result_keys, query,
+		result = gs_state_lookup_result (self->state, id->key);
+		keys = (result != NULL) ? gs_result_set_get_candidates (result) : NULL;
+		if (g_hash_table_lookup (self->result_keys, id->key) == keys)
+			continue;
+		g_hash_table_steal_extended (self->result_keys, id->key,
 					     (gpointer *) &old_query, (gpointer *) &old);
 		if (keys != NULL) {
 			ref_result_keys (self, keys);
-			g_hash_table_insert (self->result_keys, g_strdup (query), g_ptr_array_ref (keys));
+			g_hash_table_insert (self->result_keys, g_ref_string_acquire (id->key), g_ptr_array_ref (keys));
 		}
 		if (old != NULL)
 			unref_result_keys (self, old);

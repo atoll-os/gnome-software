@@ -479,7 +479,7 @@ n_runs (Fixture *fx, const gchar *query)
 	for (guint i = 0; i < fx->commands->len; i++) {
 		const GsCommand *command = g_ptr_array_index (fx->commands, i);
 
-		if (command->type == GS_COMMAND_RUN_QUERY && g_str_equal (command->query, query))
+		if (command->type == GS_COMMAND_RUN_QUERY && g_str_equal (command->key, query))
 			n++;
 	}
 	return n;
