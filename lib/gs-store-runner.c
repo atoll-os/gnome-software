@@ -537,7 +537,9 @@ lookup_state_done_cb (GObject      *source_object,
 }
 
 /* A refine which looks the app's install state up; its facts reach the
- * store as looked up, as every job's do. One lookup of a key runs at a
+ * store as looked up, as every job's do. It is not filtered as a list is:
+ * the key is asked for by name, and an app no list shows, as an addon,
+ * has a state an operation waits for. One lookup of a key runs at a
  * time: those asked for while it runs cost one more after it, so a burst
  * of changes does not cost a lookup each. */
 static void
@@ -557,7 +559,8 @@ lookup_state (GsStoreRunner *runner,
 		return;
 	plugin_job = gs_plugin_job_refine_new_for_app (app,
 						       GS_PLUGIN_REFINE_FLAGS_INTERACTIVE |
-						       GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE,
+						       GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE |
+						       GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING,
 						       GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
 	g_hash_table_insert (runner->lookups, g_ref_string_acquire (key), GINT_TO_POINTER (FALSE));
 	run = g_new0 (LookupRun, 1);
