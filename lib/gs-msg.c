@@ -277,6 +277,36 @@ gs_msg_new_job_finished (guint64 job_id,
 }
 
 /**
+ * gs_msg_new_job_ended:
+ * @job_id: the loader job which ended
+ * @serial: the last change request of any plugin at its end
+ * @outcome: how it ended
+ * @error: (nullable): its error, with %GS_JOB_OUTCOME_FAILED
+ * @plugin_job: (nullable): the loader's job which ran it
+ *
+ * As gs_msg_new_job_finished(), with how the job ended, which the commit
+ * tells the views of (GsChangeset.ended).
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_job_ended (guint64       job_id,
+		      guint         serial,
+		      GsJobOutcome  outcome,
+		      const GError *error,
+		      GObject      *plugin_job)
+{
+	GsMsg *msg = gs_msg_new_job_finished (job_id, serial);
+
+	msg->job.outcome = outcome;
+	if (error != NULL)
+		msg->job.error = g_error_copy (error);
+	if (plugin_job != NULL)
+		msg->job.plugin_job = g_object_ref (plugin_job);
+	return msg;
+}
+
+/**
  * gs_msg_new_refresh_started:
  *
  * A check for updates started: the updates it finds are no operation's,
@@ -507,6 +537,8 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_JOB_FINISHED:
 		g_clear_pointer (&msg->job.key, g_ref_string_release);
 		g_clear_pointer (&msg->job.facts, gs_app_facts_free);
+		g_clear_error (&msg->job.error);
+		g_clear_object (&msg->job.plugin_job);
 		break;
 	case GS_MSG_NEED:
 		g_clear_pointer (&msg->need.key, g_ref_string_release);

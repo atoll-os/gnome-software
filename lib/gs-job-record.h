@@ -26,6 +26,8 @@ typedef enum {
 	GS_JOB_KIND_UNINSTALL,
 	GS_JOB_KIND_UPDATE,
 	GS_JOB_KIND_UPGRADE_DOWNLOAD,	/* the download of a distro upgrade */
+	GS_JOB_KIND_UPDATE_DOWNLOAD,	/* the download of updates, applied later */
+	GS_JOB_KIND_UPGRADE_TRIGGER,	/* the preparation of a downloaded upgrade's install */
 	GS_JOB_KIND_LAST,
 } GsJobKind;
 
@@ -53,6 +55,13 @@ typedef enum {
 
 #define GS_OP_PROGRESS_UNKNOWN ((guint) -1)
 
+/* How a job ended */
+typedef enum {
+	GS_JOB_OUTCOME_OK,
+	GS_JOB_OUTCOME_CANCELLED,
+	GS_JOB_OUTCOME_FAILED,
+} GsJobOutcome;
+
 typedef struct {
 	GsOpStatus	 status;
 	GsOpType	 type;
@@ -70,6 +79,26 @@ typedef struct {
 	GPtrArray	*keys;		/* (element-type GRefString), what the user asked for */
 	GHashTable	*ops;		/* GRefString key → GsOpState */
 } GsJobRecord;
+
+/* The end of a job, as a commit tells the views of it (GsChangeset.ended):
+ * by then the job may be gone from the table, as one which settles at its
+ * end is removed. Immutable once published. */
+typedef struct {
+	guint64		 id;
+	GsJobKind	 kind;
+	GPtrArray	*keys;		/* (element-type GRefString), the job's */
+	GsJobOutcome	 outcome;
+	GError		*error;		/* (owned) (nullable), with GS_JOB_OUTCOME_FAILED */
+	GObject		*plugin_job;	/* (owned) (nullable), the loader's job which ran it,
+					 * which its error is claimed with; opaque to the
+					 * reducer */
+} GsJobEnd;
+
+GsJobEnd	*gs_job_end_new		(const GsJobRecord	*job,
+					 GsJobOutcome		 outcome,
+					 const GError		*error,
+					 GObject		*plugin_job);
+void		 gs_job_end_free	(GsJobEnd		*end);
 
 GsJobRecord	*gs_job_record_new	(guint64		 id,
 					 GsJobKind		 kind,
@@ -92,7 +121,9 @@ gboolean	 gs_job_record_op_shows	(const GsJobRecord	*job,
 gboolean	 gs_job_record_op_is_done	(const GsOpState	*op);
 
 GsOpType	 gs_op_type_for_job_kind	(GsJobKind		 kind);
+gboolean	 gs_job_kind_changes_installation	(GsJobKind	 kind);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsJobRecord, gs_job_record_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsJobEnd, gs_job_end_free)
 
 G_END_DECLS

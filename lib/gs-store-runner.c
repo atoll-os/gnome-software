@@ -161,18 +161,28 @@ run_job_cb (GObject      *source_object,
 	RunningJob *running = user_data;
 	GsStoreRunner *runner = running->runner;
 	g_autoptr(GError) local_error = NULL;
+	GsJobOutcome outcome = GS_JOB_OUTCOME_OK;
 
 	gs_plugin_loader_job_process_finish (plugin_loader, result, NULL, &local_error);
-	if (local_error != NULL && !g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	if (g_error_matches (local_error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
+	    g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+		outcome = GS_JOB_OUTCOME_CANCELLED;
+	} else if (local_error != NULL) {
+		outcome = GS_JOB_OUTCOME_FAILED;
 		g_debug ("operation job %" G_GUINT64_FORMAT " failed: %s", running->job_id, local_error->message);
+	}
 
 	/* the job's end, after everything its operations reported: the
 	 * reducer drops the operations which never started and looks up
 	 * those which started and reported no end. The committed state is
 	 * not read here, as what the operations reported may not be reduced
 	 * yet. The plugin may report the change the job made later, as from
-	 * an idle: a report of a change requested by now is the job's. */
-	gs_store_post (runner->store, gs_msg_new_job_finished (running->job_id, gs_plugin_get_change_serial ()));
+	 * an idle: a report of a change requested by now is the job's. How
+	 * it ended reaches the views with the commit (GsChangeset.ended). */
+	gs_store_post (runner->store,
+		       gs_msg_new_job_ended (running->job_id, gs_plugin_get_change_serial (),
+					     outcome, (outcome == GS_JOB_OUTCOME_FAILED) ? local_error : NULL,
+					     G_OBJECT (running->plugin_job)));
 	gs_plugin_loader_emit_operation_finished (plugin_loader, running->plugin_job, local_error);
 
 	g_hash_table_remove (runner->running, &running->job_id);
@@ -219,7 +229,7 @@ run_job (GsStoreRunner *runner,
 	}
 
 	if (gs_app_list_length (apps) == 0) {
-		gs_store_post (runner->store, gs_msg_new_job_finished (job_id, 0));
+		gs_store_post (runner->store, gs_msg_new_job_ended (job_id, 0, GS_JOB_OUTCOME_FAILED, NULL, NULL));
 		return;
 	}
 
@@ -234,6 +244,14 @@ run_job (GsStoreRunner *runner,
 		/* one upgrade per job: the intent names one */
 		plugin_job = gs_plugin_job_download_upgrade_new (gs_app_list_index (apps, 0),
 								 GS_PLUGIN_DOWNLOAD_UPGRADE_FLAGS_INTERACTIVE);
+		break;
+	case GS_JOB_KIND_UPGRADE_TRIGGER:
+		plugin_job = gs_plugin_job_trigger_upgrade_new (gs_app_list_index (apps, 0),
+								GS_PLUGIN_TRIGGER_UPGRADE_FLAGS_INTERACTIVE);
+		break;
+	case GS_JOB_KIND_UPDATE_DOWNLOAD:
+		plugin_job = gs_plugin_job_update_apps_new (apps, GS_PLUGIN_UPDATE_APPS_FLAGS_NO_APPLY |
+								  GS_PLUGIN_UPDATE_APPS_FLAGS_INTERACTIVE);
 		break;
 	case GS_JOB_KIND_UPDATE:
 	default:

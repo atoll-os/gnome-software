@@ -81,6 +81,8 @@ typedef enum {
 	GS_INTENT_UPDATE,
 	GS_INTENT_CANCEL,
 	GS_INTENT_DOWNLOAD_UPGRADE,	/* download a distro upgrade, for a later install */
+	GS_INTENT_DOWNLOAD_UPDATES,	/* download updates, for a later install */
+	GS_INTENT_TRIGGER_UPGRADE,	/* prepare the install of a downloaded distro upgrade */
 } GsIntentKind;
 
 /* What changed in a source; a bitfield. */
@@ -145,6 +147,10 @@ typedef struct {
 			guint serial;		/* GS_MSG_JOB_FINISHED: the last change request
 						 * of any plugin at the job's end
 						 * (gs_plugin_get_change_serial()) */
+			GsJobOutcome outcome;	/* GS_MSG_JOB_FINISHED */
+			GError *error;		/* (owned) (nullable), GS_MSG_JOB_FINISHED */
+			GObject *plugin_job;	/* (owned) (nullable), GS_MSG_JOB_FINISHED: the
+						 * loader's job which ran it (GsJobEnd) */
 		} job;
 		struct {
 			gboolean online;
@@ -219,6 +225,11 @@ GsMsg	*gs_msg_new_job_op_failed	(guint64	 job_id,
 					 GRefString	*key);
 GsMsg	*gs_msg_new_job_finished	(guint64	 job_id,
 					 guint		 serial);
+GsMsg	*gs_msg_new_job_ended		(guint64	 job_id,
+					 guint		 serial,
+					 GsJobOutcome	 outcome,
+					 const GError	*error,
+					 GObject	*plugin_job);
 GsMsg	*gs_msg_new_refresh_started	(void);
 GsMsg	*gs_msg_new_environment		(gboolean	 online,
 					 gboolean	 metered);

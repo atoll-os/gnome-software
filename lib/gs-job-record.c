@@ -174,10 +174,77 @@ gs_op_type_for_job_kind (GsJobKind kind)
 	case GS_JOB_KIND_UNINSTALL:
 		return GS_OP_TYPE_REMOVE;
 	case GS_JOB_KIND_UPGRADE_DOWNLOAD:
+	case GS_JOB_KIND_UPDATE_DOWNLOAD:
 		return GS_OP_TYPE_DOWNLOAD;
 	case GS_JOB_KIND_INSTALL:
 	case GS_JOB_KIND_UPDATE:
+	case GS_JOB_KIND_UPGRADE_TRIGGER:
 	default:
 		return GS_OP_TYPE_INSTALL;
 	}
+}
+
+/**
+ * gs_job_kind_changes_installation:
+ * @kind: a kind of job
+ *
+ * Whether a job of @kind changes what the installation holds, so that its
+ * end changes the live results (ARCHITECTURE.md, 9.1). A download only
+ * prepares a later change, and a distro upgrade is no app of the
+ * installation: neither installs, removes nor updates an app.
+ *
+ * Returns: %TRUE if a job of @kind installs, removes or updates apps
+ */
+gboolean
+gs_job_kind_changes_installation (GsJobKind kind)
+{
+	switch (kind) {
+	case GS_JOB_KIND_INSTALL:
+	case GS_JOB_KIND_UNINSTALL:
+	case GS_JOB_KIND_UPDATE:
+		return TRUE;
+	case GS_JOB_KIND_UPGRADE_DOWNLOAD:
+	case GS_JOB_KIND_UPDATE_DOWNLOAD:
+	case GS_JOB_KIND_UPGRADE_TRIGGER:
+	case GS_JOB_KIND_LAST:
+	default:
+		return FALSE;
+	}
+}
+
+/**
+ * gs_job_end_new:
+ * @job: the job which ended
+ * @outcome: how it ended
+ * @error: (nullable): its error, with %GS_JOB_OUTCOME_FAILED
+ * @plugin_job: (nullable): the loader's job which ran it
+ *
+ * Returns: (transfer full): the end of @job, for a changeset
+ */
+GsJobEnd *
+gs_job_end_new (const GsJobRecord *job,
+		GsJobOutcome       outcome,
+		const GError      *error,
+		GObject           *plugin_job)
+{
+	GsJobEnd *end = g_new0 (GsJobEnd, 1);
+
+	end->id = job->id;
+	end->kind = job->kind;
+	end->keys = g_ptr_array_ref (job->keys);
+	end->outcome = outcome;
+	if (error != NULL)
+		end->error = g_error_copy (error);
+	if (plugin_job != NULL)
+		end->plugin_job = g_object_ref (plugin_job);
+	return end;
+}
+
+void
+gs_job_end_free (GsJobEnd *end)
+{
+	g_ptr_array_unref (end->keys);
+	g_clear_error (&end->error);
+	g_clear_object (&end->plugin_job);
+	g_free (end);
 }
