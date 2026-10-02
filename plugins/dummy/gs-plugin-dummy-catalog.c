@@ -65,6 +65,12 @@
  * the Updates page lists it as an upgrade (with its version=), and its
  * download takes upgrade_ms and leaves it ready to install.
  *
+ * An app with kind=package is a plain package of the system, as PackageKit
+ * lists them: no desktop app, but a generic component of the system scope.
+ * The generic-updates plugin groups the updatable ones under its System
+ * Updates proxy, and an update of the proxy runs on them, one after the
+ * other, as for any app of the plugin.
+ *
  * The group [app <id>@<origin>] is the app <id> from another source: an
  * alternate of the app with the origin <origin> and the packaging format
  * flatpak, as the same app from Flathub and from Fedora's Flatpaks.
@@ -235,6 +241,8 @@ catalog_kind_from_string (const gchar *kind)
 		return AS_COMPONENT_KIND_RUNTIME;
 	if (g_strcmp0 (kind, "os-upgrade") == 0)
 		return AS_COMPONENT_KIND_OPERATING_SYSTEM;
+	if (g_strcmp0 (kind, "package") == 0)
+		return AS_COMPONENT_KIND_GENERIC;
 	return AS_COMPONENT_KIND_DESKTOP_APP;
 }
 
@@ -461,7 +469,13 @@ get_app (GsPluginDummyCatalog *self,
 
 	app = gs_app_new (entry->id);
 	gs_app_set_kind (app, entry->kind);
-	gs_app_set_scope (app, AS_COMPONENT_SCOPE_USER);
+	/* a package of the system, which generic-updates groups */
+	if (entry->kind == AS_COMPONENT_KIND_GENERIC) {
+		gs_app_set_scope (app, AS_COMPONENT_SCOPE_SYSTEM);
+		gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_PACKAGE);
+	} else {
+		gs_app_set_scope (app, AS_COMPONENT_SCOPE_USER);
+	}
 	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, entry->name);
 	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, entry->summary);
 	gs_app_set_description (app, GS_APP_QUALITY_NORMAL, entry->summary);
