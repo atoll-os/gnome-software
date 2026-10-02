@@ -65,6 +65,7 @@
 
 #include "gs-app-collation.h"
 #include "gs-app-private.h"
+#include "gs-app-record.h"
 #include "gs-desktop-data.h"
 #include "gs-enums.h"
 #include "gs-icon.h"
@@ -4823,10 +4824,7 @@ gs_app_is_installed (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-	return (priv->state == GS_APP_STATE_INSTALLED) ||
-	       (priv->state == GS_APP_STATE_UPDATABLE) ||
-	       (priv->state == GS_APP_STATE_UPDATABLE_LIVE) ||
-	       (priv->state == GS_APP_STATE_REMOVING);
+	return gs_app_state_is_installed (priv->state);
 }
 
 /**

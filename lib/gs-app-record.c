@@ -47,6 +47,24 @@ gs_app_state_is_presence (GsAppState state)
 	}
 }
 
+/**
+ * gs_app_state_is_installed:
+ * @state: a #GsAppState
+ *
+ * Whether an app in @state shows as installed: installed, with or without
+ * an update, or being removed.
+ *
+ * Returns: %TRUE if @state is an installed one
+ */
+gboolean
+gs_app_state_is_installed (GsAppState state)
+{
+	return state == GS_APP_STATE_INSTALLED ||
+	       state == GS_APP_STATE_UPDATABLE ||
+	       state == GS_APP_STATE_UPDATABLE_LIVE ||
+	       state == GS_APP_STATE_REMOVING;
+}
+
 /* ------------------------------------------------------------------------ */
 /* the install part */
 

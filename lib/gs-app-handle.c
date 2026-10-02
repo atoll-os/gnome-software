@@ -1173,13 +1173,7 @@ gboolean
 gs_app_handle_is_installed_or_app (GsAppHandle *self,
 				   GsApp       *app)
 {
-	GsAppState state;
-
 	if (!gs_app_handle_is_known (self) && app == NULL)
 		return FALSE;
-	state = gs_app_handle_state_to_show (self, app);
-	return state == GS_APP_STATE_INSTALLED ||
-	       state == GS_APP_STATE_UPDATABLE ||
-	       state == GS_APP_STATE_UPDATABLE_LIVE ||
-	       state == GS_APP_STATE_REMOVING;
+	return gs_app_state_is_installed (gs_app_handle_state_to_show (self, app));
 }

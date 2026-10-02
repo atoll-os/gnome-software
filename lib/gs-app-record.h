@@ -129,6 +129,7 @@ typedef struct {
 } GsAppFacts;
 
 gboolean	 gs_app_state_is_presence	(GsAppState		 state);
+gboolean	 gs_app_state_is_installed	(GsAppState		 state);
 
 GsAppInstall	*gs_app_install_new	(guint32		 gen,
 					 GsProvenance		 provenance,

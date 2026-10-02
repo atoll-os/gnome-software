@@ -2539,9 +2539,7 @@ static gboolean
 record_is_installed (const GsAppRecord *record)
 {
 	return record != NULL && record->install != NULL &&
-	       (record->install->presence == GS_APP_STATE_INSTALLED ||
-		record->install->presence == GS_APP_STATE_UPDATABLE ||
-		record->install->presence == GS_APP_STATE_UPDATABLE_LIVE);
+	       gs_app_state_is_installed (record->install->presence);
 }
 
 /* The key of the duplicates @group a result lists: the first installed
