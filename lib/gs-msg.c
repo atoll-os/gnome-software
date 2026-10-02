@@ -427,7 +427,7 @@ gs_msg_new_load (GsLoadOp         op,
 {
 	GsMsg *msg = msg_new (GS_MSG_LOAD, 0, NULL);
 
-	msg->load.key = g_strdup (key);
+	msg->load.key = g_ref_string_new_intern (key);
 	msg->load.op = op;
 	msg->load.deps = deps;
 	msg->load.subject = (subject != NULL) ? g_ref_string_acquire (subject) : NULL;
@@ -507,7 +507,7 @@ gs_msg_unref (GsMsg *msg)
 		g_clear_pointer (&msg->watch.query, g_ref_string_release);
 		break;
 	case GS_MSG_LOAD:
-		g_free (msg->load.key);
+		g_clear_pointer (&msg->load.key, g_ref_string_release);
 		g_clear_pointer (&msg->load.subject, g_ref_string_release);
 		break;
 	case GS_MSG_KEY_MOVED:

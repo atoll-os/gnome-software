@@ -45,30 +45,6 @@ typedef enum {
 	GS_RESULT_STATUS_FAILED,	/* the last load failed; the keys are the last ones, if any */
 } GsResultStatus;
 
-/* A view's watched load (ARCHITECTURE.md, 9.5): something a view loads
- * itself which is not the result of a list-apps query, such as the
- * overview's categories or the distro upgrades. The view says what it
- * reads, and the store says when to load it: while a view watches it and
- * it is stale, one load at a time, so that a burst of changes during a
- * load costs one more load. The view does the loading and keeps what it
- * loaded; the state keeps only when it was loaded. */
-typedef struct {
-	gchar		*key;
-	GsSourceChanged	 deps;		/* the generations it reads */
-	GRefString	*subject;	/* (nullable), an app whose operations change what it reads */
-	gboolean	 watched;	/* a view shows it */
-	gboolean	 loaded;	/* a load ended */
-	GsGens		 gens;		/* the sums of the generations the last ended load
-					 * started at */
-	guint		 serial;	/* increases when what it reads changed otherwise:
-					 * invalidated, or an operation on @subject ended */
-	guint		 loaded_serial;	/* @serial when the last ended load started */
-	gboolean	 running;	/* a load was asked for, or begun, and did not end */
-	gboolean	 forced;	/* invalidated to load even if unwatched */
-	GsGens		 started_gens;	/* @gens and @serial when the last load started */
-	guint		 started_serial;
-} GsLoad;
-
 /* What a view shows of the fields it needs of a key (ARCHITECTURE.md,
  * 6.6), as a result set's status says what it shows of its keys (9.5).
  * Only LOADING is a reason for a spinner: REFRESHING has what was read
@@ -106,6 +82,7 @@ typedef struct {
 typedef enum {
 	GS_REQUEST_QUERY,	/* the result set of a query (9.1); @key is the query's */
 	GS_REQUEST_NEED,	/* the fields views need of an app (6.6); @key is the app's */
+	GS_REQUEST_LOAD,	/* a view's watched load (9.5); @key is the view's name for it */
 } GsRequestKind;
 
 /* What the table finds a request by */
@@ -129,7 +106,9 @@ struct _GsRequest {
 	GsGens		 gens;		/* the sums of the generations of every source its
 					 * answer was read at, both whatever @deps says */
 	guint		 serial;	/* increases when what it read changed otherwise than
-					 * by a generation: an operation on its app ended */
+					 * by a generation: an operation on its app ended, or
+					 * it was invalidated */
+	guint		 answered_serial;	/* @serial when what answered it started */
 	guint		 n_running;	/* jobs for it dispatched and not ended */
 	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views watching it, per priority */
 	guint64		 last_used;	/* when a view last used it, to prune */
@@ -137,6 +116,7 @@ struct _GsRequest {
 	guint		 failed : 1;	/* whether the last job for it which ended failed */
 	guint		 requested : 1;	/* a command asked for it whose job did not start yet */
 	guint		 rerun : 1;	/* what it reads changed while it ran */
+	guint		 forced : 1;	/* to be asked for even if no view watches it */
 	guint		 requested_priority : 2;	/* (type GsQueryPriority) the priority it
 							 * was asked for with */
 	union {
@@ -179,6 +159,20 @@ struct _GsRequest {
 			GArray				*running;	/* (element-type GsNeedRefine) */
 			GArray				*watches;	/* (element-type GsNeedWatch) */
 		};
+		/* GS_REQUEST_LOAD: something a view loads itself which is
+		 * not the result of a list-apps query, such as the overview's
+		 * categories or the distro upgrades. The view says what it
+		 * reads, and the store says when to load it: while a view
+		 * watches it and it is stale, one load at a time, so that a
+		 * burst of changes during a load costs one more load. The
+		 * view does the loading and keeps what it loaded; the state
+		 * keeps only when it was loaded. */
+		struct {
+			GRefString	*subject;	/* (nullable), an app whose operations
+							 * change what it reads */
+			GsGens		 started_gens;	/* the sums of the generations, and */
+			guint		 started_serial;	/* @serial, when the last load started */
+		};
 	};
 };
 
@@ -187,6 +181,9 @@ typedef GsRequest GsNeedEntry;
 
 /* The result set of a query, which a view shows (9.1) */
 typedef GsRequest GsResultSet;
+
+/* A view's watched load (9.5) */
+typedef GsRequest GsLoad;
 
 GsRequest		*gs_request_ref		(GsRequest		*request);
 void			 gs_request_unref	(GsRequest		*request);
@@ -207,15 +204,15 @@ typedef enum {
 typedef struct {
 	GsCommandType	 type;
 	GsSourceId	 source;
-	GRefString	*key;		/* (nullable), an app's, or with GS_COMMAND_RUN_QUERY and
-					 * GS_COMMAND_PROMOTE_QUERY the query's */
+	GRefString	*key;		/* (nullable), an app's, or the request's with
+					 * GS_COMMAND_RUN_QUERY, GS_COMMAND_PROMOTE_QUERY and
+					 * GS_COMMAND_RUN_LOAD */
 	guint64		 job_id;	/* for the job commands */
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
 	guint64		 need_serial;	/* GS_COMMAND_REFINE: the refine's, for its GS_NEED_OP_DONE */
 	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY and GS_COMMAND_PROMOTE_QUERY */
-	gchar		*load;		/* (nullable), GS_COMMAND_RUN_LOAD: the load's key */
 } GsCommand;
 
 typedef struct _GsState GsState;
@@ -228,7 +225,6 @@ typedef struct {
 	GArray		*requests;	/* (element-type GsRequestId), requests replaced or removed */
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
-	GPtrArray	*loads;		/* (element-type utf8), watched loads replaced or removed */
 	GPtrArray	*moved;		/* (element-type GRefString), keys whose forward was added,
 					 * replaced or forgotten (gs_state_lookup_forward()) */
 } GsChangeset;

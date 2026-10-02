@@ -636,12 +636,12 @@ run_loads (GsStore   *self,
 		if (command->type != GS_COMMAND_RUN_LOAD)
 			continue;
 		/* a load before it may have removed it */
-		entry = g_hash_table_lookup (self->loads, command->load);
+		entry = g_hash_table_lookup (self->loads, command->key);
 		if (entry == NULL) {
-			gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_END, command->load, 0, NULL, FALSE));
+			gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_END, command->key, 0, NULL, FALSE));
 			continue;
 		}
-		entry->func (self, command->load, entry->user_data);
+		entry->func (self, command->key, entry->user_data);
 	}
 }
 

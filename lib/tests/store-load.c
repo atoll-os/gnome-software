@@ -62,7 +62,7 @@ commit (Fixture *fx, GsMsg *first, ...)
 	for (guint i = 0; i < commands->len; i++) {
 		const GsCommand *command = g_ptr_array_index (commands, i);
 
-		if (command->type == GS_COMMAND_RUN_LOAD && g_str_equal (command->load, LOAD))
+		if (command->type == GS_COMMAND_RUN_LOAD && g_str_equal (command->key, LOAD))
 			fx->n_runs++;
 	}
 	g_ptr_array_set_size (commands, 0);

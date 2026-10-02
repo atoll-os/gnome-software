@@ -88,7 +88,7 @@ typedef enum {
 	GS_SOURCE_CHANGED_INSTALL	= 1 << 1,
 } GsSourceChanged;
 
-/* What a %GS_MSG_LOAD says of a view's watched load (GsLoad in gs-state.h) */
+/* What a %GS_MSG_LOAD says of a view's watched load (GsRequest in gs-state.h) */
 typedef enum {
 	GS_LOAD_OP_WATCH,	/* the view shows it: it is loaded while it is stale */
 	GS_LOAD_OP_UNWATCH,	/* it does not any more */
@@ -162,7 +162,7 @@ typedef struct {
 			GsQueryPriority priority;
 		} watch;
 		struct {
-			gchar *key;		/* (owned), the load's key */
+			GRefString *key;	/* (owned), the load's key, interned */
 			GsLoadOp op;
 			GsSourceChanged deps;	/* GS_LOAD_OP_WATCH: the generations it reads */
 			GRefString *subject;	/* (owned) (nullable), GS_LOAD_OP_WATCH: an app
