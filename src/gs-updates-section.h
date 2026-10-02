@@ -54,6 +54,7 @@ void			 gs_updates_section_describe_ui		(GsUpdatesSection	*self,
 								 JsonBuilder		*builder);
 gboolean		 gs_updates_section_click_update_ui	(GsUpdatesSection	*self);
 gboolean		 gs_updates_section_click_cancel_ui	(GsUpdatesSection	*self);
+gboolean		 gs_updates_section_click_download_ui	(GsUpdatesSection	*self);
 #endif
 
 G_END_DECLS

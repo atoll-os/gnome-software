@@ -57,6 +57,10 @@
  * disable. An app lists its addons (addons=<list> of the IDs of other
  * groups, with kind=addon), which a refine for the addons gives it.
  *
+ * An updatable app with offline=true is updated offline, as a package is:
+ * the Updates page lists it under Requires Restart, and a download of its
+ * update (update_ms) leaves it downloaded, with nothing more to download.
+ *
  * An app with kind=os-upgrade is a distro upgrade: no list of apps has it,
  * the Updates page lists it as an upgrade (with its version=), and its
  * download takes upgrade_ms and leaves it ready to install.
@@ -94,6 +98,8 @@ typedef struct {
 	gboolean	 repository_off;
 	gchar		**addons;  /* (nullable), the IDs of its addons */
 	gchar		*version;  /* (nullable) */
+	gboolean	 offline;  /* its update is installed offline */
+	gboolean	 downloaded;  /* the offline update was downloaded */
 } CatalogEntry;
 
 struct _GsPluginDummyCatalog {
@@ -385,6 +391,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 		entry->repository = g_key_file_get_string (key_file, groups[i], "repository", NULL);
 		entry->addons = g_key_file_get_string_list (key_file, groups[i], "addons", NULL, NULL);
 		entry->version = g_key_file_get_string (key_file, groups[i], "version", NULL);
+		entry->offline = g_key_file_get_boolean (key_file, groups[i], "offline", NULL);
 
 		catalog_add_entry (self, entry);
 	}
@@ -401,7 +408,7 @@ catalog_entry_get_app_state (CatalogEntry *entry)
 	case CATALOG_STATE_INSTALLED:
 		return GS_APP_STATE_INSTALLED;
 	case CATALOG_STATE_UPDATABLE:
-		return GS_APP_STATE_UPDATABLE_LIVE;
+		return entry->offline ? GS_APP_STATE_UPDATABLE : GS_APP_STATE_UPDATABLE_LIVE;
 	case CATALOG_STATE_AVAILABLE:
 	default:
 		/* no longer available from a disabled repository */
@@ -541,7 +548,7 @@ refine_app (GsPluginDummyCatalog       *self,
 
 	if (require_flags & (GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE | GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE_DATA)) {
 		gs_app_set_size_installed (app, GS_SIZE_TYPE_VALID, 10 * 1024 * 1024);
-		gs_app_set_size_download (app, GS_SIZE_TYPE_VALID, 5 * 1024 * 1024);
+		gs_app_set_size_download (app, GS_SIZE_TYPE_VALID, entry->downloaded ? 0 : 5 * 1024 * 1024);
 		gs_app_set_size_user_data (app, GS_SIZE_TYPE_VALID, 0);
 		gs_app_set_size_cache_data (app, GS_SIZE_TYPE_VALID, 0);
 	}
@@ -1078,6 +1085,14 @@ operation_app_done (Operation *op,
 	GsPluginDummyCatalog *self = op->self;
 	CatalogEntry *entry = lookup_entry (self, app);
 
+	/* a downloaded offline update has nothing more to download */
+	if (op->download_only && entry != NULL && entry->offline) {
+		entry->downloaded = TRUE;
+		gs_app_set_progress (app, GS_APP_PROGRESS_UNKNOWN);
+		gs_app_set_size_download (app, GS_SIZE_TYPE_VALID, 0);
+		gs_app_set_state (app, GS_APP_STATE_UPDATABLE);
+		return;
+	}
 	if (op->download_only) {
 		gs_app_set_state (app, GS_APP_STATE_UPDATABLE_LIVE);
 		return;

@@ -96,7 +96,7 @@ Steps:
 | `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page) |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.download` (the Download of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page) |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
@@ -202,6 +202,8 @@ installed app has that branch, an available one none, so an install gives
 the app another unique ID), and `generate=<n>` with
 `generate_categories=<list>` for n available apps `org.flows.Tile001` on.
 App groups take `name`, `summary`, `state=available|installed|updatable`,
+`offline=true` (an update installed offline, under Requires Restart, whose
+download leaves it with nothing more to download),
 `kind=desktop|addon|runtime|os-upgrade` (`os-upgrade`: a distro upgrade, which only the Updates page lists, with its `version=`), `desktop=false` (no desktop file, so no Open
 button), `categories=<list>` (desktop categories, such as
 `Game;ActionGame`), `featured=true` and `curated=true` (found by the
@@ -271,6 +273,7 @@ The flows
 | F36 install an addon | the row of an addon on the details page not showing its install or its progress, or showing Install again after it |
 | F37 live updates never ask for a restart | a live update, such as every Flatpak update, shown under Requires Restart with Restart & Update while the store has its key but not yet its record; a reboot or a restart-required notification after updating live updates |
 | F38 download a distro upgrade | the upgrade banner not showing the download's progress, a Cancel which does not stop it, or the upgrade not ready to install after it; the download running outside the store's jobs |
+| F39 download offline updates | the rows not showing the download, a Cancel which does not stop it, or the section not offering Restart & Update after it; the download running outside the store's jobs |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

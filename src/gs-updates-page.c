@@ -1818,6 +1818,14 @@ gs_updates_page_click_ui (GsUpdatesPage *self,
 		return gs_upgrade_banner_click_ui (GS_UPGRADE_BANNER (self->upgrade_banner), "download");
 	if (g_strcmp0 (button, "upgrade-cancel") == 0)
 		return gs_upgrade_banner_click_ui (GS_UPGRADE_BANNER (self->upgrade_banner), "cancel");
+	if (g_strcmp0 (button, "download") == 0) {
+		for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+			if (self->sections[i] != NULL &&
+			    gs_updates_section_click_download_ui (self->sections[i]))
+				return TRUE;
+		}
+		return FALSE;
+	}
 	if (g_strcmp0 (button, "update-all") != 0 &&
 	    g_strcmp0 (button, "cancel") != 0)
 		return FALSE;
