@@ -41,5 +41,7 @@ gchar		*gs_plugin_refine_flags_to_string	(GsPluginRefineFlags refine_flags);
 gchar		*gs_plugin_refine_require_flags_to_string	(GsPluginRefineRequireFlags require_flags);
 void		 gs_plugin_set_network_monitor		(GsPlugin		*plugin,
 							 GNetworkMonitor	*monitor);
+guint		 gs_plugin_get_change_serial		(void);
+guint		 gs_plugin_get_emitted_change_serial	(GsPlugin	*plugin);
 
 G_END_DECLS

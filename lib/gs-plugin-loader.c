@@ -897,7 +897,9 @@ gs_plugin_loader_source_of (GsPluginLoader *plugin_loader,
 }
 
 /* Tells the store the data of @plugin changed because that of @cause did,
- * which is how every view learns about it (ARCHITECTURE.md, 9.5) */
+ * which is how every view learns about it (ARCHITECTURE.md, 9.5). Called
+ * while @cause emits the change, whose request the store compares with
+ * the end of its operations. */
 static void
 gs_plugin_loader_post_source_changed_by (GsPluginLoader  *plugin_loader,
 					 GsPlugin        *plugin,
@@ -907,7 +909,8 @@ gs_plugin_loader_post_source_changed_by (GsPluginLoader  *plugin_loader,
 	gs_store_post (plugin_loader->store,
 		       gs_msg_new_source_changed_by (gs_plugin_loader_source_of (plugin_loader, plugin),
 						     what,
-						     gs_plugin_loader_source_of (plugin_loader, cause)));
+						     gs_plugin_loader_source_of (plugin_loader, cause),
+						     gs_plugin_get_emitted_change_serial (cause)));
 }
 
 static void
@@ -3016,7 +3019,7 @@ gs_plugin_loader_track_job_added (GsPluginLoader *plugin_loader,
 	/* the updates a check for updates finds are no operation's, however
 	 * soon after one the plugin reports them (ARCHITECTURE.md, 9.5) */
 	if (GS_IS_PLUGIN_JOB_REFRESH_METADATA (plugin_job))
-		gs_store_post (plugin_loader->store, gs_msg_new_job_tail_ended (0));
+		gs_store_post (plugin_loader->store, gs_msg_new_refresh_started ());
 
 	/* A job started after gs_plugin_loader_wait_until_idle_async() is
 	 * cancelled as soon as it is added, as the old job manager did */

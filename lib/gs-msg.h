@@ -36,7 +36,7 @@ typedef enum {
 	GS_MSG_JOB_OP_DONE,	/* it is done; with what the app is now */
 	GS_MSG_JOB_OP_FAILED,	/* it failed */
 	GS_MSG_JOB_FINISHED,	/* the loader job ended */
-	GS_MSG_JOB_TAIL_ENDED,	/* the time after it in which its plugin reports its changes ended */
+	GS_MSG_REFRESH_STARTED,	/* a check for updates started */
 	GS_MSG_ENVIRONMENT,	/* the network came or went */
 	GS_MSG_NEED,		/* a view needs fields or the state of an app */
 	GS_MSG_WATCH,		/* a view shows the result of a query */
@@ -126,6 +126,9 @@ typedef struct {
 			GsSourceChanged what;
 			GsSourceId cause;	/* the source whose change this one follows,
 						 * or the source itself */
+			guint serial;		/* the cause's change request it reports
+						 * (gs_plugin_get_emitted_change_serial()),
+						 * or 0 if unknown */
 		} source_changed;
 		struct {
 			GsIntentKind kind;
@@ -139,6 +142,9 @@ typedef struct {
 			guint progress;		/* GS_MSG_JOB_PROGRESS */
 			gboolean allow_cancel;	/* GS_MSG_JOB_PROGRESS */
 			GsAppFacts *facts;	/* (owned) (nullable), GS_MSG_JOB_OP_DONE */
+			guint serial;		/* GS_MSG_JOB_FINISHED: the last change request
+						 * of any plugin at the job's end
+						 * (gs_plugin_get_change_serial()) */
 		} job;
 		struct {
 			gboolean online;
@@ -199,7 +205,8 @@ GsMsg	*gs_msg_new_source_changed	(GsSourceId	 source,
 					 GsSourceChanged what);
 GsMsg	*gs_msg_new_source_changed_by	(GsSourceId	 source,
 					 GsSourceChanged what,
-					 GsSourceId	 cause);
+					 GsSourceId	 cause,
+					 guint		 serial);
 GsMsg	*gs_msg_new_intent		(GsIntentKind	 kind,
 					 GPtrArray	*keys,
 					 guint64	 job_id);
@@ -215,8 +222,9 @@ GsMsg	*gs_msg_new_job_op_done		(guint64	 job_id,
 					 GsAppFacts	*facts);
 GsMsg	*gs_msg_new_job_op_failed	(guint64	 job_id,
 					 GRefString	*key);
-GsMsg	*gs_msg_new_job_tail_ended	(guint64	 job_id);
-GsMsg	*gs_msg_new_job_finished	(guint64	 job_id);
+GsMsg	*gs_msg_new_job_finished	(guint64	 job_id,
+					 guint		 serial);
+GsMsg	*gs_msg_new_refresh_started	(void);
 GsMsg	*gs_msg_new_environment		(gboolean	 online,
 					 gboolean	 metered);
 GsMsg	*gs_msg_new_need		(GRefString	*key,

@@ -300,7 +300,7 @@ test_subject (Fixture *fx, gconstpointer data)
 	job_id = install (fx, other);
 	commit (fx, gs_msg_new_job_op_done (job_id, other, NULL), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
-	commit (fx, gs_msg_new_job_finished (job_id), NULL);
+	commit (fx, gs_msg_new_job_finished (job_id, 0), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
 
 	/* the view does not load while the app is busy: it unwatches */
@@ -309,7 +309,7 @@ test_subject (Fixture *fx, gconstpointer data)
 	commit (fx, gs_msg_new_job_op_done (job_id, subject, NULL), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 0);
 	g_assert_true (gs_load_is_stale (lookup (fx), fx->state));
-	commit (fx, gs_msg_new_job_finished (job_id), NULL);
+	commit (fx, gs_msg_new_job_finished (job_id, 0), NULL);
 	commit (fx, watch_subject (subject), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 1);
 	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
@@ -319,7 +319,7 @@ test_subject (Fixture *fx, gconstpointer data)
 	commit (fx, lookup_msg (fx, subject, GS_APP_STATE_INSTALLED), NULL);
 	g_assert_null (gs_state_lookup_job_for_key (fx->state, subject, NULL));
 	job_id = install (fx, subject);
-	commit (fx, gs_msg_new_job_finished (job_id), NULL);
+	commit (fx, gs_msg_new_job_finished (job_id, 0), NULL);
 	g_assert_cmpuint (fx->n_runs, ==, 1);
 }
 

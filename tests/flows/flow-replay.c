@@ -149,11 +149,11 @@ msg_from_json (JsonObject *obj)
 		if (g_strcmp0 (type, "job-op-failed") == 0)
 			return gs_msg_new_job_op_failed (job_id, key);
 		if (g_strcmp0 (type, "job-finished") == 0)
-			return gs_msg_new_job_finished (job_id);
-		if (g_strcmp0 (type, "job-tail-ended") == 0)
-			return gs_msg_new_job_tail_ended (job_id);
+			return gs_msg_new_job_finished (job_id, json_object_get_int_member_with_default (obj, "serial", 0));
 		return NULL;
 	}
+	if (g_strcmp0 (type, "refresh-started") == 0)
+		return gs_msg_new_refresh_started ();
 	if (g_strcmp0 (type, "environment") == 0)
 		return gs_msg_new_environment (json_object_get_boolean_member (obj, "online"),
 					       json_object_get_boolean_member_with_default (obj, "metered", FALSE));
@@ -205,7 +205,8 @@ msg_from_json (JsonObject *obj)
 	}
 	if (g_strcmp0 (type, "source-changed") == 0)
 		return gs_msg_new_source_changed_by (source, json_object_get_int_member (obj, "what"),
-						     json_object_get_int_member_with_default (obj, "cause", source));
+						     json_object_get_int_member_with_default (obj, "cause", source),
+						     json_object_get_int_member_with_default (obj, "serial", 0));
 
 	return NULL;
 }

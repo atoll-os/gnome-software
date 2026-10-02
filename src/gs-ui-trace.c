@@ -704,8 +704,8 @@ msg_type_to_string (GsMsgType type)
 		return "job-op-failed";
 	case GS_MSG_JOB_FINISHED:
 		return "job-finished";
-	case GS_MSG_JOB_TAIL_ENDED:
-		return "job-tail-ended";
+	case GS_MSG_REFRESH_STARTED:
+		return "refresh-started";
 	case GS_MSG_ENVIRONMENT:
 		return "environment";
 	case GS_MSG_NEED:
@@ -807,6 +807,8 @@ store_committed_cb (GsStore  *store,
 			json_builder_add_int_value (builder, msg->source_changed.what);
 			json_builder_set_member_name (builder, "cause");
 			json_builder_add_int_value (builder, msg->source_changed.cause);
+			json_builder_set_member_name (builder, "serial");
+			json_builder_add_int_value (builder, msg->source_changed.serial);
 			break;
 		case GS_MSG_INTENT:
 			json_builder_set_member_name (builder, "kind");
@@ -824,7 +826,6 @@ store_committed_cb (GsStore  *store,
 		case GS_MSG_JOB_OP_DONE:
 		case GS_MSG_JOB_OP_FAILED:
 		case GS_MSG_JOB_FINISHED:
-		case GS_MSG_JOB_TAIL_ENDED:
 			json_builder_set_member_name (builder, "job");
 			json_builder_add_int_value (builder, (gint64) msg->job.job_id);
 			if (msg->job.key != NULL) {
@@ -840,6 +841,10 @@ store_committed_cb (GsStore  *store,
 			if (msg->job.facts != NULL && msg->job.facts->install != NULL) {
 				json_builder_set_member_name (builder, "presence");
 				json_builder_add_string_value (builder, gs_app_state_to_string (msg->job.facts->install->presence));
+			}
+			if (msg->type == GS_MSG_JOB_FINISHED) {
+				json_builder_set_member_name (builder, "serial");
+				json_builder_add_int_value (builder, msg->job.serial);
 			}
 			break;
 		case GS_MSG_ENVIRONMENT:

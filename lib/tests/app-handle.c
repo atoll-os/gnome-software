@@ -332,7 +332,7 @@ test_job_progress (Fixture       *fx,
 					       gs_app_facts_new (fx->key, AS_COMPONENT_KIND_DESKTOP_APP, 0, NULL,
 								 install_new (GS_PROVENANCE_OPERATION,
 									      GS_APP_STATE_INSTALLED, "2.0"))));
-	gs_store_post (fx->store, gs_msg_new_job_finished (job_id));
+	gs_store_post (fx->store, gs_msg_new_job_finished (job_id, 0));
 	flush (fx);
 	g_assert_cmpint (gs_app_handle_get_state (fx->handle), ==, GS_APP_STATE_INSTALLED);
 	g_assert_cmpuint (n_notified (fx, "state"), ==, 1);

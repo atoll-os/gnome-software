@@ -139,7 +139,7 @@ GsMsg *
 gs_msg_new_source_changed (GsSourceId      source,
 			   GsSourceChanged what)
 {
-	return gs_msg_new_source_changed_by (source, what, source);
+	return gs_msg_new_source_changed_by (source, what, source, 0);
 }
 
 /**
@@ -148,18 +148,23 @@ gs_msg_new_source_changed (GsSourceId      source,
  * @what: what changed
  * @cause: the source whose change made @source change, as a plugin's reload
  *   makes the plugins it reaches drop what they read
+ * @serial: the change request of @cause the report answers
+ *   (gs_plugin_get_emitted_change_serial()), or 0 if unknown: a request
+ *   made before an operation of @cause ended was the operation's
  *
  * Returns: (transfer full): a new message
  */
 GsMsg *
 gs_msg_new_source_changed_by (GsSourceId      source,
 			      GsSourceChanged what,
-			      GsSourceId      cause)
+			      GsSourceId      cause,
+			      guint           serial)
 {
 	GsMsg *msg = msg_new (GS_MSG_SOURCE_CHANGED, source, NULL);
 
 	msg->source_changed.what = what;
 	msg->source_changed.cause = cause;
+	msg->source_changed.serial = serial;
 	return msg;
 }
 
@@ -249,26 +254,40 @@ gs_msg_new_job_op_failed (guint64     job_id,
 	return job_msg_new (GS_MSG_JOB_OP_FAILED, job_id, key);
 }
 
-GsMsg *
-gs_msg_new_job_finished (guint64 job_id)
-{
-	return job_msg_new (GS_MSG_JOB_FINISHED, job_id, NULL);
-}
-
 /**
- * gs_msg_new_job_tail_ended:
- * @job_id: the job, or 0 for every job
+ * gs_msg_new_job_finished:
+ * @job_id: the loader job which ended
+ * @serial: the last change request of any plugin at its end
+ *   (gs_plugin_get_change_serial())
  *
- * The time after the loader job of @job_id ended, in which its plugin
- * reports the changes the job made, is over. It is over for every job
- * once a check for updates starts: a change after that is the check's.
+ * A plugin may report the change an operation of the job made after the
+ * job ended, as from an idle: a report of a request made by then is the
+ * operation's, however late it comes.
  *
  * Returns: (transfer full): a new message
  */
 GsMsg *
-gs_msg_new_job_tail_ended (guint64 job_id)
+gs_msg_new_job_finished (guint64 job_id,
+			 guint   serial)
 {
-	return job_msg_new (GS_MSG_JOB_TAIL_ENDED, job_id, NULL);
+	GsMsg *msg = job_msg_new (GS_MSG_JOB_FINISHED, job_id, NULL);
+
+	msg->job.serial = serial;
+	return msg;
+}
+
+/**
+ * gs_msg_new_refresh_started:
+ *
+ * A check for updates started: the updates it finds are no operation's,
+ * however soon after one the plugin reports them.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_refresh_started (void)
+{
+	return msg_new (GS_MSG_REFRESH_STARTED, 0, NULL);
 }
 
 GsMsg *
@@ -494,7 +513,6 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_JOB_OP_DONE:
 	case GS_MSG_JOB_OP_FAILED:
 	case GS_MSG_JOB_FINISHED:
-	case GS_MSG_JOB_TAIL_ENDED:
 		g_clear_pointer (&msg->job.key, g_ref_string_release);
 		g_clear_pointer (&msg->job.facts, gs_app_facts_free);
 		break;
@@ -515,6 +533,7 @@ gs_msg_unref (GsMsg *msg)
 		g_clear_pointer (&msg->moved.to, g_ref_string_release);
 		break;
 	case GS_MSG_SOURCE_CHANGED:
+	case GS_MSG_REFRESH_STARTED:
 	case GS_MSG_ENVIRONMENT:
 	default:
 		break;

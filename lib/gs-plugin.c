@@ -73,7 +73,15 @@ typedef struct
 	GSource			*updates_changed_source;  /* (owned) (nullable) */
 	GSource			*reload_source;  /* (owned) (nullable) */
 	gboolean		 shut_down;
+	/* the change requests the pending emissions report, and the one the
+	 * emission which runs reports (gs_plugin_get_change_serial()) */
+	guint			 updates_changed_serial;  /* emission_mutex */
+	guint			 reload_serial;  /* emission_mutex */
+	guint			 emitted_serial;  /* main thread */
 } GsPluginPrivate;
+
+/* the last change request of any plugin (gs_plugin_get_change_serial()) */
+static gint change_serial;
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (GsPlugin, gs_plugin, G_TYPE_OBJECT)
 
@@ -1096,9 +1104,12 @@ gs_plugin_updates_changed_cb (void *user_data)
 {
 	GsPlugin *plugin = GS_PLUGIN (user_data);
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
 
+	priv->emitted_serial = priv->updates_changed_serial;
+	g_clear_pointer (&locker, g_mutex_locker_free);
 	g_signal_emit (plugin, signals[SIGNAL_UPDATES_CHANGED], 0);
+	priv->emitted_serial = 0;
 
 	locker = g_mutex_locker_new (&priv->emission_mutex);
 	g_clear_pointer (&priv->updates_changed_source, g_source_unref);
@@ -1122,7 +1133,11 @@ gs_plugin_updates_changed (GsPlugin *plugin)
 	g_autoptr(GSource) idle_source = NULL;
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
 
-	if (priv->updates_changed_source != NULL || priv->shut_down)
+	if (priv->shut_down)
+		return;
+	/* a request while one is pending joins its emission */
+	priv->updates_changed_serial = (guint) g_atomic_int_add (&change_serial, 1) + 1;
+	if (priv->updates_changed_source != NULL)
 		return;
 
 	idle_source = g_idle_source_new ();
@@ -1138,9 +1153,12 @@ gs_plugin_reload_cb (gpointer user_data)
 {
 	GsPlugin *plugin = GS_PLUGIN (user_data);
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
-	g_autoptr(GMutexLocker) locker = NULL;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
 
+	priv->emitted_serial = priv->reload_serial;
+	g_clear_pointer (&locker, g_mutex_locker_free);
 	g_signal_emit (plugin, signals[SIGNAL_RELOAD], 0);
+	priv->emitted_serial = 0;
 
 	locker = g_mutex_locker_new (&priv->emission_mutex);
 	g_clear_pointer (&priv->reload_source, g_source_unref);
@@ -1167,7 +1185,11 @@ gs_plugin_reload (GsPlugin *plugin)
 	g_autoptr(GSource) idle_source = NULL;
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&priv->emission_mutex);
 
-	if (priv->reload_source != NULL || priv->shut_down)
+	if (priv->shut_down)
+		return;
+	/* a request while one is pending joins its emission */
+	priv->reload_serial = (guint) g_atomic_int_add (&change_serial, 1) + 1;
+	if (priv->reload_source != NULL)
 		return;
 
 	g_debug ("emitting %s::reload in idle", gs_plugin_get_name (plugin));
@@ -1832,6 +1854,7 @@ gs_plugin_init (GsPlugin *plugin)
 typedef struct {
 	GWeakRef  plugin_weak;  /* (owned) (element-type GsPlugin) */
 	GsApp	 *repository;  /* (owned) */
+	guint	  serial;  /* the change request (gs_plugin_get_change_serial()) */
 } GsPluginRepositoryChangedHelper;
 
 static void
@@ -1849,14 +1872,56 @@ gs_plugin_repository_changed_cb (gpointer user_data)
 {
 	GsPluginRepositoryChangedHelper *helper = user_data;
 	g_autoptr(GsPlugin) plugin = NULL;
+	GsPluginPrivate *priv;
 
 	plugin = g_weak_ref_get (&helper->plugin_weak);
-	if (plugin != NULL)
-		g_signal_emit (plugin,
-			       signals[SIGNAL_REPOSITORY_CHANGED], 0,
-			       helper->repository);
+	if (plugin == NULL)
+		return G_SOURCE_REMOVE;
+
+	priv = gs_plugin_get_instance_private (plugin);
+	priv->emitted_serial = helper->serial;
+	g_signal_emit (plugin,
+		       signals[SIGNAL_REPOSITORY_CHANGED], 0,
+		       helper->repository);
+	priv->emitted_serial = 0;
 
 	return G_SOURCE_REMOVE;
+}
+
+/**
+ * gs_plugin_get_change_serial:
+ *
+ * Gets the serial of the last change any plugin requested to report, by
+ * gs_plugin_reload(), gs_plugin_updates_changed() or
+ * gs_plugin_repository_changed(). It increases with every request, so a
+ * report whose serial (gs_plugin_get_emitted_change_serial()) is at most
+ * the one read at some point was requested before it.
+ *
+ * Returns: the serial, 0 before any request
+ **/
+guint
+gs_plugin_get_change_serial (void)
+{
+	return (guint) g_atomic_int_get (&change_serial);
+}
+
+/**
+ * gs_plugin_get_emitted_change_serial:
+ * @plugin: a #GsPlugin
+ *
+ * Gets the serial of the last change request which the emission of
+ * #GsPlugin::reload, #GsPlugin::updates-changed or
+ * #GsPlugin::repository-changed that runs now reports; requests made while
+ * one was pending join it. Call it from the main thread, in a handler.
+ *
+ * Returns: the serial, or 0 outside an emission
+ **/
+guint
+gs_plugin_get_emitted_change_serial (GsPlugin *plugin)
+{
+	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+
+	return priv->emitted_serial;
 }
 
 /**
@@ -1881,6 +1946,7 @@ gs_plugin_repository_changed (GsPlugin *plugin,
 	helper = g_slice_new0 (GsPluginRepositoryChangedHelper);
 	g_weak_ref_init (&helper->plugin_weak, plugin);
 	helper->repository = g_object_ref (repository);
+	helper->serial = (guint) g_atomic_int_add (&change_serial, 1) + 1;
 
 	idle_source = g_idle_source_new ();
 	g_source_set_callback (idle_source, gs_plugin_repository_changed_cb, g_steal_pointer (&helper), (GDestroyNotify) gs_plugin_repository_changed_helper_free);

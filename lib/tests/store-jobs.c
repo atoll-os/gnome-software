@@ -202,7 +202,7 @@ test_uninstall_unstarted (Fixture *fx, gconstpointer data)
 
 	/* the cancelled job ends; its operation never started, so nothing is
 	 * looked up and the app is as it was */
-	post (fx, gs_msg_new_job_finished (second));
+	post (fx, gs_msg_new_job_finished (second, 0));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 0);
 	g_assert_cmpint (state_of (fx, 2), ==, GS_APP_STATE_AVAILABLE);
 }
@@ -237,7 +237,7 @@ test_cancel (Fixture *fx, gconstpointer data)
 
 	/* the cancelled job ends; its app was never done, so it is looked up
 	 * at a new install generation, which the operation may have changed */
-	post (fx, gs_msg_new_job_finished (running));
+	post (fx, gs_msg_new_job_finished (running, 0));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
 	{
 		GsGens gens;
@@ -278,7 +278,7 @@ test_failed_job (Fixture *fx, gconstpointer data)
 
 	/* the job fails: the started operation is looked up, the other
 	 * one no longer shows */
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
 	record = gs_state_lookup_job (fx->state, job);
 	g_assert_nonnull (record);
@@ -330,7 +330,7 @@ test_install_done (Fixture *fx, gconstpointer data)
 	post (fx, facts_msg (1, GS_PROVENANCE_LOOKUP, 0, GS_APP_STATE_AVAILABLE));
 	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLED);
 
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 0);
 	g_assert_cmpint (actions_of (fx, 1), ==, GS_APP_ACTIONS_REMOVE);
 }
@@ -351,7 +351,7 @@ test_uninstall_awaits_lookup (Fixture *fx, gconstpointer data)
 	post (fx, gs_msg_new_job_op_done (job, key_n (3), NULL));
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 1);
 	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 	g_assert_nonnull (gs_state_lookup_job (fx->state, job));
 	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
 
@@ -398,12 +398,12 @@ test_uninstall_shows_until_job_end (Fixture *fx, gconstpointer data)
 	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_INSTALLING);
 	g_assert_true (actions_of (fx, 3) & GS_APP_ACTIONS_PENDING);
 	post (fx, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, install));
-	post (fx, gs_msg_new_job_finished (install));
+	post (fx, gs_msg_new_job_finished (install, 0));
 	g_assert_cmpuint (job_of (fx, 3), ==, uninstall);
 	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_REMOVING);
 
 	/* the job ends: the app is gone, and can be installed again */
-	post (fx, gs_msg_new_job_finished (uninstall));
+	post (fx, gs_msg_new_job_finished (uninstall, 0));
 	g_assert_null (gs_state_lookup_job (fx->state, uninstall));
 	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_AVAILABLE);
 	g_assert_cmpint (actions_of (fx, 3), ==, GS_APP_ACTIONS_INSTALL);
@@ -436,7 +436,7 @@ test_live_results (Fixture *fx, gconstpointer data)
 	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
 	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 3));
 	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 1));
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 
 	/* a load which read the installation before the install is out of date */
 	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (1, 3), TRUE));
@@ -534,7 +534,7 @@ test_own_change_keeps_live_results (Fixture *fx, gconstpointer data)
 	g_assert_false (gs_result_set_is_stale (gs_state_lookup_result (fx->state, GS_QUERY_FOR_UPDATE), fx->state));
 
 	/* so does a plugin the reload reaches, and a burst of them */
-	post (fx, gs_msg_new_source_changed_by (SOURCE + 1, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL, SOURCE));
+	post (fx, gs_msg_new_source_changed_by (SOURCE + 1, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL, SOURCE, 0));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
@@ -581,12 +581,11 @@ test_other_change_loads_live_results (Fixture *fx, gconstpointer data)
 	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
 	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
 
-	/* the job ended and was settled, and its tail ended: the next change
+	/* the job ended and was settled before the change was requested: it
 	 * is not its own */
 	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 0);
-	post (fx, gs_msg_new_job_tail_ended (job));
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
@@ -648,7 +647,7 @@ test_own_change_after_lookup (Fixture *fx, gconstpointer data)
 	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
 	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 1));
 
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
@@ -661,10 +660,11 @@ test_own_change_after_lookup (Fixture *fx, gconstpointer data)
 }
 
 /* The plugin reports the change after the job ended, as a reload from an
- * idle or a file monitor: until the runner ends the job's tail, it is the
- * job's own */
+ * idle or a file monitor: a report of a change requested by the job's end
+ * is the job's own, however late it comes; one requested after it, or of
+ * an unknown request, is another's */
 static void
-test_own_change_in_tail (Fixture *fx, gconstpointer data)
+test_own_change_after_job (Fixture *fx, gconstpointer data)
 {
 	guint64 job;
 
@@ -675,33 +675,103 @@ test_own_change_in_tail (Fixture *fx, gconstpointer data)
 	job = job_of (fx, 1);
 	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
 	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
-	post (fx, gs_msg_new_job_finished (job));
+	post (fx, gs_msg_new_job_finished (job, 5));
 	g_assert_cmpuint (gs_state_get_n_jobs (fx->state), ==, 0);
 
-	/* two reloads, one of them reaching another plugin */
-	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL));
-	post (fx, gs_msg_new_source_changed_by (SOURCE + 1, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL, SOURCE));
+	/* the reloads of two requests the job made, one of them reaching
+	 * another plugin, and its report of the updates */
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL, SOURCE, 4));
+	post (fx, gs_msg_new_source_changed_by (SOURCE + 1, GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL, SOURCE, 4));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
-	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 5));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
 	g_assert_true (gs_result_set_is_current (gs_state_lookup_result (fx->state, GS_QUERY_INSTALLED), fx->state));
 
-	/* a check for updates ends every tail: what it finds is no
-	 * operation's */
-	post (fx, gs_msg_new_job_tail_ended (0));
-	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	/* another source's report, of an earlier request, is not the job's */
+	post (fx, gs_msg_new_source_changed_by (SOURCE + 1, GS_SOURCE_CHANGED_INSTALL, SOURCE + 1, 3));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
 	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
 	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
 
-	/* a job whose operation never started has no tail */
-	post (fx, gs_msg_new_job_tail_ended (job));
+	/* a change requested after the job ended, as another program
+	 * installing an app, is not its own */
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 6));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	/* nor is one of an unknown request */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	/* a late report of the job's request is still its own */
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 5));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 0);
+
+	/* a check for updates started: what it finds is no operation's, and
+	 * neither, conservatively, is a request made before it */
+	post (fx, gs_msg_new_refresh_started ());
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 5));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_FOR_UPDATE), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+	load (fx, GS_QUERY_FOR_UPDATE, TRUE, keys (0));
+
+	/* a job whose operation never started claims no change */
 	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
 	job = job_of (fx, 2);
-	post (fx, gs_msg_new_job_finished (job));
-	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	post (fx, gs_msg_new_job_finished (job, 9));
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 7));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+}
+
+/* Two jobs of a source end, one after the other: a request made before the
+ * later end is an operation's. The reducer keeps one end per source, and
+ * drops it when a check for updates starts, also in the batch of an end */
+static void
+test_own_change_two_jobs (Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GsChangeset) changes = NULL;
+	guint64 job;
+
+	watch_loaded (fx, GS_QUERY_INSTALLED, TRUE, keys (1, 3));
+
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 1), 0));
+	job = job_of (fx, 1);
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	post (fx, gs_msg_new_job_finished (job, 6));
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 2), 0));
+	job = job_of (fx, 2);
+	post (fx, gs_msg_new_job_op_started (job, key_n (2), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (2), facts_for (2, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	post (fx, gs_msg_new_job_finished (job, 8));
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 7));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 0);
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 9));
+	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
+	load (fx, GS_QUERY_INSTALLED, TRUE, keys (3, 1, 2, 3));
+
+	/* an end and the start of a check in one batch */
+	post (fx, gs_msg_new_intent (GS_INTENT_INSTALL, keys (1, 4), 0));
+	job = job_of (fx, 4);
+	post (fx, gs_msg_new_job_op_started (job, key_n (4), GS_OP_TYPE_INSTALL));
+	post (fx, gs_msg_new_job_op_done (job, key_n (4), facts_for (4, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_INSTALLED)));
+	{
+		g_autoptr(GsMsg) finished = gs_msg_new_job_finished (job, 12);
+		g_autoptr(GsMsg) refresh = gs_msg_new_refresh_started ();
+
+		gs_reduce (fx->state, finished, fx->patch);
+		gs_reduce (fx->state, refresh, fx->patch);
+		changes = gs_state_apply (fx->state, fx->patch);
+	}
+	post (fx, gs_msg_new_source_changed_by (SOURCE, GS_SOURCE_CHANGED_INSTALL, SOURCE, 10));
 	g_assert_cmpuint (n_runs (fx, GS_QUERY_INSTALLED), ==, 1);
 }
 
@@ -848,8 +918,7 @@ test_duplicate_follows_install (Fixture *fx, gconstpointer data)
 	g_assert_true (g_ptr_array_index (result->keys, 0) == k3);
 	g_assert_true (g_ptr_array_index (result->keys, 1) == k2);
 	g_assert_false (gs_result_set_is_stale (result, fx->state));
-	post (fx, gs_msg_new_job_finished (job));
-	post (fx, gs_msg_new_job_tail_ended (job));
+	post (fx, gs_msg_new_job_finished (job, 0));
 
 	/* both installed: the first in the order of priority */
 	post (fx, facts_msg (1, GS_PROVENANCE_LOOKUP, 1, GS_APP_STATE_INSTALLED));
@@ -911,7 +980,8 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
 	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
 	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);
-	ADD ("/store-jobs/own-change-in-tail", test_own_change_in_tail);
+	ADD ("/store-jobs/own-change-after-job", test_own_change_after_job);
+	ADD ("/store-jobs/own-change-two-jobs", test_own_change_two_jobs);
 	ADD ("/store-jobs/own-change-keeps-other-change", test_own_change_keeps_other_change);
 	ADD ("/store-jobs/own-change-after-lookup", test_own_change_after_lookup);
 	ADD ("/store-jobs/install-spares-catalogue-results", test_install_spares_catalogue_results);
