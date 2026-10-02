@@ -314,9 +314,7 @@ refine_for_need (GsStoreRunner   *runner,
 	/* nothing to refine: the need ends, so it is not taken for running */
 	if (app == NULL) {
 		g_debug ("no object for %s to refine", command->key);
-		gs_store_post (runner->store,
-			       gs_msg_new_need_done (command->key, command->need_serial,
-						     GS_NEED_DONE_FAILED));
+		gs_store_post (runner->store, gs_msg_new_need_done (command->key, command->need_serial, FALSE));
 		return;
 	}
 	plugin_job = gs_plugin_job_refine_new_for_app (app, GS_PLUGIN_REFINE_FLAGS_INTERACTIVE, command->flags);

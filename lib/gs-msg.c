@@ -370,7 +370,7 @@ gs_msg_new_need_watch (GsNeedOp                    op,
  * gs_msg_new_need_done:
  * @key: the app the refine was asked for
  * @serial: the refine's serial (#GsCommand.need_serial)
- * @outcome: how it ended
+ * @ok: whether it read the fields
  *
  * A refine the store asked for a need ended; its facts were posted before.
  *
@@ -379,12 +379,12 @@ gs_msg_new_need_watch (GsNeedOp                    op,
 GsMsg *
 gs_msg_new_need_done (GRefString    *key,
 		      guint64        serial,
-		      GsNeedOutcome  outcome)
+		      gboolean       ok)
 {
 	GsMsg *msg = msg_new_need (GS_NEED_OP_DONE, key, 0);
 
 	msg->need.serial = serial;
-	msg->need.outcome = outcome;
+	msg->need.ok = ok;
 	return msg;
 }
 

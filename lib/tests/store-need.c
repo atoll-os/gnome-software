@@ -108,13 +108,13 @@ need (Fixture                    *fx,
 	return last_refine (fx);
 }
 
-/* The refine @refine of @fx's key ends with @outcome */
+/* The refine @refine of @fx's key ends, having read the fields if @ok */
 static void
 done (Fixture         *fx,
       const GsCommand *refine,
-      GsNeedOutcome    outcome)
+      gboolean         ok)
 {
-	post (fx, gs_msg_new_need_done (fx->key, refine->need_serial, outcome));
+	post (fx, gs_msg_new_need_done (fx->key, refine->need_serial, ok));
 }
 
 static GsNeedStatus
@@ -256,7 +256,7 @@ test_facts_keep_inflight (Fixture       *fx,
 	g_assert_cmpint (status (fx, PERMISSIONS), ==, GS_NEED_STATUS_LOADING);
 
 	/* its end answers it */
-	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_done (fx->key, serial, TRUE));
 	g_assert_cmpint (status (fx, PERMISSIONS), ==, GS_NEED_STATUS_READY);
 	g_assert_null (need (fx, PERMISSIONS));
 }
@@ -276,7 +276,7 @@ test_out_of_record (Fixture       *fx,
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
 
 	/* the end of the refine says it did */
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 	g_assert_null (need (fx, REVIEWS));
 	g_assert_null (need (fx, REVIEWS | SIZE));
@@ -299,14 +299,14 @@ test_failure_ends (Fixture       *fx,
 	g_assert_nonnull (refine);
 
 	/* a refine which failed, or found no object, ends the need */
-	done (fx, refine, GS_NEED_DONE_FAILED);
+	done (fx, refine, FALSE);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_FAILED);
 
 	/* a view asking again tries again */
 	refine = need (fx, REVIEWS);
 	g_assert_nonnull (refine);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 }
 
@@ -317,12 +317,12 @@ test_cancelled_ends (Fixture       *fx,
 	const GsCommand *refine = need (fx, REVIEWS);
 
 	g_assert_nonnull (refine);
-	done (fx, refine, GS_NEED_DONE_CANCELLED);
+	done (fx, refine, FALSE);
 	g_assert_cmpint (status (fx, REVIEWS), !=, GS_NEED_STATUS_LOADING);
 	g_assert_nonnull (need (fx, REVIEWS));
 
 	/* an end of a refine which does not run changes nothing */
-	post (fx, gs_msg_new_need_done (fx->key, 12345, GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_done (fx->key, 12345, TRUE));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
 }
 
@@ -343,14 +343,14 @@ test_stale_after_op (Fixture       *fx,
 	 * refine read may be out of date */
 	post (fx, gs_msg_new_job_op_done (job, fx->key, NULL));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
-	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_done (fx->key, serial, TRUE));
 	g_assert_cmpint (status (fx, REVIEWS), !=, GS_NEED_STATUS_LOADING);
 	refine = need (fx, REVIEWS);
 	g_assert_nonnull (refine);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
 
 	/* one asked for after it is current */
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 	g_assert_null (need (fx, REVIEWS));
 }
@@ -368,7 +368,7 @@ test_stale_in_batch (Fixture       *fx,
 	g_assert_cmpuint (fx->commands->len, ==, 1);
 	serial = last_refine (fx)->need_serial;
 
-	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_done (fx->key, serial, TRUE));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 	g_assert_null (need (fx, REVIEWS));
 }
@@ -404,7 +404,7 @@ test_merge (Fixture       *fx,
 	/* each need waits for it, and its end answers them all */
 	g_assert_null (need (fx, SIZE | REVIEWS));
 	g_assert_cmpint (status (fx, SIZE | REVIEWS), ==, GS_NEED_STATUS_LOADING);
-	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_done (fx->key, serial, TRUE));
 	g_assert_cmpint (status (fx, SIZE | REVIEWS), ==, GS_NEED_STATUS_READY);
 
 	/* the next batch asks for a refine of its own */
@@ -483,7 +483,7 @@ test_watch_meta (Fixture       *fx,
 	/* a watch is a need */
 	g_assert_nonnull (refine);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 
 	/* the metadata changed: refined again in the same commit, what was
@@ -493,7 +493,7 @@ test_watch_meta (Fixture       *fx,
 	g_assert_nonnull (refine);
 	serial = refine->need_serial;
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_REFRESHING);
-	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_done (fx->key, serial, TRUE));
 	g_assert_null (last_refine (fx));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 
@@ -510,7 +510,7 @@ test_watch_op (Fixture       *fx,
 	const GsCommand *refine = watch (fx, REVIEWS, FALSE);
 	guint64 job;
 
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	job = start_install (fx);
 	g_assert_null (last_refine (fx));
 
@@ -519,7 +519,7 @@ test_watch_op (Fixture       *fx,
 	refine = last_refine (fx);
 	g_assert_nonnull (refine);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_REFRESHING);
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 }
 
@@ -538,11 +538,11 @@ test_watch_one_at_a_time (Fixture       *fx,
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_LOADING);
 
 	/* but one more once it ended, as it read the old metadata */
-	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	post (fx, gs_msg_new_need_done (fx->key, serial, TRUE));
 	refine = last_refine (fx);
 	g_assert_nonnull (refine);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_REFRESHING);
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	g_assert_null (last_refine (fx));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 }
@@ -554,7 +554,7 @@ test_watch_failed (Fixture       *fx,
 	const GsCommand *refine = watch (fx, REVIEWS, FALSE);
 
 	/* a failure is not asked for again at once, which would loop */
-	done (fx, refine, GS_NEED_DONE_FAILED);
+	done (fx, refine, FALSE);
 	g_assert_null (last_refine (fx));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_FAILED);
 
@@ -570,15 +570,15 @@ test_watch_merge (Fixture       *fx,
 	const GsCommand *refine;
 
 	/* a view watches two needs of the key, as the details page does */
-	done (fx, watch (fx, SIZE, FALSE), GS_NEED_DONE_OK);
-	done (fx, watch (fx, REVIEWS, FALSE), GS_NEED_DONE_OK);
+	done (fx, watch (fx, SIZE, FALSE), TRUE);
+	done (fx, watch (fx, REVIEWS, FALSE), TRUE);
 
 	/* both go stale at once: one refine of both */
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
 	refine = last_refine (fx);
 	g_assert_nonnull (refine);
 	g_assert_cmpuint (refine->flags, ==, SIZE | REVIEWS);
-	done (fx, refine, GS_NEED_DONE_OK);
+	done (fx, refine, TRUE);
 	g_assert_cmpint (status (fx, SIZE), ==, GS_NEED_STATUS_READY);
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 }
@@ -588,13 +588,13 @@ test_unwatch (Fixture       *fx,
 	      gconstpointer  data)
 {
 	/* watched twice, as by two views */
-	done (fx, watch (fx, REVIEWS, FALSE), GS_NEED_DONE_OK);
+	done (fx, watch (fx, REVIEWS, FALSE), TRUE);
 	g_assert_null (watch (fx, REVIEWS, FALSE));
 
 	/* one stops watching: still asked for again */
 	watch (fx, REVIEWS, TRUE);
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_META));
-	done (fx, last_refine (fx), GS_NEED_DONE_OK);
+	done (fx, last_refine (fx), TRUE);
 
 	/* both stopped: nothing is asked for, and what was read is not kept
 	 * once it is stale */

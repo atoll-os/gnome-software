@@ -572,7 +572,7 @@ test_need_status (Fixture       *fx,
 	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
 
 	/* the refine ended */
-	gs_store_post (fx->store, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	gs_store_post (fx->store, gs_msg_new_need_done (fx->key, serial, TRUE));
 	flush (fx);
 	g_assert_cmpint (gs_app_handle_get_need_status (fx->handle, reviews), ==, GS_NEED_STATUS_READY);
 	g_assert_cmpuint (n_notified (fx, "need"), ==, 1);

@@ -17,15 +17,9 @@ G_BEGIN_DECLS
 gchar			*gs_plugin_job_to_string		(GsPluginJob	*self);
 void			 gs_plugin_job_cancel			(GsPluginJob	*self);
 
-/* What the store learns from a job (ARCHITECTURE.md, 11.1). */
-typedef enum {
-	GS_PLUGIN_JOB_STORE_POST_ALL,		/* its apps' facts, and a list's result */
-	GS_PLUGIN_JOB_STORE_POST_NOTHING,
-} GsPluginJobStorePosting;
-
-void			 gs_plugin_job_set_store_posting	(GsPluginJob		*self,
-								 GsPluginJobStorePosting posting);
-GsPluginJobStorePosting	 gs_plugin_job_get_store_posting	(GsPluginJob		*self);
+void			 gs_plugin_job_set_store_posts_nothing	(GsPluginJob		*self,
+								 gboolean		 posts_nothing);
+gboolean		 gs_plugin_job_get_store_posts_nothing	(GsPluginJob		*self);
 void			 gs_plugin_job_set_store_query		(GsPluginJob		*self,
 								 const gchar		*query);
 const gchar		*gs_plugin_job_get_store_query		(GsPluginJob		*self);

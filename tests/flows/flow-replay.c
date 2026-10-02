@@ -163,7 +163,7 @@ msg_from_json (JsonObject *obj)
 
 		if (op == GS_NEED_OP_DONE)
 			return gs_msg_new_need_done (key, json_object_get_int_member (obj, "serial"),
-						     json_object_get_int_member (obj, "outcome"));
+						     json_object_get_boolean_member (obj, "ok"));
 		return gs_msg_new_need_watch (op, key, json_object_get_int_member (obj, "flags"));
 	}
 	if (g_strcmp0 (type, "watch") == 0)

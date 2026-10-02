@@ -863,8 +863,8 @@ store_committed_cb (GsStore  *store,
 			if (msg->need.op == GS_NEED_OP_DONE) {
 				json_builder_set_member_name (builder, "serial");
 				json_builder_add_int_value (builder, (gint64) msg->need.serial);
-				json_builder_set_member_name (builder, "outcome");
-				json_builder_add_int_value (builder, msg->need.outcome);
+				json_builder_set_member_name (builder, "ok");
+				json_builder_add_boolean_value (builder, msg->need.ok);
 			}
 			break;
 		case GS_MSG_WATCH:

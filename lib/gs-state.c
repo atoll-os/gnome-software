@@ -2348,7 +2348,7 @@ reduce_need_done (const GsState *state,
 	g_array_remove_index (need_entry_edit_running (entry), pos);
 	patch_sum_gens (patch, state, &sums);
 
-	if (msg->need.outcome != GS_NEED_DONE_OK) {
+	if (!msg->need.ok) {
 		/* a refine which failed, or was cancelled, is not asked for
 		 * again by a watch until the fields go stale */
 		entry->failed_fields |= refine.flags & ~(entry->stale ? 0 : entry->answered);

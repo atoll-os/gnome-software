@@ -53,13 +53,6 @@ typedef enum {
 	GS_NEED_OP_DONE,	/* a refine asked for a need ended */
 } GsNeedOp;
 
-/* How a refine asked for a need ended */
-typedef enum {
-	GS_NEED_DONE_OK,
-	GS_NEED_DONE_FAILED,	/* it failed, or the store had no object to refine */
-	GS_NEED_DONE_CANCELLED,
-} GsNeedOutcome;
-
 /* How urgently a view needs the result of a query (ARCHITECTURE.md, 9.5):
  * BACKGROUND loads one at a time and not interactively, as a prefetch. */
 typedef enum {
@@ -155,7 +148,9 @@ typedef struct {
 			GsNeedOp op;
 			GsPluginRefineRequireFlags flags;
 			guint64 serial;		/* GS_NEED_OP_DONE: the refine's (GsNeedRefine) */
-			GsNeedOutcome outcome;	/* GS_NEED_OP_DONE */
+			gboolean ok;		/* GS_NEED_OP_DONE: whether the refine read the
+						 * fields; not if it failed, was cancelled or
+						 * the store had no object to refine */
 		} need;
 		struct {
 			GRefString *query;	/* (owned), the query's key, interned */
@@ -230,7 +225,7 @@ GsMsg	*gs_msg_new_need_watch		(GsNeedOp	 op,
 					 GsPluginRefineRequireFlags flags);
 GsMsg	*gs_msg_new_need_done		(GRefString	*key,
 					 guint64	 serial,
-					 GsNeedOutcome	 outcome);
+					 gboolean	 ok);
 GsMsg	*gs_msg_new_watch		(const gchar	*query,
 					 gboolean	 installed,
 					 GsQueryPriority priority);
