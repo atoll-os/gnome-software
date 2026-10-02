@@ -27,7 +27,6 @@ struct _GsAppAddonRow
 	GsStore		*store;  /* (owned) (nullable) */
 	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
 	gulong		 handle_notify_id;
-	gboolean	 following_app;  /* reads the object, not the handle */
 	guint		 refresh_id;
 	GtkWidget	*label;
 	GtkWidget	*buttons_stack;
@@ -230,44 +229,10 @@ gs_app_addon_row_schedule_refresh (GsAppAddonRow *row)
 
 static gboolean gs_app_addon_row_update_handle (GsAppAddonRow *row);
 
-static void
-gs_app_addon_row_notify_props_changed_cb (GsApp *app,
-					  GParamSpec *pspec,
-					  GsAppAddonRow *row)
-{
-	/* a store which does not know the addon yet may know its new key */
-	if (g_strcmp0 (pspec->name, "state") == 0)
-		gs_app_addon_row_update_handle (row);
-	gs_app_addon_row_schedule_refresh (row);
-}
-
-/* Whether the row reads its addon's state and progress off the object
- * rather than the handle, as gs_app_handle_state_to_show() does while the
- * store does not know the addon, which is until its first operation: only
- * then does the row listen to the object. Returns whether that changed. */
-static gboolean
-gs_app_addon_row_follow_app (GsAppAddonRow *row)
-{
-	gboolean follow = !gs_app_handle_is_known (row->handle);
-
-	if (follow == row->following_app)
-		return FALSE;
-	row->following_app = follow;
-
-	g_signal_handlers_disconnect_by_func (row->app, gs_app_addon_row_notify_props_changed_cb, row);
-	if (!follow)
-		return TRUE;
-	g_signal_connect_object (row->app, "notify::state",
-				 G_CALLBACK (gs_app_addon_row_notify_props_changed_cb),
-				 row, 0);
-	g_signal_connect_object (row->app, "notify::progress",
-				 G_CALLBACK (gs_app_addon_row_notify_props_changed_cb),
-				 row, 0);
-	return TRUE;
-}
-
-/* The row reads "state" and "progress" off the handle; when the addon
- * moved to another key, it takes the handle of that key. */
+/* The row reads "state" and "progress" off the handle: the store knows the
+ * addon from the refine which gave its app its addons
+ * (gs_plugin_loader's post_job_facts()). When the addon moved to another
+ * key, the row takes the handle of that key. */
 static void
 gs_app_addon_row_handle_notify_cb (GObject    *object,
 				   GParamSpec *pspec,
@@ -278,11 +243,6 @@ gs_app_addon_row_handle_notify_cb (GObject    *object,
 	if (g_strcmp0 (pspec->name, "moved-to") == 0) {
 		if (gs_app_addon_row_update_handle (row))
 			gs_app_addon_row_schedule_refresh (row);
-		return;
-	}
-
-	if (gs_app_addon_row_follow_app (row)) {
-		gs_app_addon_row_schedule_refresh (row);
 		return;
 	}
 
@@ -299,20 +259,15 @@ gs_app_addon_row_handle_notify_cb (GObject    *object,
 static gboolean
 gs_app_addon_row_update_handle (GsAppAddonRow *row)
 {
-	if (!gs_store_bind_handle (row->store, row->app, &row->handle, &row->handle_notify_id,
-				   G_CALLBACK (gs_app_addon_row_handle_notify_cb), row))
-		return FALSE;
-	gs_app_addon_row_follow_app (row);
-	return TRUE;
+	return gs_store_bind_handle (row->store, row->app, &row->handle, &row->handle_notify_id,
+				     G_CALLBACK (gs_app_addon_row_handle_notify_cb), row);
 }
 
 static void
 gs_app_addon_row_set_addon (GsAppAddonRow *row, GsApp *app)
 {
+	/* without a handle yet, the row shows what the object says */
 	row->app = g_object_ref (app);
-
-	/* without a handle yet, the row follows the object */
-	gs_app_addon_row_follow_app (row);
 	gs_app_addon_row_refresh (row);
 }
 
@@ -358,8 +313,6 @@ gs_app_addon_row_dispose (GObject *object)
 {
 	GsAppAddonRow *row = GS_APP_ADDON_ROW (object);
 
-	if (row->app)
-		g_signal_handlers_disconnect_by_func (row->app, gs_app_addon_row_notify_props_changed_cb, row);
 	if (row->handle != NULL)
 		g_clear_signal_handler (&row->handle_notify_id, row->handle);
 	g_clear_object (&row->handle);

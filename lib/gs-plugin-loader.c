@@ -2744,6 +2744,39 @@ gs_plugin_loader_post_list_facts (GsPluginLoader             *plugin_loader,
 		    query, installed, FALSE, truncated_peak);
 }
 
+/* Posts the addons of @apps, which a job asking for the addons refined with
+ * them, with the fields it asked for but the addons' own
+ * (gs-plugin-job-refine.c): the details page shows a row for each, which
+ * reads the addon's state off the store (ARCHITECTURE.md, 5.2) */
+static void
+post_addons (GsPluginLoader             *plugin_loader,
+	     GPtrArray                  *apps,
+	     GsPluginRefineRequireFlags  have,
+	     GsProvenance                provenance,
+	     GArray                     *gens)
+{
+	g_autoptr(GsAppList) addons = gs_app_list_new ();
+	g_autoptr(GPtrArray) addon_apps = NULL;
+
+	for (guint i = 0; i < apps->len; i++) {
+		g_autoptr(GsAppList) app_addons = gs_app_dup_addons (g_ptr_array_index (apps, i));
+
+		if (app_addons != NULL)
+			gs_app_list_add_list (addons, app_addons);
+	}
+	if (gs_app_list_length (addons) == 0)
+		return;
+
+	/* the list keeps its apps while they are posted */
+	addon_apps = g_ptr_array_sized_new (gs_app_list_length (addons));
+	for (guint i = 0; i < gs_app_list_length (addons); i++)
+		g_ptr_array_add (addon_apps, gs_app_list_index (addons, i));
+	have &= ~(GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS |
+		  GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS |
+		  GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEW_RATINGS);
+	post_facts (plugin_loader, addon_apps, NULL, NULL, have, provenance, gens, NULL, FALSE, FALSE, 0);
+}
+
 /* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
  * one FACTS message per source, stamped with the generations the job was
  * dispatched with, and the result set of a list the store keeps. */
@@ -2826,6 +2859,10 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	post_facts (plugin_loader, apps, extras, alternates, have, provenance, gens, query, installed,
 		    gs_plugin_job_get_store_posting (plugin_job) == GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY,
 		    truncated_peak);
+
+	if ((have & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS) != 0 &&
+	    gs_plugin_job_get_store_posting (plugin_job) != GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY)
+		post_addons (plugin_loader, apps, have, provenance, gens);
 }
 
 /* Posts the end of a refine the store asked for a need (6.6), after its
