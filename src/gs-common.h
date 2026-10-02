@@ -22,6 +22,11 @@ typedef void (*GsRemoveFunc) (GtkWidget *container,
 void	 gs_widget_remove_all		(GtkWidget	*container,
 					 GsRemoveFunc    remove_func);
 void	 gs_grab_focus_when_mapped	(GtkWidget	*widget);
+GBinding *gs_carousel_bind_to_page_transitions
+					(GtkWidget	*carousel);
+void	 gs_carousel_unbind_from_page_transitions
+					(GtkWidget	*carousel,
+					 GBinding	**binding);
 
 void	 gs_app_notify_installed	(GsApp		*app);
 void     gs_app_notify_unavailable  	(GsApp          *app,

@@ -48,6 +48,7 @@ struct _GsFeaturedCarousel
 	unsigned long	 settings_notify_id;
 
 	AdwCarousel	*carousel;
+	GBinding	*transition_binding;  /* (nullable) (unowned) while mapped */
 	GtkButton	*next_button;
 	GtkButton	*previous_button;
 };
@@ -263,6 +264,7 @@ gs_featured_carousel_map (GtkWidget *widget)
 
 	GTK_WIDGET_CLASS (gs_featured_carousel_parent_class)->map (widget);
 
+	self->transition_binding = gs_carousel_bind_to_page_transitions (GTK_WIDGET (self->carousel));
 	maybe_start_rotation_timer (self);
 }
 
@@ -272,6 +274,7 @@ gs_featured_carousel_unmap (GtkWidget *widget)
 	GsFeaturedCarousel *self = GS_FEATURED_CAROUSEL (widget);
 
 	stop_rotation_timer (self);
+	gs_carousel_unbind_from_page_transitions (GTK_WIDGET (self->carousel), &self->transition_binding);
 
 	GTK_WIDGET_CLASS (gs_featured_carousel_parent_class)->unmap (widget);
 }

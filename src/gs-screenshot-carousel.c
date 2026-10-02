@@ -54,6 +54,7 @@ struct _GsScreenshotCarousel
 	GtkWidget		*carousel;
 	GtkWidget		*carousel_indicator;
 	GtkStack                *stack;
+	GBinding		*transition_binding;  /* (nullable) (unowned) while mapped */
 };
 
 typedef enum {
@@ -417,9 +418,12 @@ gs_screenshot_carousel_notify_position_cb (GsScreenshotCarousel *self)
 static void
 gs_screenshot_carousel_map (GtkWidget *widget)
 {
+	GsScreenshotCarousel *self = GS_SCREENSHOT_CAROUSEL (widget);
+
 	GTK_WIDGET_CLASS (gs_screenshot_carousel_parent_class)->map (widget);
 
-	gs_screenshot_carousel_update_decoded (GS_SCREENSHOT_CAROUSEL (widget));
+	self->transition_binding = gs_carousel_bind_to_page_transitions (self->carousel);
+	gs_screenshot_carousel_update_decoded (self);
 }
 
 /* Drops the textures when the details page is left, rather than when the
@@ -431,6 +435,8 @@ gs_screenshot_carousel_unmap (GtkWidget *widget)
 	GsScreenshotCarousel *self = GS_SCREENSHOT_CAROUSEL (widget);
 	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
 	guint current = (guint) MAX (0, round (adw_carousel_get_position (carousel)));
+
+	gs_carousel_unbind_from_page_transitions (self->carousel, &self->transition_binding);
 
 	GTK_WIDGET_CLASS (gs_screenshot_carousel_parent_class)->unmap (widget);
 

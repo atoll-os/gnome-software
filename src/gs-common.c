@@ -18,6 +18,7 @@
 #endif
 
 #include "gs-common.h"
+#include "gs-shell.h"
 
 #include <langinfo.h>
 
@@ -32,6 +33,66 @@ gs_widget_remove_all (GtkWidget    *container,
 		else
 			gtk_widget_unparent (child);
 	}
+}
+
+/**
+ * gs_carousel_bind_to_page_transitions:
+ * @carousel: a mapped #AdwCarousel
+ *
+ * Keep @carousel from reacting to input while a page slides in or out of
+ * the window, until the transition finished.
+ *
+ * During a swipe back, the page the swipe goes back to lies under the page
+ * which slides away, and the scroll events of the swipe go to whatever is
+ * under the pointer. Once that is a carousel of the page underneath, which
+ * could move back itself, its swipe tracker claims the rest of the gesture,
+ * the page swipe never sees it end, and the swipe fails. The carousel only
+ * reacts again once no page is laid over its own one any more, so a
+ * swipe which starts over it then moves it, as usual.
+ *
+ * Call this when @carousel is mapped, and
+ * gs_carousel_unbind_from_page_transitions() when it is unmapped.
+ *
+ * Returns: (transfer none) (nullable): the binding, or %NULL if @carousel
+ *   is not in a #GsShell
+ *
+ * Since: 52
+ */
+GBinding *
+gs_carousel_bind_to_page_transitions (GtkWidget *carousel)
+{
+	GtkRoot *root;
+
+	g_return_val_if_fail (ADW_IS_CAROUSEL (carousel), NULL);
+
+	root = gtk_widget_get_root (carousel);
+	if (!GS_IS_SHELL (root))
+		return NULL;
+
+	return g_object_bind_property (root, "transition-running",
+				       carousel, "interactive",
+				       G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
+}
+
+/**
+ * gs_carousel_unbind_from_page_transitions:
+ * @carousel: an #AdwCarousel
+ * @binding: (inout) (nullable): the binding from
+ *   gs_carousel_bind_to_page_transitions(), cleared
+ *
+ * Undo gs_carousel_bind_to_page_transitions(), leaving @carousel
+ * interactive.
+ *
+ * Since: 52
+ */
+void
+gs_carousel_unbind_from_page_transitions (GtkWidget  *carousel,
+                                          GBinding  **binding)
+{
+	g_return_if_fail (ADW_IS_CAROUSEL (carousel));
+
+	g_clear_pointer (binding, g_binding_unbind);
+	adw_carousel_set_interactive (ADW_CAROUSEL (carousel), TRUE);
 }
 
 static void
