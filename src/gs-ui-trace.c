@@ -1209,15 +1209,21 @@ step_scroll (const gchar *arg)
 	return STEP_DONE;
 }
 
+/* Runs a second gnome-software with @arg, in the directory of the flow
+ * file, so a file the flow names is found relative to it */
 static StepResult
 step_remote (const gchar *arg)
 {
 	g_autofree gchar *command = g_strconcat ("gnome-software ", arg, NULL);
+	g_autofree gchar *dir = NULL;
 	g_auto(GStrv) argv = NULL;
+	const gchar *script = g_getenv ("GS_UI_SCRIPT");
 
 	if (!g_shell_parse_argv (command, NULL, &argv, NULL))
 		return STEP_FAILED;
-	if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL))
+	if (script != NULL)
+		dir = g_path_get_dirname (script);
+	if (!g_spawn_async (dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL))
 		return STEP_FAILED;
 	return STEP_DONE;
 }

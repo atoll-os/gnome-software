@@ -1,0 +1,42 @@
+# F35: open the details page of an app from a file and from a link, as
+# another program asks over D-Bus: a Flatpak bundle, then the appstream://
+# link of the app in the remote, with the real Flatpak plugin. Both start
+# without a key: the page loads the file or the link first, and then shows
+# the app it made like any other, with its Install button and no Cancel,
+# and installs it from there.
+
+mark open-file
+remote --local-filename=../../plugins/flatpak/tests/chiron.flatpak
+wait mode=details 20
+wait details.stack=ready 20
+wait jobs=0 20
+sleep 500
+
+mark open-url
+remote appstream://org.test.Chiron
+wait details.source~test 20
+wait details.stack=ready 20
+wait jobs=0 20
+sleep 500
+
+mark install
+click details.install
+wait details.app.state=installed 20
+wait jobs=0 20
+sleep 500
+checkpoint
+quit
+
+[expect]
+eventually details.stack=ready&details.buttons~install @open-file
+never details.stack=failed @open-file
+never details.buttons~cancel @open-file
+eventually details.stack=ready&details.source~test&details.buttons~install @open-url
+never details.stack=failed @open-url
+never details.buttons~cancel @open-url
+eventually details.app.state=installed @install
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+installed=org.test.Runtime
