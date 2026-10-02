@@ -326,33 +326,53 @@ gs_plugin_epiphany_finalize (GObject *object)
 	G_OBJECT_CLASS (gs_plugin_epiphany_parent_class)->finalize (object);
 }
 
-/* The caller must have already done ensure_installed_apps_cache_async() */
+/* Reads the state of @app while it is unknown, and looks it up when the
+ * refine asks for it or the installed web apps changed since it was read
+ * (gs_plugin_app_needs_state_lookup()); @read_at is when the installed
+ * apps were read. The caller must have already done
+ * ensure_installed_apps_cache_async(). */
 static void
-gs_epiphany_refine_app_state (GsPlugin *plugin,
-			      GsApp    *app)
+gs_epiphany_refine_app_state (GsPlugin            *plugin,
+			      GsApp               *app,
+			      GsPluginRefineFlags  job_flags,
+			      guint                read_at)
 {
-	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN) {
-		g_autoptr(GsApp) cached_app = NULL;
-		const char *appstream_source;
+	g_autoptr(GsApp) cached_app = NULL;
+	const char *appstream_source;
+	gboolean lookup = gs_plugin_app_needs_state_lookup (plugin, app, job_flags);
+	GsAppState state;
 
-		/* If we have a cached app, set the state from there. Otherwise
-		 * only set the state to available if the app came from
-		 * appstream data, because there's no way to re-install an app
-		 * in Software that was originally installed from Epiphany,
-		 * unless we have appstream metainfo for it.
-		 */
-		cached_app = gs_plugin_cache_lookup (plugin, gs_app_get_id (app));
-		appstream_source = gs_app_get_metadata_item (app, "appstream::source-file");
-		if (cached_app)
-			gs_app_set_state (app, gs_app_get_state (cached_app));
-		else if (appstream_source)
-			gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
-		else {
-			gs_app_set_state (app, GS_APP_STATE_UNAVAILABLE);
-			gs_app_set_url_missing (app,
-						"help:gnome-software/how-to-reinstall-a-web-app");
-		}
+	if (!lookup && gs_app_get_state (app) != GS_APP_STATE_UNKNOWN)
+		return;
+
+	/* the installed app the cache holds was read with the cache */
+	cached_app = gs_plugin_cache_lookup (plugin, gs_app_get_id (app));
+	if (cached_app == app) {
+		gs_app_set_state_read_at (app, read_at);
+		return;
 	}
+
+	/* If we have a cached app, set the state from there. Otherwise
+	 * only set the state to available if the app came from
+	 * appstream data, because there's no way to re-install an app
+	 * in Software that was originally installed from Epiphany,
+	 * unless we have appstream metainfo for it.
+	 */
+	appstream_source = gs_app_get_metadata_item (app, "appstream::source-file");
+	if (cached_app)
+		state = gs_app_get_state (cached_app);
+	else if (appstream_source)
+		state = GS_APP_STATE_AVAILABLE;
+	else
+		state = GS_APP_STATE_UNAVAILABLE;
+
+	if (lookup && state != gs_app_get_state (app))
+		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
+	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
+		gs_app_set_state (app, state);
+	if (state == GS_APP_STATE_UNAVAILABLE)
+		gs_app_set_url_missing (app, "help:gnome-software/how-to-reinstall-a-web-app");
+	gs_app_set_state_read_at (app, read_at);
 }
 
 static void
@@ -912,6 +932,7 @@ refine_cache_cb (GObject      *obj,
 	GsPluginRefineRequireFlags require_flags = data->require_flags;
 	GsAppList *list = data->list;
 	g_autoptr(GError) local_error = NULL;
+	guint read_at = gs_app_state_clock_now ();
 
 	if (!ensure_installed_apps_cache_finish (self, result, &local_error)) {
 		g_task_return_error (task, g_steal_pointer (&local_error));
@@ -936,7 +957,7 @@ refine_cache_cb (GObject      *obj,
 
 		g_debug ("epiphany: refining app %s", gs_app_get_id (app));
 		gs_epiphany_refine_app (self, app, require_flags, url);
-		gs_epiphany_refine_app_state (GS_PLUGIN (self), app);
+		gs_epiphany_refine_app_state (GS_PLUGIN (self), app, data->job_flags, read_at);
 
 		/* Usually the way to refine wildcard apps is to create a new
 		 * GsApp and add it to the results list, but in this case we
@@ -1568,7 +1589,8 @@ uninstall_cb (GObject      *source_object,
 				GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN |
 				GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION,
 				url);
-	gs_epiphany_refine_app_state (GS_PLUGIN (self), app_data->app);
+	gs_epiphany_refine_app_state (GS_PLUGIN (self), app_data->app,
+				      GS_PLUGIN_REFINE_FLAGS_NONE, gs_app_state_clock_now ());
 
 	finish_uninstall_apps_op (task, NULL);
 }
