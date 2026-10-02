@@ -987,7 +987,7 @@ Signatures stay. What changes:
 | `refresh_metadata_async` | unchanged; its end reaches the store through the plugin's `reload` |
 | `reload` signal | posts `SOURCE_CHANGED (meta, install)` instead of fanning out to pages |
 | `updates-changed` signal | posts `SOURCE_CHANGED (install)` |
-| `repository-changed` | posts `SOURCE_CHANGED`; `gs_plugin_update_cache_state_for_repository()` goes (stage 6) |
+| `repository-changed` | posts `SOURCE_CHANGED (install)`, which looks up the shown apps of the plugin; `gs_plugin_update_cache_state_for_repository()` is gone (6.3) |
 | `reload` vfunc (AppStream and PackageKit set every cached app `UNKNOWN`, 01-S7, 02-S2) | the resets go in stage 6, once no page reads a `GsApp`; the store needs no blanking |
 | `basic_auth_start`, `ask_untrusted`, events, `setup`, `shutdown`, `adopt_app`, `launch` | unchanged |
 
@@ -1724,6 +1724,25 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   always the `CANCEL` intent. The pages follow the end of these jobs from
   the changeset (`GsJobEnd`, 8.1), and the reducer resets a downloaded
   upgrade when the updates change (8.4).
+- **Status (6.1 to 6.3, wip/xf-lookup):** a change of a source's
+  installation which no operation of the application made, such as a
+  disabled repository, looks up the state of the keys of that source
+  which views watch (`lookup_watched_keys_of_source()`), and no other:
+  the lookup is a watched need, so a burst of changes costs one more
+  lookup once the running one ended, and an operation's own change is
+  left to the lookup at its end. PackageKit honours `LOOKUP_STATE` as
+  Flatpak and the dummy plugin do: it resolves the packages of an app in
+  a settled state as a reload would, and an app none of whose packages
+  the enabled repositories hold is unavailable (not tested against a
+  daemon). AppStream manages no installation, so it has nothing to look
+  up. `gs_plugin_update_cache_state_for_repository()` and the AppStream
+  `SOURCE_CHANGED` the loader posted with a repository change are gone;
+  F27 passes. The AppStream and PackageKit `reload` resets stay: rows and
+  tiles are not watched needs, so nothing looks their keys up after a
+  reload, and the resets are what make a list's next refine read the
+  state again. They go once the result sets look up what they list, or
+  the records stop carrying the objects' states. Nothing connects to
+  `GsApplication::repository-changed` any more.
 
 ### Stage 7: names and documentation
 
