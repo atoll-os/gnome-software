@@ -115,3 +115,44 @@ gs_compute_actions (const GsAppRecord *record,
 		return GS_APP_ACTIONS_NONE;
 	}
 }
+
+/**
+ * gs_compute_details_view:
+ * @kind: the kind of the app shown
+ * @state: the state it shows
+ * @parental_filter: whether it has %GS_APP_QUIRK_PARENTAL_FILTER
+ * @fast: the status of the fields the details page shows it with
+ *
+ * What the details page shows of an app (ARCHITECTURE.md, 9.5): the spinner
+ * until the fields it needs first are settled, then the app, or that it
+ * cannot show it. It cannot when the plugins could not say what the app
+ * is, and it does not when the app is not installed and not suitable for
+ * the user: a parent could have decided that an installed app *is*
+ * suitable for their child, despite its age rating, and one which is not
+ * looks as if it does not exist, to not tantalise the child. A refine of
+ * the fields which failed shows the app as well, from what is known.
+ *
+ * Returns: the view to show
+ */
+GsDetailsView
+gs_compute_details_view (AsComponentKind kind,
+			 GsAppState      state,
+			 gboolean        parental_filter,
+			 GsNeedStatus    fast)
+{
+	gboolean installed;
+
+	if (fast == GS_NEED_STATUS_NEVER || fast == GS_NEED_STATUS_LOADING)
+		return GS_DETAILS_VIEW_LOADING;
+	if (kind == AS_COMPONENT_KIND_UNKNOWN || state == GS_APP_STATE_UNKNOWN)
+		return GS_DETAILS_VIEW_FAILED;
+
+	/* as gs_app_is_installed() */
+	installed = state == GS_APP_STATE_INSTALLED ||
+		    state == GS_APP_STATE_UPDATABLE ||
+		    state == GS_APP_STATE_UPDATABLE_LIVE ||
+		    state == GS_APP_STATE_REMOVING;
+	if (!installed && parental_filter)
+		return GS_DETAILS_VIEW_FAILED;
+	return GS_DETAILS_VIEW_READY;
+}

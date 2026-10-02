@@ -8,6 +8,7 @@
 
 #include "gnome-software-private.h"
 #include "gs-app-key.h"
+#include "gs-derive.h"
 #include "gs-msg.h"
 #include "gs-state.h"
 #include "gs-store.h"
@@ -458,6 +459,41 @@ test_merge (Fixture       *fx,
 	g_assert_nonnull (need (fx, GS_PLUGIN_REFINE_REQUIRE_FLAGS_RUNTIME, FALSE));
 }
 
+static GsDetailsView
+details_view (GsAppState   state,
+	      gboolean     parental_filter,
+	      GsNeedStatus fast)
+{
+	return gs_compute_details_view (AS_COMPONENT_KIND_DESKTOP_APP, state, parental_filter, fast);
+}
+
+static void
+test_details_view (void)
+{
+	/* the spinner until the fast fields are settled */
+	g_assert_cmpint (details_view (GS_APP_STATE_AVAILABLE, FALSE, GS_NEED_STATUS_NEVER), ==, GS_DETAILS_VIEW_LOADING);
+	g_assert_cmpint (details_view (GS_APP_STATE_AVAILABLE, FALSE, GS_NEED_STATUS_LOADING), ==, GS_DETAILS_VIEW_LOADING);
+	g_assert_cmpint (details_view (GS_APP_STATE_AVAILABLE, FALSE, GS_NEED_STATUS_READY), ==, GS_DETAILS_VIEW_READY);
+	g_assert_cmpint (details_view (GS_APP_STATE_AVAILABLE, FALSE, GS_NEED_STATUS_REFRESHING), ==, GS_DETAILS_VIEW_READY);
+
+	/* a refine which failed shows what is known */
+	g_assert_cmpint (details_view (GS_APP_STATE_INSTALLED, FALSE, GS_NEED_STATUS_FAILED), ==, GS_DETAILS_VIEW_READY);
+
+	/* an app the plugins could not say what it is */
+	g_assert_cmpint (details_view (GS_APP_STATE_UNKNOWN, FALSE, GS_NEED_STATUS_READY), ==, GS_DETAILS_VIEW_FAILED);
+	g_assert_cmpint (details_view (GS_APP_STATE_UNKNOWN, FALSE, GS_NEED_STATUS_FAILED), ==, GS_DETAILS_VIEW_FAILED);
+	g_assert_cmpint (gs_compute_details_view (AS_COMPONENT_KIND_UNKNOWN, GS_APP_STATE_AVAILABLE, FALSE,
+						  GS_NEED_STATUS_READY), ==, GS_DETAILS_VIEW_FAILED);
+
+	/* one not suitable for the user looks as if it does not exist,
+	 * unless it is installed */
+	g_assert_cmpint (details_view (GS_APP_STATE_AVAILABLE, TRUE, GS_NEED_STATUS_READY), ==, GS_DETAILS_VIEW_FAILED);
+	g_assert_cmpint (details_view (GS_APP_STATE_INSTALLED, TRUE, GS_NEED_STATUS_READY), ==, GS_DETAILS_VIEW_READY);
+	g_assert_cmpint (details_view (GS_APP_STATE_UPDATABLE, TRUE, GS_NEED_STATUS_READY), ==, GS_DETAILS_VIEW_READY);
+	g_assert_cmpint (details_view (GS_APP_STATE_REMOVING, TRUE, GS_NEED_STATUS_READY), ==, GS_DETAILS_VIEW_READY);
+	g_assert_cmpint (details_view (GS_APP_STATE_AVAILABLE, TRUE, GS_NEED_STATUS_LOADING), ==, GS_DETAILS_VIEW_LOADING);
+}
+
 static void
 count_refines_cb (GsStore  *store,
 		  GsCommit *commit,
@@ -667,6 +703,7 @@ main (int argc, char **argv)
 	g_test_add ("/store-need/watch-merge", Fixture, NULL, fixture_setup, test_watch_merge, fixture_teardown);
 	g_test_add ("/store-need/unwatch", Fixture, NULL, fixture_setup, test_unwatch, fixture_teardown);
 	g_test_add_func ("/store-need/store", test_store_need);
+	g_test_add_func ("/store-need/details-view", test_details_view);
 
 	return g_test_run ();
 }
