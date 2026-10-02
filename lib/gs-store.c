@@ -507,24 +507,22 @@ static void
 update_result_refs (GsStore     *self,
 		    GsChangeset *changes)
 {
-	for (guint i = 0; i < changes->requests->len; i++) {
-		const GsRequestId *id = &g_array_index (changes->requests, GsRequestId, i);
-		const GsResultSet *result;
-		GPtrArray *keys;
+	GPtrArray *queries = changes->requests[GS_REQUEST_QUERY];
+
+	for (guint i = 0; i < queries->len; i++) {
+		GRefString *query = g_ptr_array_index (queries, i);
+		const GsResultSet *result = gs_state_lookup_result (self->state, query);
+		GPtrArray *keys = (result != NULL) ? gs_result_set_get_candidates (result) : NULL;
 		g_autoptr(GRefString) old_query = NULL;
 		g_autoptr(GPtrArray) old = NULL;
 
-		if (id->kind != GS_REQUEST_QUERY)
+		if (g_hash_table_lookup (self->result_keys, query) == keys)
 			continue;
-		result = gs_state_lookup_result (self->state, id->key);
-		keys = (result != NULL) ? gs_result_set_get_candidates (result) : NULL;
-		if (g_hash_table_lookup (self->result_keys, id->key) == keys)
-			continue;
-		g_hash_table_steal_extended (self->result_keys, id->key,
+		g_hash_table_steal_extended (self->result_keys, query,
 					     (gpointer *) &old_query, (gpointer *) &old);
 		if (keys != NULL) {
 			ref_result_keys (self, keys);
-			g_hash_table_insert (self->result_keys, g_ref_string_acquire (id->key), g_ptr_array_ref (keys));
+			g_hash_table_insert (self->result_keys, g_ref_string_acquire (query), g_ptr_array_ref (keys));
 		}
 		if (old != NULL)
 			unref_result_keys (self, old);

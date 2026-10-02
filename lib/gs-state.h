@@ -218,7 +218,9 @@ typedef struct _GsPatch GsPatch;
 typedef struct {
 	GPtrArray	*keys;		/* (element-type GRefString), records replaced, in a changed
 					 * job, or whose need entry was replaced */
-	GArray		*requests;	/* (element-type GsRequestId), requests replaced or removed */
+	GPtrArray	*requests[GS_REQUEST_KIND_LAST];	/* (element-type GRefString), per
+					 * GsRequestKind: the keys of the requests
+					 * replaced or removed */
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
 	GPtrArray	*icons;		/* (element-type GRefString), keys whose icons can be drawn

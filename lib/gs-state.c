@@ -76,12 +76,6 @@ job_id_key (guint64 id)
 /* ------------------------------------------------------------------------ */
 /* requests (ARCHITECTURE.md, 6.7) */
 
-static void
-request_id_clear (gpointer data)
-{
-	g_ref_string_release (((GsRequestId *) data)->key);
-}
-
 static gboolean result_is_live (const gchar *query);
 static void prune_requests (const GsState *state,
 			    GsPatch       *patch);
@@ -929,8 +923,8 @@ gs_state_apply (GsState *state,
 
 	changes->keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	changes->sources = g_array_new (FALSE, FALSE, sizeof (GsSourceId));
-	changes->requests = g_array_new (FALSE, FALSE, sizeof (GsRequestId));
-	g_array_set_clear_func (changes->requests, request_id_clear);
+	for (guint i = 0; i < GS_REQUEST_KIND_LAST; i++)
+		changes->requests[i] = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	/* the patch's list is handed over whole; the patch starts a new one */
 	changes->icons = g_steal_pointer (&patch->icons);
 	patch->icons = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
@@ -975,7 +969,6 @@ gs_state_apply (GsState *state,
 	for (GsRequestKind kind = 0; kind < GS_REQUEST_KIND_LAST; kind++) {
 		g_hash_table_iter_init (&iter, patch->requests[kind]);
 		while (g_hash_table_iter_next (&iter, &k, &v)) {
-			GsRequestId changed = { kind, g_ref_string_acquire (k) };
 			const GsRequest *old = g_hash_table_lookup (state->requests[kind], k);
 			gboolean shown = kind == GS_REQUEST_NEED &&
 					 (old == NULL || v == &request_removed || !need_entry_shows_same (old, v));
@@ -987,7 +980,7 @@ gs_state_apply (GsState *state,
 				g_hash_table_remove (state->requests[kind], k);
 			else
 				g_hash_table_replace (state->requests[kind], ((GsRequest *) v)->key, gs_request_ref (v));
-			g_array_append_val (changes->requests, changed);
+			g_ptr_array_add (changes->requests[kind], g_ref_string_acquire (k));
 		}
 		g_hash_table_remove_all (patch->requests[kind]);
 		/* what the batch asked for is handed out with this commit's
@@ -1064,10 +1057,8 @@ gs_changeset_has_request (const GsChangeset *changes,
 {
 	if (key == NULL)
 		return FALSE;
-	for (guint i = 0; i < changes->requests->len; i++) {
-		const GsRequestId *id = &g_array_index (changes->requests, GsRequestId, i);
-
-		if (id->kind == kind && g_str_equal (id->key, key))
+	for (guint i = 0; i < changes->requests[kind]->len; i++) {
+		if (g_str_equal (g_ptr_array_index (changes->requests[kind], i), key))
 			return TRUE;
 	}
 	return FALSE;
@@ -1090,7 +1081,8 @@ gs_changeset_has_load (const GsChangeset *changes,
 void
 gs_changeset_free (GsChangeset *changes)
 {
-	g_array_unref (changes->requests);
+	for (guint i = 0; i < GS_REQUEST_KIND_LAST; i++)
+		g_ptr_array_unref (changes->requests[i]);
 	g_ptr_array_unref (changes->icons);
 	g_clear_pointer (&changes->ended, g_ptr_array_unref);
 	g_clear_pointer (&changes->refused, g_array_unref);
