@@ -121,6 +121,35 @@ fixture_teardown (Fixture       *fx,
 	g_hash_table_unref (fx->notified);
 }
 
+/* A quirk the plugin sets or clears, as fwupd's "needs user action" when
+ * the device changed, reaches the handle with the next facts of the app */
+static void
+test_quirk (Fixture       *fx,
+	    gconstpointer  data)
+{
+	GsAppMeta *meta = meta_new ("App", "Does things");
+
+	meta->quirk = GS_APP_QUIRK_NEEDS_USER_ACTION;
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "quirk"), ==, 1);
+	g_assert_true (gs_app_record_has_quirk (gs_app_handle_get_record (fx->handle),
+						GS_APP_QUIRK_NEEDS_USER_ACTION));
+
+	/* the same facts again change nothing */
+	meta = meta_new ("App", "Does things");
+	meta->quirk = GS_APP_QUIRK_NEEDS_USER_ACTION;
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "quirk"), ==, 0);
+
+	post_facts (fx, meta_new ("App", "Does things"), NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "quirk"), ==, 1);
+	g_assert_false (gs_app_record_has_quirk (gs_app_handle_get_record (fx->handle),
+						 GS_APP_QUIRK_NEEDS_USER_ACTION));
+}
+
 static void
 test_one_per_key (Fixture       *fx,
 		  gconstpointer  data)
@@ -490,6 +519,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/no-record", Fixture, NULL, fixture_setup, test_no_record, fixture_teardown);
 	g_test_add ("/app-handle/or-app", Fixture, NULL, fixture_setup, test_or_app, fixture_teardown);
 	g_test_add ("/app-handle/need-status", Fixture, NULL, fixture_setup, test_need_status, fixture_teardown);
+	g_test_add ("/app-handle/quirk", Fixture, NULL, fixture_setup, test_quirk, fixture_teardown);
 
 	return g_test_run ();
 }
