@@ -312,20 +312,31 @@ lookup_state (GsStoreRunner *runner,
 }
 
 /* A refine for what a view needs (ARCHITECTURE.md, 6.6); its facts reach
- * the store as every job's do. */
+ * the store as every job's do, and then its end (GS_NEED_OP_DONE), which
+ * the loader posts. The subject of the page the user looks at is refined
+ * interactively, a row or tile on screen in the background. */
 static void
 refine_for_need (GsStoreRunner   *runner,
 		 const GsCommand *command)
 {
 	g_autoptr(GsApp) app = gs_store_dup_object (runner->store, command->key);
 	g_autoptr(GsPluginJob) plugin_job = NULL;
-	GsPluginRefineFlags flags = GS_PLUGIN_REFINE_FLAGS_INTERACTIVE;
+	GsPluginRefineFlags flags = GS_PLUGIN_REFINE_FLAGS_NONE;
 
-	if (app == NULL)
+	/* nothing to refine: the need ends, so it is not taken for running */
+	if (app == NULL) {
+		g_debug ("no object for %s to refine", command->key);
+		gs_store_post (runner->store,
+			       gs_msg_new_need_done (command->key, command->need_serial,
+						     GS_NEED_DONE_FAILED, NULL));
 		return;
+	}
+	if (command->priority == GS_NEED_PRIORITY_FOCUS)
+		flags |= GS_PLUGIN_REFINE_FLAGS_INTERACTIVE;
 	if (command->lookup_state)
 		flags |= GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE;
 	plugin_job = gs_plugin_job_refine_new_for_app (app, flags, command->flags);
+	gs_plugin_job_set_store_need (plugin_job, command->key, command->need_serial);
 	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL, NULL, NULL);
 }
 

@@ -67,6 +67,16 @@ void		 gs_store_need			(GsStore		*self,
 						 GsPluginRefineRequireFlags flags,
 						 gboolean		 lookup_state,
 						 GsNeedPriority		 priority);
+void		 gs_store_watch_need		(GsStore		*self,
+						 GRefString		*key,
+						 GsPluginRefineRequireFlags flags,
+						 gboolean		 lookup_state,
+						 GsNeedPriority		 priority);
+void		 gs_store_unwatch_need		(GsStore		*self,
+						 GRefString		*key,
+						 GsPluginRefineRequireFlags flags,
+						 gboolean		 lookup_state,
+						 GsNeedPriority		 priority);
 gchar		*gs_store_watch_query		(GsStore		*self,
 						 GsAppQuery		*query,
 						 GsPluginListAppsFlags	 flags,

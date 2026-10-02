@@ -413,7 +413,7 @@ struct _GsState {
 	GHashTable	*results;	/* GsQueryKey → GsResultSet: keys, status, gens */
 	GsJobTable	*jobs;		/* 8.1 */
 	GArray		*sources;	/* GsSourceId → GsGens */
-	GHashTable	*inflight;	/* (key, require flags) → generation requested */
+	GHashTable	*needs;		/* key → GsNeedEntry: fields read, refines running, watches (6.6) */
 	GsEnvironment	*environment;	/* network, metered, filters, app info serial */
 	guint64		 version;	/* increases with every commit */
 };
@@ -592,8 +592,9 @@ void	gs_store_need	(GsStore			*self,
 ```
 
 The reducer drops what is already fresh or in flight at the current
-generation, and merges the rest per plugin into one refine command per
-flush. Three places post needs:
+generation, and merges the rest per key into one refine command per
+flush, of all the fields asked for, at the highest priority; the runner
+refines interactively only at `FOCUS`. Three places post needs:
 
 - the details page, for its subject, at `FOCUS` (the fields the slow
   refine fetches today: permissions, sizes, addons, related, runtime,
@@ -608,6 +609,38 @@ presort as they are: those carry the measured startup and search numbers
 A need is not released when a view goes away: a refine that is already
 queued finishes and its facts land in the store, where they are correct and
 cheap to keep (R10).
+
+**What the state keeps per key.** The record holds only some fields
+(`GS_APP_RECORD_FIELDS`): the reviews, the history, the URLs or the setup
+action are never in it. So the state keeps a need entry per key a need
+asked for (`GsNeedEntry`): the fields a refine read since the entry was
+last stale, the refines which run, and the needs views watch. The entry
+goes stale when a source's metadata changes or an operation on the key
+ends; a need is fresh if the record and the entry have its fields between
+them. A refine asked for a need is tagged with its serial, and the loader
+posts its end after its facts (`NEED (done)`); the runner posts it when it
+has no object to refine. Only that end takes the refine off the running
+ones, so one which failed does not block the need, and a list which read
+the key meanwhile does not end it. An entry no view watches is dropped
+once what it read is stale.
+
+```c
+void	gs_store_watch_need	(GsStore *self, GRefString *key, GsPluginRefineRequireFlags flags,
+				 gboolean lookup_state, GsNeedPriority priority);
+void	gs_store_unwatch_need	(GsStore *self, GRefString *key, GsPluginRefineRequireFlags flags,
+				 gboolean lookup_state, GsNeedPriority priority);
+GsNeedStatus	gs_app_handle_get_need_status	(GsAppHandle *self, GsPluginRefineRequireFlags flags);
+```
+
+A view which shows the fields watches the need, and the reducer asks for
+it again whenever it goes stale: one refine of it at a time, one more
+after it if it went stale meanwhile, none after one which failed until it
+goes stale again. Needs of a key which go stale together are refined
+together. The handle holds the entry (`GsAppHandle:need`, notified in the
+commit which replaced it), and says the status of the fields a view needs:
+`NEVER`, `LOADING` (the first refine runs), `READY`, `REFRESHING` (stale,
+a refine runs; what was read is shown meanwhile) or `FAILED`, as a result
+set's status does (9.5).
 
 ## 7. The plugin boundary
 
@@ -1277,6 +1310,22 @@ Can land before stage 0; it needs only the perf gate.
   slow refine split, `reload`, the pending-action helpers, the per-notify
   idles, and alternates and developer apps as page callbacks with the
   instance switching; it posts no `need`.
+- **Status of the details page on `need`** (2026-10-02, after stage 5):
+  the page watches two needs of its key while it is shown: the fast
+  fields, then the slow fields with the ratings and reviews once the fast
+  ones arrived, as one refine. It shows the spinner until the fast fields
+  are there (at once if they are), and refreshes in place when a need
+  arrives again, as the store asks for it after new metadata or an
+  operation on the app; the "not while busy" gate is gone. The object it
+  shows is the store's object of its key, the one the store refined, so
+  the alternates no longer switch it to another object of the app; they
+  still switch it to another source, as a change of key. Whether it shows
+  the app or that it cannot is `gs_compute_details_view()`. Its watched
+  load (`DETAILS_LOAD`), the stage 1 and 2 refines, the slow refine's
+  cancellable and its own notify handlers on the `GsApp` are deleted.
+  File-to-app and url-to-app stay page jobs: they make the app, which the
+  page then needs like any other; so does a refine of an app without a
+  key. A metainfo file stays outside the store.
 - **Status of stage 3b** (after stage 4): c1059d105's lookup after an
   operation is deleted, as the observer and the lookup at
   `DONE_AWAITING_FACTS` do it. b78d85802's correction of the cached
@@ -1552,7 +1601,9 @@ refine still visibly waits. About +800 lines, 5 days.
 | `RESULT (query, gens, keys[], truncated)` | list, file-to-app, url-to-app job ends | store the result set; status `READY`; lookups for keys entering or leaving installed results |
 | `SOURCE_CHANGED (source, what)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries |
 | `INTENT (kind, keys or job id)` | UI | job table (8.2) |
-| `NEED (key, flags, priority)` | details page, bound rows | refine command unless fresh or in flight |
+| `NEED (key, flags, priority)` | details page, bound rows | refine command unless fresh or in flight; one per key and batch |
+| `NEED (watch or unwatch)` | details page | count the watchers; asked for again when stale |
+| `NEED (done, key, serial, outcome)` | loader, at the end of a refine for a need; runner, with no object | the refine leaves the entry; what it read answers the need if nothing went stale since |
 | `WATCH (query, priority)`, `UNWATCH` | views of result sets | count the watchers; a load (`RUN_QUERY`) if stale and none runs; the keys stay on unwatch |
 | `JOB_STARTED (job, kind, keys)` | loader, when an operation job starts | job `RUNNING` |
 | `JOB_OP_STARTED (job, key, op type)` | operation observer | operation running, progress unknown |

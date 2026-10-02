@@ -16,7 +16,7 @@ G_BEGIN_DECLS
 /*
  * The store's state (ARCHITECTURE.md, section 6): one record per key, the
  * result set of each query, the generations of each source, the job table,
- * the refines in flight for the needs of views (6.6) and the keys whose
+ * what the needs of views know of each key (6.6) and the keys whose
  * object moved to another key (9.3).
  *
  * gs_reduce() is pure: it reads the state and a message and writes a patch.
@@ -101,6 +101,60 @@ typedef struct {
 	guint		 started_serial;
 } GsLoad;
 
+/* What a view shows of the fields it needs of a key (ARCHITECTURE.md,
+ * 6.6), as a result set's status says what it shows of its keys (9.5).
+ * Only LOADING is a reason for a spinner: REFRESHING has what was read
+ * before. */
+typedef enum {
+	GS_NEED_STATUS_NEVER,		/* never asked for, or asked for and not refined yet */
+	GS_NEED_STATUS_LOADING,		/* the first refine of them runs */
+	GS_NEED_STATUS_READY,		/* read; current, or stale with no refine of them asked for */
+	GS_NEED_STATUS_REFRESHING,	/* stale; a refine of them runs, or waits for the one which runs */
+	GS_NEED_STATUS_FAILED,		/* the last refine of them failed, and none was read since */
+} GsNeedStatus;
+
+/* A refine the store asked for a need, which has not ended */
+typedef struct {
+	guint64				 serial;
+	GsPluginRefineRequireFlags	 flags;
+	gboolean			 lookup_state;
+	GsGens				 sums;	/* the sums of the sources' generations when asked for */
+	guint				 ops;	/* the entry's @ops when asked for */
+} GsNeedRefine;
+
+/* A need a view watches: asked for again whenever it goes stale */
+typedef struct {
+	GsPluginRefineRequireFlags	 flags;
+	gboolean			 lookup_state;
+	GsNeedPriority			 priority;
+	guint				 n_watchers;
+} GsNeedWatch;
+
+/* What the needs of the views know of one key (ARCHITECTURE.md, 6.6): the
+ * fields a refine read, whether that is stale, the refines which run and
+ * the needs views watch. The record says what the fields are, as far as it
+ * holds them; this says what was read, also of the fields it does not
+ * hold, such as the reviews. Immutable once published; the reducer
+ * replaces it. */
+typedef struct {
+	gatomicrefcount			 ref_count;
+	GRefString			*key;
+	GsPluginRefineRequireFlags	 answered;	/* read since the entry was last stale */
+	GsPluginRefineRequireFlags	 ever;		/* read by any refine */
+	GsPluginRefineRequireFlags	 failed;	/* asked for by a refine which failed, since
+							 * the entry was last stale and not read since */
+	gboolean			 stale;		/* the metadata changed, or an operation on the
+							 * key ended, since @answered was asked for */
+	guint				 ops;		/* operations on the key which ended */
+	GArray				*running;	/* (element-type GsNeedRefine) */
+	GArray				*watches;	/* (element-type GsNeedWatch) */
+} GsNeedEntry;
+
+GsNeedEntry		*gs_need_entry_ref	(GsNeedEntry		*entry);
+void			 gs_need_entry_unref	(GsNeedEntry		*entry);
+GsNeedStatus		 gs_need_entry_get_status	(const GsNeedEntry	*entry,
+							 GsPluginRefineRequireFlags flags);
+
 typedef enum {
 	GS_COMMAND_LOOKUP_STATE,	/* refine the key with a state lookup */
 	GS_COMMAND_RUN_JOB,		/* run the operation job */
@@ -120,6 +174,7 @@ typedef struct {
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	gboolean	 lookup_state;	/* GS_COMMAND_REFINE: look the state up too */
 	GsNeedPriority	 priority;	/* GS_COMMAND_REFINE */
+	guint64		 need_serial;	/* GS_COMMAND_REFINE: the refine's, for its GS_NEED_OP_DONE */
 	gchar		*query;		/* (nullable), GS_COMMAND_RUN_QUERY and
 					 * GS_COMMAND_PROMOTE_QUERY: the query's key */
 	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY and GS_COMMAND_PROMOTE_QUERY */
@@ -172,6 +227,8 @@ const GsResultSet	*gs_state_lookup_result	(const GsState		*state,
 						 const gchar		*query);
 GsResultStatus		 gs_state_get_result_status	(const GsState		*state,
 							 const gchar		*query);
+const GsNeedEntry	*gs_state_lookup_need	(const GsState		*state,
+						 GRefString		*key);
 const GsLoad		*gs_state_lookup_load	(const GsState		*state,
 						 const gchar		*key);
 gboolean		 gs_state_load_is_running	(const GsState		*state,
@@ -230,6 +287,7 @@ void			 gs_reduce		(const GsState		*state,
 						 GsPatch		*patch);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsResultSet, gs_result_set_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsNeedEntry, gs_need_entry_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsState, gs_state_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsPatch, gs_patch_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsChangeset, gs_changeset_free)

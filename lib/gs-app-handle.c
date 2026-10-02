@@ -17,6 +17,7 @@ struct _GsAppHandle {
 	GRefString	*key;		/* (owned) */
 	GsAppRecord	*record;	/* (owned) (nullable) */
 	GRefString	*moved_to;	/* (owned) (nullable) */
+	GsNeedEntry	*need;		/* (owned) (nullable) */
 
 	/* the derived values, as last notified */
 	GsAppState	 state;
@@ -48,9 +49,10 @@ typedef enum {
 	PROP_QUIRK,
 	PROP_PERMISSIONS,
 	PROP_MOVED_TO,
+	PROP_NEED,
 } GsAppHandleProperty;
 
-static GParamSpec *obj_props[PROP_MOVED_TO + 1] = { NULL, };
+static GParamSpec *obj_props[PROP_NEED + 1] = { NULL, };
 
 /* The string fields of the metadata part, compared by value on commit. */
 static const struct {
@@ -264,6 +266,9 @@ gs_app_handle_get_property (GObject    *object,
 	case PROP_MOVED_TO:
 		g_value_set_string (value, self->moved_to);
 		break;
+	case PROP_NEED:
+		g_value_set_pointer (value, self->need);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
 		break;
@@ -278,6 +283,7 @@ gs_app_handle_finalize (GObject *object)
 	g_clear_pointer (&self->key, g_ref_string_release);
 	g_clear_pointer (&self->record, gs_app_record_unref);
 	g_clear_pointer (&self->moved_to, g_ref_string_release);
+	g_clear_pointer (&self->need, gs_need_entry_unref);
 
 	G_OBJECT_CLASS (gs_app_handle_parent_class)->finalize (object);
 }
@@ -408,6 +414,16 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 	 * resolves the whole chain of moves.
 	 */
 	obj_props[PROP_MOVED_TO] = string_property ("moved-to");
+
+	/**
+	 * GsAppHandle:need: (type gpointer)
+	 *
+	 * What the needs of views know of the key (#GsNeedEntry), as of the
+	 * last commit; notified when a commit replaced it. A view reads the
+	 * status of the fields it needs with gs_app_handle_get_need_status().
+	 */
+	obj_props[PROP_NEED] = g_param_spec_pointer ("need", NULL, NULL,
+						     G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 }
@@ -554,6 +570,50 @@ gs_app_handle_set_moved_to (GsAppHandle *self,
 	if (moved_to != NULL)
 		self->moved_to = g_ref_string_acquire (moved_to);
 	notify (self, PROP_MOVED_TO);
+}
+
+/**
+ * gs_app_handle_set_need:
+ * @self: a #GsAppHandle
+ * @need: (nullable): what the needs know of the handle's key
+ *
+ * Sets #GsAppHandle:need, notifying it if it changed. Only #GsStore calls
+ * this, on the main thread, for the keys a commit changed.
+ */
+void
+gs_app_handle_set_need (GsAppHandle       *self,
+			const GsNeedEntry *need)
+{
+	g_return_if_fail (GS_IS_APP_HANDLE (self));
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	/* entries are replaced, never modified, so compared by pointer */
+	if (self->need == need)
+		return;
+	g_clear_pointer (&self->need, gs_need_entry_unref);
+	if (need != NULL)
+		self->need = gs_need_entry_ref ((GsNeedEntry *) need);
+	notify (self, PROP_NEED);
+}
+
+/**
+ * gs_app_handle_get_need_status:
+ * @self: a #GsAppHandle
+ * @flags: the fields a view needs of the app
+ *
+ * What the view shows of @flags (ARCHITECTURE.md, 6.6): a spinner only
+ * while they are %GS_NEED_STATUS_LOADING. Notified as
+ * #GsAppHandle:need.
+ *
+ * Returns: the status of @flags
+ */
+GsNeedStatus
+gs_app_handle_get_need_status (GsAppHandle                *self,
+			       GsPluginRefineRequireFlags  flags)
+{
+	g_return_val_if_fail (GS_IS_APP_HANDLE (self), GS_NEED_STATUS_NEVER);
+
+	return gs_need_entry_get_status (self->need, flags);
 }
 
 /**

@@ -380,6 +380,60 @@ test_or_app (Fixture       *fx,
 	g_assert_false (gs_app_handle_is_installed_or_app (NULL, NULL));
 }
 
+static void
+refine_serial_cb (GsStore  *store,
+		  GsCommit *commit,
+		  gpointer  user_data)
+{
+	guint64 *serial = user_data;
+
+	for (guint i = 0; i < commit->commands->len; i++) {
+		const GsCommand *command = g_ptr_array_index (commit->commands, i);
+
+		if (command->type == GS_COMMAND_REFINE)
+			*serial = command->need_serial;
+	}
+}
+
+static void
+test_need_status (Fixture       *fx,
+		  gconstpointer  data)
+{
+	GsPluginRefineRequireFlags reviews = GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS;
+	guint64 serial = 0;
+	gulong committed_id;
+
+	committed_id = g_signal_connect (fx->store, "committed", G_CALLBACK (refine_serial_cb), &serial);
+	g_assert_cmpint (gs_app_handle_get_need_status (fx->handle, reviews), ==, GS_NEED_STATUS_NEVER);
+
+	/* a view watches the reviews: the commit which asks for them says
+	 * so, and nothing else */
+	gs_store_watch_need (fx->store, fx->key, reviews, FALSE, GS_NEED_PRIORITY_FOCUS);
+	flush (fx);
+	g_assert_cmpuint (serial, !=, 0);
+	g_assert_cmpint (gs_app_handle_get_need_status (fx->handle, reviews), ==, GS_NEED_STATUS_LOADING);
+	g_assert_cmpuint (n_notified (fx, "need"), ==, 1);
+	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
+
+	/* the refine ended */
+	gs_store_post (fx->store, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK, NULL));
+	flush (fx);
+	g_assert_cmpint (gs_app_handle_get_need_status (fx->handle, reviews), ==, GS_NEED_STATUS_READY);
+	g_assert_cmpuint (n_notified (fx, "need"), ==, 1);
+	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
+
+	/* new metadata: refreshed, and shown as such */
+	serial = 0;
+	gs_store_post (fx->store, gs_msg_new_source_changed (fx->source, GS_SOURCE_CHANGED_META));
+	flush (fx);
+	g_assert_cmpuint (serial, !=, 0);
+	g_assert_cmpint (gs_app_handle_get_need_status (fx->handle, reviews), ==, GS_NEED_STATUS_REFRESHING);
+	g_assert_cmpuint (n_notified (fx, "need"), ==, 1);
+
+	gs_store_unwatch_need (fx->store, fx->key, reviews, FALSE, GS_NEED_PRIORITY_FOCUS);
+	g_signal_handler_disconnect (fx->store, committed_id);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -396,6 +450,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/job-progress", Fixture, NULL, fixture_setup, test_job_progress, fixture_teardown);
 	g_test_add ("/app-handle/no-record", Fixture, NULL, fixture_setup, test_no_record, fixture_teardown);
 	g_test_add ("/app-handle/or-app", Fixture, NULL, fixture_setup, test_or_app, fixture_teardown);
+	g_test_add ("/app-handle/need-status", Fixture, NULL, fixture_setup, test_need_status, fixture_teardown);
 
 	return g_test_run ();
 }

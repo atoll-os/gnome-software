@@ -576,6 +576,46 @@ job_get_apps (GsPluginJob *job)
 	return NULL;
 }
 
+/* Adds the flags property @property of @job as @member, an array of the
+ * nicks of the bits set */
+static void
+add_flags_member (JsonBuilder *builder,
+                  const gchar *member,
+                  GsPluginJob *job,
+                  const gchar *property)
+{
+	GParamSpec *pspec = g_object_class_find_property (G_OBJECT_GET_CLASS (job), property);
+	GFlagsClass *flags_class;
+	guint value = 0;
+
+	if (pspec == NULL || !G_IS_PARAM_SPEC_FLAGS (pspec))
+		return;
+	flags_class = G_PARAM_SPEC_FLAGS (pspec)->flags_class;
+	g_object_get (job, property, &value, NULL);
+
+	json_builder_set_member_name (builder, member);
+	json_builder_begin_array (builder);
+	for (guint i = 0; i < flags_class->n_values; i++) {
+		const GFlagsValue *flag = &flags_class->values[i];
+
+		if (flag->value != 0 && (value & flag->value) == flag->value)
+			json_builder_add_string_value (builder, flag->value_nick);
+	}
+	json_builder_end_array (builder);
+}
+
+/* What a refine job asks for: its job flags and the fields to read, so
+ * the refines of one opening of a page can be told apart and counted */
+static void
+add_refine_flags (JsonBuilder *builder,
+                  GsPluginJob *job)
+{
+	if (!GS_IS_PLUGIN_JOB_REFINE (job))
+		return;
+	add_flags_member (builder, "flags", job, "job-flags");
+	add_flags_member (builder, "require", job, "require-flags");
+}
+
 static void
 write_job_event (const gchar *event,
                  GsPluginJob *job)
@@ -604,6 +644,7 @@ write_job_event (const gchar *event,
 		json_builder_end_object (builder);
 	}
 	json_builder_end_array (builder);
+	add_refine_flags (builder, job);
 	json_builder_set_member_name (builder, "jobs");
 	json_builder_add_int_value (builder, g_hash_table_size (trace->jobs));
 	json_builder_set_member_name (builder, "ops");
@@ -816,6 +857,18 @@ store_committed_cb (GsStore  *store,
 			json_builder_add_boolean_value (builder, msg->need.lookup_state);
 			json_builder_set_member_name (builder, "priority");
 			json_builder_add_int_value (builder, msg->need.priority);
+			json_builder_set_member_name (builder, "op");
+			json_builder_add_int_value (builder, msg->need.op);
+			if (msg->need.op == GS_NEED_OP_DONE) {
+				json_builder_set_member_name (builder, "serial");
+				json_builder_add_int_value (builder, (gint64) msg->need.serial);
+				json_builder_set_member_name (builder, "outcome");
+				json_builder_add_int_value (builder, msg->need.outcome);
+			}
+			if (msg->need.moved_to != NULL) {
+				json_builder_set_member_name (builder, "moved_to");
+				json_builder_add_string_value (builder, msg->need.moved_to);
+			}
 			break;
 		case GS_MSG_WATCH:
 		case GS_MSG_UNWATCH:
@@ -1156,15 +1209,21 @@ step_scroll (const gchar *arg)
 	return STEP_DONE;
 }
 
+/* Runs a second gnome-software with @arg, in the directory of the flow
+ * file, so a file the flow names is found relative to it */
 static StepResult
 step_remote (const gchar *arg)
 {
 	g_autofree gchar *command = g_strconcat ("gnome-software ", arg, NULL);
+	g_autofree gchar *dir = NULL;
 	g_auto(GStrv) argv = NULL;
+	const gchar *script = g_getenv ("GS_UI_SCRIPT");
 
 	if (!g_shell_parse_argv (command, NULL, &argv, NULL))
 		return STEP_FAILED;
-	if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL))
+	if (script != NULL)
+		dir = g_path_get_dirname (script);
+	if (!g_spawn_async (dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL))
 		return STEP_FAILED;
 	return STEP_DONE;
 }

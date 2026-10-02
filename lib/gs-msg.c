@@ -307,6 +307,63 @@ gs_msg_new_need (GRefString                 *key,
 }
 
 /**
+ * gs_msg_new_need_watch:
+ * @op: %GS_NEED_OP_WATCH or %GS_NEED_OP_UNWATCH
+ * @key: the app
+ * @flags: the fields watched
+ * @lookup_state: whether its state has to be looked up (ARCHITECTURE.md, 7.2)
+ * @priority: how urgently
+ *
+ * A view shows @flags of @key from now on, and needs them again whenever
+ * they go stale; or it stops doing so. Every watch needs one unwatch with
+ * the same arguments.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_need_watch (GsNeedOp                    op,
+		       GRefString                 *key,
+		       GsPluginRefineRequireFlags  flags,
+		       gboolean                    lookup_state,
+		       GsNeedPriority              priority)
+{
+	GsMsg *msg = gs_msg_new_need (key, flags, lookup_state, priority);
+
+	g_return_val_if_fail (op == GS_NEED_OP_WATCH || op == GS_NEED_OP_UNWATCH, msg);
+
+	msg->need.op = op;
+	return msg;
+}
+
+/**
+ * gs_msg_new_need_done:
+ * @key: the app the refine was asked for
+ * @serial: the refine's serial (#GsCommand.need_serial)
+ * @outcome: how it ended
+ * @moved_to: (nullable): the key the object refined has at its end, if
+ *   not @key, as when the refine gave it its origin
+ *
+ * A refine the store asked for a need ended; its facts were posted before.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_need_done (GRefString    *key,
+		      guint64        serial,
+		      GsNeedOutcome  outcome,
+		      GRefString    *moved_to)
+{
+	GsMsg *msg = gs_msg_new_need (key, 0, FALSE, GS_NEED_PRIORITY_VISIBLE);
+
+	msg->need.op = GS_NEED_OP_DONE;
+	msg->need.serial = serial;
+	msg->need.outcome = outcome;
+	if (moved_to != NULL && moved_to != key)
+		msg->need.moved_to = g_ref_string_acquire (moved_to);
+	return msg;
+}
+
+/**
  * gs_msg_new_watch:
  * @query: the query's key
  * @installed: whether the query lists installed apps
@@ -443,6 +500,7 @@ gs_msg_unref (GsMsg *msg)
 		break;
 	case GS_MSG_NEED:
 		g_clear_pointer (&msg->need.key, g_ref_string_release);
+		g_clear_pointer (&msg->need.moved_to, g_ref_string_release);
 		break;
 	case GS_MSG_WATCH:
 	case GS_MSG_UNWATCH:

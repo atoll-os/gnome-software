@@ -108,7 +108,7 @@ Steps:
 | `fake fail list-updates on\|off` | make every list of updates fail as cancelled by the plugin (a list job drops the other errors of a plugin), or stop doing so |
 | `fake updatable <id>` | give an installed app an update, silently |
 | `scroll <page> <pixels>\|end` | scroll the visible page |
-| `remote <arguments>` | run a second `gnome-software <arguments>` |
+| `remote <arguments>` | run a second `gnome-software <arguments>`, in the directory of the flow file, as another program does: `remote --local-filename=FILE` opens a file, `remote appstream://ID` a link |
 | `checkpoint [pages…]` | record every page, for invariant I3 |
 | `quit` | end the flow |
 
@@ -260,6 +260,7 @@ The flows
 | F30b the same with the real Flatpak plugin | the same, while the installation's file monitor fires after the install |
 | F31 details during a rebuild of the silo | the details page opened after an install waiting for the silo to be built again for the installed app (real Flatpak) |
 | F32 uninstall shown while it runs | an app shown available, with Install, on the details and Installed pages as soon as the operation on it is done, while its uninstall job still runs |
+| F35 details from a file and a link (real Flatpak) | the details page of a Flatpak bundle, or of an appstream:// link, not shown, shown as failed, or shown with Cancel, as the page loads the app first without a key |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

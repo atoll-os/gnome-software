@@ -2783,9 +2783,12 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE)
 			provenance = GS_PROVENANCE_LOOKUP;
 	} else if (GS_IS_PLUGIN_JOB_FILE_TO_APP (plugin_job)) {
+		/* the job refines the app it made with these */
 		list = gs_plugin_job_file_to_app_get_result_list (GS_PLUGIN_JOB_FILE_TO_APP (plugin_job));
+		g_object_get (plugin_job, "refine-require-flags", &have, NULL);
 	} else if (GS_IS_PLUGIN_JOB_URL_TO_APP (plugin_job)) {
 		list = gs_plugin_job_url_to_app_get_result_list (GS_PLUGIN_JOB_URL_TO_APP (plugin_job));
+		g_object_get (plugin_job, "refine-require-flags", &have, NULL);
 	} else if (GS_IS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job)) {
 		list = gs_plugin_job_list_distro_upgrades_get_result_list (GS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job));
 	} else if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
@@ -2824,6 +2827,28 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		    truncated_peak);
 }
 
+/* Posts the end of a refine the store asked for a need (6.6), after its
+ * facts: with the key the object has now, if the refine gave it another */
+static void
+post_need_done (GsPluginLoader *plugin_loader,
+		GsPluginJob    *plugin_job,
+		GsNeedOutcome   outcome)
+{
+	guint64 serial = 0;
+	GRefString *key = gs_plugin_job_get_store_need (plugin_job, &serial);
+	g_autoptr(GRefString) moved_to = NULL;
+
+	if (key == NULL)
+		return;
+	if (outcome == GS_NEED_DONE_OK && GS_IS_PLUGIN_JOB_REFINE (plugin_job)) {
+		GsAppList *list = gs_plugin_job_refine_get_result_list (GS_PLUGIN_JOB_REFINE (plugin_job));
+
+		for (guint i = 0; list != NULL && i < gs_app_list_length (list) && moved_to == NULL; i++)
+			moved_to = gs_app_key_for_app (gs_app_list_index (list, i));
+	}
+	gs_store_post (plugin_loader->store, gs_msg_new_need_done (key, serial, outcome, moved_to));
+}
+
 static void
 run_job_cb (GObject      *source_object,
             GAsyncResult *result,
@@ -2844,10 +2869,18 @@ run_job_cb (GObject      *source_object,
 
 	if (!gs_plugin_job_run_finish (plugin_job, result, &local_error)) {
 		const gchar *query = ((JobProcessData *) g_task_get_task_data (task))->query;
+		gboolean cancelled = gs_utils_error_is_cancelled (local_error);
+		guint64 need_serial;
+		GRefString *need_key = gs_plugin_job_get_store_need (plugin_job, &need_serial);
 
+		/* a view only learns that its need failed from the store */
+		if (need_key != NULL && !cancelled)
+			g_warning ("failed to refine %s: %s", need_key, local_error->message);
 		g_task_return_error (task, g_steal_pointer (&local_error));
 		if (query != NULL)
 			gs_store_post (plugin_loader->store, gs_msg_new_result_failed (query));
+		post_need_done (plugin_loader, plugin_job,
+				cancelled ? GS_NEED_DONE_CANCELLED : GS_NEED_DONE_FAILED);
 		return;
 	}
 
@@ -2883,6 +2916,7 @@ run_job_cb (GObject      *source_object,
 	/* after the caller has its result, which it should not wait for this */
 	post_job_facts (plugin_loader, plugin_job,
 			((JobProcessData *) g_task_get_task_data (task))->gens);
+	post_need_done (plugin_loader, plugin_job, GS_NEED_DONE_OK);
 }
 
 typedef struct {
