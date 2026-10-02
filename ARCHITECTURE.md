@@ -975,7 +975,7 @@ Signatures stay. What changes:
 | `reload` signal | posts `SOURCE_CHANGED (meta, install)` instead of fanning out to pages |
 | `updates-changed` signal | posts `SOURCE_CHANGED (install)` |
 | `repository-changed` | posts `SOURCE_CHANGED (install)`, which looks up the shown apps of the plugin; `gs_plugin_update_cache_state_for_repository()` is gone (6.3) |
-| `reload` vfunc (AppStream and PackageKit set every cached app `UNKNOWN`, 01-S7, 02-S2) | the resets go in stage 6, once no page reads a `GsApp`; the store needs no blanking |
+| `reload` vfunc (AppStream and PackageKit set every cached app `UNKNOWN`, 01-S7, 02-S2) | the resets are gone (6.2): a refine looks up the states read before the plugin's last change (`gs_plugin_app_needs_state_lookup()`) |
 | `basic_auth_start`, `ask_untrusted`, events, `setup`, `shutdown`, `adopt_app`, `launch` | unchanged |
 
 ### 7.5 Worker lanes and claims
@@ -1738,12 +1738,37 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   daemon). AppStream manages no installation, so it has nothing to look
   up. `gs_plugin_update_cache_state_for_repository()` and the AppStream
   `SOURCE_CHANGED` the loader posted with a repository change are gone;
-  F27 passes. The AppStream and PackageKit `reload` resets stay: rows and
-  tiles are not watched needs, so nothing looks their keys up after a
-  reload, and the resets are what make a list's next refine read the
-  state again. They go once the result sets look up what they list, or
-  the records stop carrying the objects' states. Nothing connects to
-  `GsApplication::repository-changed` any more.
+  F27 passes. Nothing connects to `GsApplication::repository-changed`
+  any more.
+- **Status (6.2, wip/xf-lookup):** the AppStream and PackageKit `reload`
+  resets are gone. They set every cached app to unknown so that the
+  next refine read its state again, and the AppStream one did so on
+  every plugin's reload, which is what kept the states of PackageKit,
+  rpm-ostree and Epiphany apps current. Instead, each plugin's
+  installation has the time of its last change on a clock of such
+  changes (`gs_plugin_states_changed()`, called by `gs_plugin_reload()`,
+  `gs_plugin_repository_changed()` and the loader's fan-out of a
+  reload), and each `GsApp` the time its state was last read, or it was
+  made (`gs_app_set_state_read_at()`, 4 bytes an app). A refine looks the
+  state up for exactly the apps whose state was read before the last
+  change (`gs_plugin_app_needs_state_lookup()`), in the same plugin call:
+  no extra job and no extra plugin call, and the same resolves the reset
+  caused, now only for the apps a refine reaches. PackageKit,
+  rpm-ostree (a new default deployment is its change), Epiphany and
+  AppStream (for the apps no plugin manages, whose state is its own)
+  follow it; a lookup which finds an app nowhere makes it unavailable.
+  The facts of such a refine are still carried, not looked up: a key
+  whose looked-up state they would contradict is looked up by the store
+  when it enters or leaves the installed list (5.3) or a view watches it
+  (6.1). An unknown state counts as due too, as a lookup PackageKit
+  cancelled leaves one. Checked with real PackageKit daemons (Fedora 41,
+  PackageKit 1.2.8; Debian testing, 1.4.0) in containers: a repository
+  disabled and enabled through PackageKit, and an app installed and
+  removed by another program while its details page or the Installed
+  page shows, follow without a reload of the page. On Fedora 41 an
+  external `dnf` (dnf5) transaction reaches PackageKit not at all, so no
+  version of the application sees it. rpm-ostree and Epiphany are not
+  checked against the real services.
 
 ### Stage 7: names and documentation
 
