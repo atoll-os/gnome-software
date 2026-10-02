@@ -66,8 +66,6 @@ struct _GsAppContextBar
 	GtkBox			 parent_instance;
 
 	GsApp			*app;  /* (nullable) (owned) */
-	gulong			 app_notify_handler_relations;
-	gulong			 app_notify_handler_content_rating;
 
 	GsStore			*store;  /* (owned) (nullable) */
 	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
@@ -628,7 +626,7 @@ update_hardware_support_tile (GsAppContextBar *self)
 	if (!show_tile_for_non_applications (self, HARDWARE_SUPPORT_TILE))
 		return;
 
-	relations = gs_app_get_relations (self->app);
+	relations = gs_app_handle_dup_relations_or_app (self->handle, self->app);
 
 	/* Extract the %AS_RELATION_ITEM_KIND_CONTROL relations and summarise
 	 * them. */
@@ -849,8 +847,8 @@ update_age_rating_tile (GsAppContextBar *self)
 	if (!show_tile_for_non_applications (self, AGE_RATING_TILE))
 		return;
 
-	content_rating = gs_app_dup_content_rating (self->app);
-	gs_age_rating_context_dialog_update_lozenge (self->app,
+	content_rating = gs_app_handle_dup_content_rating_or_app (self->handle, self->app);
+	gs_age_rating_context_dialog_update_lozenge (content_rating,
 						     GS_LOZENGE (self->tiles[AGE_RATING_TILE].lozenge),
 						     &is_unknown);
 
@@ -880,19 +878,9 @@ update_tiles (GsAppContextBar *self)
 	update_age_rating_tile (self);
 }
 
-static void
-app_notify_cb (GObject    *obj,
-               GParamSpec *pspec,
-               gpointer    user_data)
-{
-	GsAppContextBar *self = GS_APP_CONTEXT_BAR (user_data);
-
-	update_tiles (self);
-}
-
-/* update_tiles() reads the record's size, quirk, permissions, kind and
- * license fields (through the helpers above) and self->app's own relations
- * and content rating directly; "state" is kept because
+/* update_tiles() reads the record's size, quirk, permissions, kind,
+ * license, relations and content rating fields (through the helpers
+ * above); "state" is kept because
  * update_storage_tile() branches on whether the app shows as installed,
  * but progress and actions are read
  * nowhere here, so they are filtered to spare rebuilding every tile on
@@ -1009,8 +997,6 @@ gs_app_context_bar_dispose (GObject *object)
 {
 	GsAppContextBar *self = GS_APP_CONTEXT_BAR (object);
 
-	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
-	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
 	g_clear_object (&self->app);
 
 	if (self->handle != NULL)
@@ -1127,23 +1113,10 @@ gs_app_context_bar_set_app (GsAppContextBar *self,
 	if (app == self->app)
 		return;
 
-	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
-	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
-
+	/* everything the bar shows comes from the store's record (sizes,
+	 * license, quirk, permissions, relations, content rating), so the
+	 * handle's "notify" covers it, or barely changes at runtime (kind) */
 	g_set_object (&self->app, app);
-
-	if (self->app != NULL) {
-		/* These two are not (yet) in the store's record
-		 * (ARCHITECTURE.md, 4.1): relations for the hardware-support
-		 * tile, content rating for the age-rating tile. Everything
-		 * else this bar shows either comes from the record already
-		 * (sizes, license, quirk, permissions) or barely changes at
-		 * runtime (kind), so it is covered by the handle's "notify"
-		 * below instead of a bare app-wide listener. */
-		self->app_notify_handler_relations = g_signal_connect (self->app, "notify::relations", G_CALLBACK (app_notify_cb), self);
-		self->app_notify_handler_content_rating = g_signal_connect (self->app, "notify::content-rating", G_CALLBACK (app_notify_cb), self);
-	}
-
 	gs_app_context_bar_update_handle (self);
 
 	/* Update the tiles. */

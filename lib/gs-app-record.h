@@ -81,6 +81,11 @@ typedef struct {
 	GRefString		*id;		/* (nullable), the component ID, interned */
 	guint64			 release_date;	/* seconds since the epoch, 0 if unknown */
 	GsAppSpecialKind	 special_kind;
+	GPtrArray		*relations;	/* (nullable) (element-type AsRelation), shared, never modified */
+	AsContentRating		*content_rating;	/* (nullable), never modified */
+	GPtrArray		*urls;		/* (nullable) (element-type GRefString), AS_URL_KIND_LAST
+						 * entries by AsUrlKind, each (nullable), shared, never
+						 * modified; %NULL without any URL */
 	gboolean		 unread;	/* the empty part of a record no metadata reached yet,
 						 * which knows nothing, not even the quirks */
 } GsAppMeta;
@@ -99,6 +104,7 @@ typedef struct {
  * so a need for any other field is never answered from the store. */
 #define GS_APP_RECORD_FIELDS (GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID | \
 			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE | \
+			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_URL | \
 			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION | \
 			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE | \
 			      GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION | \
@@ -152,6 +158,9 @@ GsAppRecord	*gs_app_record_merge	(const GsAppRecord	*old,
 gint		 gs_app_record_kind_rank	(const GsAppRecord	*record);
 gboolean	 gs_app_record_has_quirk	(const GsAppRecord	*record,
 						 GsAppQuirk		 quirk);
+const gchar	*gs_app_record_get_url		(const GsAppRecord	*record,
+						 AsUrlKind		 kind);
+GPtrArray	*gs_app_urls_new		(void);
 
 /* The collation keys of the records' names, memoised per key and name
  * (ARCHITECTURE.md, 6.5); main thread, owned by one view. */

@@ -67,7 +67,6 @@ struct _GsAgeRatingContextDialog
 	GsInfoWindow		 parent_instance;
 
 	GsApp			*app;  /* (nullable) (owned) */
-	gulong			 app_notify_handler_content_rating;
 
 	GsStore			*store;  /* (owned) (nullable) */
 	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
@@ -883,30 +882,29 @@ gs_age_rating_context_dialog_format_age_short (AsContentRatingSystem system,
 
 /**
  * gs_age_rating_context_dialog_update_lozenge:
- * @app: the #GsApp to rate
+ * @content_rating: (nullable): the content rating of the app to rate
  * @lozenge: a #GsLozenge widget
  * @is_unknown_out: (out caller-allocates) (not optional): return location for
  *     a boolean indicating whether the age rating is unknown, rather than a
  *     specific age
  *
- * Update the @lozenge widget to indicate the overall age rating for @app.
- * This involves changing its CSS class and label content.
+ * Update the @lozenge widget to indicate the overall age rating of
+ * @content_rating. This involves changing its CSS class and label content.
  *
- * If the overall age rating for @app is unknown (because the app doesn’t
+ * If the overall age rating is unknown (because the app doesn’t
  * provide a complete `<content_rating>` element in its appdata), the lozenge is
  * set to show a question mark, and @is_unknown_out is set to %TRUE.
  *
  * Since: 41
  */
 void
-gs_age_rating_context_dialog_update_lozenge (GsApp     *app,
-                                             GsLozenge *lozenge,
-                                             gboolean  *is_unknown_out)
+gs_age_rating_context_dialog_update_lozenge (AsContentRating *content_rating,
+                                             GsLozenge       *lozenge,
+                                             gboolean        *is_unknown_out)
 {
 	const gchar *css_class;
 	const gchar *locale;
 	AsContentRatingSystem system;
-	g_autoptr(AsContentRating) content_rating = NULL;
 	const gchar *css_age_classes[] = {
 		"details-rating-18",
 		"details-rating-15",
@@ -917,7 +915,7 @@ gs_age_rating_context_dialog_update_lozenge (GsApp     *app,
 	guint age = G_MAXUINT;
 	g_autofree gchar *age_text = NULL;
 
-	g_return_if_fail (GS_IS_APP (app));
+	g_return_if_fail (content_rating == NULL || AS_IS_CONTENT_RATING (content_rating));
 	g_return_if_fail (GS_IS_LOZENGE (lozenge));
 	g_return_if_fail (is_unknown_out != NULL);
 
@@ -928,7 +926,6 @@ gs_age_rating_context_dialog_update_lozenge (GsApp     *app,
 		 as_content_rating_system_to_string (system),
 		 locale);
 
-	content_rating = gs_app_dup_content_rating (app);
 	if (content_rating != NULL)
 		age = as_content_rating_get_minimum_age (content_rating);
 
@@ -1004,8 +1001,8 @@ update_attributes_list (GsAgeRatingContextDialog *self)
 		return;
 
 	/* Update lozenge and title */
-	content_rating = gs_app_dup_content_rating (self->app);
-	gs_age_rating_context_dialog_update_lozenge (self->app,
+	content_rating = gs_app_handle_dup_content_rating_or_app (self->handle, self->app);
+	gs_age_rating_context_dialog_update_lozenge (content_rating,
 						     self->lozenge,
 						     &is_unknown);
 
@@ -1062,21 +1059,9 @@ update_attributes_list (GsAgeRatingContextDialog *self)
 							 self);
 }
 
-static void
-app_notify_cb (GObject    *obj,
-               GParamSpec *pspec,
-               gpointer    user_data)
-{
-	GsAgeRatingContextDialog *self = GS_AGE_RATING_CONTEXT_DIALOG (user_data);
-
-	update_attributes_list (self);
-}
-
-/* update_attributes_list() reads the name off the record and the content
- * rating off self->app, which the record does not hold. Progress, state
- * and actions
- * never matter to it, so they are filtered to spare a rebuild on every
- * install tick. */
+/* update_attributes_list() reads the name and the content rating off the
+ * record. Progress, state and actions never matter to it, so they are
+ * filtered to spare a rebuild on every install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
@@ -1290,17 +1275,9 @@ gs_age_rating_context_dialog_set_app (GsAgeRatingContextDialog *self,
 	if (app == self->app)
 		return;
 
-	g_clear_signal_handler (&self->app_notify_handler_content_rating, self->app);
-
+	/* the name and the content rating are in the store's record, so
+	 * the handle's "notify" covers them */
 	g_set_object (&self->app, app);
-
-	if (self->app != NULL) {
-		/* content rating is not (yet) in the store's record
-		 * (ARCHITECTURE.md, 4.1), so it stays on the app object;
-		 * name is, and is covered by the handle's "notify" below. */
-		self->app_notify_handler_content_rating = g_signal_connect (self->app, "notify::content-rating", G_CALLBACK (app_notify_cb), self);
-	}
-
 	gs_age_rating_context_dialog_update_handle (self);
 
 	/* Update the UI. */
@@ -1314,9 +1291,9 @@ gs_age_rating_context_dialog_set_app (GsAgeRatingContextDialog *self,
  * @self: a #GsAgeRatingContextDialog
  * @store: (nullable): the #GsStore to take the app's handle from
  *
- * Makes the dialog listen to the store's handle for its app
- * (ARCHITECTURE.md, 9.3), as the change signal for a rebuild of the
- * attributes list, which still reads the app object directly.
+ * Makes the dialog read the name and the content rating of its app off the
+ * store's handle (ARCHITECTURE.md, 9.3), and rebuild the attributes list
+ * when they change.
  */
 void
 gs_age_rating_context_dialog_set_store (GsAgeRatingContextDialog *self,

@@ -150,6 +150,49 @@ test_quirk (Fixture       *fx,
 						 GS_APP_QUIRK_NEEDS_USER_ACTION));
 }
 
+/* The relations, the content rating and the URLs reach the handle with the
+ * facts which carry them, and the readers prefer them to the object's */
+static void
+test_dialog_fields (Fixture       *fx,
+		    gconstpointer  data)
+{
+	GsAppMeta *meta = meta_new ("App", "Does things");
+	g_autoptr(AsContentRating) content_rating = as_content_rating_new ();
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App1");
+	g_autoptr(AsContentRating) app_rating = NULL;
+	g_autoptr(GPtrArray) relations = NULL;
+
+	gs_app_set_url (app, AS_URL_KIND_HOMEPAGE, "https://object.example.org");
+	g_assert_cmpstr (gs_app_handle_get_url_or_app (fx->handle, app, AS_URL_KIND_HOMEPAGE), ==,
+			 "https://object.example.org");
+
+	meta->relations = g_ptr_array_new_with_free_func (g_object_unref);
+	g_ptr_array_add (meta->relations, as_relation_new ());
+	meta->content_rating = g_object_ref (content_rating);
+	meta->urls = gs_app_urls_new ();
+	g_ptr_array_index (meta->urls, AS_URL_KIND_HOMEPAGE) = g_ref_string_new ("https://example.org");
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "relations"), ==, 1);
+	g_assert_cmpuint (n_notified (fx, "content-rating"), ==, 1);
+	g_assert_cmpuint (n_notified (fx, "urls"), ==, 1);
+
+	g_assert_cmpstr (gs_app_handle_get_url_or_app (fx->handle, app, AS_URL_KIND_HOMEPAGE), ==,
+			 "https://example.org");
+	app_rating = gs_app_handle_dup_content_rating_or_app (fx->handle, app);
+	g_assert_true (app_rating == content_rating);
+	relations = gs_app_handle_dup_relations_or_app (fx->handle, app);
+	g_assert_cmpuint (relations->len, ==, 1);
+
+	/* facts without them keep them */
+	post_facts (fx, meta_new ("App", "Does other things"), NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "summary"), ==, 1);
+	g_assert_cmpuint (n_notified (fx, "relations"), ==, 0);
+	g_assert_cmpuint (n_notified (fx, "content-rating"), ==, 0);
+	g_assert_cmpuint (n_notified (fx, "urls"), ==, 0);
+}
+
 /* The icons of an app becoming available change no record: the handle of
  * its key notifies its icons, once per commit, and no other handle does */
 static void
@@ -544,6 +587,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/need-status", Fixture, NULL, fixture_setup, test_need_status, fixture_teardown);
 	g_test_add ("/app-handle/quirk", Fixture, NULL, fixture_setup, test_quirk, fixture_teardown);
 	g_test_add ("/app-handle/icon-ready", Fixture, NULL, fixture_setup, test_icon_ready, fixture_teardown);
+	g_test_add ("/app-handle/dialog-fields", Fixture, NULL, fixture_setup, test_dialog_fields, fixture_teardown);
 
 	return g_test_run ();
 }

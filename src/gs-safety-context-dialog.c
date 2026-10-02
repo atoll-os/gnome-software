@@ -48,7 +48,6 @@ struct _GsSafetyContextDialog
 	GsInfoWindow		 parent_instance;
 
 	GsApp			*app;  /* (nullable) (owned) */
-	gulong			 app_notify_handler_related;
 
 	GsStore			*store;  /* (owned) (nullable) */
 	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
@@ -587,11 +586,14 @@ update_permissions_list (GsSafetyContextDialog *self)
 	gtk_widget_add_css_class (self->lozenge, css_class);
 }
 
+static void update_sdk (GsSafetyContextDialog *self);
+
 /* update_permissions_list() reads the record's permissions, quirk, name,
  * license and kind (through the helpers above), and the "Source" row
  * depends on the app's state (gs_app_dup_origin_ui()); it never reads
  * progress or actions, so those are filtered to spare a rebuild on every
- * install tick. */
+ * install tick. The runtime the SDK row shows comes with the metadata
+ * too, which no property of its own notifies. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
@@ -610,6 +612,7 @@ handle_notify_cb (GObject    *obj,
 		return;
 
 	update_permissions_list (self);
+	update_sdk (self);
 }
 
 /* Takes the store's handle for the key of self->app; the key can change
@@ -655,16 +658,6 @@ update_sdk (GsSafetyContextDialog *self)
 
 	/* Only show the row if a runtime was found. */
 	gtk_widget_set_visible (self->sdk_row, (runtime != NULL));
-}
-
-static void
-app_notify_related_cb (GObject    *obj,
-                       GParamSpec *pspec,
-                       gpointer    user_data)
-{
-	GsSafetyContextDialog *self = GS_SAFETY_CONTEXT_DIALOG (user_data);
-
-	update_sdk (self);
 }
 
 static void
@@ -829,18 +822,12 @@ gs_safety_context_dialog_set_app (GsSafetyContextDialog *self,
 	if (app == self->app)
 		return;
 
-	g_clear_signal_handler (&self->app_notify_handler_related, self->app);
-
 	g_set_object (&self->app, app);
 
+	/* permissions, name, quirk, license and origin are all in the store's
+	 * record, so they are covered by the handle's "notify" */
 	if (self->app != NULL) {
 		const gchar *packagename_value;
-
-		/* permissions, name, quirk, license and origin are all in the
-		 * store's record now, so they are covered by the handle's
-		 * "notify" below; "related" is not (ARCHITECTURE.md, 4.1) and
-		 * stays on the app object. */
-		self->app_notify_handler_related = g_signal_connect (self->app, "notify::related", G_CALLBACK (app_notify_related_cb), self);
 
 		packagename_value = gs_app_get_metadata_item (app, "GnomeSoftware::packagename-value");
 		if (packagename_value != NULL && *packagename_value != '\0') {

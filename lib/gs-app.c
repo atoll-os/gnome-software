@@ -7467,6 +7467,26 @@ snapshot_meta_unlocked (GsAppPrivate  *priv,
 	meta->release_date = priv->release_date;
 	meta->special_kind = priv->special_kind;
 
+	/* the app may add to its list of relations later: a copy, of the
+	 * same relations, which are never modified once set */
+	if (priv->relations != NULL && priv->relations->len > 0) {
+		meta->relations = g_ptr_array_copy (priv->relations, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+		g_ptr_array_set_free_func (meta->relations, g_object_unref);
+	}
+	if (priv->content_rating != NULL)
+		meta->content_rating = g_object_ref (priv->content_rating);
+	if (priv->urls != NULL && g_hash_table_size (priv->urls) > 0) {
+		GHashTableIter iter;
+		gpointer kind, url;
+
+		meta->urls = gs_app_urls_new ();
+		g_hash_table_iter_init (&iter, priv->urls);
+		while (g_hash_table_iter_next (&iter, &kind, &url)) {
+			if (GPOINTER_TO_INT (kind) >= 0 && GPOINTER_TO_INT (kind) < AS_URL_KIND_LAST)
+				g_ptr_array_index (meta->urls, GPOINTER_TO_INT (kind)) = g_ref_string_new (url);
+		}
+	}
+
 	if (priv->addons != NULL)
 		*out_addons = g_object_ref (priv->addons);
 	if (priv->related != NULL)

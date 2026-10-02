@@ -39,7 +39,6 @@ struct _GsLicenseTile
 	GtkWidget	 parent_instance;
 
 	GsApp		*app;  /* (nullable) (owned) */
-	gulong		 notify_urls_handler;
 
 	GsStore		*store;  /* (owned) (nullable) */
 	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
@@ -113,10 +112,10 @@ gs_license_tile_refresh (GsLicenseTile *self)
 		lozenge_icon_names[1] = "community-symbolic";
 		lozenge_icon_names[2] = "community-approved-symbolic";
 #if AS_CHECK_VERSION(0, 15, 3)
-		get_involved_visible = (gs_app_get_url (self->app, AS_URL_KIND_HOMEPAGE) != NULL ||
-					gs_app_get_url (self->app, AS_URL_KIND_CONTRIBUTE) != NULL);
+		get_involved_visible = (gs_app_handle_get_url_or_app (self->handle, self->app, AS_URL_KIND_HOMEPAGE) != NULL ||
+					gs_app_handle_get_url_or_app (self->handle, self->app, AS_URL_KIND_CONTRIBUTE) != NULL);
 #else
-		get_involved_visible = (gs_app_get_url (self->app, AS_URL_KIND_HOMEPAGE) != NULL);
+		get_involved_visible = (gs_app_handle_get_url_or_app (self->handle, self->app, AS_URL_KIND_HOMEPAGE) != NULL);
 #endif
 		get_involved_label = _("_Get Involved");
 
@@ -248,15 +247,8 @@ gs_license_tile_refresh (GsLicenseTile *self)
 	adw_preferences_row_set_title (ADW_PREFERENCES_ROW (self->get_involved_button_row), get_involved_label);
 }
 
-static void
-notify_license_or_urls_cb (GObject    *object,
-                           GParamSpec *pspec,
-                           gpointer    user_data)
-{
-	gs_license_tile_refresh (GS_LICENSE_TILE (user_data));
-}
-
-/* gs_license_tile_refresh() reads the license and the kind off the record;
+/* gs_license_tile_refresh() reads the license, the kind and the URLs off
+ * the record;
  * progress, state and actions never matter to it, so they are filtered to
  * spare a refresh on every install tick. */
 static void
@@ -450,17 +442,9 @@ gs_license_tile_set_app (GsLicenseTile *self,
 	if (self->app == app)
 		return;
 
-	g_clear_signal_handler (&self->notify_urls_handler, self->app);
-
+	/* the license and the URLs are in the store's record, so the
+	 * handle's "notify" covers them */
 	g_set_object (&self->app, app);
-
-	if (self->app != NULL) {
-		/* license is in the store's record now, and is covered by the
-		 * handle's "notify" below; urls are not (ARCHITECTURE.md,
-		 * 4.1) and stay on the app object. */
-		self->notify_urls_handler = g_signal_connect (self->app, "notify::urls", G_CALLBACK (notify_license_or_urls_cb), self);
-	}
-
 	gs_license_tile_update_handle (self);
 
 	gs_license_tile_refresh (self);
@@ -473,9 +457,9 @@ gs_license_tile_set_app (GsLicenseTile *self,
  * @self: a #GsLicenseTile
  * @store: (nullable): the #GsStore to take the app's handle from
  *
- * Makes the tile read the license and kind of its app from the store's
- * record (ARCHITECTURE.md, 9.3), and listen to the store's handle for when
- * they change; the URLs still come from the app object.
+ * Makes the tile read the license, kind and URLs of its app from the
+ * store's record (ARCHITECTURE.md, 9.3), and listen to the store's handle
+ * for when they change.
  */
 void
 gs_license_tile_set_store (GsLicenseTile *self,

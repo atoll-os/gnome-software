@@ -53,7 +53,6 @@ struct _GsHardwareSupportContextDialog
 	GsInfoWindow		 parent_instance;
 
 	GsApp			*app;  /* (nullable) (owned) */
-	gulong			 app_notify_handler_relations;
 
 	GsStore			*store;  /* (owned) (nullable) */
 	GsAppHandle		*handle;  /* (owned) (nullable), of app's key in store */
@@ -554,7 +553,7 @@ update_relations_list (GsHardwareSupportContextDialog *self)
 	if (self->app == NULL)
 		return;
 
-	relations = gs_app_get_relations (self->app);
+	relations = gs_app_handle_dup_relations_or_app (self->handle, self->app);
 
 	/* Extract the %AS_RELATION_ITEM_KIND_CONTROL relations and summarise
 	 * them. */
@@ -773,21 +772,9 @@ update_relations_list (GsHardwareSupportContextDialog *self)
 	gtk_widget_add_css_class (self->lozenge, css_class);
 }
 
-static void
-app_notify_cb (GObject    *obj,
-               GParamSpec *pspec,
-               gpointer    user_data)
-{
-	GsHardwareSupportContextDialog *self = GS_HARDWARE_SUPPORT_CONTEXT_DIALOG (user_data);
-
-	update_relations_list (self);
-}
-
-/* update_relations_list() reads the name off the record and the
- * relations off self->app, which the record does not hold. Progress, state
- * and actions
- * never matter to it, so they are filtered to spare a rebuild on every
- * install tick. */
+/* update_relations_list() reads the name and the relations off the
+ * record. Progress, state and actions never matter to it, so they are
+ * filtered to spare a rebuild on every install tick. */
 static void
 handle_notify_cb (GObject    *obj,
                   GParamSpec *pspec,
@@ -976,17 +963,9 @@ gs_hardware_support_context_dialog_set_app (GsHardwareSupportContextDialog *self
 	if (app == self->app)
 		return;
 
-	g_clear_signal_handler (&self->app_notify_handler_relations, self->app);
-
+	/* the name and the relations are in the store's record, so the
+	 * handle's "notify" covers them */
 	g_set_object (&self->app, app);
-
-	if (self->app != NULL) {
-		/* relations are not (yet) in the store's record
-		 * (ARCHITECTURE.md, 4.1), so they stay on the app object;
-		 * name is, and is covered by the handle's "notify" below. */
-		self->app_notify_handler_relations = g_signal_connect (self->app, "notify::relations", G_CALLBACK (app_notify_cb), self);
-	}
-
 	gs_hardware_support_context_dialog_update_handle (self);
 
 	/* Update the UI. */
@@ -1000,9 +979,9 @@ gs_hardware_support_context_dialog_set_app (GsHardwareSupportContextDialog *self
  * @self: a #GsHardwareSupportContextDialog
  * @store: (nullable): the #GsStore to take the app's handle from
  *
- * Makes the dialog listen to the store's handle for its app
- * (ARCHITECTURE.md, 9.3), as the change signal for a rebuild of the
- * relations list, which still reads the app object directly.
+ * Makes the dialog read the name and the relations of its app off the
+ * store's handle (ARCHITECTURE.md, 9.3), and rebuild the relations list
+ * when they change.
  */
 void
 gs_hardware_support_context_dialog_set_store (GsHardwareSupportContextDialog *self,

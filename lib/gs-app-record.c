@@ -163,7 +163,64 @@ gs_app_meta_unref (GsAppMeta *meta)
 	g_clear_pointer (&meta->related, g_ptr_array_unref);
 	g_clear_pointer (&meta->runtime, g_ref_string_release);
 	g_clear_pointer (&meta->id, g_ref_string_release);
+	g_clear_pointer (&meta->relations, g_ptr_array_unref);
+	g_clear_object (&meta->content_rating);
+	g_clear_pointer (&meta->urls, g_ptr_array_unref);
 	g_free (meta);
+}
+
+/**
+ * gs_app_urls_new:
+ *
+ * Returns: (transfer full) (element-type GRefString): the URLs of a
+ *   metadata part, %AS_URL_KIND_LAST of them by #AsUrlKind, all unset
+ */
+static void
+ref_string_release_nullable (gpointer str)
+{
+	if (str != NULL)
+		g_ref_string_release (str);
+}
+
+GPtrArray *
+gs_app_urls_new (void)
+{
+	GPtrArray *urls = g_ptr_array_new_full (AS_URL_KIND_LAST, ref_string_release_nullable);
+
+	g_ptr_array_set_size (urls, AS_URL_KIND_LAST);
+	return urls;
+}
+
+static gboolean
+urls_equal (GPtrArray *a,
+	    GPtrArray *b)
+{
+	if (a == b)
+		return TRUE;
+	if (a == NULL || b == NULL)
+		return FALSE;
+	for (guint i = 0; i < AS_URL_KIND_LAST; i++) {
+		if (g_strcmp0 (g_ptr_array_index (a, i), g_ptr_array_index (b, i)) != 0)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Two lists of objects are the same if they hold the same objects, in the
+ * same order: a snapshot copies the list of the app, not the objects */
+static gboolean
+objects_equal (GPtrArray *a,
+	       GPtrArray *b)
+{
+	if (a == b)
+		return TRUE;
+	if (a == NULL || b == NULL || a->len != b->len)
+		return FALSE;
+	for (guint i = 0; i < a->len; i++) {
+		if (g_ptr_array_index (a, i) != g_ptr_array_index (b, i))
+			return FALSE;
+	}
+	return TRUE;
 }
 
 static gboolean
@@ -264,6 +321,31 @@ meta_merge_into (const GsAppMeta *old,
 	MERGE_LATEST_SET (release_date, 0)
 	MERGE_LATEST_SET (special_kind, GS_APP_SPECIAL_KIND_NONE)
 #undef MERGE_LATEST_SET
+
+	/* the relations, the content rating and the URLs a plugin read: a
+	 * reported set replaces the one there, an unset one keeps it, as the
+	 * setters do */
+	if (c->relations != NULL && !objects_equal (c->relations, old->relations)) {
+		changed = TRUE;
+		if (m != NULL)
+			m->relations = g_ptr_array_ref (c->relations);
+	} else if (m != NULL) {
+		m->relations = old->relations != NULL ? g_ptr_array_ref (old->relations) : NULL;
+	}
+	if (c->content_rating != NULL && c->content_rating != old->content_rating) {
+		changed = TRUE;
+		if (m != NULL)
+			m->content_rating = g_object_ref (c->content_rating);
+	} else if (m != NULL) {
+		m->content_rating = old->content_rating != NULL ? g_object_ref (old->content_rating) : NULL;
+	}
+	if (c->urls != NULL && !urls_equal (c->urls, old->urls)) {
+		changed = TRUE;
+		if (m != NULL)
+			m->urls = g_ptr_array_ref (c->urls);
+	} else if (m != NULL) {
+		m->urls = old->urls != NULL ? g_ptr_array_ref (old->urls) : NULL;
+	}
 
 	/* lists: the first one reported stays */
 #define MERGE_FIRST_LIST(field) \
@@ -494,6 +576,24 @@ gs_app_record_has_quirk (const GsAppRecord *record,
 			 GsAppQuirk         quirk)
 {
 	return (record->meta->quirk & quirk) != 0;
+}
+
+/**
+ * gs_app_record_get_url:
+ * @record: a record
+ * @kind: an #AsUrlKind
+ *
+ * Returns: (nullable): the URL of @kind the metadata part holds
+ */
+const gchar *
+gs_app_record_get_url (const GsAppRecord *record,
+		       AsUrlKind          kind)
+{
+	g_return_val_if_fail (kind < AS_URL_KIND_LAST, NULL);
+
+	if (record->meta->urls == NULL)
+		return NULL;
+	return g_ptr_array_index (record->meta->urls, kind);
 }
 
 typedef struct {
