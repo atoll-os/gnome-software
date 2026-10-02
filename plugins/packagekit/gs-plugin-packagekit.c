@@ -1760,16 +1760,11 @@ gs_plugin_packagekit_launch_finish (GsPlugin      *plugin,
 	return gs_plugin_app_launch_filtered_finish (plugin, result, error);
 }
 
+/* The installation changed: the next refine of each app looks its state up
+ * (gs_plugin_app_needs_state_lookup()) */
 static void
 gs_plugin_packagekit_invoke_reload (GsPlugin *plugin)
 {
-	g_autoptr(GsAppList) list = gs_plugin_list_cached (plugin);
-	guint sz = gs_app_list_length (list);
-	for (guint i = 0; i < sz; i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		/* to ensure the app states are refined */
-		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
-	}
 	gs_plugin_reload (plugin);
 }
 
@@ -2105,7 +2100,8 @@ typedef struct {
 	GsApp *app_operating_system;  /* (nullable) (owned) */
 	GsAppList *update_details_list;  /* (nullable) (owned) */
 	GsAppList *details_list;  /* (nullable) (owned) */
-	gboolean lookup_state;
+	GsAppList *lookup_list;  /* (not nullable) (owned), of @resolve_list */
+	guint read_at;  /* gs_app_state_clock_now() when the refine started */
 } RefineData;
 
 static void
@@ -2122,6 +2118,7 @@ refine_data_free (RefineData *data)
 	g_clear_object (&data->app_operating_system);
 	g_clear_object (&data->update_details_list);
 	g_clear_object (&data->details_list);
+	g_clear_object (&data->lookup_list);
 
 	g_free (data);
 }
@@ -2276,16 +2273,6 @@ static void sources_related_got_installed_cb (GObject      *source_object,
 					      GAsyncResult *result,
 					      gpointer      user_data);
 
-/* Whether @state is one a lookup reads again: no operation on the app runs
- * or waits, which would own its state */
-static gboolean
-state_is_settled (GsAppState state)
-{
-	return state == GS_APP_STATE_INSTALLED || state == GS_APP_STATE_AVAILABLE ||
-	       state == GS_APP_STATE_UPDATABLE || state == GS_APP_STATE_UPDATABLE_LIVE ||
-	       state == GS_APP_STATE_UNAVAILABLE;
-}
-
 static void
 gs_plugin_packagekit_refine_async (GsPlugin                   *plugin,
                                    GsAppList                  *list,
@@ -2327,7 +2314,8 @@ gs_plugin_packagekit_refine_async (GsPlugin                   *plugin,
 	data->progress_datas = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	data->client_refine = pk_client_new ();
 	pk_client_set_interactive (data->client_refine, (job_flags & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0);
-	data->lookup_state = (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE) != 0;
+	data->lookup_list = gs_app_list_new ();
+	data->read_at = gs_app_state_clock_now ();
 	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) refine_data_free);
 
 	/* Process the @list and work out what information is needed for each
@@ -2357,11 +2345,13 @@ gs_plugin_packagekit_refine_async (GsPlugin                   *plugin,
 			     gs_plugin_packagekit_refine_valid_package_name (g_ptr_array_index (sources, 0));
 
 		/* a lookup resolves the packages whatever state the app has,
-		 * as after a reload; a local file is not resolved */
-		if (resolvable && data_unowned->lookup_state &&
-		    gs_app_get_local_file (app) == NULL &&
-		    state_is_settled (gs_app_get_state (app)))
+		 * when the refine asks for it or the installation changed
+		 * since they were resolved; a local file is not resolved */
+		if (resolvable && gs_app_get_local_file (app) == NULL &&
+		    gs_plugin_app_needs_state_lookup (plugin, app, job_flags)) {
 			gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
+			gs_app_list_add (data_unowned->lookup_list, app);
+		}
 
 		if (resolvable &&
 		    (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN ||
@@ -2910,13 +2900,14 @@ resolve_all_packages_with_filter_cb2 (GObject      *source_object,
 	/* a lookup which found no package of the app in the enabled
 	 * repositories, as after its repository was disabled, finds it
 	 * cannot be installed */
-	for (guint i = 0; data->lookup_state && i < gs_app_list_length (data->resolve_list); i++) {
-		GsApp *app = gs_app_list_index (data->resolve_list, i);
+	for (guint i = 0; i < gs_app_list_length (data->lookup_list); i++) {
+		GsApp *app = gs_app_list_index (data->lookup_list, i);
 
-		if (gs_app_get_local_file (app) == NULL &&
-		    gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
+		if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
 			gs_app_set_state (app, GS_APP_STATE_UNAVAILABLE);
 	}
+	for (guint i = 0; i < gs_app_list_length (data->resolve_list); i++)
+		gs_app_set_state_read_at (gs_app_list_index (data->resolve_list, i), data->read_at);
 
 	refine_task_complete_operation (refine_task);
 }
