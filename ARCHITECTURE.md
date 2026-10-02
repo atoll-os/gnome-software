@@ -332,6 +332,10 @@ typedef struct {
 	GsAppPermissions *permissions;	/* sealed */
 	GPtrArray	*addons, *related;	/* keys, never objects */
 	GRefString	*runtime;	/* key, nullable */
+	gint		 rating;	/* from the review ratings, -1 if unknown */
+	GPtrArray	*relations;	/* AsRelation, shared, never modified */
+	AsContentRating	*content_rating;
+	GPtrArray	*urls;		/* by AsUrlKind, each nullable */
 	/* ... the other fields a view reads today through GsApp getters */
 } GsAppMeta;
 
@@ -1076,8 +1080,12 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle *self);	/* derived */
   forwards, so a copy of the app which missed the move lands on the new
   key too. A forward is forgotten (`KEY_MOVED (old, NULL)`) when the store
   drops the object of `old`. Widgets therefore listen to the handle for a
-  new key, not to every notify of the `GsApp`; while the store does not
-  know the app they listen to the few object properties they show.
+  new key, never to the `GsApp`, which notifies nothing (6.9 below).
+  While the store does not know an app, as in the dialogs which show apps
+  no store knows, the handle's `_or_app()` readers show the object's own
+  values, and the handle notifies once the store learns of the app.
+  Every list, refine, file and URL job posts the apps it returns, and a
+  refine for the addons posts the addons too.
 
 ### 9.4 Binding
 
@@ -1094,8 +1102,11 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle *self);	/* derived */
 - A tile bound to a key whose install part is stale posts one `need` in
   `bind`; nothing is released in `unbind`.
 - The icon downloader stays as it is, queued by the tile's `bind`
-  (3dc123bd3); its completion posts `ICON_READY (key)`, so the handle
-  notifies `icon`.
+  (3dc123bd3); when the icons of an app become available, downloaded or
+  with nothing to download, it posts `ICON_READY (key)`. The reducer
+  changes nothing of the state; the commit's changeset lists the key in
+  `icons`, and its handle notifies `icons`. The tiles read the icon and
+  its download state off the object when they draw.
 
 ### 9.5 Each page
 
@@ -1478,6 +1489,22 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   cached-instance correction, the AppStream and PackageKit `reload` resets,
   `GsAppList`'s mutex where lists became single-owner.
 - **Untouched:** GsApp's data API used by plugins.
+- **Status (6.9, wip/phase2):** `GsApp` notifies nothing:
+  `gs_app_queue_notify()`, its idle and its lock are gone, its property
+  specs are `G_PARAM_EXPLICIT_NOTIFY`, and so are `GsAppList`'s watch
+  flags and its `app-state-changed` signal. What listened to an app before
+  reads the store: the download of a distro upgrade is a job
+  (`GS_JOB_KIND_UPGRADE_DOWNLOAD`, `GS_INTENT_DOWNLOAD_UPGRADE`), and the
+  upgrade banner shows its handle; the firmware dialog follows the
+  handle's quirk; the tiles hear of their icons through `ICON_READY`; the
+  record holds the relations, the content rating, the URLs and the rating
+  for the context dialogs, the license tile and the search rows; the
+  tiles and rows have no fallback to the object any more. The operations
+  the store does not run report their end to their page: the repository
+  row refreshes when its job ends, and the updates section reads the
+  progress of a download of updates a few times a second. Preparing the
+  install of an upgrade stays the updates page's own job, and the banner
+  shows the upgrade as pending while it runs.
 
 ### Stage 7: names and documentation
 
@@ -1659,7 +1686,7 @@ refine still visibly waits. About +800 lines, 5 days.
 | `FACTS (source, gens, facts[])` | job ends, operation observer | merge into records; drop older install facts; precedence |
 | `RESULT (query, gens, keys[], truncated)` | list, file-to-app, url-to-app job ends | store the result set; status `READY`; lookups for keys entering or leaving installed results |
 | `SOURCE_CHANGED (source, what)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries |
-| `INTENT (kind, keys or job id)` | UI | job table (8.2) |
+| `INTENT (kind, keys or job id)` | UI | job table (8.2); the kinds are install, uninstall, update, download of a distro upgrade, and cancel |
 | `NEED (key, flags, priority)` | details page, bound rows | refine command unless fresh or in flight; one per key and batch |
 | `NEED (watch or unwatch)` | details page | count the watchers; asked for again when stale |
 | `NEED (done, key, serial, outcome)` | loader, at the end of a refine for a need; runner, with no object | the refine leaves the entry; what it read answers the need if nothing went stale since |
@@ -1671,6 +1698,6 @@ refine still visibly waits. About +800 lines, 5 days.
 | `JOB_OP_DONE (job, key, facts)` | operation observer | merge with `OPERATION`; bump the install generation; lookup if presence is unknown |
 | `JOB_OP_FAILED (job, key, error)` | loader | operation failed; the record is unchanged |
 | `JOB_FINISHED (job, result)` | loader | job leaves the table; lookups for keys that reported no result |
-| `ICON_READY (key)` | icon downloader | the handle notifies `icon` |
+| `ICON_READY (key)` | icon downloader | nothing of the state; the changeset lists the key, and its handle notifies `icons` |
 | `ENVIRONMENT (change)` | network monitor, GSettings, app info monitor | environment; derived values recompute |
 | `KEY_MOVED (old, new or none)` | store, noting an object it holds under another key; store, dropping the object of `old` | forward `old → new`, none from `new`; or forget it; the handle of `old` notifies `moved-to` (9.3) |
