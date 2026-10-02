@@ -37,11 +37,9 @@ struct _GsAppList
 						 * @pending, see gs_app_list_queue_add() */
 	GRecMutex		 mutex;		/* see gs_app_list_lock() */
 	guint			 lock_depth;	/* protected by @mutex */
-	gboolean		 progress_changed; /* protected by @mutex, notified on unlock */
 	guint			 size_peak;
 	GsAppListFlags		 flags;
-	guint			 progress;  /* 0–100 inclusive, or %GS_APP_PROGRESS_UNKNOWN */
-	guint			 custom_progress; /* overrides the 'progress', if not %GS_APP_PROGRESS_UNKNOWN */
+	guint			 custom_progress; /* the progress, or %GS_APP_PROGRESS_UNKNOWN */
 };
 
 G_DEFINE_TYPE (GsAppList, gs_app_list, G_TYPE_OBJECT)
@@ -51,37 +49,14 @@ enum {
 	PROP_LAST
 };
 
-enum {
-	SIGNAL_APP_STATE_CHANGED,
-	SIGNAL_LAST
-};
-
 static GParamSpec *properties [PROP_LAST];
-static guint signals [SIGNAL_LAST] = { 0 };
 
-/**
- * gs_app_list_get_progress:
- * @list: A #GsAppList
- *
- * Gets the average percentage completion of all apps in the list. If any of the
- * apps in the list has progress %GS_APP_PROGRESS_UNKNOWN, or if the app list
- * is empty, %GS_APP_PROGRESS_UNKNOWN will be returned.
- *
- * This method will only return a valid result if gs_app_list_add_flag() has
- * been called with %GS_APP_LIST_FLAG_WATCH_APPS.
- *
- * Returns: the percentage completion (0–100 inclusive), or %GS_APP_PROGRESS_UNKNOWN for unknown
- *
- * Since: 3.30
- **/
 static void gs_app_list_merge_pending (GsAppList *list);
 
 /* The list's lock is recursive, as upstream's list could be read from the
  * callbacks it calls: a #GsAppListFilterFunc or #GsAppListSortFunc is called
  * with the lock held, and may read the list from the same thread, but must
- * not change it. #GsAppList:progress is notified once the outermost lock is
- * released, so a handler never runs with the lock held and may do anything
- * with the list. Lock order: a list, then apps, as adding an app reads its
+ * not change it. Lock order: a list, then apps, as adding an app reads its
  * unique ID and the members'; an app which takes the lock of one of its own
  * lists (the addons, related or history) with its lock held must not be in
  * that list, and must not hold the lock while reading another app's. */
@@ -99,17 +74,9 @@ static void
 gs_app_list_unlock (GsAppListLocker *locker)
 {
 	GsAppList *list = locker;
-	gboolean notify = FALSE;
 
 	list->lock_depth--;
-	if (list->lock_depth == 0) {
-		notify = list->progress_changed;
-		list->progress_changed = FALSE;
-	}
 	g_rec_mutex_unlock (&list->mutex);
-
-	if (notify)
-		g_object_notify_by_pspec (G_OBJECT (list), properties[PROP_PROGRESS]);
 }
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppListLocker, gs_app_list_unlock)
@@ -133,13 +100,21 @@ gs_app_list_ensure_merged (GsAppList *list)
 	g_autoptr(GsAppListLocker) locker = gs_app_list_lock (list);
 }
 
+/**
+ * gs_app_list_get_progress:
+ * @list: A #GsAppList
+ *
+ * Gets the progress set with gs_app_list_override_progress().
+ *
+ * Returns: the percentage completion (0–100 inclusive), or %GS_APP_PROGRESS_UNKNOWN for unknown
+ *
+ * Since: 3.30
+ **/
 guint
 gs_app_list_get_progress (GsAppList *list)
 {
 	g_return_val_if_fail (GS_IS_APP_LIST (list), GS_APP_PROGRESS_UNKNOWN);
-	if (list->custom_progress != GS_APP_PROGRESS_UNKNOWN)
-		return list->custom_progress;
-	return list->progress;
+	return list->custom_progress;
 }
 
 static gboolean
@@ -158,8 +133,8 @@ app_list_notify_progress_idle_cb (gpointer user_data)
  * @list: a #GsAppList
  * @progress: a progress to set, between 0 and 100 inclusive, or %GS_APP_PROGRESS_UNKNOWN
  *
- * Override the progress property to be this value, or use %GS_APP_PROGRESS_UNKNOWN,
- * to unset the override. This can be used when only the overall progress is known,
+ * Set the progress property to this value, or use %GS_APP_PROGRESS_UNKNOWN,
+ * to unset it. This can be used when only the overall progress is known,
  * instead of a per-application progress.
  *
  * Since: 42
@@ -173,138 +148,6 @@ gs_app_list_override_progress (GsAppList *list,
 	if (list->custom_progress != progress) {
 		list->custom_progress = progress;
 		g_idle_add (app_list_notify_progress_idle_cb, g_object_ref (list));
-	}
-}
-
-static void
-gs_app_list_add_watched_for_app (GsAppList *list, GPtrArray *apps, GsApp *app)
-{
-	if (list->flags & GS_APP_LIST_FLAG_WATCH_APPS)
-		g_ptr_array_add (apps, app);
-	if (list->flags & GS_APP_LIST_FLAG_WATCH_APPS_ADDONS) {
-		g_autoptr(GsAppList) list2 = gs_app_dup_addons (app);
-
-		for (guint i = 0; list2 != NULL && i < gs_app_list_length (list2); i++) {
-			GsApp *app2 = gs_app_list_index (list2, i);
-			g_ptr_array_add (apps, app2);
-		}
-	}
-	if (list->flags & GS_APP_LIST_FLAG_WATCH_APPS_RELATED) {
-		GsAppList *list2 = gs_app_get_related (app);
-		for (guint i = 0; i < gs_app_list_length (list2); i++) {
-			GsApp *app2 = gs_app_list_index (list2, i);
-			g_ptr_array_add (apps, app2);
-		}
-	}
-}
-
-static GPtrArray *
-gs_app_list_get_watched_for_app (GsAppList *list, GsApp *app)
-{
-	g_autoptr(GPtrArray) apps = NULL;
-
-	if (!(list->flags & (GS_APP_LIST_FLAG_WATCH_APPS |
-			     GS_APP_LIST_FLAG_WATCH_APPS_RELATED |
-			     GS_APP_LIST_FLAG_WATCH_APPS_ADDONS)))
-		return NULL;
-
-	apps = g_ptr_array_new ();
-	gs_app_list_add_watched_for_app (list, apps, app);
-	return g_steal_pointer (&apps);
-}
-
-static GPtrArray *
-gs_app_list_get_watched (GsAppList *list)
-{
-	g_autoptr(GPtrArray) apps = NULL;
-
-	if (!(list->flags & (GS_APP_LIST_FLAG_WATCH_APPS |
-			     GS_APP_LIST_FLAG_WATCH_APPS_RELATED |
-			     GS_APP_LIST_FLAG_WATCH_APPS_ADDONS)))
-		return NULL;
-
-	apps = g_ptr_array_new ();
-
-	for (guint i = 0; i < list->array->len; i++) {
-		GsApp *app_tmp = g_ptr_array_index (list->array, i);
-		gs_app_list_add_watched_for_app (list, apps, app_tmp);
-	}
-
-	return g_steal_pointer (&apps);
-}
-
-static void
-gs_app_list_invalidate_progress (GsAppList *self)
-{
-	guint progress = 0;
-	g_autoptr(GPtrArray) apps = gs_app_list_get_watched (self);
-
-	/* find the average percentage complete of the list */
-	if (apps != NULL && apps->len > 0) {
-		guint64 pc_cnt = 0;
-		gboolean unknown_seen = FALSE;
-
-		for (guint i = 0; i < apps->len; i++) {
-			GsApp *app_tmp = g_ptr_array_index (apps, i);
-			guint app_progress = gs_app_get_progress (app_tmp);
-
-			if (app_progress == GS_APP_PROGRESS_UNKNOWN) {
-				unknown_seen = TRUE;
-				break;
-			}
-			pc_cnt += gs_app_get_progress (app_tmp);
-		}
-
-		progress = (!unknown_seen) ? pc_cnt / apps->len : GS_APP_PROGRESS_UNKNOWN;
-	} else {
-		progress = GS_APP_PROGRESS_UNKNOWN;
-	}
-
-	/* notified by gs_app_list_unlock() */
-	if (self->progress != progress) {
-		self->progress = progress;
-		self->progress_changed = TRUE;
-	}
-}
-
-static void
-gs_app_list_progress_notify_cb (GsApp *app, GParamSpec *pspec, GsAppList *self)
-{
-	g_autoptr(GsAppListLocker) locker = gs_app_list_lock (self);
-
-	gs_app_list_invalidate_progress (self);
-}
-
-static void
-gs_app_list_state_notify_cb (GsApp *app, GParamSpec *pspec, GsAppList *self)
-{
-	g_signal_emit (self, signals[SIGNAL_APP_STATE_CHANGED], 0, app);
-}
-
-static void
-gs_app_list_maybe_watch_app (GsAppList *list, GsApp *app)
-{
-	g_autoptr(GPtrArray) apps = gs_app_list_get_watched_for_app (list, app);
-
-	for (guint i = 0; apps != NULL && i < apps->len; i++) {
-		GsApp *app_tmp = g_ptr_array_index (apps, i);
-		g_signal_connect_object (app_tmp, "notify::progress",
-					 G_CALLBACK (gs_app_list_progress_notify_cb),
-					 list, 0);
-		g_signal_connect_object (app_tmp, "notify::state",
-					 G_CALLBACK (gs_app_list_state_notify_cb),
-					 list, 0);
-	}
-}
-
-static void
-gs_app_list_maybe_unwatch_app (GsAppList *list, GsApp *app)
-{
-	g_autoptr(GPtrArray) apps = gs_app_list_get_watched_for_app (list, app);
-
-	for (guint i = 0; apps != NULL && i < apps->len; i++) {
-		GsApp *app_tmp = g_ptr_array_index (apps, i);
-		g_signal_handlers_disconnect_by_data (app_tmp, list);
 	}
 }
 
@@ -418,15 +261,7 @@ gs_app_list_has_flag (GsAppList *list, GsAppListFlags flag)
 void
 gs_app_list_add_flag (GsAppList *list, GsAppListFlags flag)
 {
-	if (list->flags & flag)
-		return;
 	list->flags |= flag;
-
-	/* turn this on for existing apps */
-	for (guint i = 0; i < list->array->len; i++) {
-		GsApp *app = g_ptr_array_index (list->array, i);
-		gs_app_list_maybe_watch_app (list, app);
-	}
 }
 
 /* Finds the ID part of a unique ID, setting @out_len to its length, or
@@ -628,7 +463,6 @@ gs_app_list_dupe_index_check (GsAppListDupeIndex *index,
 static void
 gs_app_list_add_safe (GsAppList *list, GsApp *app)
 {
-	gs_app_list_maybe_watch_app (list, app);
 	g_ptr_array_add (list->array, g_object_ref (app));
 
 	/* update the historical max */
@@ -691,9 +525,6 @@ gs_app_list_merge_pending (GsAppList *list)
 	list->pending = g_ptr_array_new_with_free_func (g_object_unref);
 	for (guint i = 0; i < pending->len; i++)
 		gs_app_list_add_safe (list, g_ptr_array_index (pending, i));
-
-	/* recalculate global state */
-	gs_app_list_invalidate_progress (list);
 }
 
 /**
@@ -721,13 +552,8 @@ gs_app_list_add (GsAppList *list, GsApp *app)
 
 	/* queued until the list is next read (gs_app_list_queue_add()):
 	 * checking each app alone compared it with every app in the list, so
-	 * a loop adding a category's apps took quadratic time. A list which
-	 * watches its apps takes them at once, for their signals. */
+	 * a loop adding a category's apps took quadratic time */
 	gs_app_list_queue_add (list, app);
-	if (list->flags & (GS_APP_LIST_FLAG_WATCH_APPS |
-			   GS_APP_LIST_FLAG_WATCH_APPS_RELATED |
-			   GS_APP_LIST_FLAG_WATCH_APPS_ADDONS))
-		gs_app_list_merge_pending (list);
 }
 
 /**
@@ -752,13 +578,6 @@ gs_app_list_remove (GsAppList *list, GsApp *app)
 
 	locker = gs_app_list_lock (list);
 	removed = g_ptr_array_remove (list->array, app);
-	if (removed) {
-		gs_app_list_maybe_unwatch_app (list, app);
-
-		/* recalculate global state */
-		gs_app_list_invalidate_progress (list);
-	}
-
 	return removed;
 }
 
@@ -842,12 +661,7 @@ gs_app_list_length (GsAppList *list)
 static void
 gs_app_list_remove_all_safe (GsAppList *list)
 {
-	for (guint i = 0; i < list->array->len; i++) {
-		GsApp *app = g_ptr_array_index (list->array, i);
-		gs_app_list_maybe_unwatch_app (list, app);
-	}
 	g_ptr_array_set_size (list->array, 0);
-	gs_app_list_invalidate_progress (list);
 }
 
 /**
@@ -975,10 +789,7 @@ gs_app_list_truncate (GsAppList *list, guint length)
 	}
 
 	/* remove the apps in the positions larger than the length */
-	for (guint i = length; i < list->array->len; i++)
-		gs_app_list_maybe_unwatch_app (list, g_ptr_array_index (list->array, i));
 	g_ptr_array_set_size (list->array, length);
-	gs_app_list_invalidate_progress (list);
 }
 
 /**
@@ -1249,7 +1060,7 @@ gs_app_list_get_property (GObject *object, guint prop_id, GValue *value, GParamS
 	GsAppList *self = GS_APP_LIST (object);
 	switch (prop_id) {
 	case PROP_PROGRESS:
-		g_value_set_uint (value, self->progress);
+		g_value_set_uint (value, self->custom_progress);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -1290,9 +1101,9 @@ gs_app_list_class_init (GsAppListClass *klass)
 	 * GsAppList:progress:
 	 *
 	 * A percentage (0–100, inclusive) indicating the progress through the
-	 * current task on this app list. The value may otherwise be
-	 * %GS_APP_PROGRESS_UNKNOWN if the progress is unknown or has a wide
-	 * confidence interval on any app, or if the app list is empty.
+	 * current task on this app list, as gs_app_list_override_progress()
+	 * set it. The value may otherwise be %GS_APP_PROGRESS_UNKNOWN if the
+	 * progress is unknown.
 	 */
 	properties[PROP_PROGRESS] =
 		g_param_spec_uint ("progress", NULL, NULL,
@@ -1300,20 +1111,6 @@ gs_app_list_class_init (GsAppListClass *klass)
 				   G_PARAM_READABLE);
 
 	g_object_class_install_properties (object_class, PROP_LAST, properties);
-
-	/**
-	 * GsAppList:app-state-changed:
-	 * @app: a #GsApp
-	 *
-	 * Emitted when any of the internal #GsApp instances changes its state.
-	 *
-	 * Since: 3.40
-	 */
-	signals [SIGNAL_APP_STATE_CHANGED] =
-		g_signal_new ("app-state-changed",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_generic,
-			      G_TYPE_NONE, 1, GS_TYPE_APP);
 }
 
 static void

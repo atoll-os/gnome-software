@@ -15,7 +15,7 @@
 
 typedef struct {
 	GsApp				*app;
-	guint				 app_notify_idle_id;
+	guint				 refresh_idle_id;
 	GsStore				*store;  /* (owned) (nullable) */
 	GsAppHandle			*handle;  /* (owned) (nullable), of app's key in store */
 	gulong				 handle_notify_id;
@@ -89,13 +89,13 @@ gs_app_tile_get_app (GsAppTile *self)
 }
 
 static gboolean
-gs_app_tile_app_notify_idle_cb (gpointer user_data)
+gs_app_tile_refresh_idle_cb (gpointer user_data)
 {
 	GsAppTile *self = GS_APP_TILE (user_data);
 	GsAppTileClass *klass = GS_APP_TILE_GET_CLASS (self);
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
-	priv->app_notify_idle_id = 0;
+	priv->refresh_idle_id = 0;
 	klass->refresh (self);
 
 	return G_SOURCE_REMOVE;
@@ -107,10 +107,10 @@ gs_app_tile_schedule_refresh (GsAppTile *self)
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
 	/* Already pending, or nothing to refresh */
-	if (priv->app_notify_idle_id != 0 || GS_APP_TILE_GET_CLASS (self)->refresh == NULL)
+	if (priv->refresh_idle_id != 0 || GS_APP_TILE_GET_CLASS (self)->refresh == NULL)
 		return;
 
-	priv->app_notify_idle_id = g_idle_add (gs_app_tile_app_notify_idle_cb, self);
+	priv->refresh_idle_id = g_idle_add (gs_app_tile_refresh_idle_cb, self);
 }
 
 static void gs_app_tile_show_app (GsAppTile *self,
@@ -266,7 +266,7 @@ gs_app_tile_show_app (GsAppTile *self,
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
 	/* cancel pending refresh */
-	g_clear_handle_id (&priv->app_notify_idle_id, g_source_remove);
+	g_clear_handle_id (&priv->refresh_idle_id, g_source_remove);
 
 	g_set_object (&priv->app, app);
 	if (update_handle)
@@ -367,7 +367,7 @@ void
 gs_app_tile_init (GsAppTile *self)
 {
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-	priv->app_notify_idle_id = 0;
+	priv->refresh_idle_id = 0;
 
 	gtk_widget_add_css_class (GTK_WIDGET (self), "card");
 }

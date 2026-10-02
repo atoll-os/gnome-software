@@ -1010,46 +1010,23 @@ gs_app_list_pending_dedupe_func (void)
 	g_assert_cmpuint (gs_app_list_length (list), ==, 20003);
 }
 
+/* The list's progress is the one set for the whole list: the list no longer
+ * watches its apps, which notify nothing (gs_app_no_notify_func()) */
 static void
 gs_app_list_func (void)
 {
 	g_autoptr(GsAppList) list = gs_app_list_new ();
 	g_autoptr(GsApp) app1 = gs_app_new ("app1");
-	g_autoptr(GsApp) app2 = gs_app_new ("app2");
 
-	/* turn on */
-	gs_app_list_add_flag (list, GS_APP_LIST_FLAG_WATCH_APPS);
-
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 0);
+	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
 	gs_app_list_add (list, app1);
 	gs_app_set_progress (app1, 75);
-	gs_app_set_state (app1, GS_APP_STATE_AVAILABLE);
-	gs_app_set_state (app1, GS_APP_STATE_INSTALLING);
-	gs_test_flush_main_context ();
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 75);
+	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
 
-	gs_app_set_state (app1, GS_APP_STATE_UNKNOWN);
-	gs_test_flush_main_context ();
-	gs_app_set_state (app1, GS_APP_STATE_AVAILABLE);
-	gs_app_set_state (app1, GS_APP_STATE_DOWNLOADING);
-	gs_app_set_progress (app1, 80);
-	gs_test_flush_main_context ();
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 80);
-	gs_app_set_progress (app1, 90);
-	gs_app_set_state (app1, GS_APP_STATE_INSTALLING);
-	gs_test_flush_main_context ();
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 90);
-
-	/* return back the progress expected by the below code */
-	gs_app_set_progress (app1, 75);
-
-	gs_app_list_add (list, app2);
-	gs_app_set_progress (app2, 25);
-	gs_test_flush_main_context ();
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 50);
-
-	gs_app_list_remove (list, app1);
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 25);
+	gs_app_list_override_progress (list, 40);
+	g_assert_cmpint (gs_app_list_get_progress (list), ==, 40);
+	gs_app_list_override_progress (list, GS_APP_PROGRESS_UNKNOWN);
+	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
 }
 
 static void
@@ -1075,26 +1052,6 @@ gs_app_list_performance_func (void)
 	elapsed_time_ms = g_timer_elapsed (timer, NULL) * 1000;
 
 	g_test_minimized_result (elapsed_time_ms, "Adding apps to list took %.2fms", elapsed_time_ms);
-}
-
-static void
-gs_app_list_related_func (void)
-{
-	g_autoptr(GsAppList) list = gs_app_list_new ();
-	g_autoptr(GsApp) app = gs_app_new ("app");
-	g_autoptr(GsApp) related = gs_app_new ("related");
-
-	/* turn on */
-	gs_app_list_add_flag (list,
-			      GS_APP_LIST_FLAG_WATCH_APPS |
-			      GS_APP_LIST_FLAG_WATCH_APPS_RELATED);
-	gs_app_add_related (app, related);
-	gs_app_list_add (list, app);
-
-	gs_app_set_progress (app, 75);
-	gs_app_set_progress (related, 25);
-	gs_test_flush_main_context ();
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 50);
 }
 
 static void
@@ -1140,10 +1097,10 @@ drain_default_context (void)
 	while (g_main_context_iteration (NULL, FALSE));
 }
 
-/* The setters queue a notification only for an app something listens to,
- * and one idle per app however many properties change before it runs. */
+/* The setters notify nothing: the views read the store's handles
+ * (ARCHITECTURE.md, 9.3) */
 static void
-gs_app_queue_notify_func (void)
+gs_app_no_notify_func (void)
 {
 	g_autoptr(GsApp) app = gs_app_new ("a.desktop");
 	g_autoptr(GPtrArray) names = g_ptr_array_new ();
@@ -1151,32 +1108,17 @@ gs_app_queue_notify_func (void)
 
 	drain_default_context ();
 
-	/* nothing listens: nothing is queued */
-	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "A");
-	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
-	g_assert_false (g_main_context_pending (NULL));
-
-	/* a detailed listener: only its property queues, once */
-	id = g_signal_connect (app, "notify::name", G_CALLBACK (count_notify_cb), names);
-	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, "Summary");
-	g_assert_false (g_main_context_pending (NULL));
-	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "B");
-	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "C");
-	drain_default_context ();
-	g_assert_cmpuint (names->len, ==, 1);
-	g_assert_cmpstr (g_ptr_array_index (names, 0), ==, "name");
-	g_signal_handler_disconnect (app, id);
-	g_ptr_array_set_size (names, 0);
-
-	/* a plain listener: every property, in the order first queued */
 	id = g_signal_connect (app, "notify", G_CALLBACK (count_notify_cb), names);
-	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "D");
+	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "A");
+	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, "Summary");
+	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
 	gs_app_set_progress (app, 50);
-	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "E");
+	gs_app_add_quirk (app, GS_APP_QUIRK_PROVENANCE);
+	gs_app_set_url (app, AS_URL_KIND_HOMEPAGE, "https://example.org");
+	g_object_set (app, "name", "B", NULL);
+	g_assert_false (g_main_context_pending (NULL));
 	drain_default_context ();
-	g_assert_cmpuint (names->len, ==, 2);
-	g_assert_cmpstr (g_ptr_array_index (names, 0), ==, "name");
-	g_assert_cmpstr (g_ptr_array_index (names, 1), ==, "progress");
+	g_assert_cmpuint (names->len, ==, 0);
 	g_signal_handler_disconnect (app, id);
 }
 
@@ -1198,7 +1140,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app/progress-clamping", gs_app_progress_clamping_func);
 	g_test_add_func ("/gnome-software/lib/app/state-recover", gs_app_state_recover_func);
 	g_test_add_func ("/gnome-software/lib/app/operation-observers", gs_app_operation_observers_func);
-	g_test_add_func ("/gnome-software/lib/app/queue-notify", gs_app_queue_notify_func);
+	g_test_add_func ("/gnome-software/lib/app/no-notify", gs_app_no_notify_func);
 	g_test_add_func ("/gnome-software/lib/app{addons}", gs_app_addons_func);
 	g_test_add_func ("/gnome-software/lib/app{unique-id}", gs_app_unique_id_func);
 	g_test_add_func ("/gnome-software/lib/app/list{pending-dedupe}", gs_app_list_pending_dedupe_func);
@@ -1208,7 +1150,6 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app{list-wildcard-dedupe}", gs_app_list_wildcard_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{list-add-list-dedupe}", gs_app_list_add_list_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{list-performance}", gs_app_list_performance_func);
-	g_test_add_func ("/gnome-software/lib/app{list-related}", gs_app_list_related_func);
 	g_test_add_func ("/gnome-software/lib/plugin", gs_plugin_func);
 	g_test_add_func ("/gnome-software/lib/plugin{download-rewrite}", gs_plugin_download_rewrite_func);
 
