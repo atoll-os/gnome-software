@@ -338,35 +338,6 @@ test_remove (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (fx->n_runs, ==, 0);
 }
 
-/* A watched load's first load is the foreground, for which the runner
- * holds the prefetch; a load which ended, loads again, or runs unwatched,
- * is not */
-static void
-test_foreground_busy (Fixture *fx, gconstpointer data)
-{
-	commit (fx, watch (GS_SOURCE_CHANGED_META), NULL);
-	g_assert_cmpuint (fx->n_runs, ==, 1);
-	g_assert_true (gs_state_foreground_busy (fx->state));
-	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
-	g_assert_false (gs_state_foreground_busy (fx->state));
-
-	/* loaded again after a change: the view shows the last load meanwhile */
-	commit (fx, changed (GS_SOURCE_CHANGED_META), NULL);
-	g_assert_cmpuint (fx->n_runs, ==, 1);
-	g_assert_true (gs_state_load_is_running (fx->state, LOAD));
-	g_assert_false (gs_state_foreground_busy (fx->state));
-	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
-
-	/* invalidated to load while unwatched */
-	commit (fx, load_op (GS_LOAD_OP_UNWATCH, FALSE), NULL);
-	commit (fx, load_op (GS_LOAD_OP_INVALIDATE, TRUE), NULL);
-	g_assert_cmpuint (fx->n_runs, ==, 1);
-	g_assert_true (gs_state_load_is_running (fx->state, LOAD));
-	g_assert_false (gs_state_foreground_busy (fx->state));
-	commit (fx, load_op (GS_LOAD_OP_END, TRUE), NULL);
-	g_assert_false (gs_state_foreground_busy (fx->state));
-}
-
 static void
 count_load_cb (GsStore     *store,
 	       const gchar *key,
@@ -480,7 +451,6 @@ main (int argc, char **argv)
 	ADD ("declined", test_declined);
 	ADD ("subject", test_subject);
 	ADD ("remove", test_remove);
-	ADD ("foreground-busy", test_foreground_busy);
 #undef ADD
 	g_test_add_func ("/store-load/store-runs", test_store_runs);
 	g_test_add_func ("/store-load/store-loads-before-committed", test_store_loads_before_committed);

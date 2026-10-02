@@ -975,24 +975,6 @@ gs_updates_page_switch_to (GsPage *page)
 	gs_updates_page_update_ui_state (self);
 }
 
-/**
- * gs_updates_page_keep_live:
- * @self: a #GsUpdatesPage
- *
- * Keeps the updates loaded, and current, while the page is not shown, for
- * the counter and the update monitor; called once the overview was shown,
- * so this list does not hold up the overview's category counts, which
- * load one at a time with it.
- */
-void
-gs_updates_page_keep_live (GsUpdatesPage *self)
-{
-	g_return_if_fail (GS_IS_UPDATES_PAGE (self));
-
-	if (self->view != NULL)
-		gs_query_view_set_active (self->view, TRUE);
-}
-
 static void
 gs_updates_page_switch_from (GsPage *page)
 {
@@ -1495,15 +1477,13 @@ gs_updates_page_setup (GsPage *page,
 			   gs_updates_page_load_system_cb, self);
 
 	/* watched for the page's whole lifetime, at BACKGROUND priority: the
-	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5). It is
-	 * watched from gs_updates_page_keep_live(), once the overview was
-	 * shown, as the store loads the background lists one at a time and
-	 * this one is not shown; switch_to() raises it to FOCUS while shown. */
+	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5). switch_to() raises it to FOCUS while shown. */
 	query = gs_common_updates_query_new ();
 	self->view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_BACKGROUND);
 	g_signal_connect (self->view, "changed",
 			  G_CALLBACK (gs_updates_page_view_changed_cb), self);
 	gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	gs_query_view_set_active (self->view, TRUE);
 	self->committed_id = g_signal_connect (self->store, "committed",
 					       G_CALLBACK (gs_updates_page_store_committed_cb),
 					       self);
