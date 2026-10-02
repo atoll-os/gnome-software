@@ -43,12 +43,18 @@ typedef struct {
 	gpointer		 presort_data;
 } QueryRun;
 
+/* An operation observer the runner added to an app */
+typedef struct {
+	GsApp		*app;		/* (owned) */
+	guint		 id;
+} Observation;
+
 typedef struct {
 	GsStoreRunner	*runner;	/* (unowned) */
 	guint64		 job_id;
 	GCancellable	*cancellable;	/* (owned) */
-	GsAppList	*apps;		/* (owned) */
-	GArray		*observer_ids;	/* (owned) (element-type guint), of each of @apps */
+	GArray		*observations;	/* (owned) (element-type Observation), of the
+					 * job's apps and the related apps of its proxies */
 	GsPluginJob	*plugin_job;	/* (owned) */
 } RunningJob;
 
@@ -61,16 +67,53 @@ typedef struct {
 	gboolean	 started;
 } ObserverData;
 
+typedef enum {
+	MEMBER_IDLE,
+	MEMBER_RUNNING,
+	MEMBER_ENDED,	/* while the operation of another member runs */
+} MemberStatus;
+
+typedef struct {
+	MemberStatus	 status;
+	guint		 progress;
+} MemberOp;
+
+/* What the observers of a proxy app and of its related apps know together.
+ * A plugin runs the operation on the related apps rather than on the proxy,
+ * as gs_utils_filter_apps_for_plugin() hands it them, so the proxy's key
+ * shows the operations on all of them as one: it starts with the first,
+ * shows their average progress and is done with the last. Several plugins
+ * may run them, each on its own thread. */
+typedef struct {
+	gatomicrefcount	 ref_count;
+	GMutex		 mutex;
+	GsStore		*store;		/* (owned) */
+	guint64		 job_id;
+	GRefString	*key;		/* (owned), the proxy's */
+	GsApp		*proxy;		/* (owned) */
+	GArray		*members;	/* (owned) (element-type MemberOp), under @mutex */
+	guint		 n_running;	/* of @members, under @mutex */
+} ProxyGroup;
+
+/* What the observer of one member of a #ProxyGroup knows */
+typedef struct {
+	ProxyGroup	*group;		/* (owned) */
+	guint		 index;		/* in group->members */
+} ProxyMember;
+
+static void
+observation_clear (Observation *observation)
+{
+	/* only this job's observers: another job of an app has its own */
+	gs_app_remove_operation_observer (observation->app, observation->id);
+	g_object_unref (observation->app);
+}
+
 static void
 running_job_free (RunningJob *running)
 {
-	/* only this job's observers: another job of an app has its own */
-	for (guint i = 0; i < gs_app_list_length (running->apps); i++)
-		gs_app_remove_operation_observer (gs_app_list_index (running->apps, i),
-						  g_array_index (running->observer_ids, guint, i));
 	g_object_unref (running->cancellable);
-	g_object_unref (running->apps);
-	g_array_unref (running->observer_ids);
+	g_array_unref (running->observations);
 	g_object_unref (running->plugin_job);
 	g_free (running);
 }
@@ -152,6 +195,169 @@ observer_cb (GsApp      *app,
 	}
 }
 
+static ProxyGroup *
+proxy_group_new (GsStore    *store,
+		 guint64     job_id,
+		 GRefString *key,
+		 GsApp      *proxy,
+		 guint       n_members)
+{
+	ProxyGroup *group = g_new0 (ProxyGroup, 1);
+
+	g_atomic_ref_count_init (&group->ref_count);
+	g_mutex_init (&group->mutex);
+	group->store = g_object_ref (store);
+	group->job_id = job_id;
+	group->key = g_ref_string_acquire (key);
+	group->proxy = g_object_ref (proxy);
+	group->members = g_array_sized_new (FALSE, TRUE, sizeof (MemberOp), n_members);
+	g_array_set_size (group->members, n_members);
+	return group;
+}
+
+static void
+proxy_group_unref (ProxyGroup *group)
+{
+	if (!g_atomic_ref_count_dec (&group->ref_count))
+		return;
+	g_mutex_clear (&group->mutex);
+	g_object_unref (group->store);
+	g_ref_string_release (group->key);
+	g_object_unref (group->proxy);
+	g_array_unref (group->members);
+	g_free (group);
+}
+
+static void
+proxy_member_free (ProxyMember *member)
+{
+	proxy_group_unref (member->group);
+	g_free (member);
+}
+
+/* The average progress of the members whose operation started: an ended
+ * one is complete, and a running one which reported none has not
+ * progressed, unless none reported any. The mutex must be held. */
+static guint
+proxy_group_get_progress_unlocked (ProxyGroup *group)
+{
+	guint64 sum = 0;
+	guint n = 0;
+	gboolean known = FALSE;
+
+	for (guint i = 0; i < group->members->len; i++) {
+		const MemberOp *op = &g_array_index (group->members, MemberOp, i);
+
+		if (op->status == MEMBER_IDLE)
+			continue;
+		n++;
+		if (op->status == MEMBER_ENDED) {
+			sum += 100;
+		} else if (op->progress != GS_APP_PROGRESS_UNKNOWN) {
+			sum += op->progress;
+			known = TRUE;
+		}
+	}
+	if (!known)
+		return GS_OP_PROGRESS_UNKNOWN;
+	return sum / n;
+}
+
+/* As observer_cb(), for one member of a #ProxyGroup, on the thread running
+ * its operation. The reports are posted under the group's mutex, so they
+ * reach the store in the order the members' threads made them. */
+static void
+proxy_member_cb (GsApp      *app,
+		 GsAppState  state,
+		 guint       progress,
+		 gboolean    allow_cancel,
+		 gpointer    user_data)
+{
+	ProxyMember *member = user_data;
+	ProxyGroup *group = member->group;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&group->mutex);
+	MemberOp *op = &g_array_index (group->members, MemberOp, member->index);
+	GsGens gens = { 0, 0 };
+
+	if (state_is_operation (state)) {
+		if (op->status != MEMBER_RUNNING) {
+			op->status = MEMBER_RUNNING;
+			if (group->n_running++ == 0)
+				gs_store_post (group->store, gs_msg_new_job_op_started (group->job_id, group->key,
+											op_type_for_state (state)));
+		}
+		op->progress = progress;
+		gs_store_post (group->store, gs_msg_new_job_progress (group->job_id, group->key,
+								      proxy_group_get_progress_unlocked (group),
+								      allow_cancel));
+		return;
+	}
+
+	if (op->status != MEMBER_RUNNING)
+		return;
+	op->status = MEMBER_ENDED;
+	if (--group->n_running > 0)
+		return;
+
+	/* the last one ended, and with it the operation; one starting later
+	 * is a new one */
+	for (guint i = 0; i < group->members->len; i++)
+		g_array_index (group->members, MemberOp, i).status = MEMBER_IDLE;
+	gs_store_post (group->store,
+		       gs_msg_new_job_op_done (group->job_id, group->key,
+					       gs_app_snapshot_facts (group->proxy, 0, &gens, GS_PROVENANCE_OPERATION, TRUE)));
+}
+
+static void
+observe (GArray                  *observations,
+	 GsApp                   *app,
+	 GsOperationObserverFunc  func,
+	 gpointer                 data,
+	 GDestroyNotify           data_free)
+{
+	Observation observation;
+
+	observation.app = g_object_ref (app);
+	observation.id = gs_app_add_operation_observer (app, func, data, data_free);
+	g_array_append_val (observations, observation);
+}
+
+/* Observes @proxy and its related apps as one operation of @key, except
+ * those in @observed, which have their own observers: an app's observers
+ * bind to threads, so one app is observed once per job. */
+static void
+observe_proxy (GsStore    *store,
+	       guint64     job_id,
+	       GRefString *key,
+	       GsApp      *proxy,
+	       GHashTable *observed,
+	       GArray     *observations)
+{
+	GsAppList *related = gs_app_get_related (proxy);
+	g_autoptr(GPtrArray) members = g_ptr_array_new ();
+	ProxyGroup *group;
+
+	g_ptr_array_add (members, proxy);
+	for (guint i = 0; i < gs_app_list_length (related); i++) {
+		GsApp *app = gs_app_list_index (related, i);
+
+		if (g_hash_table_add (observed, app))
+			g_ptr_array_add (members, app);
+	}
+
+	group = proxy_group_new (store, job_id, key, proxy, members->len);
+	for (guint i = 0; i < members->len; i++) {
+		ProxyMember *member = g_new0 (ProxyMember, 1);
+
+		g_atomic_ref_count_inc (&group->ref_count);
+		member->group = group;
+		member->index = i;
+		observe (observations, g_ptr_array_index (members, i), proxy_member_cb,
+			 member, (GDestroyNotify) proxy_member_free);
+	}
+	proxy_group_unref (group);
+}
+
 static void
 run_job_cb (GObject      *source_object,
 	    GAsyncResult *result,
@@ -194,19 +400,22 @@ run_job (GsStoreRunner *runner,
 {
 	const GsJobRecord *job = gs_state_lookup_job (gs_store_get_state (runner->store), job_id);
 	g_autoptr(GsAppList) apps = gs_app_list_new ();
-	g_autoptr(GArray) observer_ids = g_array_new (FALSE, FALSE, sizeof (guint));
+	g_autoptr(GArray) observations = g_array_new (FALSE, FALSE, sizeof (Observation));
+	g_autoptr(GHashTable) observed = g_hash_table_new (NULL, NULL);
+	g_autoptr(GPtrArray) proxy_keys = g_ptr_array_new ();
+	g_autoptr(GPtrArray) proxies = g_ptr_array_new ();
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	RunningJob *running;
 
 	if (job == NULL)
 		return;
 
+	g_array_set_clear_func (observations, (GDestroyNotify) observation_clear);
 	for (guint i = 0; i < job->keys->len; i++) {
 		GRefString *key = g_ptr_array_index (job->keys, i);
 		g_autoptr(GsApp) app = gs_store_dup_object (runner->store, key);
 		ObserverData *data;
 		guint n_apps;
-		guint id;
 
 		/* nothing returned the app: there is nothing to run on */
 		if (app == NULL) {
@@ -219,14 +428,26 @@ run_job (GsStoreRunner *runner,
 		gs_app_list_add (apps, app);
 		if (gs_app_list_length (apps) == n_apps)
 			continue;
+		g_hash_table_add (observed, app);
+
+		/* observed with its related apps, once all the job's apps
+		 * are known (the list holds it) */
+		if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_PROXY) &&
+		    gs_app_list_length (gs_app_get_related (app)) > 0) {
+			g_ptr_array_add (proxy_keys, key);
+			g_ptr_array_add (proxies, app);
+			continue;
+		}
 
 		data = g_new0 (ObserverData, 1);
 		data->store = g_object_ref (runner->store);
 		data->job_id = job_id;
 		data->key = g_ref_string_acquire (key);
-		id = gs_app_add_operation_observer (app, observer_cb, data, (GDestroyNotify) observer_data_free);
-		g_array_append_val (observer_ids, id);
+		observe (observations, app, observer_cb, data, (GDestroyNotify) observer_data_free);
 	}
+	for (guint i = 0; i < proxies->len; i++)
+		observe_proxy (runner->store, job_id, g_ptr_array_index (proxy_keys, i),
+			       g_ptr_array_index (proxies, i), observed, observations);
 
 	if (gs_app_list_length (apps) == 0) {
 		gs_store_post (runner->store, gs_msg_new_job_ended (job_id, 0, GS_JOB_OUTCOME_FAILED, NULL, NULL));
@@ -263,8 +484,7 @@ run_job (GsStoreRunner *runner,
 	running->runner = runner;
 	running->job_id = job_id;
 	running->cancellable = g_cancellable_new ();
-	running->apps = g_object_ref (apps);
-	running->observer_ids = g_array_ref (observer_ids);
+	running->observations = g_array_ref (observations);
 	running->plugin_job = g_object_ref (plugin_job);
 	g_hash_table_insert (runner->running, g_memdup2 (&job_id, sizeof (job_id)), running);
 
