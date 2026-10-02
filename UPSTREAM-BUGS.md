@@ -434,6 +434,52 @@ source, or moves to it as the preferred packaging format. In a fresh session
 the lists prefer the installed source, which is why it only shows within the
 session of the install.
 
+### The system bus connection is unreffed once too often on every priority change
+
+Found: seen in the log of this fork's build at quit, after the window had
+been hidden and shown a few times; the cause was found by reading the code. The code is the same in `main` at e6a469ccb (2026-09-27), where it was
+introduced by 902d3fada ("gs-application: Change threads' CPU niceness if
+window is hidden", January 2026).
+
+Related upstream: none known.
+
+Steps to reproduce:
+
+1. Start GNOME Software and open its window.
+2. Hide the window and show it again a few times (close it and open it from
+   the shell search or the launcher; with `--gapplication-service` the
+   shell-loaded and window-visibility changes do the same).
+3. Quit.
+
+What happens: at quit the log has three
+`g_dbus_connection_signal_unsubscribe: assertion 'G_IS_DBUS_CONNECTION (connection)' failed`
+criticals and a failed `g_object_unref()`. They come from the update
+monitor's UPower proxy (`g_dbus_proxy_new_for_bus_sync()` on the system bus,
+`src/gs-update-monitor.c:1637`), which is being disposed after the plugin
+loader released the last reference to the connection.
+
+What I expected: no criticals, and the system bus connection stays alive for
+as long as the plugin loader and its users need it.
+
+How often: depends on the number of priority changes. Every
+`gs_application_update_priority()` call takes one reference away, so a few
+hide/show cycles are enough. In a long session the connection could be gone
+in the middle of the session, for the update monitor's UPower proxy and for
+every other user of the system bus connection.
+
+`gs_application_update_priority()` (`src/gs-application.c:238`) declares
+`g_autoptr(GDBusConnection) connection` (245) and assigns it from
+`gs_plugin_loader_get_system_bus_connection()` (284). That function is
+documented `(transfer none)` (`lib/gs-plugin-loader.c:2603`) and just returns
+`plugin_loader->system_bus_connection`, so the application never owned a
+reference, but the autoptr unrefs one when the function returns. The function
+runs when a window is shown or hidden (307, 316), when the shell loaded (326)
+and when the plugin loader's `system-bus-connection` property changes (336).
+
+This fork fixes it by making `connection` a plain, unowned pointer
+(432982755, "gs-application: Do not unref the system bus connection it
+borrows").
+
 ## GNOME Software: performance
 
 ### Scrolling a large category runs at about 6 fps because of the blurred icon shadow
