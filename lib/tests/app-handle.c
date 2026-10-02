@@ -226,6 +226,44 @@ test_cache_size_only (Fixture       *fx,
 	g_assert_cmpuint (cache_size, ==, 42);
 }
 
+/* The dependencies' download size is notified when it becomes known, and a
+ * known size of 0 is a size, not the object's to answer for. */
+static void
+test_dependencies_size (Fixture       *fx,
+			gconstpointer  data)
+{
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App1");
+	GsAppInstall *install;
+	guint64 size = 1;
+
+	/* unknown in the record: the object's, an app without a runtime */
+	g_assert_cmpint (gs_app_handle_get_size_download_dependencies_or_app (fx->handle, app, &size), ==, GS_SIZE_TYPE_VALID);
+	g_assert_cmpuint (size, ==, 0);
+
+	install = install_new (GS_PROVENANCE_CARRIED, GS_APP_STATE_AVAILABLE, NULL);
+	install->size_download_dependencies_type = GS_SIZE_TYPE_VALID;
+	install->size_download_dependencies = 42;
+	post_facts (fx, NULL, install);
+	flush (fx);
+
+	g_assert_cmpuint (n_notified (fx, "size-download-dependencies"), ==, 1);
+	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
+	g_object_get (fx->handle, "size-download-dependencies", &size, NULL);
+	g_assert_cmpuint (size, ==, 42);
+	g_assert_cmpint (gs_app_handle_get_size_download_dependencies_or_app (fx->handle, app, &size), ==, GS_SIZE_TYPE_VALID);
+	g_assert_cmpuint (size, ==, 42);
+
+	/* nothing more to download is a size too */
+	install = install_new (GS_PROVENANCE_CARRIED, GS_APP_STATE_AVAILABLE, NULL);
+	install->size_download_dependencies_type = GS_SIZE_TYPE_VALID;
+	post_facts (fx, NULL, install);
+	flush (fx);
+
+	g_assert_cmpuint (n_notified (fx, "size-download-dependencies"), ==, 1);
+	g_assert_cmpint (gs_app_handle_get_size_download_dependencies_or_app (fx->handle, app, &size), ==, GS_SIZE_TYPE_VALID);
+	g_assert_cmpuint (size, ==, 0);
+}
+
 typedef struct {
 	Fixture	*fx;
 	guint	 progress_at_state;
@@ -447,6 +485,7 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/install-part-only", Fixture, NULL, fixture_setup, test_install_part_only, fixture_teardown);
 	g_test_add ("/app-handle/meta-part-only", Fixture, NULL, fixture_setup, test_meta_part_only, fixture_teardown);
 	g_test_add ("/app-handle/cache-size-only", Fixture, NULL, fixture_setup, test_cache_size_only, fixture_teardown);
+	g_test_add ("/app-handle/dependencies-size", Fixture, NULL, fixture_setup, test_dependencies_size, fixture_teardown);
 	g_test_add ("/app-handle/job-progress", Fixture, NULL, fixture_setup, test_job_progress, fixture_teardown);
 	g_test_add ("/app-handle/no-record", Fixture, NULL, fixture_setup, test_no_record, fixture_teardown);
 	g_test_add ("/app-handle/or-app", Fixture, NULL, fixture_setup, test_or_app, fixture_teardown);

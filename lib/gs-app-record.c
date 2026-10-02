@@ -102,7 +102,9 @@ gs_app_install_equal (const GsAppInstall *a,
 	       a->size_installed == b->size_installed &&
 	       a->size_download == b->size_download &&
 	       a->size_user_data == b->size_user_data &&
-	       a->size_cache_data == b->size_cache_data;
+	       a->size_cache_data == b->size_cache_data &&
+	       a->size_download_dependencies_type == b->size_download_dependencies_type &&
+	       a->size_download_dependencies == b->size_download_dependencies;
 }
 
 /* Whether @candidate replaces @old (ARCHITECTURE.md, 5.3): a carried

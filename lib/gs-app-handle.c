@@ -42,6 +42,7 @@ typedef enum {
 	PROP_SIZE_DOWNLOAD,
 	PROP_SIZE_USER_DATA,
 	PROP_SIZE_CACHE_DATA,
+	PROP_SIZE_DOWNLOAD_DEPENDENCIES,
 	PROP_STATE,
 	PROP_PROGRESS,
 	PROP_ACTIONS,
@@ -127,6 +128,19 @@ install_size (const GsAppInstall *install,
 	}
 }
 
+/* The download size of the dependencies, 0 unless it is known */
+static GsSizeType
+install_size_dependencies (const GsAppInstall *install,
+			   guint64            *out_size)
+{
+	if (install == NULL || install->size_download_dependencies_type == GS_SIZE_TYPE_UNKNOWN) {
+		*out_size = 0;
+		return GS_SIZE_TYPE_UNKNOWN;
+	}
+	*out_size = install->size_download_dependencies;
+	return install->size_download_dependencies_type;
+}
+
 static AsComponentKind
 record_kind (const GsAppRecord *record)
 {
@@ -202,6 +216,14 @@ notify_install (GsAppHandle        *self,
 		notify (self, PROP_SIZE_USER_DATA);
 	if (install_size (old, GS_SIZE_KIND_CACHE_DATA) != install_size (new, GS_SIZE_KIND_CACHE_DATA))
 		notify (self, PROP_SIZE_CACHE_DATA);
+	{
+		guint64 old_size, new_size;
+		GsSizeType old_type = install_size_dependencies (old, &old_size);
+		GsSizeType new_type = install_size_dependencies (new, &new_size);
+
+		if (old_type != new_type || old_size != new_size)
+			notify (self, PROP_SIZE_DOWNLOAD_DEPENDENCIES);
+	}
 }
 
 static void
@@ -245,6 +267,13 @@ gs_app_handle_get_property (GObject    *object,
 	case PROP_SIZE_CACHE_DATA:
 		g_value_set_uint64 (value, install_size (install_of (self->record), GS_SIZE_KIND_CACHE_DATA));
 		break;
+	case PROP_SIZE_DOWNLOAD_DEPENDENCIES: {
+		guint64 size;
+
+		install_size_dependencies (install_of (self->record), &size);
+		g_value_set_uint64 (value, size);
+		break;
+	}
 	case PROP_STATE:
 		g_value_set_enum (value, self->state);
 		break;
@@ -344,6 +373,16 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 	obj_props[PROP_SIZE_DOWNLOAD] = uint64_property ("size-download");
 	obj_props[PROP_SIZE_USER_DATA] = uint64_property ("size-user-data");
 	obj_props[PROP_SIZE_CACHE_DATA] = uint64_property ("size-cache-data");
+
+	/**
+	 * GsAppHandle:size-download-dependencies:
+	 *
+	 * The download size of the runtime and related apps which are not
+	 * installed, as #GsApp:size-download-dependencies has it; 0 also
+	 * while it is unknown, see
+	 * gs_app_handle_get_size_download_dependencies_or_app().
+	 */
+	obj_props[PROP_SIZE_DOWNLOAD_DEPENDENCIES] = uint64_property ("size-download-dependencies");
 
 	/**
 	 * GsAppHandle:state:
@@ -793,6 +832,32 @@ gs_app_handle_get_size_or_app (GsAppHandle *self,
 	default:
 		return gs_app_get_size_installed (app, out_size);
 	}
+}
+
+/**
+ * gs_app_handle_get_size_download_dependencies_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ * @out_size: (out): the size in bytes
+ *
+ * The download size of the runtime and related apps which are not
+ * installed, from the store's record once a job which asked for sizes put
+ * it there, and from @app otherwise (ARCHITECTURE.md, 9.4). Unlike the
+ * other sizes, a valid size may be 0: nothing more to download.
+ *
+ * Returns: a #GsSizeType
+ */
+GsSizeType
+gs_app_handle_get_size_download_dependencies_or_app (GsAppHandle *self,
+						     GsApp       *app,
+						     guint64     *out_size)
+{
+	const GsAppInstall *install = install_of ((self != NULL) ? self->record : NULL);
+	GsSizeType type = install_size_dependencies (install, out_size);
+
+	if (type != GS_SIZE_TYPE_UNKNOWN)
+		return type;
+	return gs_app_get_size_download_dependencies (app, out_size);
 }
 
 /**

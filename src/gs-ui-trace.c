@@ -1024,6 +1024,17 @@ state_lookup (const gchar *path)
 	for (guint i = 0; parts[i] != NULL; i++) {
 		JsonObject *object;
 
+		/* a number is an index into a list, as in check.py */
+		if (node != NULL && JSON_NODE_HOLDS_ARRAY (node) &&
+		    g_ascii_isdigit (parts[i][0])) {
+			JsonArray *array = json_node_get_array (node);
+			guint64 index = g_ascii_strtoull (parts[i], NULL, 10);
+
+			if (index >= json_array_get_length (array))
+				return g_strdup ("");
+			node = json_array_get_element (array, (guint) index);
+			continue;
+		}
 		if (node == NULL || !JSON_NODE_HOLDS_OBJECT (node))
 			return g_strdup ("");
 		object = json_node_get_object (node);

@@ -51,6 +51,11 @@ typedef struct {
 	guint64			 size_download;
 	guint64			 size_user_data;	/* 0: unknown, as the sizes above */
 	guint64			 size_cache_data;	/* 0: unknown, as the sizes above */
+	/* the download size of the runtime and related apps not installed,
+	 * read only by a job which asked for sizes; unlike the sizes above,
+	 * 0 is a size here: nothing more to download */
+	GsSizeType		 size_download_dependencies_type;
+	guint64			 size_download_dependencies;	/* valid with the type VALID */
 } GsAppInstall;
 
 typedef struct {

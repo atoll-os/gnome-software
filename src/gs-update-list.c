@@ -40,15 +40,6 @@ installed_updates_row_activated_cb (GtkListBox    *list_box,
 	g_signal_emit (self, signals[SIGNAL_SHOW_UPDATE], 0, app);
 }
 
-static void
-gs_update_list_app_state_notify_cb (GsApp *app, GParamSpec *pspec, gpointer user_data)
-{
-	if (gs_app_get_state (app) == GS_APP_STATE_INSTALLED) {
-		GsAppRow *app_row = GS_APP_ROW (user_data);
-		gs_app_row_unreveal (app_row);
-	}
-}
-
 void
 gs_update_list_add_app (GsUpdateList *update_list, GsApp *app)
 {
@@ -65,9 +56,6 @@ gs_update_list_add_app (GsUpdateList *update_list, GsApp *app)
 				    priv->sizegroup_name,
 				    NULL,
 				    NULL);
-	g_signal_connect_object (app, "notify::state",
-	                         G_CALLBACK (gs_update_list_app_state_notify_cb),
-	                         app_row, 0);
 	gtk_widget_set_visible (app_row, TRUE);
 }
 
