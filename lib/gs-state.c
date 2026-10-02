@@ -2580,9 +2580,10 @@ record_is_downloaded_upgrade (const GsState     *state,
 
 /* The updates changed from @old_keys to @new_keys: a downloaded distro
  * upgrade may lack what the new updates bring, so it is available to be
- * downloaded again (ARCHITECTURE.md, 8.1), as an operation would report.
- * The plugins' objects are not touched: a list carries no presence over
- * the one an operation reported (5.3). */
+ * downloaded again (ARCHITECTURE.md, 8.4), as an operation would report.
+ * The plugin's object is told too (GS_COMMAND_RESET_UPGRADE): a plugin
+ * which recovers the object's state after a failed or cancelled download
+ * would otherwise recover the stale download, and a lookup would read it. */
 static void
 invalidate_downloaded_upgrades (const GsState *state,
 				GsPatch       *patch,
@@ -2615,6 +2616,7 @@ invalidate_downloaded_upgrades (const GsState *state,
 		gs_patch_get_gens (patch, state, record->source, &gens);
 		patch_report_install (state, patch, record, record->key, record->kind, record->source,
 				      record->install, GS_APP_STATE_AVAILABLE, &gens);
+		patch_add_command (patch, GS_COMMAND_RESET_UPGRADE, record->source, record->key, 0);
 	}
 }
 
