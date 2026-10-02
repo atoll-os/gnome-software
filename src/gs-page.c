@@ -47,23 +47,6 @@ gs_page_get_shell (GsPage *page)
 	return priv->shell;
 }
 
-/**
- * gs_page_get_store:
- * @page: a #GsPage
- *
- * Returns: (transfer none) (nullable): the store of the page's plugin
- *   loader, or %NULL before gs_page_setup()
- */
-GsStore *
-gs_page_get_store (GsPage *page)
-{
-	GsPagePrivate *priv = gs_page_get_instance_private (page);
-
-	if (priv->plugin_loader == NULL)
-		return NULL;
-	return gs_plugin_loader_get_store (priv->plugin_loader);
-}
-
 typedef struct {
 	GsApp		*app;
 	GsPage		*page;
@@ -287,10 +270,11 @@ gs_page_post_intent (GsPageHelper *helper,
 {
 	GsPagePrivate *priv = gs_page_get_instance_private (helper->page);
 	GsStore *store = gs_plugin_loader_get_store (priv->plugin_loader);
-	g_autoptr(GRefString) key = gs_app_key_for_app (helper->app);
-	GPtrArray *keys;
+	g_autoptr(GPtrArray) keys = NULL;
 
-	if (key == NULL) {
+	/* the operation runs on the page's object, as it did before */
+	keys = gs_store_post_intent_for_apps (store, kind, &helper->app, 1);
+	if (keys == NULL) {
 		g_warning ("cannot operate on %s, it has no unique ID", gs_app_get_id (helper->app));
 		gs_page_helper_free (helper);
 		return;
@@ -303,13 +287,6 @@ gs_page_post_intent (GsPageHelper *helper,
 				  G_CALLBACK (operation_finished_cb), NULL);
 	}
 	g_hash_table_replace (follow_ups, helper->app, helper);
-
-	/* the operation runs on the page's object, as it did before */
-	gs_store_note_object (store, key, helper->app);
-
-	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
-	g_ptr_array_add (keys, g_ref_string_acquire (key));
-	gs_store_post (store, gs_msg_new_intent (kind, keys, 0));
 }
 
 /**

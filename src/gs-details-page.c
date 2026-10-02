@@ -154,6 +154,9 @@ struct _GsDetailsPage
 	GRefString		*watched_key;  /* (owned) (nullable) */
 	gboolean		 slow_watched;
 	gboolean		 slow_wanted;
+	/* the page was given another app to show, whose object the store
+	 * refines for the needs once the page watches them */
+	gboolean		 subject_changed;
 	/* the status of the needs when the page last looked, to tell what
 	 * arrived since */
 	GsNeedStatus		 fast_status;
@@ -1984,7 +1987,7 @@ gs_details_page_refresh_addons (GsDetailsPage *self)
 		if (gs_app_has_quirk (addon, GS_APP_QUIRK_HIDE_EVERYWHERE))
 			continue;
 
-		row = gs_app_addon_row_new (addon);
+		row = gs_app_addon_row_new (addon, self->store);
 
 		gtk_widget_set_sensitive (row, sensitive);
 
@@ -2243,18 +2246,6 @@ gs_details_page_cancel_jobs (GsDetailsPage *self)
 	g_cancellable_connect (self->cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
 }
 
-/* The store refines the page's app for its needs (ARCHITECTURE.md, 6.6):
- * its object of the app's key is the one the page shows */
-static void
-gs_details_page_note_app (GsDetailsPage *self,
-			  GsApp         *app)
-{
-	g_autoptr(GRefString) key = gs_app_key_for_app (app);
-
-	if (key != NULL)
-		gs_store_note_object (self->store, key, app);
-}
-
 /* Takes the store's object of the page's key as the app shown: the one the
  * store refined for the page's needs, which may be another object of the
  * same app than the one shown so far, as a list made its own */
@@ -2280,7 +2271,7 @@ static void
 gs_details_page_switch_source (GsDetailsPage *self,
 			       GsApp         *app)
 {
-	gs_details_page_note_app (self, app);
+	self->subject_changed = TRUE;
 	_set_app (self, app);
 }
 
@@ -2445,7 +2436,10 @@ gs_details_page_need_changed (GsDetailsPage *self)
  * (ARCHITECTURE.md, 6.6): its fast fields, and the slow ones once the fast
  * ones arrived. The store asks for them again whenever they go stale, as
  * new metadata or an operation on the app came, so the page never loads
- * its app itself. */
+ * its app itself. The store refines the object the page was given for
+ * them, so another object of the same key is watched again; the new
+ * watches go before the old ones end, so that a need watched throughout
+ * is not dropped in between. */
 static void
 gs_details_page_update_needs (GsDetailsPage *self)
 {
@@ -2458,27 +2452,34 @@ gs_details_page_update_needs (GsDetailsPage *self)
 		key = gs_app_handle_get_key (self->handle);
 	slow = key != NULL && self->slow_wanted;
 
-	if (key != self->watched_key) {
-		if (self->watched_key != NULL) {
-			gs_store_unwatch_need (self->store, self->watched_key, GS_DETAILS_PAGE_FAST_NEED,
-					       FALSE, GS_NEED_PRIORITY_FOCUS);
-			if (self->slow_watched)
-				gs_store_unwatch_need (self->store, self->watched_key, GS_DETAILS_PAGE_SLOW_NEED,
-						       FALSE, GS_NEED_PRIORITY_FOCUS);
-		}
-		g_clear_pointer (&self->watched_key, g_ref_string_release);
+	if (key != self->watched_key || (key != NULL && self->subject_changed)) {
+		g_autoptr(GRefString) old_key = g_steal_pointer (&self->watched_key);
+		gboolean old_slow = self->slow_watched;
+
 		self->slow_watched = FALSE;
 		if (key != NULL) {
 			self->watched_key = g_ref_string_acquire (key);
-			gs_store_watch_need (self->store, key, GS_DETAILS_PAGE_FAST_NEED,
+			self->subject_changed = FALSE;
+			gs_store_watch_need (self->store, key, self->app, GS_DETAILS_PAGE_FAST_NEED,
 					     FALSE, GS_NEED_PRIORITY_FOCUS);
+			if (slow)
+				gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED,
+						     FALSE, GS_NEED_PRIORITY_FOCUS);
+			self->slow_watched = slow;
+		}
+		if (old_key != NULL) {
+			gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_FAST_NEED,
+					       FALSE, GS_NEED_PRIORITY_FOCUS);
+			if (old_slow)
+				gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_SLOW_NEED,
+						       FALSE, GS_NEED_PRIORITY_FOCUS);
 		}
 	}
 
 	if (key == NULL || slow == self->slow_watched)
 		return;
 	if (slow)
-		gs_store_watch_need (self->store, key, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
+		gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
 	else
 		gs_store_unwatch_need (self->store, key, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
 	self->slow_watched = slow;
@@ -2496,7 +2497,7 @@ gs_details_page_set_subject (GsDetailsPage *self,
 	self->fast_status = GS_NEED_STATUS_NEVER;
 	self->slow_status = GS_NEED_STATUS_NEVER;
 	if (needs && app != NULL)
-		gs_details_page_note_app (self, app);
+		self->subject_changed = TRUE;
 	_set_app (self, app);
 
 	/* the same app may have a key only now */
@@ -3877,9 +3878,46 @@ gs_details_page_describe_pending_ui (GsDetailsPage *self,
 		json_builder_add_string_value (builder, "uninstall");
 }
 
+/* The rows of the addons the page shows, in the order they are shown; each
+ * describes what it shows */
+static void
+gs_details_page_describe_addons_ui (GsDetailsPage *self,
+                                    JsonBuilder   *builder)
+{
+	json_builder_set_member_name (builder, "addons");
+	json_builder_begin_array (builder);
+	for (GtkWidget *child = gtk_widget_get_first_child (self->list_box_addons);
+	     child != NULL; child = gtk_widget_get_next_sibling (child)) {
+		if (!GS_IS_APP_ADDON_ROW (child))
+			continue;
+		json_builder_begin_object (builder);
+		gs_app_addon_row_describe_ui (GS_APP_ADDON_ROW (child), builder);
+		json_builder_end_object (builder);
+	}
+	json_builder_end_array (builder);
+}
+
+/* Presses the button of the row of the addon @id */
+static gboolean
+gs_details_page_click_addon_ui (GsDetailsPage *self,
+                                const gchar   *id)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (self->list_box_addons);
+	     child != NULL; child = gtk_widget_get_next_sibling (child)) {
+		GsAppAddonRow *row;
+
+		if (!GS_IS_APP_ADDON_ROW (child))
+			continue;
+		row = GS_APP_ADDON_ROW (child);
+		if (g_strcmp0 (gs_app_get_id (gs_app_addon_row_get_addon (row)), id) == 0)
+			return gs_app_addon_row_click_ui (row);
+	}
+	return FALSE;
+}
+
 /* Adds what the page shows to the object being built, for the UI trace of
  * the flow tests: the stack, the header buttons in the order they appear,
- * the progress, and the jobs pending for the app */
+ * the progress, the jobs pending for the app and the rows of its addons */
 void
 gs_details_page_describe_ui (GsDetailsPage *self,
                              JsonBuilder   *builder)
@@ -3935,12 +3973,18 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 	json_builder_begin_array (builder);
 	gs_details_page_describe_pending_ui (self, builder);
 	json_builder_end_array (builder);
+
+	gs_details_page_describe_addons_ui (self, builder);
 }
 
 gboolean
 gs_details_page_click_ui (GsDetailsPage *self,
                           const gchar   *button)
 {
+	/* addon:ID, the button of the row of that addon */
+	if (g_str_has_prefix (button, "addon:"))
+		return gs_details_page_click_addon_ui (self, button + strlen ("addon:"));
+
 	if (gs_details_page_get_state (self) != GS_DETAILS_PAGE_STATE_READY)
 		return FALSE;
 

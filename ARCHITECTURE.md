@@ -800,7 +800,8 @@ the key meanwhile does not end it. An entry no view watches is dropped
 once what it read is stale.
 
 ```c
-void	gs_store_watch_need	(GsStore *self, GRefString *key, GsPluginRefineRequireFlags flags,
+void	gs_store_watch_need	(GsStore *self, GRefString *key, GsApp *app,
+				 GsPluginRefineRequireFlags flags,
 				 gboolean lookup_state, GsNeedPriority priority);
 void	gs_store_unwatch_need	(GsStore *self, GRefString *key, GsPluginRefineRequireFlags flags,
 				 gboolean lookup_state, GsNeedPriority priority);
@@ -889,7 +890,11 @@ the end of a job, and that no page ever reads one again.
   `GHashTable` from key to the `GsApp` a plugin last returned for that key.
   When the store runs a job for a key (a refine, an operation), it passes
   that object, exactly as a page passes its object today. Views never read
-  it.
+  it, and never note one into it themselves: a view whose object a job is
+  to run on hands it to the call which asks for the job,
+  `gs_store_post_intent_for_apps()` for an operation and
+  `gs_store_watch_need()` for the refines of a need, which note it before
+  they post.
 - **Snapshots at the end of a job.** The 17 job classes keep their
   fan-out, merging, deduplication and filtering. At their end they call
   `gs_app_snapshot_facts()` for each result on the worker, which takes the
@@ -1046,6 +1051,13 @@ download and the updates page for the upgrade's jobs, reads it from
 `gs_page_install_app()`, `gs_page_update_app()` and `gs_page_remove_app()`
 in `gs-page.c` are the entry points every page uses. In stage 3 they
 dispatch intents, so pages that have not moved yet take the same path.
+Every intent for apps goes through one store call, which notes each
+object as the one its job runs on (7.1) and posts the keys:
+
+```c
+GPtrArray	*gs_store_post_intent_for_apps	(GsStore *self, GsIntentKind kind,
+						 GsApp * const *apps, guint n_apps);
+```
 
 | Intent | Reducer |
 |---|---|
