@@ -188,9 +188,8 @@ section_for_update (AsComponentKind kind,
  * rather than the state an operation gives the object; while the record
  * is not an update, the state derived from it and the key's job.
  *
- * A result can list keys before the store has their records: a load
- * which posted its keys only, until the records of its objects are
- * posted. The derived state is then unknown, which is no update at all,
+ * A result can list keys before the store has their records, until
+ * they are posted. The derived state is then unknown, which is no update at all,
  * and must not put a live update into the offline section, under
  * Requires Restart and with Restart & Update; the object @app the result
  * listed says what the update is, as it always does upstream. */

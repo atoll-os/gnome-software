@@ -1197,8 +1197,15 @@ These are estimates; the merge gate measures the real ones.
   they gave the store a record of nearly every app of the catalogue at
   startup (about 3,000: 1.8 MB of heap, and the fragmentation of their
   allocations).
-  Tiles of a prefetched category show the object's state until a job
-  gives the store a record of the app.
+  The background prefetch of a category's list (15.2) is not one of
+  these: it posts its apps' records with its result, as any list does. A
+  keys-only prefetch, which noted the objects and promoted them to records
+  when a view showed the result, was tried and removed. Measured: the
+  records of the prefetched catalogue are now built at startup, which
+  costs 2 to 3 MB of private memory at the peak (95-96 to 97-99 MB), and
+  opening Games finds them already posted and so skips the second list
+  job (first tiles 115 ms to 66 ms, startup and search unchanged within
+  noise).
 - **Diff and notify.** The diff over 763 keys takes microseconds. An update
   of 20 apps makes at most 20 splices for a list of any length, where today
   it rebuilds the page. Notify is one burst per changed handle that exists,

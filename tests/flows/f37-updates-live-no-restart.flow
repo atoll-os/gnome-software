@@ -3,8 +3,7 @@
 # and updates them all: no row is ever in the Requires Restart section,
 # whose button is Restart & Update, and nothing reboots or notifies that a
 # restart is needed. The page used to show the updates there while the
-# store knew their keys but not yet their records, between a list which
-# posted the keys only and the records of its objects.
+# store knew their keys but not yet their records.
 
 mark load
 mode updates
