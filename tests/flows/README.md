@@ -268,8 +268,8 @@ The flows
 | F31 details during a rebuild of the silo | the details page opened after an install waiting for the silo to be built again for the installed app (real Flatpak) |
 | F32 uninstall shown while it runs | an app shown available, with Install, on the details and Installed pages as soon as the operation on it is done, while its uninstall job still runs |
 | F35 details from a file and a link (real Flatpak) | the details page of a Flatpak bundle, or of an appstream:// link, not shown, shown as failed, or shown with Cancel, as the page loads the app first without a key |
-| F35 install an addon | the row of an addon on the details page not showing its install or its progress, or showing Install again after it |
-| F35 live updates never ask for a restart | a live update, such as every Flatpak update, shown under Requires Restart with Restart & Update while the store has its key but not yet its record; a reboot or a restart-required notification after updating live updates |
+| F36 install an addon | the row of an addon on the details page not showing its install or its progress, or showing Install again after it |
+| F37 live updates never ask for a restart | a live update, such as every Flatpak update, shown under Requires Restart with Restart & Update while the store has its key but not yet its record; a reboot or a restart-required notification after updating live updates |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

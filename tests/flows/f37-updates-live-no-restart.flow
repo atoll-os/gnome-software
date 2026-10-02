@@ -1,4 +1,4 @@
-# F35: live updates, as every Flatpak update is, never ask for a restart.
+# F37: live updates, as every Flatpak update is, never ask for a restart.
 # The page lists the updates, which change while it loads them, as in F16,
 # and updates them all: no row is ever in the Requires Restart section,
 # whose button is Restart & Update, and nothing reboots or notifies that a

@@ -1,4 +1,4 @@
-# F35: install an addon from the details page of its app. The addon's row
+# F36: install an addon from the details page of its app. The addon's row
 # shows the install while it runs, with its progress, and then the button
 # to remove the addon, without the install button coming back.
 
