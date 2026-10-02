@@ -184,6 +184,25 @@ msg_from_json (JsonObject *obj)
 	if (g_strcmp0 (type, "unwatch") == 0)
 		return gs_msg_new_unwatch (json_object_get_string_member (obj, "query"),
 					   json_object_get_int_member (obj, "priority"));
+	if (g_strcmp0 (type, "load") == 0) {
+		g_autoptr(GRefString) subject = NULL;
+
+		if (json_object_has_member (obj, "subject"))
+			subject = g_ref_string_new_intern (json_object_get_string_member (obj, "subject"));
+		return gs_msg_new_load (json_object_get_int_member (obj, "op"),
+					json_object_get_string_member (obj, "key"),
+					json_object_get_int_member (obj, "deps"),
+					subject,
+					json_object_get_boolean_member (obj, "flag"));
+	}
+	if (g_strcmp0 (type, "key-moved") == 0) {
+		g_autoptr(GRefString) from = g_ref_string_new_intern (json_object_get_string_member (obj, "key"));
+		g_autoptr(GRefString) to = NULL;
+
+		if (json_object_has_member (obj, "to"))
+			to = g_ref_string_new_intern (json_object_get_string_member (obj, "to"));
+		return gs_msg_new_key_moved (from, to);
+	}
 	if (g_strcmp0 (type, "source-changed") == 0)
 		return gs_msg_new_source_changed_by (source, json_object_get_int_member (obj, "what"),
 						     json_object_get_int_member_with_default (obj, "cause", source));

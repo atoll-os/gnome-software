@@ -879,6 +879,20 @@ store_committed_cb (GsStore  *store,
 			json_builder_set_member_name (builder, "priority");
 			json_builder_add_int_value (builder, msg->watch.priority);
 			break;
+		case GS_MSG_LOAD:
+			json_builder_set_member_name (builder, "key");
+			json_builder_add_string_value (builder, msg->load.key);
+			json_builder_set_member_name (builder, "op");
+			json_builder_add_int_value (builder, msg->load.op);
+			json_builder_set_member_name (builder, "deps");
+			json_builder_add_int_value (builder, msg->load.deps);
+			if (msg->load.subject != NULL) {
+				json_builder_set_member_name (builder, "subject");
+				json_builder_add_string_value (builder, msg->load.subject);
+			}
+			json_builder_set_member_name (builder, "flag");
+			json_builder_add_boolean_value (builder, msg->load.flag);
+			break;
 		case GS_MSG_KEY_MOVED:
 			json_builder_set_member_name (builder, "key");
 			json_builder_add_string_value (builder, msg->moved.from);
