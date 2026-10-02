@@ -119,7 +119,7 @@ typedef struct {
 	GsPluginRefineRequireFlags	 flags;
 	gboolean			 lookup_state;
 	GsGens				 sums;	/* the sums of the sources' generations when asked for */
-	guint				 ops;	/* the entry's @ops when asked for */
+	guint				 serial_at;	/* the entry's @serial when asked for */
 } GsNeedRefine;
 
 /* A need a view watches: asked for again whenever it goes stale */
@@ -130,28 +130,62 @@ typedef struct {
 	guint				 n_watchers;
 } GsNeedWatch;
 
-/* What the needs of the views know of one key (ARCHITECTURE.md, 6.6): the
- * fields a refine read, whether that is stale, the refines which run and
- * the needs views watch. The record says what the fields are, as far as it
- * holds them; this says what was read, also of the fields it does not
- * hold, such as the reviews. Immutable once published; the reducer
- * replaces it. */
-typedef struct {
-	gatomicrefcount			 ref_count;
-	GRefString			*key;
-	GsPluginRefineRequireFlags	 answered;	/* read since the entry was last stale */
-	GsPluginRefineRequireFlags	 ever;		/* read by any refine */
-	GsPluginRefineRequireFlags	 failed;	/* asked for by a refine which failed, since
-							 * the entry was last stale and not read since */
-	gboolean			 stale;		/* the metadata changed, or an operation on the
-							 * key ended, since @answered was asked for */
-	guint				 ops;		/* operations on the key which ended */
-	GArray				*running;	/* (element-type GsNeedRefine) */
-	GArray				*watches;	/* (element-type GsNeedWatch) */
-} GsNeedEntry;
+/* What a view asks the store for (ARCHITECTURE.md, 6.7): a request. The
+ * state keeps one table of them, found by kind and key; what is common to
+ * every kind, being watched, going stale, running and ending, is reduced
+ * once for all of them, and only what a kind answers is its own. A
+ * request is immutable once published; the reducer replaces it. */
+typedef enum {
+	GS_REQUEST_NEED,	/* the fields views need of an app (6.6); @key is the app's */
+} GsRequestKind;
 
-GsNeedEntry		*gs_need_entry_ref	(GsNeedEntry		*entry);
-void			 gs_need_entry_unref	(GsNeedEntry		*entry);
+/* What the table finds a request by */
+typedef struct {
+	GsRequestKind	 kind;
+	GRefString	*key;
+} GsRequestId;
+
+typedef struct _GsRequest GsRequest;
+
+struct _GsRequest {
+	union {
+		GsRequestId	 id;
+		struct {
+			GsRequestKind	 kind;
+			GRefString	*key;
+		};
+	};
+	gatomicrefcount	 ref_count;
+	guint		 serial;	/* increases when what it read changed otherwise than
+					 * by a generation: an operation on its app ended */
+	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views watching it, per priority */
+	guint64		 last_used;	/* when a view last used it, to prune */
+	union {
+		/* GS_REQUEST_NEED: the fields a refine read, whether that is
+		 * stale, the refines which run and the needs views watch. The
+		 * record says what the fields are, as far as it holds them;
+		 * this says what was read, also of the fields it does not
+		 * hold, such as the reviews. */
+		struct {
+			GsPluginRefineRequireFlags	 answered;	/* read since it was last stale */
+			GsPluginRefineRequireFlags	 ever;		/* read by any refine */
+			GsPluginRefineRequireFlags	 failed_fields;	/* asked for by a refine which
+									 * failed, since it was last
+									 * stale and not read since */
+			gboolean			 stale;		/* the metadata changed, or an
+									 * operation on the key ended,
+									 * since @answered was asked for */
+			GArray				*running;	/* (element-type GsNeedRefine) */
+			GArray				*watches;	/* (element-type GsNeedWatch) */
+		};
+	};
+};
+
+/* What the needs of the views know of one key */
+typedef GsRequest GsNeedEntry;
+
+GsRequest		*gs_request_ref		(GsRequest		*request);
+void			 gs_request_unref	(GsRequest		*request);
 GsNeedStatus		 gs_need_entry_get_status	(const GsNeedEntry	*entry,
 							 GsPluginRefineRequireFlags flags);
 
@@ -186,7 +220,9 @@ typedef struct _GsPatch GsPatch;
 
 /* What a commit changed. */
 typedef struct {
-	GPtrArray	*keys;		/* (element-type GRefString), records replaced, or in a changed job */
+	GPtrArray	*keys;		/* (element-type GRefString), records replaced, in a changed
+					 * job, or whose need entry was replaced */
+	GArray		*requests;	/* (element-type GsRequestId), requests replaced or removed */
 	GPtrArray	*queries;	/* (element-type utf8), result sets replaced */
 	GArray		*sources;	/* (element-type GsSourceId), generations increased */
 	guint		 job_kinds;	/* a bit (1 << GsJobKind) per kind of job added or removed */
@@ -229,6 +265,9 @@ GsResultStatus		 gs_state_get_result_status	(const GsState		*state,
 							 const gchar		*query);
 const GsNeedEntry	*gs_state_lookup_need	(const GsState		*state,
 						 GRefString		*key);
+const GsRequest		*gs_state_lookup_request	(const GsState		*state,
+							 GsRequestKind		 kind,
+							 const gchar		*key);
 const GsLoad		*gs_state_lookup_load	(const GsState		*state,
 						 const gchar		*key);
 gboolean		 gs_state_load_is_running	(const GsState		*state,
@@ -287,7 +326,7 @@ void			 gs_reduce		(const GsState		*state,
 						 GsPatch		*patch);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsResultSet, gs_result_set_unref)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsNeedEntry, gs_need_entry_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsRequest, gs_request_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsState, gs_state_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsPatch, gs_patch_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsChangeset, gs_changeset_free)

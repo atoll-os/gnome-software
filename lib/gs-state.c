@@ -15,7 +15,8 @@ struct _GsState {
 	GHashTable	*results;	/* (owned) utf8 query → (owned) GsResultSet */
 	GArray		*sources;	/* (owned) (element-type GsGens), indexed by GsSourceId */
 	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord */
-	GHashTable	*needs;		/* (owned) GRefString key → (owned) GsNeedEntry */
+	GHashTable	*requests;	/* (owned) GsRequestId → (owned) GsRequest, keyed by
+					 * the request's own id */
 	GHashTable	*tails;		/* (owned) guint64 id → source + 1, of the operation jobs
 					 * whose tail runs (reduce_job_finished()) */
 	GHashTable	*loads;		/* (owned) utf8 key → (owned) GsLoad */
@@ -34,11 +35,11 @@ struct _GsPatch {
 	GHashTable	*results;	/* (owned) utf8 query → (owned) GsResultSet, or result_removed */
 	GHashTable	*gens;		/* (owned) GsSourceId → (owned) GsGens */
 	GHashTable	*jobs;		/* (owned) guint64 id → (owned) GsJobRecord, or job_removed */
-	GHashTable	*needs;		/* (owned) GRefString key → (owned) GsNeedEntry, or
-					 * &need_removed */
-	GHashTable	*refines;	/* GRefString key → (unowned) GsCommand, the refine the
-					 * batch asks for the needs of the key, until it is
-					 * committed (patch_add_need_refine()) */
+	GHashTable	*requests;	/* (owned) GsRequestId → (owned) GsRequest, or
+					 * &request_removed */
+	GHashTable	*asked;		/* (owned) GsRequestId → (unowned) GsCommand, what the
+					 * batch asks for a request, until it is committed:
+					 * a second ask merges into it (patch_find_asked()) */
 	GHashTable	*tails;		/* (owned) guint64 id → source + 1, or NULL to remove it */
 	GHashTable	*loads;		/* (owned) utf8 key → (owned) GsLoad, or load_removed */
 	GHashTable	*forwards;	/* (owned) GRefString key → (owned) GRefString, or
@@ -63,8 +64,8 @@ static GsLoad load_removed;
 /* The value of a forward the patch removes. */
 static gchar forward_removed;
 
-/* The value of a need entry the patch removes. */
-static GsNeedEntry need_removed;
+/* The value of a request the patch removes. */
+static GsRequest request_removed;
 
 static void
 forward_value_free (gpointer value)
@@ -80,59 +81,165 @@ job_id_key (guint64 id)
 }
 
 /* ------------------------------------------------------------------------ */
-/* need entries (ARCHITECTURE.md, 6.6) */
+/* requests (ARCHITECTURE.md, 6.7) */
 
-static GsNeedEntry *
-need_entry_new (GRefString *key)
+static guint
+request_id_hash (gconstpointer key)
 {
-	GsNeedEntry *entry = g_new0 (GsNeedEntry, 1);
+	const GsRequestId *id = key;
 
-	g_atomic_ref_count_init (&entry->ref_count);
-	entry->key = g_ref_string_acquire (key);
-	entry->running = g_array_new (FALSE, FALSE, sizeof (GsNeedRefine));
-	entry->watches = g_array_new (FALSE, FALSE, sizeof (GsNeedWatch));
-	return entry;
+	return g_str_hash (id->key) + id->kind;
 }
 
-/* An unpublished copy of @old, for the reducer to change */
-static GsNeedEntry *
-need_entry_copy (const GsNeedEntry *old)
+static gboolean
+request_id_equal (gconstpointer a,
+		  gconstpointer b)
 {
-	GsNeedEntry *entry = need_entry_new (old->key);
+	const GsRequestId *ia = a, *ib = b;
 
-	entry->answered = old->answered;
-	entry->ever = old->ever;
-	entry->failed = old->failed;
-	entry->stale = old->stale;
-	entry->ops = old->ops;
-	g_array_append_vals (entry->running, old->running->data, old->running->len);
-	g_array_append_vals (entry->watches, old->watches->data, old->watches->len);
-	return entry;
+	return ia->kind == ib->kind && (ia->key == ib->key || g_str_equal (ia->key, ib->key));
 }
 
-GsNeedEntry *
-gs_need_entry_ref (GsNeedEntry *entry)
+static GsRequestId *
+request_id_new (const GsRequestId *id)
 {
-	g_atomic_ref_count_inc (&entry->ref_count);
-	return entry;
-}
+	GsRequestId *copy = g_new (GsRequestId, 1);
 
-void
-gs_need_entry_unref (GsNeedEntry *entry)
-{
-	if (!g_atomic_ref_count_dec (&entry->ref_count))
-		return;
-	g_ref_string_release (entry->key);
-	g_array_unref (entry->running);
-	g_array_unref (entry->watches);
-	g_free (entry);
+	copy->kind = id->kind;
+	copy->key = g_ref_string_acquire (id->key);
+	return copy;
 }
 
 static void
-need_value_free (gpointer value)
+request_id_free (gpointer data)
 {
-	if (value != &need_removed)
-		gs_need_entry_unref (value);
+	GsRequestId *id = data;
+
+	g_ref_string_release (id->key);
+	g_free (id);
+}
+
+static void
+request_id_clear (gpointer data)
+{
+	g_ref_string_release (((GsRequestId *) data)->key);
+}
+
+static GsRequest *
+request_new (GsRequestKind  kind,
+	     GRefString    *key)
+{
+	GsRequest *request = g_new0 (GsRequest, 1);
+
+	g_atomic_ref_count_init (&request->ref_count);
+	request->kind = kind;
+	request->key = g_ref_string_acquire (key);
+	switch (kind) {
+	case GS_REQUEST_NEED:
+		request->running = g_array_new (FALSE, FALSE, sizeof (GsNeedRefine));
+		request->watches = g_array_new (FALSE, FALSE, sizeof (GsNeedWatch));
+		break;
+	default:
+		g_assert_not_reached ();
+	}
+	return request;
+}
+
+/* An unpublished copy of @old, for the reducer to change */
+static GsRequest *
+request_copy (const GsRequest *old)
+{
+	GsRequest *request = g_memdup2 (old, sizeof (GsRequest));
+
+	g_atomic_ref_count_init (&request->ref_count);
+	g_ref_string_acquire (request->key);
+	switch (old->kind) {
+	case GS_REQUEST_NEED:
+		request->running = g_array_copy (old->running);
+		request->watches = g_array_copy (old->watches);
+		break;
+	default:
+		g_assert_not_reached ();
+	}
+	return request;
+}
+
+GsRequest *
+gs_request_ref (GsRequest *request)
+{
+	g_atomic_ref_count_inc (&request->ref_count);
+	return request;
+}
+
+void
+gs_request_unref (GsRequest *request)
+{
+	if (!g_atomic_ref_count_dec (&request->ref_count))
+		return;
+	g_ref_string_release (request->key);
+	switch (request->kind) {
+	case GS_REQUEST_NEED:
+		g_array_unref (request->running);
+		g_array_unref (request->watches);
+		break;
+	default:
+		g_assert_not_reached ();
+	}
+	g_free (request);
+}
+
+static void
+request_value_free (gpointer value)
+{
+	if (value != &request_removed)
+		gs_request_unref (value);
+}
+
+/* How many views watch @request, at any priority */
+static guint
+request_get_n_watchers (const GsRequest *request)
+{
+	guint n = 0;
+
+	for (guint i = 0; i < GS_QUERY_PRIORITY_LAST; i++)
+		n += request->n_watchers[i];
+	return n;
+}
+
+/* Whether something asked for for @request has not ended */
+static gboolean
+request_is_busy (const GsRequest *request)
+{
+	switch (request->kind) {
+	case GS_REQUEST_NEED:
+		return request->running->len > 0;
+	default:
+		g_assert_not_reached ();
+	}
+}
+
+/* Whether the state may drop @request: no view watches it, nothing runs
+ * for it, and its kind keeps nothing of it: a need entry keeps a failure,
+ * and fields read which are not stale */
+static gboolean
+request_is_prunable (const GsRequest *request)
+{
+	if (request_get_n_watchers (request) > 0 || request_is_busy (request))
+		return FALSE;
+	switch (request->kind) {
+	case GS_REQUEST_NEED:
+		return request->failed_fields == 0 && (request->stale || request->answered == 0);
+	default:
+		g_assert_not_reached ();
+	}
+}
+
+/* How many prunable requests of @kind the state keeps, the least recently
+ * used dropped first */
+static guint
+request_kind_keeps (GsRequestKind kind)
+{
+	return 0;
 }
 
 /**
@@ -166,7 +273,7 @@ gs_need_entry_get_status (const GsNeedEntry          *entry,
 	/* read before it went stale, and not asked for since */
 	if ((entry->ever & flags) == flags)
 		return GS_NEED_STATUS_READY;
-	if (entry->failed & missing)
+	if (entry->failed_fields & missing)
 		return GS_NEED_STATUS_FAILED;
 	return GS_NEED_STATUS_NEVER;
 }
@@ -492,9 +599,8 @@ gs_state_new (void)
 						(GDestroyNotify) gs_result_set_unref);
 	state->sources = g_array_new (FALSE, TRUE, sizeof (GsGens));
 	state->jobs = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, job_value_free);
-	state->needs = g_hash_table_new_full (g_direct_hash, g_direct_equal,
-					      (GDestroyNotify) g_ref_string_release,
-					      (GDestroyNotify) gs_need_entry_unref);
+	state->requests = g_hash_table_new_full (request_id_hash, request_id_equal, NULL,
+						 (GDestroyNotify) gs_request_unref);
 	state->tails = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
 	state->loads = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) load_free);
 	state->forwards = g_hash_table_new_full (g_direct_hash, g_direct_equal,
@@ -514,7 +620,7 @@ gs_state_free (GsState *state)
 	g_hash_table_unref (state->results);
 	g_array_unref (state->sources);
 	g_hash_table_unref (state->jobs);
-	g_hash_table_unref (state->needs);
+	g_hash_table_unref (state->requests);
 	g_hash_table_unref (state->tails);
 	g_hash_table_unref (state->loads);
 	g_hash_table_unref (state->forwards);
@@ -589,7 +695,28 @@ const GsNeedEntry *
 gs_state_lookup_need (const GsState *state,
 		      GRefString    *key)
 {
-	return g_hash_table_lookup (state->needs, key);
+	return gs_state_lookup_request (state, GS_REQUEST_NEED, key);
+}
+
+/**
+ * gs_state_lookup_request:
+ * @state: the state
+ * @kind: the kind of request
+ * @key: (nullable): its key
+ *
+ * Returns: (nullable): the request, or %NULL if none asked for it, or the
+ *   state dropped it
+ */
+const GsRequest *
+gs_state_lookup_request (const GsState *state,
+			 GsRequestKind  kind,
+			 const gchar   *key)
+{
+	GsRequestId id = { kind, (GRefString *) key };
+
+	if (key == NULL)
+		return NULL;
+	return g_hash_table_lookup (state->requests, &id);
 }
 
 /**
@@ -986,6 +1113,8 @@ gs_state_apply (GsState *state,
 	changes->queries = g_ptr_array_new_with_free_func (g_free);
 	changes->sources = g_array_new (FALSE, FALSE, sizeof (GsSourceId));
 	changes->loads = g_ptr_array_new_with_free_func (g_free);
+	changes->requests = g_array_new (FALSE, FALSE, sizeof (GsRequestId));
+	g_array_set_clear_func (changes->requests, request_id_clear);
 	changes->moved = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 
 	g_hash_table_iter_init (&iter, patch->records);
@@ -1036,20 +1165,24 @@ gs_state_apply (GsState *state,
 	}
 	g_hash_table_remove_all (patch->jobs);
 
-	/* the handle of a key shows the status of its needs */
-	g_hash_table_iter_init (&iter, patch->needs);
+	g_hash_table_iter_init (&iter, patch->requests);
 	while (g_hash_table_iter_next (&iter, &k, &v)) {
-		if (v == &need_removed)
-			g_hash_table_remove (state->needs, k);
+		const GsRequestId *id = k;
+		GsRequestId changed = { id->kind, g_ref_string_acquire (id->key) };
+
+		if (v == &request_removed)
+			g_hash_table_remove (state->requests, id);
 		else
-			g_hash_table_replace (state->needs, g_ref_string_acquire (k), gs_need_entry_ref (v));
-		if (!g_ptr_array_find (changes->keys, k, NULL))
-			g_ptr_array_add (changes->keys, g_ref_string_acquire (k));
+			g_hash_table_replace (state->requests, &((GsRequest *) v)->id, gs_request_ref (v));
+		g_array_append_val (changes->requests, changed);
+		/* the handle of a key shows the status of its needs */
+		if (id->kind == GS_REQUEST_NEED && !g_ptr_array_find (changes->keys, id->key, NULL))
+			g_ptr_array_add (changes->keys, g_ref_string_acquire (id->key));
 	}
-	g_hash_table_remove_all (patch->needs);
-	/* the refines asked for are handed out with this commit's commands:
-	 * a later batch asks for its own */
-	g_hash_table_remove_all (patch->refines);
+	g_hash_table_remove_all (patch->requests);
+	/* what the batch asked for is handed out with this commit's
+	 * commands: a later batch asks for its own */
+	g_hash_table_remove_all (patch->asked);
 
 	/* a tail changes nothing a view shows */
 	g_hash_table_iter_init (&iter, patch->tails);
@@ -1150,6 +1283,7 @@ void
 gs_changeset_free (GsChangeset *changes)
 {
 	g_ptr_array_unref (changes->loads);
+	g_array_unref (changes->requests);
 	g_ptr_array_unref (changes->moved);
 	g_ptr_array_unref (changes->keys);
 	g_ptr_array_unref (changes->queries);
@@ -1171,10 +1305,9 @@ gs_patch_new (void)
 	patch->results = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, result_value_free);
 	patch->gens = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_free);
 	patch->jobs = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, job_value_free);
-	patch->needs = g_hash_table_new_full (g_direct_hash, g_direct_equal,
-					      (GDestroyNotify) g_ref_string_release,
-					      need_value_free);
-	patch->refines = g_hash_table_new (g_direct_hash, g_direct_equal);
+	patch->requests = g_hash_table_new_full (request_id_hash, request_id_equal,
+						 request_id_free, request_value_free);
+	patch->asked = g_hash_table_new_full (request_id_hash, request_id_equal, request_id_free, NULL);
 	patch->tails = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
 	patch->loads = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, load_value_free);
 	patch->forwards = g_hash_table_new_full (g_direct_hash, g_direct_equal,
@@ -1193,8 +1326,8 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->results);
 	g_hash_table_unref (patch->gens);
 	g_hash_table_unref (patch->jobs);
-	g_hash_table_unref (patch->needs);
-	g_hash_table_unref (patch->refines);
+	g_hash_table_unref (patch->requests);
+	g_hash_table_unref (patch->asked);
 	g_hash_table_unref (patch->tails);
 	g_hash_table_unref (patch->loads);
 	g_hash_table_unref (patch->forwards);
@@ -1209,7 +1342,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       g_hash_table_size (patch->results) == 0 &&
 	       g_hash_table_size (patch->gens) == 0 &&
 	       g_hash_table_size (patch->jobs) == 0 &&
-	       g_hash_table_size (patch->needs) == 0 &&
+	       g_hash_table_size (patch->requests) == 0 &&
 	       g_hash_table_size (patch->tails) == 0 &&
 	       g_hash_table_size (patch->loads) == 0 &&
 	       g_hash_table_size (patch->forwards) == 0 &&
@@ -1995,51 +2128,134 @@ reduce_environment (const GsState *state,
 }
 
 /* ------------------------------------------------------------------------ */
-/* needs (ARCHITECTURE.md, 6.6) */
+/* requests in the patch (ARCHITECTURE.md, 6.7) */
 
-static const GsNeedEntry *
-patch_lookup_need (const GsPatch *patch,
-		   const GsState *state,
-		   GRefString    *key)
+static const GsRequest *
+patch_lookup_request (const GsPatch *patch,
+		      const GsState *state,
+		      GsRequestKind  kind,
+		      const gchar   *key)
 {
-	const GsNeedEntry *entry = g_hash_table_lookup (patch->needs, key);
+	GsRequestId id = { kind, (GRefString *) key };
+	const GsRequest *request = g_hash_table_lookup (patch->requests, &id);
 
-	if (entry == &need_removed)
+	if (request == &request_removed)
 		return NULL;
-	return (entry != NULL) ? entry : gs_state_lookup_need (state, key);
+	return (request != NULL) ? request : gs_state_lookup_request (state, kind, key);
 }
 
-/* The entry of @key as the patch publishes it, created if there is none:
- * an unpublished copy, which the reducer may change until the commit */
-static GsNeedEntry *
-patch_edit_need (GsPatch       *patch,
-		 const GsState *state,
-		 GRefString    *key)
+/* The request of @kind and @key as the patch publishes it, created if
+ * there is none: an unpublished copy, which the reducer may change until
+ * the commit */
+static GsRequest *
+patch_edit_request (GsPatch       *patch,
+		    const GsState *state,
+		    GsRequestKind  kind,
+		    GRefString    *key)
 {
-	GsNeedEntry *entry = g_hash_table_lookup (patch->needs, key);
-	const GsNeedEntry *old;
+	GsRequestId id = { kind, key };
+	GsRequest *request = g_hash_table_lookup (patch->requests, &id);
+	const GsRequest *old;
 
-	if (entry != NULL && entry != &need_removed)
-		return entry;
-	old = (entry == NULL) ? gs_state_lookup_need (state, key) : NULL;
-	entry = (old != NULL) ? need_entry_copy (old) : need_entry_new (key);
-	g_hash_table_replace (patch->needs, g_ref_string_acquire (key), entry);
-	return entry;
+	if (request != NULL && request != &request_removed)
+		return request;
+	old = (request == NULL) ? gs_state_lookup_request (state, kind, key) : NULL;
+	request = (old != NULL) ? request_copy (old) : request_new (kind, key);
+	g_hash_table_replace (patch->requests, request_id_new (&id), request);
+	return request;
 }
 
-/* Drops @entry, the patch's, once it knows nothing worth keeping: no
- * view watches it, no refine of it runs, none failed, and what it read is
- * stale or nothing. @entry is freed. */
+/* The command the batch asked for for the request @id, if any: what asks
+ * for it again in the same batch merges into it */
+static GsCommand *
+patch_find_asked (const GsPatch     *patch,
+		  const GsRequestId *id)
+{
+	return g_hash_table_lookup (patch->asked, id);
+}
+
+/* @command, which the batch asks for for the request @id, is the one
+ * patch_find_asked() finds until the commit */
 static void
-need_maybe_prune (GsPatch     *patch,
-		  GsNeedEntry *entry)
+patch_add_asked (GsPatch           *patch,
+		 const GsRequestId *id,
+		 GsCommand         *command)
 {
-	if (entry->watches->len > 0 || entry->running->len > 0 || entry->failed != 0)
-		return;
-	if (!entry->stale && entry->answered != 0)
-		return;
-	g_hash_table_replace (patch->needs, g_ref_string_acquire (entry->key), &need_removed);
+	g_ptr_array_add (patch->commands, command);
+	g_hash_table_replace (patch->asked, request_id_new (id), command);
 }
+
+/* The requests of the kinds @kinds (bits 1 << GsRequestKind), as the patch
+ * leaves them; the caller may edit each once it read it */
+static GPtrArray *
+patch_collect_requests (const GsState *state,
+			const GsPatch *patch,
+			guint          kinds)
+{
+	GPtrArray *requests = g_ptr_array_new ();
+	GHashTableIter iter;
+	gpointer id, value;
+
+	g_hash_table_iter_init (&iter, state->requests);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if ((kinds & (1u << ((GsRequest *) value)->kind)) != 0 &&
+		    !g_hash_table_contains (patch->requests, id))
+			g_ptr_array_add (requests, value);
+	}
+	g_hash_table_iter_init (&iter, patch->requests);
+	while (g_hash_table_iter_next (&iter, &id, &value)) {
+		if (value != &request_removed && (kinds & (1u << ((GsRequest *) value)->kind)) != 0)
+			g_ptr_array_add (requests, value);
+	}
+	return requests;
+}
+
+static gint
+compare_kind_and_use (gconstpointer a,
+		      gconstpointer b)
+{
+	const GsRequest *ra = *(const GsRequest * const *) a;
+	const GsRequest *rb = *(const GsRequest * const *) b;
+
+	if (ra->kind != rb->kind)
+		return (ra->kind > rb->kind) - (ra->kind < rb->kind);
+	return (ra->last_used > rb->last_used) - (ra->last_used < rb->last_used);
+}
+
+/* Drops the requests nothing keeps (request_is_prunable()), but as many
+ * of each kind as it keeps (request_kind_keeps()), the least recently used
+ * first: so that typing a long search term does not grow the state
+ * without a bound, nor a need entry outlive what it read. */
+static void
+prune_requests (const GsState *state,
+		GsPatch       *patch)
+{
+	g_autoptr(GPtrArray) all = patch_collect_requests (state, patch, ~0u);
+	g_autoptr(GPtrArray) prunable = g_ptr_array_new ();
+	guint start = 0;
+
+	for (guint i = 0; i < all->len; i++) {
+		if (request_is_prunable (g_ptr_array_index (all, i)))
+			g_ptr_array_add (prunable, g_ptr_array_index (all, i));
+	}
+	g_ptr_array_sort (prunable, compare_kind_and_use);
+	while (start < prunable->len) {
+		GsRequestKind kind = ((GsRequest *) g_ptr_array_index (prunable, start))->kind;
+		guint end = start;
+
+		while (end < prunable->len && ((GsRequest *) g_ptr_array_index (prunable, end))->kind == kind)
+			end++;
+		for (guint i = start; i + request_kind_keeps (kind) < end; i++) {
+			const GsRequest *request = g_ptr_array_index (prunable, i);
+
+			g_hash_table_replace (patch->requests, request_id_new (&request->id), &request_removed);
+		}
+		start = end;
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+/* needs (ARCHITECTURE.md, 6.6) */
 
 static guint64
 patch_next_need_serial (GsPatch       *patch,
@@ -2089,7 +2305,7 @@ need_refine_is_current (const GsNeedRefine *refine,
 			gboolean            lookup_state)
 {
 	return refine->sums.meta >= sums->meta &&
-	       refine->ops == entry->ops &&
+	       refine->serial_at == entry->serial &&
 	       (!lookup_state || refine->sums.install >= sums->install);
 }
 
@@ -2124,7 +2340,7 @@ need_entry_answer (GsNeedEntry                *entry,
 		entry->answered |= flags;
 	}
 	entry->ever |= flags;
-	entry->failed &= ~flags;
+	entry->failed_fields &= ~flags;
 }
 
 /* Finds the refine @serial of @entry, which runs */
@@ -2156,7 +2372,7 @@ patch_add_need_refine (GsPatch                    *patch,
 		       GsNeedPriority              priority,
 		       const GsGens               *sums)
 {
-	GsCommand *command = g_hash_table_lookup (patch->refines, entry->key);
+	GsCommand *command = patch_find_asked (patch, &entry->id);
 	GsNeedRefine added = { 0, };
 	guint pos;
 
@@ -2169,7 +2385,7 @@ patch_add_need_refine (GsPatch                    *patch,
 		refine->flags = command->flags;
 		refine->lookup_state = command->lookup_state;
 		refine->sums = *sums;
-		refine->ops = entry->ops;
+		refine->serial_at = entry->serial;
 		return;
 	}
 
@@ -2177,7 +2393,7 @@ patch_add_need_refine (GsPatch                    *patch,
 	added.flags = flags;
 	added.lookup_state = lookup_state;
 	added.sums = *sums;
-	added.ops = entry->ops;
+	added.serial_at = entry->serial;
 	g_array_append_val (entry->running, added);
 
 	command = g_new0 (GsCommand, 1);
@@ -2188,8 +2404,7 @@ patch_add_need_refine (GsPatch                    *patch,
 	command->lookup_state = lookup_state;
 	command->priority = priority;
 	command->need_serial = added.serial;
-	g_ptr_array_add (patch->commands, command);
-	g_hash_table_replace (patch->refines, command->key, command);
+	patch_add_asked (patch, &entry->id, command);
 }
 
 /* Whether a refine of @entry runs which reads @flags, current or not */
@@ -2225,7 +2440,7 @@ need_ask (const GsState              *state,
 {
 	const GsAppRecord *record = gs_patch_lookup_record (patch, state, key);
 	GsSourceId source = (record != NULL) ? record->source : 0;
-	const GsNeedEntry *old = patch_lookup_need (patch, state, key);
+	const GsNeedEntry *old = patch_lookup_request (patch, state, GS_REQUEST_NEED, key);
 	GsPluginRefineRequireFlags have;
 	GsNeedEntry *entry;
 	GsGens current;
@@ -2233,7 +2448,7 @@ need_ask (const GsState              *state,
 
 	if (need_entry_covers (old, flags, lookup_state))
 		return;
-	if (watched && old != NULL && (old->failed & flags) != 0)
+	if (watched && old != NULL && (old->failed_fields & flags) != 0)
 		return;
 
 	/* the record and the refines have them between them: read now, as
@@ -2243,13 +2458,13 @@ need_ask (const GsState              *state,
 	if (!lookup_state && old != NULL && !old->stale)
 		have |= old->answered;
 	if ((flags & ~have) == 0) {
-		need_entry_answer (patch_edit_need (patch, state, key), flags);
+		need_entry_answer (patch_edit_request (patch, state, GS_REQUEST_NEED, key), flags);
 		return;
 	}
 
 	patch_sum_gens (patch, state, &sums);
 	if (need_refine_covers (old, flags, lookup_state, &sums)) {
-		GsCommand *command = g_hash_table_lookup (patch->refines, key);
+		GsCommand *command = (old != NULL) ? patch_find_asked (patch, &old->id) : NULL;
 
 		/* a refine this batch asks for runs at the priority of its
 		 * most urgent need */
@@ -2260,7 +2475,7 @@ need_ask (const GsState              *state,
 	if (watched && need_refine_runs_for (old, flags, lookup_state))
 		return;
 
-	entry = patch_edit_need (patch, state, key);
+	entry = patch_edit_request (patch, state, GS_REQUEST_NEED, key);
 	patch_add_need_refine (patch, state, entry, source, flags, lookup_state, priority, &sums);
 }
 
@@ -2271,7 +2486,7 @@ need_run_watches (const GsState *state,
 		  GsPatch       *patch,
 		  GRefString    *key)
 {
-	const GsNeedEntry *entry = patch_lookup_need (patch, state, key);
+	const GsNeedEntry *entry = patch_lookup_request (patch, state, GS_REQUEST_NEED, key);
 	g_autoptr(GArray) watches = NULL;
 
 	if (entry == NULL || entry->watches->len == 0)
@@ -2297,7 +2512,7 @@ reduce_need_done (const GsState *state,
 		  const GsMsg   *msg,
 		  GsPatch       *patch)
 {
-	const GsNeedEntry *old = patch_lookup_need (patch, state, msg->need.key);
+	const GsNeedEntry *old = patch_lookup_request (patch, state, GS_REQUEST_NEED, msg->need.key);
 	GsNeedEntry *entry;
 	GsNeedRefine refine;
 	GsGens sums;
@@ -2306,7 +2521,7 @@ reduce_need_done (const GsState *state,
 	if (old == NULL || !need_entry_find_refine (old, msg->need.serial, &pos))
 		return;
 
-	entry = patch_edit_need (patch, state, msg->need.key);
+	entry = patch_edit_request (patch, state, GS_REQUEST_NEED, msg->need.key);
 	refine = g_array_index (entry->running, GsNeedRefine, pos);
 	g_array_remove_index (entry->running, pos);
 	patch_sum_gens (patch, state, &sums);
@@ -2314,7 +2529,7 @@ reduce_need_done (const GsState *state,
 	if (msg->need.outcome != GS_NEED_DONE_OK) {
 		/* a refine which failed, or was cancelled, is not asked for
 		 * again by a watch until the fields go stale */
-		entry->failed |= refine.flags & ~(entry->stale ? 0 : entry->answered);
+		entry->failed_fields |= refine.flags & ~(entry->stale ? 0 : entry->answered);
 	} else {
 		entry->ever |= refine.flags;
 		if (need_refine_is_current (&refine, entry, &sums, FALSE))
@@ -2325,7 +2540,7 @@ reduce_need_done (const GsState *state,
 	 * key's too, which the view follows the object to */
 	if (msg->need.outcome == GS_NEED_DONE_OK &&
 	    msg->need.moved_to != NULL && refine.sums.meta >= sums.meta) {
-		GsNeedEntry *moved = patch_edit_need (patch, state, msg->need.moved_to);
+		GsNeedEntry *moved = patch_edit_request (patch, state, GS_REQUEST_NEED, msg->need.moved_to);
 
 		need_entry_answer (moved, refine.flags);
 	}
@@ -2336,38 +2551,33 @@ reduce_need_done (const GsState *state,
 		need_run_watches (state, patch, msg->need.key);
 		return;
 	}
-	need_maybe_prune (patch, entry);
+	prune_requests (state, patch);
 }
 
-/* What @key's entry read went stale: the metadata changed, or with @op an
- * operation on the key ended. A refine the patch asks for still reads what
- * the patch leaves, as it runs after the commit. */
+/* What @entry, the patch's, read went stale: the metadata changed, or with
+ * @op an operation on the key ended. A refine the patch asks for still
+ * reads what the patch leaves, as it runs after the commit. */
 static void
-need_go_stale (GsPatch       *patch,
-	       const GsState *state,
-	       GRefString    *key,
+need_go_stale (const GsState *state,
+	       GsPatch       *patch,
+	       GsNeedEntry   *entry,
 	       gboolean       op,
 	       const GsGens  *sums)
 {
-	GsNeedEntry *entry = patch_edit_need (patch, state, key);
-	GsCommand *command = g_hash_table_lookup (patch->refines, key);
+	GsCommand *command = patch_find_asked (patch, &entry->id);
 	guint pos;
 
 	if (op)
-		entry->ops++;
+		entry->serial++;
 	entry->stale = TRUE;
-	entry->failed = 0;
+	entry->failed_fields = 0;
 	if (command != NULL && need_entry_find_refine (entry, command->need_serial, &pos)) {
 		GsNeedRefine *refine = &g_array_index (entry->running, GsNeedRefine, pos);
 
 		refine->sums = *sums;
-		refine->ops = entry->ops;
+		refine->serial_at = entry->serial;
 	}
-	if (entry->watches->len > 0) {
-		need_run_watches (state, patch, key);
-		return;
-	}
-	need_maybe_prune (patch, entry);
+	need_run_watches (state, patch, entry->key);
 }
 
 /* An operation on @key ended: what views need of it may have changed,
@@ -2379,33 +2589,11 @@ needs_op_ended (const GsState *state,
 {
 	GsGens sums;
 
-	if (patch_lookup_need (patch, state, key) == NULL)
+	if (patch_lookup_request (patch, state, GS_REQUEST_NEED, key) == NULL)
 		return;
 	patch_sum_gens (patch, state, &sums);
-	need_go_stale (patch, state, key, TRUE, &sums);
-}
-
-/* The keys of the need entries as the patch leaves them, each a new
- * reference */
-static GPtrArray *
-patch_collect_need_keys (const GsState *state,
-			 const GsPatch *patch)
-{
-	GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
-	GHashTableIter iter;
-	gpointer key, value;
-
-	g_hash_table_iter_init (&iter, state->needs);
-	while (g_hash_table_iter_next (&iter, &key, NULL)) {
-		if (!g_hash_table_contains (patch->needs, key))
-			g_ptr_array_add (keys, g_ref_string_acquire (key));
-	}
-	g_hash_table_iter_init (&iter, patch->needs);
-	while (g_hash_table_iter_next (&iter, &key, &value)) {
-		if (value != &need_removed)
-			g_ptr_array_add (keys, g_ref_string_acquire (key));
-	}
-	return keys;
+	need_go_stale (state, patch, patch_edit_request (patch, state, GS_REQUEST_NEED, key), TRUE, &sums);
+	prune_requests (state, patch);
 }
 
 /* A source's metadata changed: what every need read is stale, as a load
@@ -2414,12 +2602,17 @@ static void
 needs_meta_changed (const GsState *state,
 		    GsPatch       *patch)
 {
-	g_autoptr(GPtrArray) keys = patch_collect_need_keys (state, patch);
+	g_autoptr(GPtrArray) entries = patch_collect_requests (state, patch, 1u << GS_REQUEST_NEED);
 	GsGens sums;
 
 	patch_sum_gens (patch, state, &sums);
-	for (guint i = 0; i < keys->len; i++)
-		need_go_stale (patch, state, g_ptr_array_index (keys, i), FALSE, &sums);
+	for (guint i = 0; i < entries->len; i++) {
+		const GsNeedEntry *old = g_ptr_array_index (entries, i);
+
+		need_go_stale (state, patch, patch_edit_request (patch, state, GS_REQUEST_NEED, old->key),
+			       FALSE, &sums);
+	}
+	prune_requests (state, patch);
 }
 
 /* The object of @from moved to @to: what was read of it, and is still
@@ -2430,15 +2623,22 @@ needs_key_moved (const GsState *state,
 		 GRefString    *from,
 		 GRefString    *to)
 {
-	const GsNeedEntry *old = patch_lookup_need (patch, state, from);
+	const GsNeedEntry *old = patch_lookup_request (patch, state, GS_REQUEST_NEED, from);
 	GsNeedEntry *entry;
 
 	if (old == NULL || old->stale || old->answered == 0 ||
-	    patch_lookup_need (patch, state, to) != NULL)
+	    patch_lookup_request (patch, state, GS_REQUEST_NEED, to) != NULL)
 		return;
-	entry = patch_edit_need (patch, state, to);
+	entry = patch_edit_request (patch, state, GS_REQUEST_NEED, to);
 	entry->answered = old->answered;
 	entry->ever = old->ever;
+}
+
+/* Where a watch at @priority counts in #GsRequest:n_watchers */
+static GsQueryPriority
+need_priority_index (GsNeedPriority priority)
+{
+	return (priority == GS_NEED_PRIORITY_FOCUS) ? GS_QUERY_PRIORITY_FOCUS : GS_QUERY_PRIORITY_VISIBLE;
 }
 
 /* The watch of @entry the need of @msg names, if any */
@@ -2468,7 +2668,7 @@ reduce_need_watch (const GsState *state,
 		   const GsMsg   *msg,
 		   GsPatch       *patch)
 {
-	GsNeedEntry *entry = patch_edit_need (patch, state, msg->need.key);
+	GsNeedEntry *entry = patch_edit_request (patch, state, GS_REQUEST_NEED, msg->need.key);
 	guint pos;
 
 	if (need_entry_find_watch (entry, msg, &pos)) {
@@ -2478,6 +2678,7 @@ reduce_need_watch (const GsState *state,
 
 		g_array_append_val (entry->watches, watch);
 	}
+	entry->n_watchers[need_priority_index (msg->need.priority)]++;
 	need_ask (state, patch, msg->need.key, msg->need.flags,
 		  msg->need.lookup_state, msg->need.priority, FALSE);
 }
@@ -2487,18 +2688,19 @@ reduce_need_unwatch (const GsState *state,
 		     const GsMsg   *msg,
 		     GsPatch       *patch)
 {
-	const GsNeedEntry *old = patch_lookup_need (patch, state, msg->need.key);
+	const GsNeedEntry *old = patch_lookup_request (patch, state, GS_REQUEST_NEED, msg->need.key);
 	GsNeedEntry *entry;
 	GsNeedWatch *watch;
 	guint pos;
 
 	if (old == NULL || !need_entry_find_watch (old, msg, &pos))
 		return;
-	entry = patch_edit_need (patch, state, msg->need.key);
+	entry = patch_edit_request (patch, state, GS_REQUEST_NEED, msg->need.key);
 	watch = &g_array_index (entry->watches, GsNeedWatch, pos);
 	if (--watch->n_watchers == 0)
 		g_array_remove_index (entry->watches, pos);
-	need_maybe_prune (patch, entry);
+	entry->n_watchers[need_priority_index (msg->need.priority)]--;
+	prune_requests (state, patch);
 }
 
 static void
