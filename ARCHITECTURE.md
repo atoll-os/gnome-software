@@ -1058,9 +1058,18 @@ Every intent for apps goes through one store call, which notes each
 object as the one its job runs on (7.1) and posts the keys:
 
 ```c
-GPtrArray	*gs_store_post_intent_for_apps	(GsStore *self, GsIntentKind kind,
+guint64		 gs_store_post_intent_for_apps	(GsStore *self, GsIntentKind kind,
 						 GsApp * const *apps, guint n_apps);
 ```
+
+It returns the id of the job the intent makes, which the store chooses
+when it posts the intent and carries on it, so a view which follows its
+job, as the updates section follows its Update All and its downloads,
+knows the job without a flush and without searching the table. The
+reducer gives the job that id; it chooses one itself only for an intent
+posted without one, as the unit tests post them. An intent whose keys all
+have a job already makes none: the commit lists its id in
+`GsChangeset.refused`, and the view stops following it.
 
 | Intent | Reducer |
 |---|---|
@@ -1139,13 +1148,20 @@ A downloaded distro upgrade is out of date once the updates change, as it
 may lack what they bring: when the keys of the live result of the updates
 change, the reducer reports every downloaded upgrade available again, as
 an operation would (provenance `OPERATION`, so a later list carrying the
-plugin's stale presence does not undo it). A downloaded upgrade is an
-operating system the plugins report updatable which is no update and on
-which no job runs. The page is not involved. The reducer also asks the
-runner to set the plugin's object available (`GS_COMMAND_RESET_UPGRADE`):
-a plugin recovers the object's state after a failed or cancelled
-download, and must not recover the stale one, which its observer would
-report as the download's end.
+plugin's stale presence does not undo it). The reducer does not guess
+which records are downloaded upgrades from their shape: the state keeps
+the keys whose `GS_JOB_KIND_UPGRADE_DOWNLOAD` job reported its operation
+done, and drops a key when the preparation of its install is done, when
+the reset or anything else gives it a presence other than updatable (a
+lookup which finds it available), or when the updates reset it. The keys
+sit beside the records, so the records stay shared. One on which a job
+runs is left to the job's end. The page is not involved. The reducer also
+asks the runner to set the plugin's object available
+(`GS_COMMAND_RESET_UPGRADE`): a plugin recovers the object's state after
+a failed or cancelled download, and must not recover the stale one, which
+its observer would report as the download's end. An upgrade which a
+previous run of the application downloaded is not known to be one, and
+is not reset.
 
 An uninstall which is done keeps showing until its job ends, whether or
 not the lookup landed (`gs_job_record_op_shows()`). Flatpak reports the
@@ -1927,7 +1943,7 @@ refine still visibly waits. About +800 lines, 5 days.
 | `FACTS (source, gens, facts[])` | job ends, operation observer | merge into records; drop older install facts; precedence |
 | `RESULT (query, gens, keys[], truncated)` | list, file-to-app, url-to-app job ends | store the result set; status `READY`; lookups for keys entering or leaving installed results |
 | `SOURCE_CHANGED (source, what, cause, serial)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries, but keep the live results current for an operation's change (5.3) |
-| `INTENT (kind, keys or job id)` | UI | job table (8.2); the kinds are install, uninstall, update, download of updates, download of a distro upgrade, preparation of its install, and cancel |
+| `INTENT (kind, keys, job id)` | UI | job table (8.2); the id of the job it makes, or the job to cancel; the kinds are install, uninstall, update, download of updates, download of a distro upgrade, preparation of its install, and cancel |
 | `NEED (watch or unwatch, key, flags)` | details page | count the watches; a refine command unless fresh or in flight, one per key and batch; asked for again when stale |
 | `NEED (done, key, serial, ok)` | loader, at the end of a refine for a need; runner, with no object | the refine leaves the entry; what it read answers the need if nothing went stale since |
 | `WATCH (query, priority)`, `UNWATCH` | views of result sets | count the watchers; a load (`RUN_QUERY`) if stale and none runs; the keys stay on unwatch |

@@ -1174,14 +1174,12 @@ gs_updates_page_post_upgrade_intent (GsUpdatesPage *self,
 				     GsIntentKind   kind)
 {
 	GsApp *app = gs_upgrade_banner_get_app (GS_UPGRADE_BANNER (self->upgrade_banner));
-	g_autoptr(GPtrArray) keys = NULL;
 
 	if (app == NULL) {
 		g_warning ("no upgrade available");
 		return;
 	}
-	keys = gs_store_post_intent_for_apps (self->store, kind, &app, 1);
-	if (keys == NULL)
+	if (gs_store_post_intent_for_apps (self->store, kind, &app, 1) == 0)
 		g_warning ("cannot operate on %s, it has no unique ID", gs_app_get_id (app));
 }
 

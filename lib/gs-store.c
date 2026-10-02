@@ -129,6 +129,7 @@ struct _GsStore {
 	GMutex			 mutex;		/* protects the fields below */
 	GQueue			 inbox;		/* (element-type GsMsg) (owned) */
 	gboolean		 scheduled;	/* flush requested since the last one */
+	guint64			 next_job_id;	/* the id of the next intent's job */
 	GHashTable		*sources;	/* (owned) utf8 name → GsSourceId */
 	GArray			*gens;		/* (owned) (element-type GsGens), as of the last commit */
 	GHashTable		*objects;	/* (owned) GRefString key → (owned) ObjectEntry */
@@ -273,6 +274,7 @@ gs_store_init (GsStore *self)
 	self->patch = gs_patch_new ();
 	g_mutex_init (&self->mutex);
 	g_queue_init (&self->inbox);
+	self->next_job_id = 1;
 	self->sources = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 	self->gens = g_array_new (FALSE, TRUE, sizeof (GsGens));
 	self->objects = g_hash_table_new_full (g_direct_hash, g_direct_equal,
@@ -341,6 +343,30 @@ gs_store_register_source (GsStore     *self,
 	return GPOINTER_TO_UINT (id);
 }
 
+/* Posts @msg (transfer full). An operation intent gets the id of the job
+ * it makes here, so the view which posts it knows the job before the
+ * flush (ARCHITECTURE.md, 8.2); the reducer stays the only one to make
+ * jobs. Returns that id, or 0 for any other message. */
+static guint64
+post (GsStore *self,
+      GsMsg   *msg)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->mutex);
+	guint64 job_id = 0;
+
+	if (msg->type == GS_MSG_INTENT && msg->intent.kind != GS_INTENT_CANCEL) {
+		if (msg->intent.job_id == 0)
+			msg->intent.job_id = self->next_job_id++;
+		job_id = msg->intent.job_id;
+	}
+	g_queue_push_tail (&self->inbox, msg);
+	if (!self->scheduled) {
+		self->scheduled = TRUE;
+		g_source_set_ready_time (self->inbox_source, 0);
+	}
+	return job_id;
+}
+
 /**
  * gs_store_post:
  * @self: a #GsStore
@@ -353,17 +379,10 @@ void
 gs_store_post (GsStore *self,
 	       GsMsg   *msg)
 {
-	g_autoptr(GMutexLocker) locker = NULL;
-
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (msg != NULL);
 
-	locker = g_mutex_locker_new (&self->mutex);
-	g_queue_push_tail (&self->inbox, msg);
-	if (!self->scheduled) {
-		self->scheduled = TRUE;
-		g_source_set_ready_time (self->inbox_source, 0);
-	}
+	post (self, msg);
 }
 
 /**
@@ -1071,10 +1090,14 @@ gs_store_note_object (GsStore    *self,
  * noting each object as the one its job runs on, as the view showed it
  * (gs_store_note_object()). An object without a key is left out.
  *
- * Returns: (transfer container) (element-type GRefString) (nullable): the
- *   keys posted, or %NULL if no object had a key and nothing was posted
+ * The id of the job the intent makes is chosen now, so the caller can
+ * follow the job without a flush. The reducer makes none if every app has
+ * one already: the commit lists the id in #GsChangeset.refused then.
+ *
+ * Returns: the id of the job the intent makes, or 0 if no object had a key
+ *   and nothing was posted
  */
-GPtrArray *
+guint64
 gs_store_post_intent_for_apps (GsStore      *self,
 			       GsIntentKind  kind,
 			       GsApp * const *apps,
@@ -1082,8 +1105,9 @@ gs_store_post_intent_for_apps (GsStore      *self,
 {
 	g_autoptr(GPtrArray) keys = NULL;
 
-	g_return_val_if_fail (GS_IS_STORE (self), NULL);
-	g_return_val_if_fail (apps != NULL || n_apps == 0, NULL);
+	g_return_val_if_fail (GS_IS_STORE (self), 0);
+	g_return_val_if_fail (kind != GS_INTENT_CANCEL, 0);
+	g_return_val_if_fail (apps != NULL || n_apps == 0, 0);
 
 	keys = g_ptr_array_new_full (n_apps, (GDestroyNotify) g_ref_string_release);
 	for (guint i = 0; i < n_apps; i++) {
@@ -1096,10 +1120,9 @@ gs_store_post_intent_for_apps (GsStore      *self,
 		g_ptr_array_add (keys, key);
 	}
 	if (keys->len == 0)
-		return NULL;
+		return 0;
 
-	gs_store_post (self, gs_msg_new_intent (kind, g_ptr_array_ref (keys), 0));
-	return g_steal_pointer (&keys);
+	return post (self, gs_msg_new_intent (kind, g_steal_pointer (&keys), 0));
 }
 
 /**

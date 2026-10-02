@@ -173,7 +173,8 @@ gs_msg_new_source_changed_by (GsSourceId      source,
  * @kind: what the user asked for
  * @keys: (transfer full) (element-type GRefString) (nullable): the apps,
  *   for an operation
- * @job_id: the job, for %GS_INTENT_CANCEL
+ * @job_id: the job, for %GS_INTENT_CANCEL; 0 for an operation, whose job's
+ *   id the store chooses when it is posted
  *
  * Returns: (transfer full): a new message
  */

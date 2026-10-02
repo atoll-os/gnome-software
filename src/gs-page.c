@@ -267,11 +267,9 @@ gs_page_post_intent (GsPageHelper *helper,
 {
 	GsPagePrivate *priv = gs_page_get_instance_private (helper->page);
 	GsStore *store = gs_plugin_loader_get_store (priv->plugin_loader);
-	g_autoptr(GPtrArray) keys = NULL;
 
 	/* the operation runs on the page's object, as it did before */
-	keys = gs_store_post_intent_for_apps (store, kind, &helper->app, 1);
-	if (keys == NULL) {
+	if (gs_store_post_intent_for_apps (store, kind, &helper->app, 1) == 0) {
 		g_warning ("cannot operate on %s, it has no unique ID", gs_app_get_id (helper->app));
 		gs_page_helper_free (helper);
 		return;

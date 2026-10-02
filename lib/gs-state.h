@@ -224,6 +224,9 @@ typedef struct {
 					 * now (GS_MSG_ICON_READY); nothing of the state changed */
 	GPtrArray	*ended;		/* (nullable) (element-type GsJobEnd), the jobs which
 					 * ended, in order; %NULL if none did */
+	GArray		*refused;	/* (nullable) (element-type guint64), the job ids the
+					 * store chose for intents which made no job, as every
+					 * app had one already; %NULL if none */
 } GsChangeset;
 
 gboolean		 gs_changeset_has_request	(const GsChangeset	*changes,

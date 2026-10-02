@@ -579,73 +579,45 @@ _jobs_ended (GsUpdatesSection *self,
 	}
 }
 
-typedef struct {
-	guint64		 above;		/* only jobs after this one */
-	GsJobKind	 kind;
-	GPtrArray	*keys;
-	guint64		 found;
-} FindJobData;
-
+/* The intents of a commit which made no job, as every app had one already:
+ * the section follows nothing for them */
 static void
-_find_job_cb (gpointer key,
-	      gpointer value,
-	      gpointer user_data)
+_jobs_refused (GsUpdatesSection *self,
+	       GArray           *refused)
 {
-	const GsJobRecord *job = value;
-	FindJobData *data = user_data;
+	gboolean followed = FALSE;
 
-	/* without keys, the last job of all */
-	if (data->keys == NULL) {
-		data->found = MAX (data->found, job->id);
-		return;
-	}
-	if (data->found != 0 || job->id <= data->above || job->kind != data->kind)
-		return;
-	for (guint i = 0; i < data->keys->len; i++) {
-		if (gs_job_record_has_key (job, g_ptr_array_index (data->keys, i))) {
-			data->found = job->id;
-			return;
+	for (guint i = 0; refused != NULL && i < refused->len; i++) {
+		guint64 job = g_array_index (refused, guint64, i);
+
+		if (self->update_job != 0 && job == self->update_job) {
+			self->update_job = 0;
+			followed = TRUE;
+		} else if (_take_job (self->download_jobs, job)) {
+			followed = TRUE;
 		}
 	}
+	if (!followed)
+		return;
+	if (self->download_jobs->len == 0 && self->update_job == 0)
+		g_clear_object (&self->cancellable);
+	_update_buttons (self);
+	_update_progress (self);
 }
 
-/* Posts @intent for @apps and returns the job of @kind the store added
- * for it, or 0 if it added none: no app has a key, or every app has a
- * job already (ARCHITECTURE.md, 8.2) */
+/* Posts @intent for the apps of @list and returns the id of the job it
+ * makes (ARCHITECTURE.md, 8.2), or 0 if no app has a key; the commit
+ * refuses it if every app has a job already (_jobs_refused()) */
 static guint64
-_post_intent_job (GsUpdatesSection *self,
-		  GsIntentKind      intent,
-		  GsJobKind         kind,
-		  GsApp * const    *apps,
-		  guint             n_apps)
-{
-	FindJobData last = { 0, kind, NULL, 0 };
-	FindJobData added = { 0, kind, NULL, 0 };
-	g_autoptr(GPtrArray) keys = NULL;
-
-	gs_state_foreach_job (gs_store_get_state (self->store), _find_job_cb, &last);
-	keys = gs_store_post_intent_for_apps (self->store, intent, apps, n_apps);
-	if (keys == NULL)
-		return 0;
-	gs_store_flush (self->store);
-	added.above = last.found;
-	added.keys = keys;
-	gs_state_foreach_job (gs_store_get_state (self->store), _find_job_cb, &added);
-	return added.found;
-}
-
-/* As _post_intent_job(), for the apps of @list */
-static guint64
-_post_intent_job_for_list (GsUpdatesSection *self,
-			   GsIntentKind      intent,
-			   GsJobKind         kind,
-			   GsAppList        *list)
+_post_intent_for_list (GsUpdatesSection *self,
+		       GsIntentKind      intent,
+		       GsAppList        *list)
 {
 	g_autoptr(GPtrArray) apps = g_ptr_array_sized_new (gs_app_list_length (list));
 
 	for (guint i = 0; i < gs_app_list_length (list); i++)
 		g_ptr_array_add (apps, gs_app_list_index (list, i));
-	return _post_intent_job (self, intent, kind, (GsApp * const *) apps->pdata, apps->len);
+	return gs_store_post_intent_for_apps (self->store, intent, (GsApp * const *) apps->pdata, apps->len);
 }
 
 static void
@@ -673,11 +645,12 @@ gs_updates_section_run_download (GsUpdatesSection *self,
 
 	g_application_withdraw_notification (g_application_get_default (), "updates-downloaded");
 
-	/* every app may be downloading already, in which case nothing runs */
+	/* every app may be downloading already, in which case the commit
+	 * refuses the job */
 	if (only_app != NULL)
-		job = _post_intent_job (self, GS_INTENT_DOWNLOAD_UPDATES, GS_JOB_KIND_UPDATE_DOWNLOAD, &only_app, 1);
+		job = gs_store_post_intent_for_apps (self->store, GS_INTENT_DOWNLOAD_UPDATES, &only_app, 1);
 	else
-		job = _post_intent_job_for_list (self, GS_INTENT_DOWNLOAD_UPDATES, GS_JOB_KIND_UPDATE_DOWNLOAD, self->list);
+		job = _post_intent_for_list (self, GS_INTENT_DOWNLOAD_UPDATES, self->list);
 	if (job == 0)
 		return;
 
@@ -717,10 +690,10 @@ _button_update_all_clicked_cb (GsUpdatesSection *self)
 
 	/* the update is an intent, as for one app (ARCHITECTURE.md, 8.2), so
 	 * the store observes it and every page shows it; every app may be
-	 * updated already, in which case nothing runs */
+	 * updated already, in which case the commit refuses the job */
 	self->update_do_reboot = do_reboot;
 	self->update_do_reboot_notification = do_reboot_notification;
-	self->update_job = _post_intent_job_for_list (self, GS_INTENT_UPDATE, GS_JOB_KIND_UPDATE, self->list);
+	self->update_job = _post_intent_for_list (self, GS_INTENT_UPDATE, self->list);
 	if (self->update_job != 0 && self->cancellable == NULL)
 		self->cancellable = g_cancellable_new ();
 	_update_buttons (self);
@@ -988,6 +961,7 @@ _store_committed_cb (GsStore          *store,
 		     GsUpdatesSection *self)
 {
 	_jobs_ended (self, commit->changes->ended);
+	_jobs_refused (self, commit->changes->refused);
 	if (self->states_changed) {
 		self->states_changed = FALSE;
 		gs_updates_section_states_changed (self);
