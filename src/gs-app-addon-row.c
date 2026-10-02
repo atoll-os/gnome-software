@@ -14,6 +14,8 @@
 
 #include "gs-app-addon-row.h"
 
+#include "gs-app-handle.h"
+#include "gs-page.h"
 #include "gs-progress-button.h"
 #include "gs-ui-trace.h"
 
@@ -22,6 +24,11 @@ struct _GsAppAddonRow
 	AdwActionRow	 parent_instance;
 
 	GsApp		*app;
+	GsStore		*store;  /* (owned) (nullable) */
+	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
+	gulong		 handle_notify_id;
+	gboolean	 following_app;  /* reads the object, not the handle */
+	guint		 refresh_id;
 	GtkWidget	*label;
 	GtkWidget	*buttons_stack;
 	GtkWidget	*button_install;
@@ -66,7 +73,7 @@ gs_app_addon_row_get_summary (GsAppAddonRow *row)
 	g_autofree gchar *escaped = NULL;
 
 	/* try all these things in order */
-	if (gs_app_get_state (row->app) == GS_APP_STATE_UNAVAILABLE)
+	if (gs_app_handle_state_to_show (row->handle, row->app) == GS_APP_STATE_UNAVAILABLE)
 		tmp = gs_app_get_summary_missing (row->app);
 	if (tmp == NULL || (tmp != NULL && tmp[0] == '\0'))
 		tmp = gs_app_get_summary (row->app);
@@ -83,9 +90,14 @@ gs_app_addon_row_refresh (GsAppAddonRow *row)
 	g_autoptr(GString) str = NULL;
 	gboolean show_install = FALSE, show_remove = FALSE;
 	GtkWidget *active_button = NULL;
+	GsAppState state;
 
 	if (row->app == NULL)
 		return;
+
+	/* the state the store derives once it knows the addon, so an
+	 * operation shows wherever it was asked for (ARCHITECTURE.md, 8.4) */
+	state = gs_app_handle_state_to_show (row->handle, row->app);
 
 	/* join the lines */
 	str = gs_app_addon_row_get_summary (row);
@@ -95,7 +107,7 @@ gs_app_addon_row_refresh (GsAppAddonRow *row)
 				       gs_app_get_name (row->app));
 
 	/* update the state label */
-	switch (gs_app_get_state (row->app)) {
+	switch (state) {
 	case GS_APP_STATE_QUEUED_FOR_INSTALL:
 		gtk_widget_set_visible (row->label, TRUE);
 		gtk_label_set_label (GTK_LABEL (row->label), _("Pending"));
@@ -126,7 +138,7 @@ gs_app_addon_row_refresh (GsAppAddonRow *row)
 	}
 
 	/* update the checkbox, remove button, and activatable state */
-	switch (gs_app_get_state (row->app)) {
+	switch (state) {
 	case GS_APP_STATE_QUEUED_FOR_INSTALL:
 		show_install = FALSE;
 		show_remove = !gs_app_has_quirk (row->app, GS_APP_QUIRK_COMPULSORY);
@@ -168,12 +180,12 @@ gs_app_addon_row_refresh (GsAppAddonRow *row)
 	active_button = show_install ? row->button_install : row->button_remove;
 
 	/* do a fill bar for the current progress */
-	switch (gs_app_get_state (row->app)) {
+	switch (state) {
 	case GS_APP_STATE_INSTALLING:
 	case GS_APP_STATE_DOWNLOADING:
 	case GS_APP_STATE_REMOVING:
 		if (show_install || show_remove) {
-			row->shown_progress = gs_app_get_progress (row->app);
+			row->shown_progress = gs_app_handle_progress_to_show (row->handle, row->app);
 			row->shows_progress = TRUE;
 			gs_progress_button_set_progress (GS_PROGRESS_BUTTON (active_button),
 			                                 row->shown_progress);
@@ -203,18 +215,95 @@ gs_app_addon_row_refresh_idle (gpointer user_data)
 {
 	GsAppAddonRow *row = GS_APP_ADDON_ROW (user_data);
 
+	row->refresh_id = 0;
 	gs_app_addon_row_refresh (row);
-
-	g_object_unref (row);
 	return G_SOURCE_REMOVE;
 }
+
+static void
+gs_app_addon_row_schedule_refresh (GsAppAddonRow *row)
+{
+	if (row->refresh_id != 0)
+		return;
+	row->refresh_id = g_idle_add (gs_app_addon_row_refresh_idle, row);
+}
+
+static gboolean gs_app_addon_row_update_handle (GsAppAddonRow *row);
 
 static void
 gs_app_addon_row_notify_props_changed_cb (GsApp *app,
 					  GParamSpec *pspec,
 					  GsAppAddonRow *row)
 {
-	g_idle_add (gs_app_addon_row_refresh_idle, g_object_ref (row));
+	/* a store which does not know the addon yet may know its new key */
+	if (g_strcmp0 (pspec->name, "state") == 0)
+		gs_app_addon_row_update_handle (row);
+	gs_app_addon_row_schedule_refresh (row);
+}
+
+/* Whether the row reads its addon's state and progress off the object
+ * rather than the handle, as gs_app_handle_state_to_show() does while the
+ * store does not know the addon, which is until its first operation: only
+ * then does the row listen to the object. Returns whether that changed. */
+static gboolean
+gs_app_addon_row_follow_app (GsAppAddonRow *row)
+{
+	gboolean follow = !gs_app_handle_is_known (row->handle);
+
+	if (follow == row->following_app)
+		return FALSE;
+	row->following_app = follow;
+
+	g_signal_handlers_disconnect_by_func (row->app, gs_app_addon_row_notify_props_changed_cb, row);
+	if (!follow)
+		return TRUE;
+	g_signal_connect_object (row->app, "notify::state",
+				 G_CALLBACK (gs_app_addon_row_notify_props_changed_cb),
+				 row, 0);
+	g_signal_connect_object (row->app, "notify::progress",
+				 G_CALLBACK (gs_app_addon_row_notify_props_changed_cb),
+				 row, 0);
+	return TRUE;
+}
+
+/* The row reads "state" and "progress" off the handle; when the addon
+ * moved to another key, it takes the handle of that key. */
+static void
+gs_app_addon_row_handle_notify_cb (GObject    *object,
+				   GParamSpec *pspec,
+				   gpointer    user_data)
+{
+	GsAppAddonRow *row = GS_APP_ADDON_ROW (user_data);
+
+	if (g_strcmp0 (pspec->name, "moved-to") == 0) {
+		if (gs_app_addon_row_update_handle (row))
+			gs_app_addon_row_schedule_refresh (row);
+		return;
+	}
+
+	if (gs_app_addon_row_follow_app (row)) {
+		gs_app_addon_row_schedule_refresh (row);
+		return;
+	}
+
+	if (g_strcmp0 (pspec->name, "state") != 0 &&
+	    g_strcmp0 (pspec->name, "progress") != 0)
+		return;
+
+	gs_app_addon_row_schedule_refresh (row);
+}
+
+/* Takes the store's handle for the key of the addon (ARCHITECTURE.md, 9.3);
+ * the key can change while the plugins learn more about the addon.
+ * Returns whether the handle changed. */
+static gboolean
+gs_app_addon_row_update_handle (GsAppAddonRow *row)
+{
+	if (!gs_store_bind_handle (row->store, row->app, &row->handle, &row->handle_notify_id,
+				   G_CALLBACK (gs_app_addon_row_handle_notify_cb), row))
+		return FALSE;
+	gs_app_addon_row_follow_app (row);
+	return TRUE;
 }
 
 static void
@@ -222,13 +311,46 @@ gs_app_addon_row_set_addon (GsAppAddonRow *row, GsApp *app)
 {
 	row->app = g_object_ref (app);
 
-	g_signal_connect_object (row->app, "notify::state",
-				 G_CALLBACK (gs_app_addon_row_notify_props_changed_cb),
-				 row, 0);
-	g_signal_connect_object (row->app, "notify::progress",
-				 G_CALLBACK (gs_app_addon_row_notify_props_changed_cb),
-				 row, 0);
+	/* without a handle yet, the row follows the object */
+	gs_app_addon_row_follow_app (row);
 	gs_app_addon_row_refresh (row);
+}
+
+/**
+ * gs_app_addon_row_set_store:
+ * @row: a #GsAppAddonRow
+ * @store: (nullable): the #GsStore to take the addon's state from
+ *
+ * Makes the row show the state and progress the store derives for its
+ * addon (ARCHITECTURE.md, 9.3), once the store knows the addon, rather
+ * than the object's own. A row without a store takes the one of the page
+ * it is shown on.
+ */
+void
+gs_app_addon_row_set_store (GsAppAddonRow *row,
+			    GsStore       *store)
+{
+	g_return_if_fail (GS_IS_APP_ADDON_ROW (row));
+
+	if (!g_set_object (&row->store, store))
+		return;
+	if (gs_app_addon_row_update_handle (row))
+		gs_app_addon_row_schedule_refresh (row);
+}
+
+static void
+gs_app_addon_row_root (GtkWidget *widget)
+{
+	GsAppAddonRow *row = GS_APP_ADDON_ROW (widget);
+	GtkWidget *page;
+
+	GTK_WIDGET_CLASS (gs_app_addon_row_parent_class)->root (widget);
+
+	if (row->store != NULL)
+		return;
+	page = gtk_widget_get_ancestor (widget, GS_TYPE_PAGE);
+	if (page != NULL)
+		gs_app_addon_row_set_store (row, gs_page_get_store (GS_PAGE (page)));
 }
 
 static void
@@ -238,6 +360,11 @@ gs_app_addon_row_dispose (GObject *object)
 
 	if (row->app)
 		g_signal_handlers_disconnect_by_func (row->app, gs_app_addon_row_notify_props_changed_cb, row);
+	if (row->handle != NULL)
+		g_clear_signal_handler (&row->handle_notify_id, row->handle);
+	g_clear_object (&row->handle);
+	g_clear_object (&row->store);
+	g_clear_handle_id (&row->refresh_id, g_source_remove);
 
 	g_clear_object (&row->app);
 
@@ -251,6 +378,7 @@ gs_app_addon_row_class_init (GsAppAddonRowClass *klass)
 	GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
 
 	object_class->dispose = gs_app_addon_row_dispose;
+	widget_class->root = gs_app_addon_row_root;
 
 	g_type_ensure (GS_TYPE_PROGRESS_BUTTON);
 
