@@ -116,6 +116,8 @@ struct _GsRequest {
 	guint		 requested : 1;	/* a command asked for it whose job did not start yet */
 	guint		 rerun : 1;	/* what it reads changed while it ran */
 	guint		 forced : 1;	/* to be asked for even if no view watches it */
+	guint		 owns_running : 1;	/* GS_REQUEST_NEED: whether @running, and */
+	guint		 owns_watches : 1;	/* @watches, are this copy's own to change */
 	guint		 requested_priority : 2;	/* (type GsQueryPriority) the priority it
 							 * was asked for with */
 	union {
