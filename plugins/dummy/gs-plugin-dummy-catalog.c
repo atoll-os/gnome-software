@@ -520,14 +520,23 @@ add_addons (GsPluginDummyCatalog *self,
 	gs_app_add_addons (app, addons);
 }
 
+/* Whether an operation on the app runs, which owns its state */
+static gboolean
+state_is_transient (GsAppState state)
+{
+	return state == GS_APP_STATE_INSTALLING || state == GS_APP_STATE_REMOVING ||
+	       state == GS_APP_STATE_DOWNLOADING || state == GS_APP_STATE_QUEUED_FOR_INSTALL;
+}
+
 static void
 refine_app (GsPluginDummyCatalog       *self,
             GsApp                      *app,
             GsPluginRefineRequireFlags  require_flags,
+            gboolean                    lookup_state,
             GsAppState                  state_at_start)
 {
 	CatalogEntry *entry = lookup_entry (self, app);
-	GsAppState state;
+	gboolean transient;
 
 	if (entry == NULL || !gs_app_has_management_plugin (app, GS_PLUGIN (self)))
 		return;
@@ -535,14 +544,14 @@ refine_app (GsPluginDummyCatalog       *self,
 	/* with refine_state_at_start, the refine sets the state it read when
 	 * it started, whatever happened to the app meanwhile, as a Flatpak
 	 * refine which read the installed refs before an operation finished
-	 * does (race R6) */
-	state = gs_app_get_state (app);
-	if (state_at_start != GS_APP_STATE_UNKNOWN &&
-	    state != GS_APP_STATE_INSTALLING && state != GS_APP_STATE_REMOVING &&
-	    state != GS_APP_STATE_DOWNLOADING && state != GS_APP_STATE_QUEUED_FOR_INSTALL)
+	 * does (race R6). Otherwise the state is looked up when unknown, or
+	 * whatever state the app has when the refine asks for a lookup, as
+	 * with Flatpak; never while an operation on the app runs. */
+	transient = state_is_transient (gs_app_get_state (app));
+	if (state_at_start != GS_APP_STATE_UNKNOWN && !transient)
 		gs_app_set_state (app, state_at_start);
-
-	/* the state is only looked up when unknown, as with Flatpak */
+	else if (lookup_state && !transient)
+		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
 	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
 		gs_app_set_state (app, catalog_entry_get_app_state (entry));
 
@@ -633,6 +642,7 @@ gs_plugin_dummy_catalog_adopt_app (GsPlugin *plugin,
 typedef struct {
 	GsAppList			*list;
 	GsPluginRefineRequireFlags	 require_flags;
+	gboolean			 lookup_state;
 	GArray				*states_at_start;  /* (nullable) (element-type GsAppState) */
 } RefineData;
 
@@ -676,6 +686,7 @@ gs_plugin_dummy_catalog_refine_async (GsPlugin                   *plugin,
 	data = g_new0 (RefineData, 1);
 	data->list = g_object_ref (list);
 	data->require_flags = require_flags;
+	data->lookup_state = (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE) != 0;
 	if (self->refine_state_at_start) {
 		data->states_at_start = g_array_new (FALSE, FALSE, sizeof (GsAppState));
 		for (guint i = 0; i < gs_app_list_length (list); i++) {
@@ -709,7 +720,7 @@ refine_delay_cb (GObject      *source_object,
 
 	for (guint i = 0; i < gs_app_list_length (data->list); i++)
 		refine_app (self, gs_app_list_index (data->list, i), data->require_flags,
-			    data->states_at_start != NULL ?
+			    data->lookup_state, data->states_at_start != NULL ?
 			    g_array_index (data->states_at_start, GsAppState, i) : GS_APP_STATE_UNKNOWN);
 
 	g_task_return_boolean (task, TRUE);

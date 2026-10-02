@@ -2,10 +2,10 @@
 # repository is disabled; the page shows the app as unavailable, without a
 # reload of the page.
 #
-# Expected to fail until Stage 6 (commits 6.1 to 6.3: a plugin looks the
-# state up when asked, and the appstream plugin stops correcting the states
-# of cached apps for a repository): today the plugin's object keeps the
-# state it had, and nothing looks it up again.
+# The plugin's object keeps the state it had: the store looks the shown
+# app's state up after the installation of its source changed, and the
+# plugin looks it up when asked (Stage 6, 6.1). Nothing else is loaded
+# again for the page.
 
 mark open
 details org.flows.RepoApp
@@ -19,7 +19,6 @@ sleep 500
 quit
 
 [expect]
-xfail nothing looks the state up again (Stage 6, 6.1 to 6.3)
 eventually details.app.state=unavailable @off
 count load-start:details @off == 0
 

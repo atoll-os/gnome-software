@@ -350,6 +350,11 @@ jobs in all). The plugin now handles a change once, by the stamp of the
 installation's `.changed` file, and one its own operation made and
 refreshed its caches for is not reported again.
 
+F27 passes since 6.1: a change of the installation which no operation of
+the application made looks up the state of the keys of its source which
+views watch, here the app on the details page, and the plugin honours the
+lookup whatever state its object has, as Flatpak does.
+
 The frame budget
 ----------------
 
