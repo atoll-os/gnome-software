@@ -4750,6 +4750,10 @@ typedef struct {
 	GsAppList *download_list;  /* (owned) */
 	GsAppList *progress_list;  /* (owned) */
 
+	/* The state of each of @download_list before it was set downloading,
+	 * or %NULL before the download started. */
+	GArray *prior_states;  /* (owned) (nullable) (element-type GsAppState) */
+
 	gboolean interactive;
 	GsPluginEventCallback event_callback;
 	void *event_user_data;
@@ -4765,6 +4769,7 @@ download_data_free (DownloadData *data)
 
 	g_clear_object (&data->download_list);
 	g_clear_object (&data->progress_list);
+	g_clear_pointer (&data->prior_states, g_array_unref);
 	g_clear_object (&data->helper);
 
 	g_free (data);
@@ -4950,9 +4955,18 @@ download_get_updates_cb (GObject      *source_object,
 	pk_package_sack_remove_by_filter (sack, update_system_filter_cb, NULL);
 
 	package_ids = pk_package_sack_get_ids (sack);
+	data->prior_states = g_array_sized_new (FALSE, FALSE, sizeof (GsAppState),
+						gs_app_list_length (data->download_list));
 	for (guint i = 0; i < gs_app_list_length (data->download_list); i++) {
 		GsApp *app = gs_app_list_index (data->download_list, i);
+		GsAppState state = gs_app_get_state (app);
+
 		gs_packagekit_helper_add_app (data->helper, app);
+
+		/* as for an upgrade download, so the progress is reported as
+		 * that of an operation */
+		g_array_append_val (data->prior_states, state);
+		gs_app_set_state (app, GS_APP_STATE_DOWNLOADING);
 	}
 	gs_packagekit_helper_set_progress_list (data->helper, data->progress_list);
 
@@ -5031,6 +5045,17 @@ finish_download (GTask  *task,
 	 * Don’t pass a cancellable in, as the download may have been cancelled. */
 	if (data->schedule_entry_handle != NULL)
 		gs_metered_remove_from_download_scheduler_async (data->schedule_entry_handle, NULL, NULL, NULL);
+
+	/* the apps leave the download state: a failed or cancelled download
+	 * recovers the state they had, as a failed upgrade download does */
+	for (guint i = 0; data->prior_states != NULL && i < data->prior_states->len; i++) {
+		GsApp *app = gs_app_list_index (data->download_list, i);
+
+		if (error_owned != NULL)
+			gs_app_set_state_recover (app);
+		else
+			gs_app_set_state (app, g_array_index (data->prior_states, GsAppState, i));
+	}
 
 	if (error_owned == NULL)
 		gs_plugin_updates_changed (GS_PLUGIN (self));

@@ -63,10 +63,7 @@ typedef struct {
 static void
 gs_page_helper_free (GsPageHelper *helper)
 {
-	if (helper->handle != NULL) {
-		g_clear_signal_handler (&helper->handle_notify_id, helper->handle);
-		g_clear_object (&helper->handle);
-	}
+	gs_store_unbind_handle (&helper->handle, &helper->handle_notify_id);
 	if (helper->app_needs_user_action_id != 0)
 		g_signal_handler_disconnect (helper->job, helper->app_needs_user_action_id);
 	g_clear_object (&helper->job);

@@ -257,10 +257,7 @@ gs_upgrade_banner_clear_handle (GsUpgradeBanner *self)
 {
 	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
 
-	if (priv->handle == NULL)
-		return;
-	g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
-	g_clear_object (&priv->handle);
+	gs_store_unbind_handle (&priv->handle, &priv->handle_notify_id);
 }
 
 static void

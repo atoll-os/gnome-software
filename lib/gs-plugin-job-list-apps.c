@@ -628,7 +628,7 @@ refine_next_batch (GTask *task)
 					       (filters_valid_apps (self) ? GS_PLUGIN_REFINE_FLAGS_FILTERED : 0),
 					       self->require_flags);
 	/* the apps reach the store with the list's result, filtered */
-	gs_plugin_job_set_store_posting (refine_job, GS_PLUGIN_JOB_STORE_POST_NOTHING);
+	gs_plugin_job_set_store_posts_nothing (refine_job, TRUE);
 	gs_plugin_loader_job_process_async (plugin_loader, refine_job,
 					    cancellable,
 					    refine_batch_cb,

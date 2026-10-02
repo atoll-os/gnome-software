@@ -464,22 +464,18 @@ test_watch_need_notes_object (void)
 	key = gs_app_key_for_app (app);
 	gs_store_note_object (store, key, app);
 
-	gs_store_watch_need (store, key, shown, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-			     FALSE, GS_NEED_PRIORITY_FOCUS);
+	gs_store_watch_need (store, key, shown, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON);
 	object = gs_store_dup_object (store, key);
 	g_assert_true (object == shown);
 	g_clear_object (&object);
 
 	/* without an object, the store's stays */
-	gs_store_watch_need (store, key, NULL, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-			     FALSE, GS_NEED_PRIORITY_FOCUS);
+	gs_store_watch_need (store, key, NULL, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON);
 	object = gs_store_dup_object (store, key);
 	g_assert_true (object == shown);
 
-	gs_store_unwatch_need (store, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-			       FALSE, GS_NEED_PRIORITY_FOCUS);
-	gs_store_unwatch_need (store, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-			       FALSE, GS_NEED_PRIORITY_FOCUS);
+	gs_store_unwatch_need (store, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON);
+	gs_store_unwatch_need (store, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON);
 	gs_store_flush (store);
 }
 

@@ -992,9 +992,7 @@ gs_app_context_bar_dispose (GObject *object)
 
 	g_clear_object (&self->app);
 
-	if (self->handle != NULL)
-		g_clear_signal_handler (&self->handle_notify_id, self->handle);
-	g_clear_object (&self->handle);
+	gs_store_unbind_handle (&self->handle, &self->handle_notify_id);
 	g_clear_object (&self->store);
 
 	G_OBJECT_CLASS (gs_app_context_bar_parent_class)->dispose (object);

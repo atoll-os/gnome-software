@@ -1174,23 +1174,15 @@ gs_updates_page_post_upgrade_intent (GsUpdatesPage *self,
 				     GsIntentKind   kind)
 {
 	GsApp *app = gs_upgrade_banner_get_app (GS_UPGRADE_BANNER (self->upgrade_banner));
-	g_autoptr(GRefString) key = NULL;
-	GPtrArray *keys;
+	g_autoptr(GPtrArray) keys = NULL;
 
 	if (app == NULL) {
 		g_warning ("no upgrade available");
 		return;
 	}
-	key = gs_app_key_for_app (app);
-	if (key == NULL) {
+	keys = gs_store_post_intent_for_apps (self->store, kind, &app, 1);
+	if (keys == NULL)
 		g_warning ("cannot operate on %s, it has no unique ID", gs_app_get_id (app));
-		return;
-	}
-
-	gs_store_note_object (self->store, key, app);
-	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
-	g_ptr_array_add (keys, g_ref_string_acquire (key));
-	gs_store_post (self->store, gs_msg_new_intent (kind, keys, 0));
 }
 
 static void

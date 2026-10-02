@@ -12,7 +12,6 @@
 #include <glib/gi18n.h>
 #include <gio/gio.h>
 
-#include "gs-app-key.h"
 #include "gs-app-row.h"
 #include "gs-app-update-details-dialog.h"
 #include "gs-application.h"
@@ -606,23 +605,18 @@ _button_cancel_clicked_cb (GsUpdatesSection *self)
 	_update_buttons (self);
 }
 
-/* The keys of @apps, whose objects the store runs the operation on */
+/* Posts @kind for the apps of @list: the store runs the job on the
+ * section's objects. Returns the keys posted, or %NULL if nothing was. */
 static GPtrArray *
-_note_keys (GsUpdatesSection *self,
-	    GsAppList        *apps)
+_post_intent_for_list (GsUpdatesSection *self,
+		       GsIntentKind      kind,
+		       GsAppList        *list)
 {
-	GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_autoptr(GPtrArray) apps = g_ptr_array_sized_new (gs_app_list_length (list));
 
-	for (guint i = 0; i < gs_app_list_length (apps); i++) {
-		GsApp *app = gs_app_list_index (apps, i);
-		g_autoptr(GRefString) key = gs_app_key_for_app (app);
-
-		if (key == NULL)
-			continue;
-		gs_store_note_object (self->store, key, app);
-		g_ptr_array_add (keys, g_steal_pointer (&key));
-	}
-	return keys;
+	for (guint i = 0; i < gs_app_list_length (list); i++)
+		g_ptr_array_add (apps, gs_app_list_index (list, i));
+	return gs_store_post_intent_for_apps (self->store, kind, (GsApp * const *) apps->pdata, apps->len);
 }
 
 /* Downloads the updates of the section, or of @only_app, for a later
@@ -633,26 +627,21 @@ static void
 gs_updates_section_run_download (GsUpdatesSection *self,
 				 GsApp *only_app) /* (nullable) */
 {
-	g_autoptr(GsAppList) list = NULL;
 	g_autoptr(GPtrArray) keys = NULL;
 
 	g_application_withdraw_notification (g_application_get_default (), "updates-downloaded");
 
-	if (only_app != NULL) {
-		list = gs_app_list_new ();
-		gs_app_list_add (list, only_app);
-	} else {
-		list = g_object_ref (self->list);
-	}
-	keys = _note_keys (self, list);
-	if (keys->len == 0)
+	if (only_app != NULL)
+		keys = gs_store_post_intent_for_apps (self->store, GS_INTENT_DOWNLOAD_UPDATES, &only_app, 1);
+	else
+		keys = _post_intent_for_list (self, GS_INTENT_DOWNLOAD_UPDATES, self->list);
+	if (keys == NULL)
 		return;
 
 	g_clear_pointer (&self->download_keys, g_ptr_array_unref);
-	self->download_keys = g_ptr_array_ref (keys);
+	self->download_keys = g_steal_pointer (&keys);
 	g_clear_object (&self->cancellable);
 	self->cancellable = g_cancellable_new ();
-	gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPDATES, g_steal_pointer (&keys), 0));
 
 	/* every app may be downloading already, in which case nothing runs */
 	gs_store_flush (self->store);
@@ -673,7 +662,7 @@ _button_download_clicked_cb (GsUpdatesSection *self)
 static void
 _button_update_all_clicked_cb (GsUpdatesSection *self)
 {
-	g_autoptr(GPtrArray) keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_autoptr(GPtrArray) keys = NULL;
 	gboolean do_reboot = FALSE;
 	gboolean do_reboot_notification = FALSE;
 
@@ -685,31 +674,25 @@ _button_update_all_clicked_cb (GsUpdatesSection *self)
 	/* look at each app in turn */
 	for (guint i = 0; i < gs_app_list_length (self->list); i++) {
 		GsApp *app = gs_app_list_index (self->list, i);
-		g_autoptr(GRefString) key = gs_app_key_for_app (app);
 
 		if (!do_reboot && gs_app_get_state (app) == GS_APP_STATE_UPDATABLE)
 			do_reboot = TRUE;
 		if (!do_reboot_notification && gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT))
 			do_reboot_notification = TRUE;
-		if (key == NULL)
-			continue;
-
-		/* the operation runs on the section's objects */
-		gs_store_note_object (self->store, key, app);
-		g_ptr_array_add (keys, g_steal_pointer (&key));
 	}
-	if (keys->len == 0)
-		return;
 
 	/* the update is an intent, as for one app (ARCHITECTURE.md, 8.2), so
 	 * the store observes it and every page shows it */
+	keys = _post_intent_for_list (self, GS_INTENT_UPDATE, self->list);
+	if (keys == NULL)
+		return;
+
 	g_clear_pointer (&self->update_keys, g_ptr_array_unref);
-	self->update_keys = g_ptr_array_ref (keys);
+	self->update_keys = g_steal_pointer (&keys);
 	self->update_do_reboot = do_reboot;
 	self->update_do_reboot_notification = do_reboot_notification;
 	g_clear_object (&self->cancellable);
 	self->cancellable = g_cancellable_new ();
-	gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_UPDATE, g_steal_pointer (&keys), 0));
 
 	/* every app may be updated already, in which case nothing runs */
 	gs_store_flush (self->store);
@@ -1135,8 +1118,7 @@ gs_updates_section_get_counter (GsUpdatesSection *self)
 
 		/* as gs_app_is_updatable(), with the state shown */
 		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_OPERATING_SYSTEM ||
-		    state == GS_APP_STATE_UPDATABLE ||
-		    state == GS_APP_STATE_UPDATABLE_LIVE ||
+		    gs_app_state_is_updatable (state) ||
 		    state == GS_APP_STATE_INSTALLING ||
 		    state == GS_APP_STATE_DOWNLOADING)
 			counter++;

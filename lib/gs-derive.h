@@ -40,14 +40,7 @@ GsAppActions	 gs_compute_actions	(const GsAppRecord	*record,
 					 const GsJobRecord	*job,
 					 const GsOpState	*op);
 
-/* What the details page shows (gs_compute_details_view()) */
-typedef enum {
-	GS_DETAILS_VIEW_LOADING,	/* the spinner */
-	GS_DETAILS_VIEW_READY,		/* the app */
-	GS_DETAILS_VIEW_FAILED,		/* that it cannot show the app */
-} GsDetailsView;
-
-GsDetailsView	 gs_compute_details_view	(AsComponentKind	 kind,
+gboolean	 gs_compute_details_failed	(AsComponentKind	 kind,
 						 GsAppState		 state,
 						 gboolean		 parental_filter,
 						 GsNeedStatus		 fast);
