@@ -3877,9 +3877,46 @@ gs_details_page_describe_pending_ui (GsDetailsPage *self,
 		json_builder_add_string_value (builder, "uninstall");
 }
 
+/* The rows of the addons the page shows, in the order they are shown; each
+ * describes what it shows */
+static void
+gs_details_page_describe_addons_ui (GsDetailsPage *self,
+                                    JsonBuilder   *builder)
+{
+	json_builder_set_member_name (builder, "addons");
+	json_builder_begin_array (builder);
+	for (GtkWidget *child = gtk_widget_get_first_child (self->list_box_addons);
+	     child != NULL; child = gtk_widget_get_next_sibling (child)) {
+		if (!GS_IS_APP_ADDON_ROW (child))
+			continue;
+		json_builder_begin_object (builder);
+		gs_app_addon_row_describe_ui (GS_APP_ADDON_ROW (child), builder);
+		json_builder_end_object (builder);
+	}
+	json_builder_end_array (builder);
+}
+
+/* Presses the button of the row of the addon @id */
+static gboolean
+gs_details_page_click_addon_ui (GsDetailsPage *self,
+                                const gchar   *id)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (self->list_box_addons);
+	     child != NULL; child = gtk_widget_get_next_sibling (child)) {
+		GsAppAddonRow *row;
+
+		if (!GS_IS_APP_ADDON_ROW (child))
+			continue;
+		row = GS_APP_ADDON_ROW (child);
+		if (g_strcmp0 (gs_app_get_id (gs_app_addon_row_get_addon (row)), id) == 0)
+			return gs_app_addon_row_click_ui (row);
+	}
+	return FALSE;
+}
+
 /* Adds what the page shows to the object being built, for the UI trace of
  * the flow tests: the stack, the header buttons in the order they appear,
- * the progress, and the jobs pending for the app */
+ * the progress, the jobs pending for the app and the rows of its addons */
 void
 gs_details_page_describe_ui (GsDetailsPage *self,
                              JsonBuilder   *builder)
@@ -3935,12 +3972,18 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 	json_builder_begin_array (builder);
 	gs_details_page_describe_pending_ui (self, builder);
 	json_builder_end_array (builder);
+
+	gs_details_page_describe_addons_ui (self, builder);
 }
 
 gboolean
 gs_details_page_click_ui (GsDetailsPage *self,
                           const gchar   *button)
 {
+	/* addon:ID, the button of the row of that addon */
+	if (g_str_has_prefix (button, "addon:"))
+		return gs_details_page_click_addon_ui (self, button + strlen ("addon:"));
+
 	if (gs_details_page_get_state (self) != GS_DETAILS_PAGE_STATE_READY)
 		return FALSE;
 
