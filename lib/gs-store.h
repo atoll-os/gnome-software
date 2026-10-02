@@ -143,8 +143,6 @@ typedef struct _GsPluginJob GsPluginJob;
 void		 gs_plugin_loader_emit_operation_finished	(GsPluginLoader	*plugin_loader,
 								 GsPluginJob	*plugin_job,
 								 const GError	*error);
-void		 gs_plugin_loader_post_app_state	(GsPluginLoader	*plugin_loader,
-							 GsApp		*app);
 
 /* The store the icon downloader tells of icons ready (GS_MSG_ICON_READY). */
 typedef struct _GsIconDownloader GsIconDownloader;
