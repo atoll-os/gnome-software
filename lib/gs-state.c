@@ -1359,7 +1359,7 @@ patch_remove_job (GsPatch *patch,
 	g_hash_table_replace (patch->jobs, job_id_key (job_id), &job_removed);
 }
 
-static void
+static GsCommand *
 patch_add_command (GsPatch       *patch,
 		   GsCommandType  type,
 		   GRefString    *key,
@@ -1371,6 +1371,7 @@ patch_add_command (GsPatch       *patch,
 	command->key = (key != NULL) ? g_ref_string_acquire (key) : NULL;
 	command->job_id = job_id;
 	g_ptr_array_add (patch->commands, command);
+	return command;
 }
 
 /* Whether the batch asks for a lookup of @key already */
@@ -3263,10 +3264,13 @@ keep_live_results_current (const GsState *state,
 /* The state of an app a view shows may have changed with the installation
  * of its @source, as when a repository is disabled: the keys of @source
  * which views watch are looked up, and no other, once per batch however
- * many changes it holds. The runner runs one lookup of a key at a time,
- * and one more after it for the lookups asked meanwhile. A plugin's
- * objects keep the state they had until a lookup asks for it
- * (ARCHITECTURE.md, 5.3). */
+ * many changes it holds. A source may report one change several times in
+ * a burst (PackageKit reloads twice and reports the updates changed for
+ * one repository disabled): the lookups wait for the burst to settle
+ * (GsCommand.settle). The runner runs one lookup of a key at a time, and
+ * one more after it for the lookups asked meanwhile. A plugin's objects
+ * keep the state they had until a lookup asks for it (ARCHITECTURE.md,
+ * 5.3). */
 static void
 lookup_watched_keys_of_source (const GsState *state,
 			       GsPatch       *patch,
@@ -3277,6 +3281,7 @@ lookup_watched_keys_of_source (const GsState *state,
 	for (guint i = 0; i < needs->len; i++) {
 		const GsNeedEntry *entry = g_ptr_array_index (needs, i);
 		const GsAppRecord *record;
+		GsCommand *command;
 
 		if (entry->watches->len == 0)
 			continue;
@@ -3285,7 +3290,8 @@ lookup_watched_keys_of_source (const GsState *state,
 			continue;
 		if (patch_asks_lookup (patch, entry->key))
 			continue;
-		patch_add_command (patch, GS_COMMAND_LOOKUP_STATE, entry->key, 0);
+		command = patch_add_command (patch, GS_COMMAND_LOOKUP_STATE, entry->key, 0);
+		command->settle = TRUE;
 	}
 }
 

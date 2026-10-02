@@ -198,6 +198,9 @@ typedef struct {
 	GsPluginRefineRequireFlags flags;	/* GS_COMMAND_REFINE: the fields to read */
 	guint64		 need_serial;	/* GS_COMMAND_REFINE: the refine's, for its GS_NEED_OP_DONE */
 	GsQueryPriority	 query_priority;	/* GS_COMMAND_RUN_QUERY */
+	gboolean	 settle;	/* GS_COMMAND_LOOKUP_STATE: for a change of the
+					 * installation no operation of ours made, which a
+					 * source may report several times in a burst */
 } GsCommand;
 
 typedef struct _GsState GsState;

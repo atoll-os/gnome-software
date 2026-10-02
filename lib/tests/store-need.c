@@ -606,7 +606,8 @@ test_unwatch (Fixture       *fx,
 	g_assert_null (gs_state_lookup_need (fx->state, fx->key));
 }
 
-/* The lookups of @fx's key the last commit asked for */
+/* The lookups of @fx's key the last commit asked for; they wait for the
+ * change to settle */
 static guint
 n_lookups (Fixture *fx)
 {
@@ -615,8 +616,10 @@ n_lookups (Fixture *fx)
 	for (guint i = 0; i < fx->commands->len; i++) {
 		const GsCommand *command = g_ptr_array_index (fx->commands, i);
 
-		if (command->type == GS_COMMAND_LOOKUP_STATE && command->key == fx->key)
-			n++;
+		if (command->type != GS_COMMAND_LOOKUP_STATE || command->key != fx->key)
+			continue;
+		g_assert_true (command->settle);
+		n++;
 	}
 	return n;
 }

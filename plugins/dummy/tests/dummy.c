@@ -516,6 +516,96 @@ gs_plugins_dummy_refine_stale_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLING);
 }
 
+static gboolean
+spin_done_cb (gpointer user_data)
+{
+	gboolean *done = user_data;
+
+	*done = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+/* Runs the main context for @ms */
+static void
+spin_ms (guint ms)
+{
+	gboolean done = FALSE;
+
+	g_timeout_add (ms, spin_done_cb, &done);
+	while (!done)
+		g_main_context_iteration (NULL, TRUE);
+}
+
+typedef struct {
+	GRefString *key;
+	guint n_lookups;
+} LookupCountData;
+
+static void
+count_lookups_cb (GsStore  *store,
+		  GsCommit *commit,
+		  gpointer  user_data)
+{
+	LookupCountData *data = user_data;
+
+	for (guint i = 0; i < commit->msgs->len; i++) {
+		const GsMsg *msg = g_ptr_array_index (commit->msgs, i);
+
+		if (msg->type != GS_MSG_FACTS)
+			continue;
+		for (guint j = 0; j < msg->facts.facts->len; j++) {
+			const GsAppFacts *facts = g_ptr_array_index (msg->facts.facts, j);
+
+			if (g_str_equal (facts->key, data->key) && facts->install != NULL &&
+			    facts->install->provenance == GS_PROVENANCE_LOOKUP)
+				data->n_lookups++;
+		}
+	}
+}
+
+/* A burst of reports of a change no operation made, as PackageKit makes
+ * three for one repository disabled, looks a watched app up once, after
+ * the burst settled; a change reported later looks it up once more */
+static void
+gs_plugins_dummy_store_lookup_burst_func (GsPluginLoader *plugin_loader)
+{
+	GsStore *store = gs_plugin_loader_get_store (plugin_loader);
+	g_autoptr(GsApp) app = gs_app_new ("chiron.desktop");
+	LookupCountData data = { NULL, 0 };
+	const GsAppRecord *record;
+	GsSourceId source;
+	gulong handler_id;
+
+	/* the store is the main thread's */
+	g_main_context_acquire (g_main_context_default ());
+	gs_app_set_management_plugin (app, gs_plugin_loader_find_plugin (plugin_loader, "dummy"));
+	refine_state (plugin_loader, app, GS_PLUGIN_REFINE_FLAGS_NONE);
+	data.key = gs_app_key_for_app (app);
+	record = gs_state_lookup_record (gs_store_get_state (store), data.key);
+	g_assert_nonnull (record);
+	source = record->source;
+	gs_store_watch_need (store, data.key, app, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	spin_ms (100);
+	handler_id = g_signal_connect (store, "committed", G_CALLBACK (count_lookups_cb), &data);
+
+	for (guint i = 0; i < 3; i++) {
+		gs_store_post (store, gs_msg_new_source_changed (source, GS_SOURCE_CHANGED_INSTALL));
+		spin_ms (50);
+	}
+	g_assert_cmpuint (data.n_lookups, ==, 0);
+	spin_ms (1000);
+	g_assert_cmpuint (data.n_lookups, ==, 1);
+
+	gs_store_post (store, gs_msg_new_source_changed (source, GS_SOURCE_CHANGED_INSTALL));
+	spin_ms (1000);
+	g_assert_cmpuint (data.n_lookups, ==, 2);
+
+	g_signal_handler_disconnect (store, handler_id);
+	gs_store_unwatch_need (store, data.key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	g_ref_string_release (data.key);
+	g_main_context_release (g_main_context_default ());
+}
+
 static void
 gs_plugins_dummy_metadata_quirks (GsPluginLoader *plugin_loader)
 {
@@ -1308,6 +1398,9 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/plugins/dummy/refine",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_refine_func);
+	g_test_add_data_func ("/gnome-software/plugins/dummy/store-lookup-burst",
+			      plugin_loader,
+			      (GTestDataFunc) gs_plugins_dummy_store_lookup_burst_func);
 	g_test_add_data_func ("/gnome-software/plugins/dummy/refine-stale",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_refine_stale_func);

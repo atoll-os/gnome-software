@@ -32,7 +32,17 @@ struct _GsStoreRunner {
 	gboolean	 background_running;	/* a background query loads */
 	RunnerRef	*self_ref;	/* (owned), for the callbacks of a background load and a lookup */
 	GHashTable	*lookups;	/* (owned) GRefString key → whether to look up again */
+	GHashTable	*settling;	/* (owned) (element-type GRefString), lookups which
+					 * wait for a burst of changes to settle */
+	guint		 settle_id;	/* the timeout which ends the wait, or 0 */
+	gint64		 settle_since;	/* monotonic time the wait began */
 };
+
+/* A burst of changes settled once no change came for this long; PackageKit
+ * reports the updates changed 100 ms after its transaction ends, after the
+ * repository list. A burst which goes on is cut after the longest wait. */
+#define LOOKUP_SETTLE_MS	250
+#define LOOKUP_SETTLE_MAX_MS	1000
 
 /* A load of a watched query's result (ARCHITECTURE.md, 9.5), with what the
  * store knew of the query when the command was reduced. */
@@ -550,6 +560,8 @@ lookup_state (GsStoreRunner *runner,
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	LookupRun *run;
 
+	/* this one reads what the change waiting to settle made */
+	g_hash_table_remove (runner->settling, key);
 	if (g_hash_table_contains (runner->lookups, key)) {
 		g_hash_table_insert (runner->lookups, g_ref_string_acquire (key), GINT_TO_POINTER (TRUE));
 		return;
@@ -568,6 +580,44 @@ lookup_state (GsStoreRunner *runner,
 	run->key = g_ref_string_acquire (key);
 	gs_plugin_loader_job_process_async (runner->plugin_loader, plugin_job, NULL,
 					    lookup_state_done_cb, run);
+}
+
+static gboolean
+settle_lookups_cb (gpointer user_data)
+{
+	GsStoreRunner *runner = user_data;
+	g_autoptr(GHashTable) settled = g_steal_pointer (&runner->settling);
+	GHashTableIter iter;
+	gpointer key;
+
+	runner->settle_id = 0;
+	runner->settling = g_hash_table_new_full (g_str_hash, g_str_equal,
+						  (GDestroyNotify) g_ref_string_release, NULL);
+	g_hash_table_iter_init (&iter, settled);
+	while (g_hash_table_iter_next (&iter, &key, NULL))
+		lookup_state (runner, key);
+
+	return G_SOURCE_REMOVE;
+}
+
+/* A lookup after a change no operation of ours made waits until the
+ * source reported no further change for LOOKUP_SETTLE_MS, so that a burst
+ * of reports of one change costs one lookup. A change which comes once
+ * the lookup started still costs one more (lookup_state()). */
+static void
+settle_lookup (GsStoreRunner *runner,
+	       GRefString    *key)
+{
+	gint64 now = g_get_monotonic_time ();
+
+	g_hash_table_add (runner->settling, g_ref_string_acquire (key));
+	if (runner->settle_id != 0 &&
+	    now - runner->settle_since >= LOOKUP_SETTLE_MAX_MS * G_TIME_SPAN_MILLISECOND)
+		return;
+	if (runner->settle_id == 0)
+		runner->settle_since = now;
+	g_clear_handle_id (&runner->settle_id, g_source_remove);
+	runner->settle_id = g_timeout_add (LOOKUP_SETTLE_MS, settle_lookups_cb, runner);
 }
 
 /* A refine for what a view needs (ARCHITECTURE.md, 6.6); its facts reach
@@ -967,7 +1017,10 @@ committed_cb (GsStore  *store,
 			cancel_job (runner, command->job_id);
 			break;
 		case GS_COMMAND_LOOKUP_STATE:
-			lookup_state (runner, command->key);
+			if (command->settle)
+				settle_lookup (runner, command->key);
+			else
+				lookup_state (runner, command->key);
 			break;
 		case GS_COMMAND_PERSIST_OFFLINE_QUEUE:
 			persist_offline_queue (runner);
@@ -1023,6 +1076,8 @@ gs_store_runner_new (GsPluginLoader *plugin_loader,
 						 (GDestroyNotify) running_job_free);
 	runner->lookups = g_hash_table_new_full (g_str_hash, g_str_equal,
 						 (GDestroyNotify) g_ref_string_release, NULL);
+	runner->settling = g_hash_table_new_full (g_str_hash, g_str_equal,
+						  (GDestroyNotify) g_ref_string_release, NULL);
 	runner->committed_id = g_signal_connect (store, "committed", G_CALLBACK (committed_cb), runner);
 	runner->network_id = g_signal_connect (plugin_loader, "notify::network-available",
 					       G_CALLBACK (network_available_notify_cb), runner);
@@ -1039,6 +1094,8 @@ gs_store_runner_free (GsStoreRunner *runner)
 	g_clear_signal_handler (&runner->metered_id, runner->plugin_loader);
 	g_hash_table_unref (runner->running);
 	g_hash_table_unref (runner->lookups);
+	g_clear_handle_id (&runner->settle_id, g_source_remove);
+	g_hash_table_unref (runner->settling);
 	g_queue_clear_full (&runner->background, (GDestroyNotify) query_run_free);
 	runner->self_ref->runner = NULL;
 	g_rc_box_release (runner->self_ref);
