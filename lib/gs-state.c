@@ -3238,26 +3238,33 @@ keep_live_results_current (const GsState *state,
  * the application (change_is_own()) is taken as the operation's own, which
  * the reducer applied to the live results when the operation reported its
  * end (JOB_OP_DONE, or the lookup at DONE_AWAITING_FACTS): they are not
- * loaded again for it. The metadata part of such a change, as a plugin's
- * reload carries both, is taken with it. A change of metadata alone, and
- * any other change, as another program installing an app, loads them
- * again; the other watched results are loaded again either way. */
+ * loaded again for it. An operation changes the installation, not the
+ * catalogues: the metadata part of such a change, which a plugin's reload
+ * carries as it cannot say which changed, is no change, so it neither
+ * makes the needs stale nor loads a result which selects by the
+ * catalogues alone. The other watched results which select by the
+ * installation are loaded again. A change of metadata alone, and any
+ * other change, as another program installing an app, loads every
+ * watched result it makes stale. */
 static void
 reduce_source_changed (const GsState *state,
 		       const GsMsg   *msg,
 		       GsPatch       *patch)
 {
+	GsSourceChanged what = msg->source_changed.what;
 	GsGens before;
-	gboolean own = (msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL) &&
+	gboolean own = (what & GS_SOURCE_CHANGED_INSTALL) &&
 		       change_is_own (state, patch, msg->source_changed.cause,
 				      msg->source_changed.serial);
 
+	if (own)
+		what = GS_SOURCE_CHANGED_INSTALL;
 	patch_sum_gens (patch, state, &before);
-	patch_bump_gens (patch, state, msg->source, msg->source_changed.what);
+	patch_bump_gens (patch, state, msg->source, what);
 	if (own)
 		keep_live_results_current (state, patch, &before);
 	rerun_stale_requests (state, patch, (1u << GS_REQUEST_QUERY) | (1u << GS_REQUEST_LOAD));
-	if (msg->source_changed.what & GS_SOURCE_CHANGED_META)
+	if (what & GS_SOURCE_CHANGED_META)
 		requests_invalidated (state, patch, NULL);
 }
 

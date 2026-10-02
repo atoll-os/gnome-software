@@ -146,7 +146,7 @@ the download of updates and the download and preparation of a distro
 upgrade are jobs the same way (8.1). The change the plugin
 reports after the job ended is recognised as the operation's own by its
 serial, so the Installed and Updates lists are kept current and not loaded
-again. See 5.3, 7.3 and 8.1 to 8.4.
+again, and its metadata part is no change. See 5.3, 7.3 and 8.1 to 8.4.
 
 ```mermaid
 sequenceDiagram
@@ -174,7 +174,7 @@ sequenceDiagram
     R-->>S: job leaves the table, source remembers the serial
     S-->>U: the changeset says how the job ended (GsJobEnd)
     G->>S: SOURCE_CHANGED with the request serial, later from an idle
-    Note over R: serial at or below the remembered one: our own change, no reload
+    Note over R: serial at or below the remembered one: our own change, of the installation only, no reload
     S-->>U: handle derives INSTALLED
 ```
 
@@ -564,6 +564,16 @@ typedef struct {
   another program installing an app, and loads the lists again. This is
   one number per source, so nothing waits to be consumed; a check for
   updates starting drops them all, as what it finds is no operation's.
+- An operation changes the installation, not the catalogues. A plugin's
+  reload carries both, as `gs_plugin_reload()` cannot say which changed,
+  so the reducer takes a change it attributes to an operation as one of
+  the installation only: it bumps no metadata generation, no need goes
+  stale, and no result which selects by the catalogues alone (a search, a
+  category) is loaded again. The details page shows the operation's app
+  from its own lookup and refresh at the end of the operation. Accepted
+  lag, until the next change of the metadata: what a plugin reads anew
+  from the installed app's own metadata in that reload, as the AppStream
+  plugin merging its installed metainfo.
 
 There is no remote generation. The remote refs cache (01-F3) is Flatpak's
 internal cache and gets its fixes inside the plugin (14.2).

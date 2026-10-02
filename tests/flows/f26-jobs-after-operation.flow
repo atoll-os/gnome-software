@@ -1,12 +1,16 @@
 # F26: every page visited once, then an install on the details page. After
 # it, only what is shown or kept live runs again (02-S19: 12 to 15 jobs).
 #
-# Expected to fail until Stage 5 (commit 5.9, SOURCE_CHANGED the only
-# change path): the reload after the operation makes every page load again.
+# The dummy plugin reloads after the install, as a file monitor of the
+# installation does. The store takes that reload as the operation's own
+# change of the installation (ARCHITECTURE.md, 5.3): the Installed and
+# Updates lists are kept current without a job, and its metadata part
+# refreshes nothing. What runs is the install, the lookup of the app and
+# the details page's refresh of it at the end of the operation, and the
+# alternates, which select by the installation.
 #
-# The base (wip/stage4) runs, @op: 7 list jobs, 14 refines, 24 jobs in
-# all. The bounds are what the plan sets for Stage 5; the flow's job is
-# then to fail if the fan-out comes back.
+# The base (wip/stage4) ran, @op: 7 list jobs, 14 refines, 24 jobs in
+# all. The flow's job is to fail if the fan-out comes back.
 
 mode installed
 wait installed.stack=view
@@ -28,7 +32,6 @@ sleep 7000
 quit
 
 [expect]
-xfail the details page refreshes for the metadata part of the plugin's reload after the install: 8 refines, not 3
 count job-added:GsPluginJobInstallApps @op == 1
 count job-added:GsPluginJobListApps @op <= 2
 count job-added:GsPluginJobRefine @op <= 3
