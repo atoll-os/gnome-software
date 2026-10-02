@@ -1131,7 +1131,11 @@ change, the reducer reports every downloaded upgrade available again, as
 an operation would (provenance `OPERATION`, so a later list carrying the
 plugin's stale presence does not undo it). A downloaded upgrade is an
 operating system the plugins report updatable which is no update and on
-which no job runs. Neither the page nor the plugin's object is involved.
+which no job runs. The page is not involved. The reducer also asks the
+runner to set the plugin's object available (`GS_COMMAND_RESET_UPGRADE`):
+a plugin recovers the object's state after a failed or cancelled
+download, and must not recover the stale one, which its observer would
+report as the download's end.
 
 An uninstall which is done keeps showing until its job ends, whether or
 not the lookup landed (`gs_job_record_op_shows()`). Flatpak reports the

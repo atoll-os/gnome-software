@@ -195,6 +195,8 @@ typedef enum {
 	GS_COMMAND_REFINE,		/* refine the key for a view's need */
 	GS_COMMAND_RUN_QUERY,		/* load the result of a watched query */
 	GS_COMMAND_RUN_LOAD,		/* load a view's watched load */
+	GS_COMMAND_RESET_UPGRADE,	/* the key's object, a downloaded distro upgrade
+					 * the reducer reset, is available again */
 } GsCommandType;
 
 typedef struct {

@@ -630,9 +630,23 @@ test_upgrade_trigger (Fixture *fx, gconstpointer data)
 /* A downloaded distro upgrade is out of date once the updates changed: it
  * is available to download again. Not on the first list of updates, not
  * an operating system which is an update, and not while a job runs on it */
+/* The key of the first command of @type of the last commit */
+static GRefString *
+command_key (Fixture *fx, GsCommandType type)
+{
+	for (guint i = 0; i < fx->commands->len; i++) {
+		GsCommand *command = g_ptr_array_index (fx->commands, i);
+
+		if (command->type == type)
+			return command->key;
+	}
+	return NULL;
+}
+
 static void
 test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
 {
+	g_autoptr(GRefString) upgrade = key_n (5);
 	GsGens gens = { 0, 0 };
 	guint64 job;
 
@@ -655,6 +669,9 @@ test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
 	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
 	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
 	g_assert_cmpint (state_of (fx, 6), ==, GS_APP_STATE_UPDATABLE);
+	/* and its object, which a plugin recovers after a failed download */
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 1);
+	g_assert_true (command_key (fx, GS_COMMAND_RESET_UPGRADE) == upgrade);
 
 	/* a list carries no presence over the one reset */
 	post (fx, os_facts_msg (5, GS_APP_STATE_UPDATABLE));
@@ -680,6 +697,7 @@ test_downloaded_upgrade_invalidated (Fixture *fx, gconstpointer data)
 	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (2, 2, 6), TRUE));
 	g_assert_true (result_has (fx, GS_QUERY_FOR_UPDATE, 2));
 	g_assert_cmpint (state_of (fx, 5), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RESET_UPGRADE), ==, 1);
 }
 
 static void
