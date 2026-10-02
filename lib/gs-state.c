@@ -1677,16 +1677,11 @@ reduce_job_op (const GsState *state,
 	patch_set_job (patch, g_steal_pointer (&job));
 }
 
-static void update_live_results (const GsState     *state,
-				 GsPatch           *patch,
-				 const GsJobRecord *job,
-				 GRefString        *key,
-				 GsAppState         presence,
-				 const GsGens      *before);
-static void update_live_results_for_presence (const GsState *state,
-					      GsPatch       *patch,
-					      GRefString    *key,
-					      GsAppState     presence);
+static void update_live_results (const GsState *state,
+				 GsPatch       *patch,
+				 GRefString    *key,
+				 GsAppState     presence,
+				 const GsGens  *before);
 static void keep_live_results_current (const GsState *state,
 				       GsPatch       *patch,
 				       const GsGens  *before);
@@ -1758,13 +1753,22 @@ reduce_job_op_done (const GsState *state,
 		patch_report_install (state, patch, old, msg->job.key, facts->kind, job->source,
 				      facts->install, facts->install->presence, gens);
 		op.status = GS_OP_DONE;
-		update_live_results (state, patch, job, msg->job.key, facts->install->presence, &before);
+		/* a download, or anything done to a distro upgrade, which is
+		 * no app of the installation, changes no app's membership:
+		 * the results hold what they held, and stay current if they
+		 * were */
+		if (gs_job_kind_changes_installation (job->kind))
+			update_live_results (state, patch, msg->job.key, facts->install->presence, &before);
+		else
+			keep_live_results_current (state, patch, &before);
 	} else {
 		/* the lookup below applies the operation to the live results;
-		 * until then they hold what they held */
-		if (job->kind != GS_JOB_KIND_UNINSTALL)
+		 * until then they hold what they held, but an uninstall
+		 * leaves them at once */
+		if (job->kind == GS_JOB_KIND_UNINSTALL)
+			update_live_results (state, patch, msg->job.key, GS_APP_STATE_UNKNOWN, &before);
+		else
 			keep_live_results_current (state, patch, &before);
-		update_live_results (state, patch, job, msg->job.key, GS_APP_STATE_UNKNOWN, &before);
 
 		/* an uninstall does not know whether the app can be installed
 		 * again: its state stays until a lookup tells (R7, I2) */
@@ -2494,7 +2498,7 @@ reduce_facts (const GsState *state,
 		if (merged->install != NULL &&
 		    merged->install->provenance != GS_PROVENANCE_CARRIED &&
 		    (old == NULL || old->install != merged->install))
-			update_live_results_for_presence (state, patch, facts->key, merged->install->presence);
+			update_live_results (state, patch, facts->key, merged->install->presence, NULL);
 		patch_replace_record (state, patch, old, g_steal_pointer (&merged));
 	}
 }
@@ -3116,58 +3120,22 @@ set_live_membership (const GsState *state,
 		result->gens.install = patch_sum_install (patch, state);
 }
 
+/* @key was found with @presence: by an operation, with @before the sums
+ * of the generations before its change (GS_APP_STATE_UNKNOWN after an
+ * uninstall, which does not know it), or by a lookup (@before %NULL) */
 static void
-update_live_results_full (const GsState *state,
-			  GsPatch       *patch,
-			  GRefString    *key,
-			  gboolean       installed,
-			  gboolean       updatable,
-			  const GsGens  *before)
+update_live_results (const GsState *state,
+		     GsPatch       *patch,
+		     GRefString    *key,
+		     GsAppState     presence,
+		     const GsGens  *before)
 {
-	set_live_membership (state, patch, GS_QUERY_INSTALLED, key, installed, TRUE, before);
+	gboolean updatable = gs_app_state_is_updatable (presence);
+
+	set_live_membership (state, patch, GS_QUERY_INSTALLED, key,
+			     updatable || presence == GS_APP_STATE_INSTALLED, TRUE, before);
 	/* an update found by an operation or a lookup is listed by the next load */
 	set_live_membership (state, patch, GS_QUERY_FOR_UPDATE, key, updatable, FALSE, before);
-}
-
-/* A lookup found @key with @presence */
-static void
-update_live_results_for_presence (const GsState *state,
-				  GsPatch       *patch,
-				  GRefString    *key,
-				  GsAppState     presence)
-{
-	gboolean updatable = gs_app_state_is_updatable (presence);
-
-	update_live_results_full (state, patch, key,
-				  updatable || presence == GS_APP_STATE_INSTALLED,
-				  updatable, NULL);
-}
-
-/* An operation on @key ended with @presence (GS_APP_STATE_UNKNOWN if it
- * does not know, which only an uninstall leaves unknown); @before is the
- * sums of the generations before its change */
-static void
-update_live_results (const GsState     *state,
-		     GsPatch           *patch,
-		     const GsJobRecord *job,
-		     GRefString        *key,
-		     GsAppState         presence,
-		     const GsGens      *before)
-{
-	gboolean updatable = gs_app_state_is_updatable (presence);
-
-	/* a download, or anything done to a distro upgrade, which is no app
-	 * of the installation, changes no app's membership: the results hold
-	 * what they held, and stay current if they were */
-	if (!gs_job_kind_changes_installation (job->kind)) {
-		keep_live_results_current (state, patch, before);
-		return;
-	}
-	if (presence == GS_APP_STATE_UNKNOWN && job->kind != GS_JOB_KIND_UNINSTALL)
-		return;
-	update_live_results_full (state, patch, key,
-				  updatable || presence == GS_APP_STATE_INSTALLED,
-				  updatable, before);
 }
 
 typedef struct {
