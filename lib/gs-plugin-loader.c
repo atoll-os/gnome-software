@@ -2814,8 +2814,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	post_facts (plugin_loader, apps, extras, alternates, have, provenance, gens, query, installed,
 		    truncated_peak);
 
-	if ((have & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS) != 0 &&
-	    gs_plugin_job_get_store_posting (plugin_job) != GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY)
+	if ((have & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS) != 0)
 		post_addons (plugin_loader, apps, have, provenance, gens);
 }
 
