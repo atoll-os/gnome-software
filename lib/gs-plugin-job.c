@@ -21,6 +21,8 @@ typedef struct
 	GCancellable		*cancellable; /* (nullable) (owned) */
 	GsPluginJobStorePosting	 store_posting;
 	gchar			*store_query; /* (nullable) (owned) */
+	GRefString		*store_need; /* (nullable) (owned) */
+	guint64			 store_need_serial;
 } GsPluginJobPrivate;
 
 typedef enum {
@@ -74,6 +76,7 @@ gs_plugin_job_finalize (GObject *obj)
 
 	g_clear_object (&priv->cancellable);
 	g_free (priv->store_query);
+	g_clear_pointer (&priv->store_need, g_ref_string_release);
 
 	G_OBJECT_CLASS (gs_plugin_job_parent_class)->finalize (obj);
 }
@@ -283,6 +286,51 @@ gs_plugin_job_get_store_query (GsPluginJob *self)
 	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), NULL);
 
 	return priv->store_query;
+}
+
+/**
+ * gs_plugin_job_set_store_need:
+ * @self: a #GsPluginJob
+ * @key: the key of the app a view needs
+ * @serial: the serial of the store's refine for it (#GsCommand.need_serial)
+ *
+ * Marks a refine as the one the store asked for a need (ARCHITECTURE.md,
+ * 6.6): when it ends, after its facts, the loader posts its end, so that
+ * the store knows it no longer runs, whether it read anything or not.
+ */
+void
+gs_plugin_job_set_store_need (GsPluginJob *self,
+			      GRefString  *key,
+			      guint64      serial)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_PLUGIN_JOB (self));
+	g_return_if_fail (key != NULL);
+
+	g_clear_pointer (&priv->store_need, g_ref_string_release);
+	priv->store_need = g_ref_string_acquire (key);
+	priv->store_need_serial = serial;
+}
+
+/**
+ * gs_plugin_job_get_store_need:
+ * @self: a #GsPluginJob
+ * @out_serial: (out): the serial gs_plugin_job_set_store_need() set
+ *
+ * Returns: (transfer none) (nullable): the key of the need the job refines
+ *   for, or %NULL if it is not a refine for a need
+ */
+GRefString *
+gs_plugin_job_get_store_need (GsPluginJob *self,
+			      guint64     *out_serial)
+{
+	GsPluginJobPrivate *priv = gs_plugin_job_get_instance_private (self);
+
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB (self), NULL);
+
+	*out_serial = priv->store_need_serial;
+	return priv->store_need;
 }
 
 /**

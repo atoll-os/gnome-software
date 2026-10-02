@@ -51,6 +51,21 @@ typedef enum {
 	GS_NEED_PRIORITY_FOCUS,		/* the subject of the page the user looks at */
 } GsNeedPriority;
 
+/* What a %GS_MSG_NEED says (ARCHITECTURE.md, 6.6) */
+typedef enum {
+	GS_NEED_OP_NEED,	/* a view needs the fields now */
+	GS_NEED_OP_WATCH,	/* and again whenever they go stale, until unwatched */
+	GS_NEED_OP_UNWATCH,	/* it does not watch them any more */
+	GS_NEED_OP_DONE,	/* a refine asked for a need ended */
+} GsNeedOp;
+
+/* How a refine asked for a need ended */
+typedef enum {
+	GS_NEED_DONE_OK,
+	GS_NEED_DONE_FAILED,	/* it failed, or the store had no object to refine */
+	GS_NEED_DONE_CANCELLED,
+} GsNeedOutcome;
+
 /* How urgently a view needs the result of a query (ARCHITECTURE.md, 9.5):
  * BACKGROUND loads one at a time and not interactively, as a prefetch. */
 typedef enum {
@@ -132,9 +147,14 @@ typedef struct {
 		} environment;
 		struct {
 			GRefString *key;	/* (owned) */
+			GsNeedOp op;
 			GsPluginRefineRequireFlags flags;
 			gboolean lookup_state;	/* refine with a state lookup (7.2) */
 			GsNeedPriority priority;
+			guint64 serial;		/* GS_NEED_OP_DONE: the refine's (GsNeedRefine) */
+			GsNeedOutcome outcome;	/* GS_NEED_OP_DONE */
+			GRefString *moved_to;	/* (owned) (nullable), GS_NEED_OP_DONE: the key
+						 * the object refined has now, if not @key */
 		} need;
 		struct {
 			gchar *query;		/* (owned), the query's key */
@@ -204,6 +224,15 @@ GsMsg	*gs_msg_new_need		(GRefString	*key,
 					 GsPluginRefineRequireFlags flags,
 					 gboolean	 lookup_state,
 					 GsNeedPriority	 priority);
+GsMsg	*gs_msg_new_need_watch		(GsNeedOp	 op,
+					 GRefString	*key,
+					 GsPluginRefineRequireFlags flags,
+					 gboolean	 lookup_state,
+					 GsNeedPriority	 priority);
+GsMsg	*gs_msg_new_need_done		(GRefString	*key,
+					 guint64	 serial,
+					 GsNeedOutcome	 outcome,
+					 GRefString	*moved_to);
 GsMsg	*gs_msg_new_watch		(const gchar	*query,
 					 gboolean	 installed,
 					 GsQueryPriority priority);

@@ -30,5 +30,10 @@ GsPluginJobStorePosting	 gs_plugin_job_get_store_posting	(GsPluginJob		*self);
 void			 gs_plugin_job_set_store_query		(GsPluginJob		*self,
 								 const gchar		*query);
 const gchar		*gs_plugin_job_get_store_query		(GsPluginJob		*self);
+void			 gs_plugin_job_set_store_need		(GsPluginJob		*self,
+								 GRefString		*key,
+								 guint64		 serial);
+GRefString		*gs_plugin_job_get_store_need		(GsPluginJob		*self,
+								 guint64		*out_serial);
 
 G_END_DECLS
