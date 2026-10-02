@@ -264,6 +264,11 @@ run_job (GsStoreRunner *runner,
 	case GS_JOB_KIND_UNINSTALL:
 		plugin_job = gs_plugin_job_uninstall_apps_new (apps, GS_PLUGIN_UNINSTALL_APPS_FLAGS_INTERACTIVE);
 		break;
+	case GS_JOB_KIND_UPGRADE_DOWNLOAD:
+		/* one upgrade per job: the intent names one */
+		plugin_job = gs_plugin_job_download_upgrade_new (gs_app_list_index (apps, 0),
+								 GS_PLUGIN_DOWNLOAD_UPGRADE_FLAGS_INTERACTIVE);
+		break;
 	case GS_JOB_KIND_UPDATE:
 	default:
 		plugin_job = gs_plugin_job_update_apps_new (apps, GS_PLUGIN_UPDATE_APPS_FLAGS_INTERACTIVE);

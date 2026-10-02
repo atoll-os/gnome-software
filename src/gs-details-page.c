@@ -3855,7 +3855,7 @@ gs_details_page_describe_label_ui (GtkWidget   *label,
 
 typedef struct {
 	GRefString	*key;
-	gboolean	 kinds[GS_JOB_KIND_UPDATE + 1];
+	gboolean	 kinds[GS_JOB_KIND_LAST];
 } DescribePendingData;
 
 static void

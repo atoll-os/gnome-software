@@ -1,0 +1,39 @@
+# F38: the download of a distro upgrade is a job of the store
+# (ARCHITECTURE.md, 8.1). The banner on the Updates page shows the state and
+# the progress the store has for the upgrade: Cancel stops a download, and
+# a finished one leaves the upgrade ready to install.
+mode updates
+wait updates.upgrade.box=download
+
+mark cancel
+click updates.upgrade-download
+wait updates.upgrade.box=downloading
+sleep 600
+click updates.upgrade-cancel
+wait updates.upgrade.box=download
+
+mark download
+click updates.upgrade-download
+wait updates.upgrade.box=install 15
+sleep 500
+checkpoint
+quit
+
+[expect]
+eventually updates.upgrade.progress=20 @cancel
+never updates.upgrade.box=install @cancel
+sequence updates.upgrade.box @download ^download downloading install$
+eventually updates.upgrade.progress=50 @download
+count job-added:GsPluginJobDownloadUpgrade @download == 1
+
+[catalog]
+upgrade_ms=3000
+
+[app org.flows.Upgrade]
+name=Flows OS
+kind=os-upgrade
+version=2
+
+[app org.flows.First]
+name=First
+state=updatable

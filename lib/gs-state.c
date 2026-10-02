@@ -1601,6 +1601,9 @@ reduce_operation_intent (const GsState *state,
 	case GS_INTENT_UNINSTALL:
 		kind = GS_JOB_KIND_UNINSTALL;
 		break;
+	case GS_INTENT_DOWNLOAD_UPGRADE:
+		kind = GS_JOB_KIND_UPGRADE_DOWNLOAD;
+		break;
 	case GS_INTENT_UPDATE:
 	case GS_INTENT_CANCEL:
 	default:
@@ -3226,6 +3229,10 @@ update_live_results (const GsState     *state,
 {
 	gboolean updatable = presence_is_updatable (presence);
 
+	/* a distro upgrade is not an app of the installation: downloading it
+	 * neither installs it nor makes it an update */
+	if (job->kind == GS_JOB_KIND_UPGRADE_DOWNLOAD)
+		return;
 	if (presence == GS_APP_STATE_UNKNOWN && job->kind != GS_JOB_KIND_UNINSTALL)
 		return;
 	update_live_results_full (state, patch, key,

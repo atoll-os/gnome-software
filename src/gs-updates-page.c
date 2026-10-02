@@ -15,6 +15,7 @@
 #include "gs-shell.h"
 #include "gs-updates-page.h"
 #include "gs-common.h"
+#include "gs-app-key.h"
 #include "gs-app-row.h"
 #include "gs-plugin-private.h"
 #include "gs-query-view.h"
@@ -1185,26 +1186,27 @@ gs_updates_page_button_stop_cb (GtkWidget     *widget,
 	g_clear_object (&self->cancellable_refresh);
 }
 
+/* The download of an upgrade is a job of the store (ARCHITECTURE.md, 8.1),
+ * which says when it ended: an error is the page's to show, and a download
+ * done while the user looks elsewhere gets a notification. */
 static void
-upgrade_download_finished_cb (GObject *source,
-                              GAsyncResult *res,
-                              gpointer user_data)
+gs_updates_page_operation_finished_cb (GsPluginLoader *plugin_loader,
+				       GsPluginJob    *plugin_job,
+				       const GError   *error,
+				       GsUpdatesPage  *self)
 {
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source);
-	g_autoptr(GsPageHelper) helper = user_data;
-	g_autoptr(GError) error = NULL;
+	GsApp *app;
 
-	g_clear_object (&helper->self->cancellable_upgrade);
+	if (!GS_IS_PLUGIN_JOB_DOWNLOAD_UPGRADE (plugin_job))
+		return;
 
-	if (!gs_plugin_loader_job_process_finish (plugin_loader, res, NULL, &error)) {
+	app = gs_plugin_job_download_upgrade_get_app (GS_PLUGIN_JOB_DOWNLOAD_UPGRADE (plugin_job));
+	if (error != NULL) {
 		if (g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) ||
 		    g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			return;
-		gs_plugin_loader_claim_job_error (plugin_loader,
-						  helper->job,
-						  helper->app,
-						  error);
-	} else if (!gs_page_is_active_and_focused (GS_PAGE (helper->self))) {
+		gs_plugin_loader_claim_job_error (plugin_loader, plugin_job, app, error);
+	} else if (!gs_page_is_active_and_focused (GS_PAGE (self))) {
 		g_autoptr(GNotification) notif = NULL;
 
 		notif = g_notification_new (_("Software Upgrades Downloaded"));
@@ -1220,8 +1222,8 @@ gs_updates_page_upgrade_download_cb (GsUpgradeBanner *upgrade_banner,
                                      GsUpdatesPage *self)
 {
 	GsApp *app;
-	GsPageHelper *helper;
-	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GRefString) key = NULL;
+	GPtrArray *keys;
 
 	g_application_withdraw_notification (g_application_get_default (), "upgrades-downloaded");
 
@@ -1230,16 +1232,18 @@ gs_updates_page_upgrade_download_cb (GsUpgradeBanner *upgrade_banner,
 		g_warning ("no upgrade available to download");
 		return;
 	}
+	key = gs_app_key_for_app (app);
+	if (key == NULL) {
+		g_warning ("cannot download %s, it has no unique ID", gs_app_get_id (app));
+		return;
+	}
 
-	g_clear_object (&self->cancellable_upgrade);
-	self->cancellable_upgrade = g_cancellable_new ();
-	g_debug ("Starting upgrade download with cancellable %p", self->cancellable_upgrade);
-	plugin_job = gs_plugin_job_download_upgrade_new (app, GS_PLUGIN_DOWNLOAD_UPGRADE_FLAGS_INTERACTIVE);
-	helper = gs_page_helper_new (self, app, plugin_job);
-	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
-					    self->cancellable_upgrade,
-					    upgrade_download_finished_cb,
-					    helper);
+	/* the download runs on the banner's object, as it did before */
+	g_debug ("Starting upgrade download of %s", key);
+	gs_store_note_object (self->store, key, app);
+	keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	g_ptr_array_add (keys, g_ref_string_acquire (key));
+	gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPGRADE, keys, 0));
 }
 
 static void
@@ -1295,6 +1299,7 @@ upgrade_trigger_finished_cb (GObject *source,
 	g_autoptr(GError) error = NULL;
 
 	g_clear_object (&self->cancellable_upgrade);
+	gs_upgrade_banner_set_triggering (GS_UPGRADE_BANNER (self->upgrade_banner), FALSE);
 
 	/* get the results */
 	if (!gs_plugin_loader_job_process_finish (self->plugin_loader, res, NULL, &error)) {
@@ -1320,6 +1325,7 @@ trigger_upgrade (GsUpdatesPage *self)
 
 	g_clear_object (&self->cancellable_upgrade);
 	self->cancellable_upgrade = g_cancellable_new ();
+	gs_upgrade_banner_set_triggering (GS_UPGRADE_BANNER (self->upgrade_banner), TRUE);
 
 	plugin_job = gs_plugin_job_trigger_upgrade_new (upgrade, GS_PLUGIN_TRIGGER_UPGRADE_FLAGS_INTERACTIVE);
 	gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
@@ -1391,16 +1397,27 @@ gs_updates_page_upgrade_install_cb (GsUpgradeBanner *upgrade_banner,
 	adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (self));
 }
 
+/* The downloaded upgrade is out of date once the updates changed: the
+ * page says so on the plugin's object, which a later list of upgrades
+ * returns, and tells the store, whose state the banner shows. */
 static void
 gs_updates_page_invalidate_downloaded_upgrade (GsUpdatesPage *self)
 {
 	GsApp *app;
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GsAppHandle) handle = NULL;
+
 	app = gs_upgrade_banner_get_app (GS_UPGRADE_BANNER (self->upgrade_banner));
 	if (app == NULL)
 		return;
-	if (gs_app_get_state (app) != GS_APP_STATE_UPDATABLE)
+	key = gs_app_key_for_app (app);
+	if (key == NULL)
+		return;
+	handle = gs_store_get_handle (self->store, key);
+	if (gs_app_handle_state_to_show (handle, app) != GS_APP_STATE_UPDATABLE)
 		return;
 	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+	gs_plugin_loader_post_app_state (self->plugin_loader, app);
 	g_debug ("resetting %s to AVAILABLE as the updates have changed",
 		 gs_app_get_id (app));
 }
@@ -1421,6 +1438,20 @@ static void
 gs_updates_page_upgrade_cancel_cb (GsUpgradeBanner *upgrade_banner,
                                    GsUpdatesPage *self)
 {
+	GsApp *app = gs_upgrade_banner_get_app (upgrade_banner);
+	g_autoptr(GRefString) key = (app != NULL) ? gs_app_key_for_app (app) : NULL;
+	const GsJobRecord *job = NULL;
+
+	/* a download is the store's job, the preparation of the install the
+	 * page's own */
+	if (key != NULL)
+		job = gs_state_lookup_job_for_key (gs_store_get_state (self->store), key, NULL);
+	if (job != NULL) {
+		g_debug ("Cancelling upgrade download job %" G_GUINT64_FORMAT, job->id);
+		gs_store_post (self->store, gs_msg_new_intent (GS_INTENT_CANCEL, NULL, job->id));
+		return;
+	}
+
 	g_debug ("Cancelling upgrade with %p", self->cancellable_upgrade);
 	g_cancellable_cancel (self->cancellable_upgrade);
 }
@@ -1470,6 +1501,10 @@ gs_updates_page_setup (GsPage *page,
 	self->cancellable = g_object_ref (cancellable);
 
 	/* setup system upgrades */
+	gs_upgrade_banner_set_store (GS_UPGRADE_BANNER (self->upgrade_banner), self->store);
+	g_signal_connect_object (self->plugin_loader, "operation-finished",
+				 G_CALLBACK (gs_updates_page_operation_finished_cb),
+				 self, 0);
 	g_signal_connect (self->upgrade_banner, "download-clicked",
 			  G_CALLBACK (gs_updates_page_upgrade_download_cb), self);
 	g_signal_connect (self->upgrade_banner, "install-clicked",
@@ -1776,6 +1811,10 @@ gs_updates_page_describe_ui (GsUpdatesPage *self,
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (self->header_spinner_start));
 	json_builder_set_member_name (builder, "n_rows");
 	json_builder_add_int_value (builder, n_rows);
+	json_builder_set_member_name (builder, "upgrade");
+	json_builder_begin_object (builder);
+	gs_upgrade_banner_describe_ui (GS_UPGRADE_BANNER (self->upgrade_banner), builder);
+	json_builder_end_object (builder);
 	json_builder_set_member_name (builder, "sections");
 	json_builder_begin_array (builder);
 	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
@@ -1796,6 +1835,10 @@ gs_updates_page_click_ui (GsUpdatesPage *self,
 
 	if (g_strcmp0 (button, "refresh") == 0)
 		return gs_ui_trace_click (self->button_refresh);
+	if (g_strcmp0 (button, "upgrade-download") == 0)
+		return gs_upgrade_banner_click_ui (GS_UPGRADE_BANNER (self->upgrade_banner), "download");
+	if (g_strcmp0 (button, "upgrade-cancel") == 0)
+		return gs_upgrade_banner_click_ui (GS_UPGRADE_BANNER (self->upgrade_banner), "cancel");
 	if (g_strcmp0 (button, "update-all") != 0 &&
 	    g_strcmp0 (button, "cancel") != 0)
 		return FALSE;

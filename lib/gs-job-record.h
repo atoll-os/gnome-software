@@ -25,6 +25,8 @@ typedef enum {
 	GS_JOB_KIND_INSTALL,
 	GS_JOB_KIND_UNINSTALL,
 	GS_JOB_KIND_UPDATE,
+	GS_JOB_KIND_UPGRADE_DOWNLOAD,	/* the download of a distro upgrade */
+	GS_JOB_KIND_LAST,
 } GsJobKind;
 
 typedef enum {

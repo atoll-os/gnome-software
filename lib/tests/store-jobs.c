@@ -452,6 +452,42 @@ test_live_results (Fixture *fx, gconstpointer data)
 	g_assert_true (result_has (fx, GS_QUERY_INSTALLED, 1));
 }
 
+/* The download of a distro upgrade is a job like an install: it shows as
+ * downloading with its progress, can be cancelled, and leaves the upgrade
+ * as the plugin reported it. The upgrade is no app of the installation, so
+ * the live results do not list it. */
+static void
+test_upgrade_download (Fixture *fx, gconstpointer data)
+{
+	GsGens gens = { 0, 0 };
+	guint64 job;
+
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (1, 3), TRUE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 3), TRUE));
+
+	post (fx, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPGRADE, keys (1, 1), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 1);
+	job = job_of (fx, 1);
+	g_assert_cmpint (gs_state_lookup_job (fx->state, job)->kind, ==, GS_JOB_KIND_UPGRADE_DOWNLOAD);
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_DOWNLOADING);
+
+	/* one download per upgrade */
+	post (fx, gs_msg_new_intent (GS_INTENT_DOWNLOAD_UPGRADE, keys (1, 1), 0));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
+
+	post (fx, gs_msg_new_job_op_started (job, key_n (1), GS_OP_TYPE_DOWNLOAD));
+	post (fx, gs_msg_new_job_progress (job, key_n (1), 40, TRUE));
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_DOWNLOADING);
+	g_assert_true (actions_of (fx, 1) & GS_APP_ACTIONS_CANCEL_SENSITIVE);
+
+	post (fx, gs_msg_new_job_op_done (job, key_n (1), facts_for (1, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE)));
+	post (fx, gs_msg_new_job_finished (job));
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_UPDATABLE);
+	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 1));
+	g_assert_false (result_has (fx, GS_QUERY_FOR_UPDATE, 1));
+	g_assert_cmpuint (n_commands (fx, GS_COMMAND_LOOKUP_STATE), ==, 0);
+}
+
 static void
 test_lookup_keeps_results_live (Fixture *fx, gconstpointer data)
 {
@@ -908,6 +944,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/uninstall-shows-until-job-end", test_uninstall_shows_until_job_end);
 	ADD ("/store-jobs/offline-queue", test_offline_queue);
 	ADD ("/store-jobs/live-results", test_live_results);
+	ADD ("/store-jobs/upgrade-download", test_upgrade_download);
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
 	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
 	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);

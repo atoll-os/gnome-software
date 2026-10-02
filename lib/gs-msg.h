@@ -80,6 +80,7 @@ typedef enum {
 	GS_INTENT_UNINSTALL,
 	GS_INTENT_UPDATE,
 	GS_INTENT_CANCEL,
+	GS_INTENT_DOWNLOAD_UPGRADE,	/* download a distro upgrade, for a later install */
 } GsIntentKind;
 
 /* What changed in a source; a bitfield. */
