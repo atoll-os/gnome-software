@@ -42,7 +42,6 @@ typedef enum {
 	GS_MSG_WATCH,		/* a view shows the result of a query */
 	GS_MSG_UNWATCH,		/* it does not any more */
 	GS_MSG_LOAD,		/* about a view's watched load (GsLoadOp) */
-	GS_MSG_KEY_MOVED,	/* an object the store holds moved to another key */
 	GS_MSG_ICON_READY,	/* the icons of an app can be drawn now */
 } GsMsgType;
 
@@ -159,8 +158,6 @@ typedef struct {
 			GsNeedPriority priority;
 			guint64 serial;		/* GS_NEED_OP_DONE: the refine's (GsNeedRefine) */
 			GsNeedOutcome outcome;	/* GS_NEED_OP_DONE */
-			GRefString *moved_to;	/* (owned) (nullable), GS_NEED_OP_DONE: the key
-						 * the object refined has now, if not @key */
 		} need;
 		struct {
 			GRefString *query;	/* (owned), the query's key, interned */
@@ -179,12 +176,6 @@ typedef struct {
 		struct {
 			GRefString *key;	/* (owned), of the app whose icons were downloaded */
 		} icon;
-		struct {
-			GRefString *from;	/* (owned), the key the object had */
-			GRefString *to;		/* (owned) (nullable), the key it has now, or
-						 * %NULL when the store dropped the object of
-						 * @from, to forget the move */
-		} moved;
 	};
 } GsMsg;
 
@@ -242,8 +233,7 @@ GsMsg	*gs_msg_new_need_watch		(GsNeedOp	 op,
 					 GsNeedPriority	 priority);
 GsMsg	*gs_msg_new_need_done		(GRefString	*key,
 					 guint64	 serial,
-					 GsNeedOutcome	 outcome,
-					 GRefString	*moved_to);
+					 GsNeedOutcome	 outcome);
 GsMsg	*gs_msg_new_watch		(const gchar	*query,
 					 gboolean	 installed,
 					 GsQueryPriority priority);
@@ -254,8 +244,6 @@ GsMsg	*gs_msg_new_load		(GsLoadOp	 op,
 					 GsSourceChanged deps,
 					 GRefString	*subject,
 					 gboolean	 flag);
-GsMsg	*gs_msg_new_key_moved		(GRefString	*from,
-					 GRefString	*to);
 GsMsg	*gs_msg_new_icon_ready		(GRefString	*key);
 GsMsg	*gs_msg_ref			(GsMsg		*msg);
 void	 gs_msg_unref			(GsMsg		*msg);

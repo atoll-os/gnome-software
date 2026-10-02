@@ -16,7 +16,6 @@ struct _GsAppHandle {
 
 	GRefString	*key;		/* (owned) */
 	GsAppRecord	*record;	/* (owned) (nullable) */
-	GRefString	*moved_to;	/* (owned) (nullable) */
 	GsNeedEntry	*need;		/* (owned) (nullable) */
 
 	/* the derived values, as last notified */
@@ -53,7 +52,6 @@ typedef enum {
 	PROP_RELATIONS,
 	PROP_CONTENT_RATING,
 	PROP_URLS,
-	PROP_MOVED_TO,
 	PROP_NEED,
 } GsAppHandleProperty;
 
@@ -317,9 +315,6 @@ gs_app_handle_get_property (GObject    *object,
 	case PROP_URLS:
 		g_value_set_boxed (value, meta_of (self->record) != NULL ? meta_of (self->record)->urls : NULL);
 		break;
-	case PROP_MOVED_TO:
-		g_value_set_string (value, self->moved_to);
-		break;
 	case PROP_NEED:
 		g_value_set_pointer (value, self->need);
 		break;
@@ -336,7 +331,6 @@ gs_app_handle_finalize (GObject *object)
 
 	g_clear_pointer (&self->key, g_ref_string_release);
 	g_clear_pointer (&self->record, gs_app_record_unref);
-	g_clear_pointer (&self->moved_to, g_ref_string_release);
 	g_clear_pointer (&self->need, gs_request_unref);
 
 	G_OBJECT_CLASS (gs_app_handle_parent_class)->finalize (object);
@@ -511,17 +505,6 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 						   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
-	 * GsAppHandle:moved-to: (nullable)
-	 *
-	 * The key the store's object of the handle's key moved to, as when a
-	 * refine gave the app its origin (%GS_MSG_KEY_MOVED); %NULL if it did
-	 * not. The handle keeps its key: a widget follows the move by taking
-	 * the handle of its app's key again, gs_store_bind_handle(), which
-	 * resolves the whole chain of moves.
-	 */
-	obj_props[PROP_MOVED_TO] = string_property ("moved-to");
-
-	/**
 	 * GsAppHandle:need: (type gpointer)
 	 *
 	 * What the needs of views know of the key (#GsNeedEntry), as of the
@@ -637,45 +620,6 @@ gs_app_handle_get_key (GsAppHandle *self)
 	g_return_val_if_fail (GS_IS_APP_HANDLE (self), NULL);
 
 	return self->key;
-}
-
-/**
- * gs_app_handle_get_moved_to:
- * @self: a #GsAppHandle
- *
- * Returns: (transfer none) (nullable): the value of #GsAppHandle:moved-to
- */
-GRefString *
-gs_app_handle_get_moved_to (GsAppHandle *self)
-{
-	g_return_val_if_fail (GS_IS_APP_HANDLE (self), NULL);
-
-	return self->moved_to;
-}
-
-/**
- * gs_app_handle_set_moved_to:
- * @self: a #GsAppHandle
- * @moved_to: (nullable): the key the object of the handle's key moved to
- *
- * Sets #GsAppHandle:moved-to, notifying it if it changed. Only #GsStore
- * calls this, on the main thread, for the keys whose forward a commit
- * changed.
- */
-void
-gs_app_handle_set_moved_to (GsAppHandle *self,
-			    GRefString  *moved_to)
-{
-	g_return_if_fail (GS_IS_APP_HANDLE (self));
-	g_assert (g_main_context_is_owner (g_main_context_default ()));
-
-	/* interned, so compared by pointer */
-	if (self->moved_to == moved_to)
-		return;
-	g_clear_pointer (&self->moved_to, g_ref_string_release);
-	if (moved_to != NULL)
-		self->moved_to = g_ref_string_acquire (moved_to);
-	notify (self, PROP_MOVED_TO);
 }
 
 /**

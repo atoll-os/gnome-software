@@ -299,6 +299,28 @@ and hashable with `g_direct_hash`. Wildcard apps (`GS_APP_QUIRK_IS_WILDCARD`)
 are requests, not apps; the list jobs already resolve them before they
 return, so they never get a key.
 
+**A key is stable for the life of an object.** A unique ID changes when a
+refine fills in the origin, branch, bundle kind or scope, and a `GsApp`
+notifies none of those. So the key of an object is its unique ID when its
+key is first asked for (`gs_app_key_for_app()`, kept on the object), and
+it does not change after that: the object's facts, jobs and icons go on
+being posted under it, and a handle never has to follow its app to
+another key. A new object takes the key of its unique ID at that time, so
+objects with the same unique ID, as the AppStream and Flatpak plugins
+make for one app, still share a key.
+
+The price: an object first seen with parts of its unique ID unknown (a
+list's app without its branch yet, a file or URL opened) keeps that key,
+and if another object already holds the complete unique ID as its key,
+the app is split across two keys. Each key gets its own facts from its own
+object, so both converge on the next refine or lookup, but a transient
+state (an install's progress) shows only under the key its job runs on.
+The store logs each split once (`split:` in the debug output of
+`note_split_locked()`) so the cost can be measured. Until 2026-10 the store
+forwarded the old key to the new one instead (`KEY_MOVED`, a forwards
+table in the state and `GsAppHandle:moved-to`); the owner chose the split
+over that machinery.
+
 ### 5.2 Records
 
 ```c
@@ -1085,18 +1107,10 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle *self);	/* derived */
   were committed with (01-F5).
 - Handles live on the main thread only and are never passed to a worker.
   Widgets never write to a handle; a button dispatches an intent.
-- A key changes when a refine fills in the origin, branch, bundle kind or
-  scope, and a `GsApp` notifies none of those. The store keeps which key
-  it last noted each object under; when an object it holds comes back
-  under another key it posts `KEY_MOVED (old, new)`. The reducer keeps
-  `old → new` as a forward (the key moved to last forwards nowhere, which
-  keeps the forwards free of cycles), and the commit's changeset lists
-  `old`, so its handle notifies `moved-to`. The handle keeps its key; the
-  widget binds again, and `gs_store_bind_handle()` resolves the chain of
-  forwards, so a copy of the app which missed the move lands on the new
-  key too. A forward is forgotten (`KEY_MOVED (old, NULL)`) when the store
-  drops the object of `old`. Widgets therefore listen to the handle for a
-  new key, never to the `GsApp`, which notifies nothing (6.9 below).
+- The key of an object does not change while it lives (5.1), so a widget
+  binds its handle once per object, with `gs_store_bind_handle()`, and
+  again only when it is given another object. Widgets listen to the
+  handle, never to the `GsApp`, which notifies nothing (6.9 below).
   While the store does not know an app, as in the dialogs which show apps
   no store knows, the handle's `_or_app()` readers show the object's own
   values, and the handle notifies once the store learns of the app.
@@ -1636,10 +1650,12 @@ refine still visibly waits. About +800 lines, 5 days.
   that is missed in stage 2 would report carried state as a lookup. The
   stage 2 audit of AppStream, PackageKit and rpm-ostree, and a dummy
   catalog flow with a stale object, cover it.
-- **Key drift (01-C4).** An object whose unique ID changes during a job is
-  snapshotted under its new key, and a view of the old key does not follow.
-  Stage 2's trace counts how often this happens; it gets a mechanism only if
-  it happens.
+- **Key drift (01-C4).** An object whose unique ID changes keeps its key
+  (5.1), so a view of it never has to follow it. What remains is the split:
+  an object whose unique ID comes to be another object's key leaves the app
+  under two keys. The `split:` debug line counts it; flow F30 shows one (an
+  installed list's object of `org.flows.Second` beside the details page's
+  object without its branch).
 - **Out-of-tree plugins.** Signatures stay; a plugin that relied on the UI
   seeing its objects directly would show stale data until a lookup. None is
   known in tree.
@@ -1724,4 +1740,3 @@ refine still visibly waits. About +800 lines, 5 days.
 | `REFRESH_STARTED` | loader, adding a check for updates | no change reported from then on is an operation's (5.3) |
 | `ICON_READY (key)` | icon downloader | nothing of the state; the changeset lists the key, and its handle notifies `icons` |
 | `ENVIRONMENT (change)` | network monitor, GSettings, app info monitor | environment; derived values recompute |
-| `KEY_MOVED (old, new or none)` | store, noting an object it holds under another key; store, dropping the object of `old` | forward `old → new`, none from `new`; or forget it; the handle of `old` notifies `moved-to` (9.3) |

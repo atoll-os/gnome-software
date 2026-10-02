@@ -244,19 +244,14 @@ schedule_app_refresh (GsUpgradeBanner *self)
 	g_idle_add (app_refresh_idle, g_object_ref (self));
 }
 
-/* The handle's state and progress are what the banner follows; when the
- * upgrade moved to another key, it takes the handle of that key. */
+/* The handle's state and progress are what the banner follows. */
 static void
 handle_notify_cb (GObject    *object,
 		  GParamSpec *pspec,
 		  gpointer    user_data)
 {
 	GsUpgradeBanner *self = GS_UPGRADE_BANNER (user_data);
-	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
 
-	if (g_strcmp0 (pspec->name, "moved-to") == 0)
-		gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
-				      G_CALLBACK (handle_notify_cb), self);
 	schedule_app_refresh (self);
 }
 

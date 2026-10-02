@@ -141,7 +141,7 @@ watch_one_of_each (Fixture *fx)
 		gs_msg_new_result_started (QUERY, FALSE),
 		result (fx, QUERY),
 		end_load (),
-		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_OK, NULL),
+		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_OK),
 		NULL);
 	g_assert_cmpuint (fx->n_queries + fx->n_loads + fx->n_refines, ==, 0);
 }
@@ -217,7 +217,7 @@ test_failure_not_looped (Fixture *fx, gconstpointer data)
 		gs_msg_new_need_watch (GS_NEED_OP_WATCH, fx->app, REVIEWS, FALSE, GS_NEED_PRIORITY_FOCUS),
 		NULL);
 	commit (fx, gs_msg_new_result_started (QUERY, FALSE), gs_msg_new_result_failed (QUERY),
-		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_FAILED, NULL),
+		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_FAILED),
 		NULL);
 	g_assert_cmpuint (fx->n_queries + fx->n_refines, ==, 0);
 	g_assert_cmpint (gs_result_set_get_status (gs_state_lookup_result (fx->state, QUERY)), ==,
@@ -293,7 +293,7 @@ test_prune_by_kind (Fixture *fx, gconstpointer data)
 		gs_msg_new_need (fx->app, REVIEWS, FALSE, GS_NEED_PRIORITY_VISIBLE),
 		NULL);
 	commit (fx, gs_msg_new_load (GS_LOAD_OP_UNWATCH, LOAD, 0, NULL, FALSE), end_load (),
-		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_OK, NULL),
+		gs_msg_new_need_done (fx->app, fx->refine_serial, GS_NEED_DONE_OK),
 		NULL);
 	g_assert_nonnull (gs_state_lookup_need (fx->state, fx->app));
 

@@ -19,6 +19,7 @@ void		 gs_app_set_priority		(GsApp		*app,
 guint		 gs_app_get_priority		(GsApp		*app);
 void		 gs_app_set_unique_id		(GsApp		*app,
 						 const gchar	*unique_id);
+GRefString	*gs_app_dup_key			(GsApp		*app);
 void		 gs_app_remove_addon		(GsApp		*app,
 						 GsApp		*addon);
 gint		 gs_app_compare_priority	(GsApp		*app1,

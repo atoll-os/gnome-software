@@ -19,8 +19,6 @@ struct _GsState {
 	GHashTable	*op_ends;	/* (owned) GsSourceId → the last change request of any
 					 * plugin when an operation job of the source whose
 					 * operation started ended (reduce_job_finished()) */
-	GHashTable	*forwards;	/* (owned) GRefString key → (owned) GRefString, the key
-					 * the object of a key moved to (reduce_key_moved()) */
 	guint64		 next_job_id;
 	guint64		 next_use;	/* the next GsRequest.last_used */
 	guint64		 next_need_serial;	/* the next GsNeedRefine.serial */
@@ -39,8 +37,6 @@ struct _GsPatch {
 					 * batch asks for a request, until it is committed:
 					 * a second ask merges into it (patch_find_asked()) */
 	GHashTable	*op_ends;	/* (owned) GsSourceId → change request, or NULL to remove it */
-	GHashTable	*forwards;	/* (owned) GRefString key → (owned) GRefString, or
-					 * &forward_removed */
 	guint64		 next_job_id;	/* 0 if unchanged */
 	guint64		 next_use;	/* 0 if unchanged */
 	guint64		 next_need_serial;	/* 0 if unchanged */
@@ -53,18 +49,8 @@ struct _GsPatch {
 /* The value of a job the patch removes. */
 static GsJobRecord job_removed;
 
-/* The value of a forward the patch removes. */
-static gchar forward_removed;
-
 /* The value of a request the patch removes. */
 static GsRequest request_removed;
-
-static void
-forward_value_free (gpointer value)
-{
-	if (value != &forward_removed)
-		g_ref_string_release (value);
-}
 
 static gpointer
 job_id_key (guint64 id)
@@ -534,9 +520,6 @@ gs_state_new (void)
 	state->requests = g_hash_table_new_full (request_id_hash, request_id_equal, NULL,
 						 (GDestroyNotify) gs_request_unref);
 	state->op_ends = g_hash_table_new (g_direct_hash, g_direct_equal);
-	state->forwards = g_hash_table_new_full (g_direct_hash, g_direct_equal,
-						 (GDestroyNotify) g_ref_string_release,
-						 (GDestroyNotify) g_ref_string_release);
 	state->next_job_id = 1;
 	state->next_use = 1;
 	state->next_need_serial = 1;
@@ -552,7 +535,6 @@ gs_state_free (GsState *state)
 	g_hash_table_unref (state->jobs);
 	g_hash_table_unref (state->requests);
 	g_hash_table_unref (state->op_ends);
-	g_hash_table_unref (state->forwards);
 	g_free (state);
 }
 
@@ -561,48 +543,6 @@ gs_state_lookup_record (const GsState *state,
 			GRefString    *key)
 {
 	return g_hash_table_lookup (state->records, key);
-}
-
-/**
- * gs_state_lookup_forward:
- * @state: a #GsState
- * @key: a key
- *
- * Returns: (transfer none) (nullable): the key the object of @key moved to
- *   (%GS_MSG_KEY_MOVED), or %NULL if it did not
- */
-GRefString *
-gs_state_lookup_forward (const GsState *state,
-			 GRefString    *key)
-{
-	return g_hash_table_lookup (state->forwards, key);
-}
-
-/**
- * gs_state_resolve_key:
- * @state: a #GsState
- * @key: a key
- *
- * Follows the moves of @key's object to the key it has now: through a
- * chain of them, as when an app gains an origin and then a branch.
- *
- * Returns: (transfer none): the last key the object of @key moved to, or
- *   @key if it never moved
- */
-GRefString *
-gs_state_resolve_key (const GsState *state,
-		      GRefString    *key)
-{
-	/* reduce_key_moved() keeps the forwards free of cycles, so a chain
-	 * holds each forward once at most */
-	for (guint i = 0; i <= g_hash_table_size (state->forwards); i++) {
-		GRefString *to = g_hash_table_lookup (state->forwards, key);
-
-		if (to == NULL)
-			return key;
-		key = to;
-	}
-	g_return_val_if_reached (key);
 }
 
 const GsResultSet *
@@ -1017,7 +957,6 @@ gs_state_apply (GsState *state,
 	changes->sources = g_array_new (FALSE, FALSE, sizeof (GsSourceId));
 	changes->requests = g_array_new (FALSE, FALSE, sizeof (GsRequestId));
 	g_array_set_clear_func (changes->requests, request_id_clear);
-	changes->moved = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	/* the patch's list is handed over whole; the patch starts a new one */
 	changes->icons = g_steal_pointer (&patch->icons);
 	patch->icons = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
@@ -1088,18 +1027,6 @@ gs_state_apply (GsState *state,
 			g_hash_table_replace (state->op_ends, k, v);
 	}
 	g_hash_table_remove_all (patch->op_ends);
-
-	/* the handle of a key whose object moved, or whose move was
-	 * forgotten, says so; its record did not change */
-	g_hash_table_iter_init (&iter, patch->forwards);
-	while (g_hash_table_iter_next (&iter, &k, &v)) {
-		if (v == &forward_removed)
-			g_hash_table_remove (state->forwards, k);
-		else
-			g_hash_table_replace (state->forwards, g_ref_string_acquire (k), g_ref_string_acquire (v));
-		g_ptr_array_add (changes->moved, g_ref_string_acquire (k));
-	}
-	g_hash_table_remove_all (patch->forwards);
 
 	if (patch->next_job_id != 0)
 		state->next_job_id = patch->next_job_id;
@@ -1177,7 +1104,6 @@ void
 gs_changeset_free (GsChangeset *changes)
 {
 	g_array_unref (changes->requests);
-	g_ptr_array_unref (changes->moved);
 	g_ptr_array_unref (changes->icons);
 	g_ptr_array_unref (changes->keys);
 	g_array_unref (changes->sources);
@@ -1201,9 +1127,6 @@ gs_patch_new (void)
 						 request_id_free, request_value_free);
 	patch->asked = g_hash_table_new_full (request_id_hash, request_id_equal, request_id_free, NULL);
 	patch->op_ends = g_hash_table_new (g_direct_hash, g_direct_equal);
-	patch->forwards = g_hash_table_new_full (g_direct_hash, g_direct_equal,
-						 (GDestroyNotify) g_ref_string_release,
-						 forward_value_free);
 	patch->online = -1;
 	patch->metered = -1;
 	patch->icons = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
@@ -1220,7 +1143,6 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->requests);
 	g_hash_table_unref (patch->asked);
 	g_hash_table_unref (patch->op_ends);
-	g_hash_table_unref (patch->forwards);
 	g_ptr_array_unref (patch->icons);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
@@ -1234,7 +1156,6 @@ gs_patch_is_empty (const GsPatch *patch)
 	       g_hash_table_size (patch->jobs) == 0 &&
 	       g_hash_table_size (patch->requests) == 0 &&
 	       g_hash_table_size (patch->op_ends) == 0 &&
-	       g_hash_table_size (patch->forwards) == 0 &&
 	       patch->next_job_id == 0 &&
 	       patch->next_use == 0 &&
 	       patch->next_need_serial == 0 &&
@@ -2414,15 +2335,6 @@ reduce_need_done (const GsState *state,
 			need_entry_answer (entry, refine.flags);
 	}
 
-	/* the refine gave the object another key: what it read is the new
-	 * key's too, which the view follows the object to */
-	if (msg->need.outcome == GS_NEED_DONE_OK &&
-	    msg->need.moved_to != NULL && refine.sums.meta >= sums.meta) {
-		GsNeedEntry *moved = patch_edit_request (patch, state, GS_REQUEST_NEED, msg->need.moved_to);
-
-		need_entry_answer (moved, refine.flags);
-	}
-
 	/* a watched need which went stale while the refine ran, or which
 	 * waited for it, is asked for again now */
 	if (entry->watches->len > 0) {
@@ -2453,25 +2365,6 @@ need_go_stale (const GsState *state,
 		refine->serial_at = entry->serial;
 	}
 	need_run_watches (state, patch, entry->key);
-}
-
-/* The object of @from moved to @to: what was read of it, and is still
- * current, is the new key's, unless the new key has its own already */
-static void
-needs_key_moved (const GsState *state,
-		 GsPatch       *patch,
-		 GRefString    *from,
-		 GRefString    *to)
-{
-	const GsNeedEntry *old = patch_lookup_request (patch, state, GS_REQUEST_NEED, from);
-	GsNeedEntry *entry;
-
-	if (old == NULL || old->stale || old->answered == 0 ||
-	    patch_lookup_request (patch, state, GS_REQUEST_NEED, to) != NULL)
-		return;
-	entry = patch_edit_request (patch, state, GS_REQUEST_NEED, to);
-	entry->answered = old->answered;
-	entry->ever = old->ever;
 }
 
 /* Where a watch at @priority counts in #GsRequest:n_watchers */
@@ -3345,46 +3238,6 @@ reduce_load (const GsState *state,
 	}
 }
 
-static GRefString *
-patch_lookup_forward (const GsPatch *patch,
-		      const GsState *state,
-		      GRefString    *key)
-{
-	gpointer to = g_hash_table_lookup (patch->forwards, key);
-
-	if (to == &forward_removed)
-		return NULL;
-	return (to != NULL) ? to : gs_state_lookup_forward (state, key);
-}
-
-/* An object the store holds moved to another key (ARCHITECTURE.md, 9.3):
- * the old key forwards to the new one, so its handle follows. The key an
- * object moved to last is the one it has, so it forwards nowhere; each
- * forward then points at a key without one when it is added, which keeps
- * the forwards free of cycles. A move to %NULL forgets the forward: the
- * store dropped the object of the old key, and with it the handle. */
-static void
-reduce_key_moved (const GsState *state,
-		  const GsMsg   *msg,
-		  GsPatch       *patch)
-{
-	GRefString *from = msg->moved.from;
-	GRefString *to = msg->moved.to;
-
-	if (from == to)
-		return;
-	if (to == NULL) {
-		if (patch_lookup_forward (patch, state, from) != NULL)
-			g_hash_table_replace (patch->forwards, g_ref_string_acquire (from), &forward_removed);
-		return;
-	}
-	needs_key_moved (state, patch, from, to);
-	if (patch_lookup_forward (patch, state, to) != NULL)
-		g_hash_table_replace (patch->forwards, g_ref_string_acquire (to), &forward_removed);
-	if (patch_lookup_forward (patch, state, from) != to)
-		g_hash_table_replace (patch->forwards, g_ref_string_acquire (from), g_ref_string_acquire (to));
-}
-
 /**
  * gs_reduce:
  * @state: the state
@@ -3455,8 +3308,6 @@ gs_reduce (const GsState *state,
 	case GS_MSG_LOAD:
 		reduce_load (state, msg, patch);
 		break;
-	case GS_MSG_KEY_MOVED:
-		reduce_key_moved (state, msg, patch);
 		break;
 	case GS_MSG_ICON_READY:
 		/* nothing of the state: the commit names the key, once */

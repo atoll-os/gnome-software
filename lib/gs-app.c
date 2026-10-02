@@ -96,6 +96,8 @@ typedef struct
 	gchar			*id;
 	gchar			*unique_id;
 	gboolean		 unique_id_valid;
+	GRefString		*key;		/* (owned) (nullable), the unique ID when the
+						 * key was first asked for (gs_app_dup_key()) */
 	gchar			*branch;
 	gchar			*name;
 	gchar			*renamed_from;
@@ -477,6 +479,44 @@ gs_app_get_unique_id_unlocked (GsApp *app)
 		priv->unique_id_valid = TRUE;
 	}
 	return priv->unique_id;
+}
+
+/* mutex must be held */
+static GRefString *
+gs_app_dup_key_unlocked (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+
+	if (priv->key != NULL)
+		return g_ref_string_acquire (priv->key);
+	if (gs_app_get_unique_id_unlocked (app) == NULL)
+		return NULL;
+	priv->key = g_ref_string_new_intern (priv->unique_id);
+	return g_ref_string_acquire (priv->key);
+}
+
+/**
+ * gs_app_dup_key:
+ * @app: a #GsApp
+ *
+ * Gets the store's key of @app (ARCHITECTURE.md, 5.1): its unique ID when
+ * this was first called. The key does not change after that, though the
+ * unique ID may, as when a refine gives the app its origin. Use
+ * gs_app_key_for_app(), which also leaves out wildcards.
+ *
+ * Returns: (transfer full) (nullable): the interned key, or %NULL for an
+ *   app without an ID
+ */
+GRefString *
+gs_app_dup_key (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_autoptr(GMutexLocker) locker = NULL;
+
+	g_return_val_if_fail (GS_IS_APP (app), NULL);
+
+	locker = g_mutex_locker_new (&priv->mutex);
+	return gs_app_dup_key_unlocked (app);
 }
 
 /**
@@ -5881,6 +5921,7 @@ gs_app_finalize (GObject *object)
 	g_mutex_clear (&priv->mutex);
 	g_free (priv->id);
 	g_free (priv->unique_id);
+	g_clear_pointer (&priv->key, g_ref_string_release);
 	g_free (priv->branch);
 	g_free (priv->name);
 	g_free (priv->renamed_from);
@@ -7385,11 +7426,11 @@ gs_app_snapshot_facts (GsApp                      *app,
 
 	g_mutex_lock (&priv->mutex);
 
-	if (gs_app_get_unique_id_unlocked (app) == NULL) {
+	key = gs_app_dup_key_unlocked (app);
+	if (key == NULL) {
 		g_mutex_unlock (&priv->mutex);
 		return NULL;
 	}
-	key = g_ref_string_new_intern (priv->unique_id);
 	kind = priv->kind;
 
 	if (with_meta) {

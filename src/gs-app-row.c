@@ -855,9 +855,6 @@ static gboolean gs_app_row_update_handle (GsAppRow *app_row);
  * the readers show the object's own values, and the handle notifies when
  * the store learns of it.
  *
- * When the app moved to another key, the row takes the handle of that key;
- * the object of the old key is not one to swap in then.
- *
  * A new record is also when a plugin may have returned another object for
  * the key: the row takes it itself, so the pages no longer swap objects
  * into their rows on every commit (ARCHITECTURE.md, 9.4). A progress tick
@@ -870,12 +867,6 @@ gs_app_row_handle_notify_cb (GObject    *object,
 	GsAppRow *app_row = GS_APP_ROW (user_data);
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
 	g_autoptr(GsApp) app = NULL;
-
-	if (g_strcmp0 (pspec->name, "moved-to") == 0) {
-		if (gs_app_row_update_handle (app_row))
-			gs_app_row_schedule_refresh (app_row);
-		return;
-	}
 
 	if (g_strcmp0 (pspec->name, "actions") == 0)
 		return;
@@ -891,9 +882,8 @@ gs_app_row_handle_notify_cb (GObject    *object,
 	gs_app_row_schedule_refresh (app_row);
 }
 
-/* Takes the store's handle for the key of the app; the key can change while
- * the plugins learn more about the app, such as its origin. Returns whether
- * the handle changed. */
+/* Takes the store's handle for the key of the app. Returns whether the
+ * handle changed. */
 static gboolean
 gs_app_row_update_handle (GsAppRow *app_row)
 {

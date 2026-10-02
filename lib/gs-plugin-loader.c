@@ -2819,7 +2819,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 }
 
 /* Posts the end of a refine the store asked for a need (6.6), after its
- * facts: with the key the object has now, if the refine gave it another */
+ * facts */
 static void
 post_need_done (GsPluginLoader *plugin_loader,
 		GsPluginJob    *plugin_job,
@@ -2827,17 +2827,10 @@ post_need_done (GsPluginLoader *plugin_loader,
 {
 	guint64 serial = 0;
 	GRefString *key = gs_plugin_job_get_store_need (plugin_job, &serial);
-	g_autoptr(GRefString) moved_to = NULL;
 
 	if (key == NULL)
 		return;
-	if (outcome == GS_NEED_DONE_OK && GS_IS_PLUGIN_JOB_REFINE (plugin_job)) {
-		GsAppList *list = gs_plugin_job_refine_get_result_list (GS_PLUGIN_JOB_REFINE (plugin_job));
-
-		for (guint i = 0; list != NULL && i < gs_app_list_length (list) && moved_to == NULL; i++)
-			moved_to = gs_app_key_for_app (gs_app_list_index (list, i));
-	}
-	gs_store_post (plugin_loader->store, gs_msg_new_need_done (key, serial, outcome, moved_to));
+	gs_store_post (plugin_loader->store, gs_msg_new_need_done (key, serial, outcome));
 }
 
 static void

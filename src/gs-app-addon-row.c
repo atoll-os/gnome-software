@@ -231,20 +231,13 @@ static gboolean gs_app_addon_row_update_handle (GsAppAddonRow *row);
 
 /* The row reads "state" and "progress" off the handle: the store knows the
  * addon from the refine which gave its app its addons
- * (gs_plugin_loader's post_job_facts()). When the addon moved to another
- * key, the row takes the handle of that key. */
+ * (gs_plugin_loader's post_job_facts()). */
 static void
 gs_app_addon_row_handle_notify_cb (GObject    *object,
 				   GParamSpec *pspec,
 				   gpointer    user_data)
 {
 	GsAppAddonRow *row = GS_APP_ADDON_ROW (user_data);
-
-	if (g_strcmp0 (pspec->name, "moved-to") == 0) {
-		if (gs_app_addon_row_update_handle (row))
-			gs_app_addon_row_schedule_refresh (row);
-		return;
-	}
 
 	if (g_strcmp0 (pspec->name, "state") != 0 &&
 	    g_strcmp0 (pspec->name, "progress") != 0)
@@ -253,8 +246,7 @@ gs_app_addon_row_handle_notify_cb (GObject    *object,
 	gs_app_addon_row_schedule_refresh (row);
 }
 
-/* Takes the store's handle for the key of the addon (ARCHITECTURE.md, 9.3);
- * the key can change while the plugins learn more about the addon.
+/* Takes the store's handle for the key of the addon (ARCHITECTURE.md, 9.3).
  * Returns whether the handle changed. */
 static gboolean
 gs_app_addon_row_update_handle (GsAppAddonRow *row)

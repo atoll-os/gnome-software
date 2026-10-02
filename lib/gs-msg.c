@@ -359,8 +359,6 @@ gs_msg_new_need_watch (GsNeedOp                    op,
  * @key: the app the refine was asked for
  * @serial: the refine's serial (#GsCommand.need_serial)
  * @outcome: how it ended
- * @moved_to: (nullable): the key the object refined has at its end, if
- *   not @key, as when the refine gave it its origin
  *
  * A refine the store asked for a need ended; its facts were posted before.
  *
@@ -369,16 +367,13 @@ gs_msg_new_need_watch (GsNeedOp                    op,
 GsMsg *
 gs_msg_new_need_done (GRefString    *key,
 		      guint64        serial,
-		      GsNeedOutcome  outcome,
-		      GRefString    *moved_to)
+		      GsNeedOutcome  outcome)
 {
 	GsMsg *msg = gs_msg_new_need (key, 0, FALSE, GS_NEED_PRIORITY_VISIBLE);
 
 	msg->need.op = GS_NEED_OP_DONE;
 	msg->need.serial = serial;
 	msg->need.outcome = outcome;
-	if (moved_to != NULL && moved_to != key)
-		msg->need.moved_to = g_ref_string_acquire (moved_to);
 	return msg;
 }
 
@@ -455,32 +450,6 @@ gs_msg_new_load (GsLoadOp         op,
 }
 
 /**
- * gs_msg_new_key_moved:
- * @from: the key an object the store holds had
- * @to: (nullable): the key the object has now, or %NULL to forget the move
- *   of @from, once the store dropped the object of @from
- *
- * The store noted an object under @to it holds under @from: the plugins
- * learnt more about the app, such as its origin, and its key changed. The
- * handle of @from follows it (ARCHITECTURE.md, 9.3).
- *
- * Returns: (transfer full): a new message
- */
-GsMsg *
-gs_msg_new_key_moved (GRefString *from,
-		      GRefString *to)
-{
-	GsMsg *msg;
-
-	g_return_val_if_fail (from != NULL, NULL);
-
-	msg = msg_new (GS_MSG_KEY_MOVED, 0, NULL);
-	msg->moved.from = g_ref_string_acquire (from);
-	msg->moved.to = (to != NULL) ? g_ref_string_acquire (to) : NULL;
-	return msg;
-}
-
-/**
  * gs_msg_new_icon_ready:
  * @key: the key of an app
  *
@@ -541,7 +510,6 @@ gs_msg_unref (GsMsg *msg)
 		break;
 	case GS_MSG_NEED:
 		g_clear_pointer (&msg->need.key, g_ref_string_release);
-		g_clear_pointer (&msg->need.moved_to, g_ref_string_release);
 		break;
 	case GS_MSG_WATCH:
 	case GS_MSG_UNWATCH:
@@ -550,10 +518,6 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_LOAD:
 		g_clear_pointer (&msg->load.key, g_ref_string_release);
 		g_clear_pointer (&msg->load.subject, g_ref_string_release);
-		break;
-	case GS_MSG_KEY_MOVED:
-		g_clear_pointer (&msg->moved.from, g_ref_string_release);
-		g_clear_pointer (&msg->moved.to, g_ref_string_release);
 		break;
 	case GS_MSG_ICON_READY:
 		g_clear_pointer (&msg->icon.key, g_ref_string_release);

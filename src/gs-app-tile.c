@@ -125,31 +125,20 @@ static gboolean gs_app_tile_update_handle (GsAppTile *self);
  * the app, the readers show the object's own values, and the handle
  * notifies when the store learns of it.
  *
- * When the app moved to another key, the tile takes the handle of that
- * key. A tile bound to a key the store had no object for takes the object
- * once the store has one, wherever it moved. */
+ * A tile bound to a key the store had no object for takes the object once
+ * the store has one. */
 static void
 gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_data)
 {
 	GsAppTile *self = GS_APP_TILE (user_data);
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-	gboolean moved = g_strcmp0 (pspec->name, "moved-to") == 0;
 
 	if (priv->app == NULL) {
 		g_autoptr(GsApp) app = NULL;
 
-		if (moved)
-			gs_store_follow_handle (priv->store, &priv->handle, &priv->handle_notify_id,
-						G_CALLBACK (gs_app_tile_handle_notify_cb), self);
 		app = gs_store_dup_object (priv->store, gs_app_handle_get_key (priv->handle));
 		if (app != NULL)
 			gs_app_tile_show_app (self, app, FALSE);
-		return;
-	}
-
-	if (moved) {
-		if (gs_app_tile_update_handle (self))
-			gs_app_tile_schedule_refresh (self);
 		return;
 	}
 
@@ -160,9 +149,8 @@ gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_
 	gs_app_tile_schedule_refresh (self);
 }
 
-/* Takes the store's handle for the key of the app; the key can change while
- * the plugins learn more about the app, such as its origin. Returns whether
- * the handle changed. */
+/* Takes the store's handle for the key of the app. Returns whether the
+ * handle changed. */
 static gboolean
 gs_app_tile_update_handle (GsAppTile *self)
 {

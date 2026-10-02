@@ -447,13 +447,7 @@ gs_extras_page_handle_notify_cb (GObject    *object,
 	guint n_can_install = 0;
 	gboolean any_busy = FALSE;
 
-	/* the store saw the app move to another key: follow it, then
-	 * recompute from the new key's record */
-	if (g_strcmp0 (param->name, "moved-to") == 0)
-		gs_store_bind_handle (self->store, gs_app_row_get_app (GS_APP_ROW (entry->row)),
-				      &entry->handle, &entry->handle_notify_id,
-				      G_CALLBACK (gs_extras_page_handle_notify_cb), entry);
-	else if (g_strcmp0 (param->name, "state") != 0)
+	if (g_strcmp0 (param->name, "state") != 0)
 		return;
 
 	/* No need to insensitive the button, when it's not visible */

@@ -502,13 +502,8 @@ gs_page_handle_notify_quirk_cb (GObject    *object,
 				gpointer    user_data)
 {
 	GsPageHelper *helper = user_data;
-	GsPagePrivate *priv = gs_page_get_instance_private (helper->page);
 
-	if (g_strcmp0 (pspec->name, "moved-to") == 0)
-		gs_store_bind_handle (gs_plugin_loader_get_store (priv->plugin_loader), helper->app,
-				      &helper->handle, &helper->handle_notify_id,
-				      G_CALLBACK (gs_page_handle_notify_quirk_cb), helper);
-	else if (g_strcmp0 (pspec->name, "quirk") != 0)
+	if (g_strcmp0 (pspec->name, "quirk") != 0)
 		return;
 	gs_page_update_install_response (helper);
 }

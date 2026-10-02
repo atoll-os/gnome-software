@@ -118,11 +118,6 @@ gboolean	 gs_store_bind_handle		(GsStore		*self,
 						 gulong			*notify_id,
 						 GCallback		 notify_cb,
 						 gpointer		 user_data);
-gboolean	 gs_store_follow_handle		(GsStore		*self,
-						 GsAppHandle		**handle,
-						 gulong			*notify_id,
-						 GCallback		 notify_cb,
-						 gpointer		 user_data);
 void		 gs_store_note_object		(GsStore		*self,
 						 GRefString		*key,
 						 GsApp			*app);

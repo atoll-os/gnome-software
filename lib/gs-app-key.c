@@ -7,6 +7,7 @@
 #include "config.h"
 
 #include "gs-app-key.h"
+#include "gs-app-private.h"
 #include "gs-utils.h"
 
 /**
@@ -40,7 +41,8 @@ gs_app_key_new (AsComponentScope  scope,
  * gs_app_key_for_app:
  * @app: a #GsApp
  *
- * Gets the key of @app.
+ * Gets the key of @app: its unique ID when its key was first asked for,
+ * which stays its key while it lives (ARCHITECTURE.md, 5.1).
  *
  * Returns: (transfer full) (nullable): the interned key, or %NULL for an app
  *   without an ID or a wildcard app
@@ -48,14 +50,9 @@ gs_app_key_new (AsComponentScope  scope,
 GRefString *
 gs_app_key_for_app (GsApp *app)
 {
-	const gchar *unique_id;
-
 	g_return_val_if_fail (GS_IS_APP (app), NULL);
 
 	if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD))
 		return NULL;
-	unique_id = gs_app_get_unique_id (app);
-	if (unique_id == NULL)
-		return NULL;
-	return g_ref_string_new_intern (unique_id);
+	return gs_app_dup_key (app);
 }

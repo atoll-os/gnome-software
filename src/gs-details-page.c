@@ -806,15 +806,6 @@ handle_notify_cb (GObject    *object,
 {
 	GsDetailsPage *self = GS_DETAILS_PAGE (user_data);
 
-	/* the store saw the app move to another key, as a list refined it:
-	 * the page shows the new key's record, operations and needs */
-	if (g_strcmp0 (pspec->name, "moved-to") == 0) {
-		gs_details_page_update_handle (self);
-		gs_details_page_need_changed (self);
-		g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
-		return;
-	}
-
 	/* fields the page needs arrived, or are being refreshed */
 	if (g_strcmp0 (pspec->name, "need") == 0) {
 		gs_details_page_need_changed (self);
@@ -832,8 +823,7 @@ handle_notify_cb (GObject    *object,
 		g_idle_add (gs_details_page_refresh_idle, g_object_ref (self));
 }
 
-/* Takes the store's handle for the key of self->app; the key can change
- * while the plugins learn more about the app, such as its origin. */
+/* Takes the store's handle for the key of self->app. */
 static void
 gs_details_page_update_handle (GsDetailsPage *self)
 {
@@ -1080,18 +1070,15 @@ gs_details_page_get_source_state (GsDetailsPage *self,
 	GsStore *store = gs_plugin_loader_get_store (self->plugin_loader);
 	g_autoptr(GRefString) key = NULL;
 	g_autoptr(GsAppHandle) handle = NULL;
-	GRefString *resolved = NULL;
 
 	if (app == self->app)
 		return gs_details_page_get_app_state (self);
 
 	if (store != NULL)
 		key = gs_app_key_for_app (app);
-	if (key != NULL)
-		resolved = gs_state_resolve_key (gs_store_get_state (store), key);
-	if (resolved == NULL)
+	if (key == NULL)
 		return gs_app_get_state (app);
-	handle = gs_store_get_handle (store, resolved);
+	handle = gs_store_get_handle (store, key);
 	return gs_app_handle_state_to_show (handle, app);
 }
 
@@ -1302,7 +1289,6 @@ static void
 gs_details_page_refresh_alternates (GsDetailsPage *self)
 {
 	const GsResultSet *result = get_ready_result (self, self->alternates_view);
-	const GsState *state = gs_store_get_state (self->store);
 	g_autoptr(GsAppList) list = NULL;
 
 	if (result == NULL) {
@@ -1326,12 +1312,9 @@ gs_details_page_refresh_alternates (GsDetailsPage *self)
 	    gs_result_set_get_status (result) == GS_RESULT_STATUS_FAILED)
 		return;
 
-	/* the key of an alternate may have moved since it was listed, as an
-	 * install can give the app its full key: its object is under the
-	 * key it moved to */
 	list = gs_app_list_new ();
 	for (guint i = 0; i < result->keys->len; i++) {
-		GRefString *key = gs_state_resolve_key (state, g_ptr_array_index (result->keys, i));
+		GRefString *key = g_ptr_array_index (result->keys, i);
 		g_autoptr(GsApp) app = gs_store_dup_object (self->store, key);
 
 		if (app != NULL)

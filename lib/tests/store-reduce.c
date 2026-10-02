@@ -446,73 +446,11 @@ test_shuffled_orders (void)
 	}
 }
 
-/* A move of the object of @from to @to, or with 0 the move forgotten. */
-static GsMsg *
-moved_msg (guint from, guint to)
-{
-	g_autoptr(GRefString) from_key = key_n (from);
-	g_autoptr(GRefString) to_key = (to != 0) ? key_n (to) : NULL;
-
-	return gs_msg_new_key_moved (from_key, to_key);
-}
-
-static gboolean
-resolves_to (GsState *state, guint from, guint to)
-{
-	g_autoptr(GRefString) from_key = key_n (from);
-	g_autoptr(GRefString) to_key = key_n (to);
-
-	return gs_state_resolve_key (state, from_key) == to_key;
-}
-
-/* Moves chain; a move back to a key which forwarded makes it the current
- * key again rather than a cycle; forgetting a move ends the chain there;
- * a move changes no record. */
-static void
-test_key_moves (void)
-{
-	g_autoptr(GsState) state = gs_state_new ();
-	g_autoptr(GsPatch) patch = gs_patch_new ();
-	GsMsg *first[] = { moved_msg (1, 2) };
-	GsMsg *chain[] = { moved_msg (2, 3) };
-	GsMsg *back[] = { moved_msg (3, 1), moved_msg (1, 1) };
-	GsMsg *forget[] = { moved_msg (3, 0), moved_msg (4, 0) };
-	g_autoptr(GsChangeset) changes = NULL;
-
-	changes = commit (state, patch, G_N_ELEMENTS (first), first);
-	g_assert_cmpuint (changes->moved->len, ==, 1);
-	g_assert_cmpuint (changes->keys->len, ==, 0);
-	g_assert_true (resolves_to (state, 1, 2));
-	g_assert_true (resolves_to (state, 2, 2));
-	g_clear_pointer (&changes, gs_changeset_free);
-
-	changes = commit (state, patch, G_N_ELEMENTS (chain), chain);
-	g_assert_cmpuint (changes->moved->len, ==, 1);
-	g_assert_true (resolves_to (state, 1, 3));
-	g_clear_pointer (&changes, gs_changeset_free);
-
-	/* 1 is current again: it forwards nowhere, 3 forwards to it */
-	changes = commit (state, patch, G_N_ELEMENTS (back), back);
-	g_assert_cmpuint (changes->moved->len, ==, 2);
-	g_assert_true (resolves_to (state, 1, 1));
-	g_assert_true (resolves_to (state, 2, 1));
-	g_assert_true (resolves_to (state, 3, 1));
-	g_clear_pointer (&changes, gs_changeset_free);
-
-	/* a key which never moved has nothing to forget */
-	changes = commit (state, patch, G_N_ELEMENTS (forget), forget);
-	g_assert_cmpuint (changes->moved->len, ==, 1);
-	g_assert_true (resolves_to (state, 2, 3));
-	g_assert_true (resolves_to (state, 3, 3));
-	g_assert_true (gs_patch_is_empty (patch));
-}
-
 int
 main (int argc, char **argv)
 {
 	g_test_init (&argc, &argv, NULL);
 
-	g_test_add_func ("/store-reduce/key-moves", test_key_moves);
 	g_test_add_func ("/store-reduce/facts-create-record", test_facts_create_record);
 	g_test_add_func ("/store-reduce/batch-reads-through-patch", test_batch_reads_through_patch);
 	g_test_add_func ("/store-reduce/source-changed-drops-older", test_source_changed_drops_older);

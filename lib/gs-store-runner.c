@@ -299,7 +299,7 @@ refine_for_need (GsStoreRunner   *runner,
 		g_debug ("no object for %s to refine", command->key);
 		gs_store_post (runner->store,
 			       gs_msg_new_need_done (command->key, command->need_serial,
-						     GS_NEED_DONE_FAILED, NULL));
+						     GS_NEED_DONE_FAILED));
 		return;
 	}
 	if (command->priority == GS_NEED_PRIORITY_FOCUS)

@@ -716,8 +716,6 @@ msg_type_to_string (GsMsgType type)
 		return "unwatch";
 	case GS_MSG_LOAD:
 		return "load";
-	case GS_MSG_KEY_MOVED:
-		return "key-moved";
 	case GS_MSG_ICON_READY:
 		return "icon-ready";
 	default:
@@ -872,10 +870,6 @@ store_committed_cb (GsStore  *store,
 				json_builder_set_member_name (builder, "outcome");
 				json_builder_add_int_value (builder, msg->need.outcome);
 			}
-			if (msg->need.moved_to != NULL) {
-				json_builder_set_member_name (builder, "moved_to");
-				json_builder_add_string_value (builder, msg->need.moved_to);
-			}
 			break;
 		case GS_MSG_WATCH:
 		case GS_MSG_UNWATCH:
@@ -899,14 +893,6 @@ store_committed_cb (GsStore  *store,
 			}
 			json_builder_set_member_name (builder, "flag");
 			json_builder_add_boolean_value (builder, msg->load.flag);
-			break;
-		case GS_MSG_KEY_MOVED:
-			json_builder_set_member_name (builder, "key");
-			json_builder_add_string_value (builder, msg->moved.from);
-			if (msg->moved.to != NULL) {
-				json_builder_set_member_name (builder, "to");
-				json_builder_add_string_value (builder, msg->moved.to);
-			}
 			break;
 		case GS_MSG_ICON_READY:
 			json_builder_set_member_name (builder, "key");

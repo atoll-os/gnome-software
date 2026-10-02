@@ -20,6 +20,11 @@ G_BEGIN_DECLS
  * if and only if their pointers are equal, so they hash with
  * g_direct_hash(). Interning is safe from any thread.
  *
+ * The key of an object is its unique ID when its key was first asked for,
+ * and stays its key while it lives, though a refine may change its unique
+ * ID later (ARCHITECTURE.md, 5.1). A new object takes the key of its
+ * unique ID at that time, so objects with the same unique ID share a key.
+ *
  * A key has no wildcard parts: a wildcard app is a request, not an app, and
  * gets no key.
  */
