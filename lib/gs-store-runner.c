@@ -56,6 +56,7 @@ typedef struct {
 	GCancellable	*cancellable;	/* (owned) */
 	GArray		*observations;	/* (owned) (element-type Observation), of the
 					 * job's apps and the related apps of its proxies */
+	GPtrArray	*proxy_groups;	/* (owned) (element-type ProxyGroup) */
 	GsPluginJob	*plugin_job;	/* (owned) */
 } RunningJob;
 
@@ -77,14 +78,19 @@ typedef enum {
 typedef struct {
 	MemberStatus	 status;
 	guint		 progress;
+	GsAppState	 end_state;	/* the state it ended in, with MEMBER_ENDED */
 } MemberOp;
 
 /* What the observers of a proxy app and of its related apps know together.
  * A plugin runs the operation on the related apps rather than on the proxy,
  * as gs_utils_filter_apps_for_plugin() hands it them, so the proxy's key
  * shows the operations on all of them as one: it starts with the first,
- * shows their average progress and is done with the last. Several plugins
- * may run them, each on its own thread. */
+ * shows their progress over all of them and is done once each of them
+ * ended, or at the end of the job for those which never ran. A plugin may
+ * run them one after the other, as the dummy plugin does, so the end of
+ * one with none running is not the end of all. Several plugins may run
+ * them, each on its own thread. The first member is the proxy, which a
+ * plugin may run itself. */
 typedef struct {
 	gatomicrefcount	 ref_count;
 	GMutex		 mutex;
@@ -94,6 +100,8 @@ typedef struct {
 	GsApp		*proxy;		/* (owned) */
 	GArray		*members;	/* (owned) (element-type MemberOp), under @mutex */
 	guint		 n_running;	/* of @members, under @mutex */
+	gboolean	 started;	/* the operation started, under @mutex */
+	gboolean	 progress_known;	/* a member reported a progress, under @mutex */
 } ProxyGroup;
 
 /* What the observer of one member of a #ProxyGroup knows */
@@ -115,6 +123,7 @@ running_job_free (RunningJob *running)
 {
 	g_object_unref (running->cancellable);
 	g_array_unref (running->observations);
+	g_ptr_array_unref (running->proxy_groups);
 	g_object_unref (running->plugin_job);
 	g_free (running);
 }
@@ -236,32 +245,87 @@ proxy_member_free (ProxyMember *member)
 	g_free (member);
 }
 
-/* The average progress of the members whose operation started: an ended
- * one is complete, and a running one which reported none has not
- * progressed, unless none reported any. The mutex must be held. */
+/* The average progress of the related apps, and of the proxy if it runs
+ * itself: an ended one is complete, and one which did not start yet, or
+ * reported none, has not progressed. So the progress grows from the first
+ * to the last when they run one after the other, where an average of the
+ * started ones only would fall back with each start. Unknown until a
+ * member reported a progress. The mutex must be held. */
 static guint
 proxy_group_get_progress_unlocked (ProxyGroup *group)
 {
 	guint64 sum = 0;
 	guint n = 0;
-	gboolean known = FALSE;
+
+	if (!group->progress_known)
+		return GS_OP_PROGRESS_UNKNOWN;
 
 	for (guint i = 0; i < group->members->len; i++) {
 		const MemberOp *op = &g_array_index (group->members, MemberOp, i);
 
-		if (op->status == MEMBER_IDLE)
+		if (i == 0 && op->status == MEMBER_IDLE)
 			continue;
 		n++;
-		if (op->status == MEMBER_ENDED) {
+		if (op->status == MEMBER_ENDED)
 			sum += 100;
-		} else if (op->progress != GS_APP_PROGRESS_UNKNOWN) {
-			sum += op->progress;
-			known = TRUE;
-		}
+		else if (op->status == MEMBER_RUNNING && op->progress != GS_APP_PROGRESS_UNKNOWN)
+			sum += MIN (op->progress, 100);
 	}
-	if (!known)
+	if (n == 0)
 		return GS_OP_PROGRESS_UNKNOWN;
 	return sum / n;
+}
+
+/* Whether the operation of each related app ended, with none running. The
+ * mutex must be held. */
+static gboolean
+proxy_group_is_done_unlocked (ProxyGroup *group)
+{
+	if (group->n_running > 0)
+		return FALSE;
+	for (guint i = 1; i < group->members->len; i++) {
+		if (g_array_index (group->members, MemberOp, i).status != MEMBER_ENDED)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Ends the operation of the group with a snapshot of the proxy. Nothing
+ * runs the proxy of an update, so its state is still the one it had
+ * before: once every related app ended installed, with no update left,
+ * the proxy is installed too, as an app is at the end of its own update.
+ * One which ended in an unknown state is installed: the plugin looks its
+ * state up, as Flatpak does, while a failed or cancelled one recovers its
+ * state, and a downloaded one is still updatable. The mutex must be held. */
+static void
+proxy_group_end_unlocked (ProxyGroup *group)
+{
+	GsGens gens = { 0, 0 };
+	GsAppFacts *facts;
+	gboolean all_installed = group->members->len > 1;
+
+	for (guint i = 1; i < group->members->len; i++) {
+		const MemberOp *op = &g_array_index (group->members, MemberOp, i);
+
+		if (op->status != MEMBER_ENDED ||
+		    (op->end_state != GS_APP_STATE_INSTALLED && op->end_state != GS_APP_STATE_UNKNOWN))
+			all_installed = FALSE;
+	}
+
+	facts = gs_app_snapshot_facts (group->proxy, 0, &gens, GS_PROVENANCE_OPERATION, TRUE);
+	if (all_installed &&
+	    g_array_index (group->members, MemberOp, 0).status == MEMBER_IDLE &&
+	    facts->install != NULL &&
+	    gs_app_state_is_updatable (facts->install->presence))
+		facts->install->presence = GS_APP_STATE_INSTALLED;
+
+	/* one starting later is a new operation */
+	for (guint i = 0; i < group->members->len; i++)
+		g_array_index (group->members, MemberOp, i).status = MEMBER_IDLE;
+	group->n_running = 0;
+	group->started = FALSE;
+	group->progress_known = FALSE;
+	gs_store_post (group->store, gs_msg_new_job_op_done (group->job_id, group->key, facts));
 }
 
 /* As observer_cb(), for one member of a #ProxyGroup, on the thread running
@@ -278,16 +342,20 @@ proxy_member_cb (GsApp      *app,
 	ProxyGroup *group = member->group;
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&group->mutex);
 	MemberOp *op = &g_array_index (group->members, MemberOp, member->index);
-	GsGens gens = { 0, 0 };
 
 	if (state_is_operation (state)) {
 		if (op->status != MEMBER_RUNNING) {
 			op->status = MEMBER_RUNNING;
-			if (group->n_running++ == 0)
-				gs_store_post (group->store, gs_msg_new_job_op_started (group->job_id, group->key,
-											op_type_for_state (state)));
+			group->n_running++;
+		}
+		if (!group->started) {
+			group->started = TRUE;
+			gs_store_post (group->store, gs_msg_new_job_op_started (group->job_id, group->key,
+										op_type_for_state (state)));
 		}
 		op->progress = progress;
+		if (progress != GS_APP_PROGRESS_UNKNOWN)
+			group->progress_known = TRUE;
 		gs_store_post (group->store, gs_msg_new_job_progress (group->job_id, group->key,
 								      proxy_group_get_progress_unlocked (group),
 								      allow_cancel));
@@ -297,16 +365,24 @@ proxy_member_cb (GsApp      *app,
 	if (op->status != MEMBER_RUNNING)
 		return;
 	op->status = MEMBER_ENDED;
-	if (--group->n_running > 0)
-		return;
+	op->end_state = state;
+	group->n_running--;
+	if (proxy_group_is_done_unlocked (group))
+		proxy_group_end_unlocked (group);
+}
 
-	/* the last one ended, and with it the operation; one starting later
-	 * is a new one */
-	for (guint i = 0; i < group->members->len; i++)
-		g_array_index (group->members, MemberOp, i).status = MEMBER_IDLE;
-	gs_store_post (group->store,
-		       gs_msg_new_job_op_done (group->job_id, group->key,
-					       gs_app_snapshot_facts (group->proxy, 0, &gens, GS_PROVENANCE_OPERATION, TRUE)));
+/* At the end of the job, on the main thread: an operation of the group
+ * which started is done, although some of its members never ran, as in a
+ * cancelled or failed job, or one whose plugins had nothing to do on
+ * them. Posted before the end of the job, which would otherwise look the
+ * proxy up. */
+static void
+proxy_group_job_ended (ProxyGroup *group)
+{
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&group->mutex);
+
+	if (group->started)
+		proxy_group_end_unlocked (group);
 }
 
 static void
@@ -332,7 +408,8 @@ observe_proxy (GsStore    *store,
 	       GRefString *key,
 	       GsApp      *proxy,
 	       GHashTable *observed,
-	       GArray     *observations)
+	       GArray     *observations,
+	       GPtrArray  *groups)
 {
 	GsAppList *related = gs_app_get_related (proxy);
 	g_autoptr(GPtrArray) members = g_ptr_array_new ();
@@ -356,7 +433,7 @@ observe_proxy (GsStore    *store,
 		observe (observations, g_ptr_array_index (members, i), proxy_member_cb,
 			 member, (GDestroyNotify) proxy_member_free);
 	}
-	proxy_group_unref (group);
+	g_ptr_array_add (groups, group);
 }
 
 static void
@@ -386,6 +463,8 @@ run_job_cb (GObject      *source_object,
 	 * yet. The plugin may report the change the job made later, as from
 	 * an idle: a report of a change requested by now is the job's. How
 	 * it ended reaches the views with the commit (GsChangeset.ended). */
+	for (guint i = 0; i < running->proxy_groups->len; i++)
+		proxy_group_job_ended (g_ptr_array_index (running->proxy_groups, i));
 	gs_store_post (runner->store,
 		       gs_msg_new_job_ended (running->job_id, gs_plugin_get_change_serial (),
 					     outcome, (outcome == GS_JOB_OUTCOME_FAILED) ? local_error : NULL,
@@ -405,6 +484,7 @@ run_job (GsStoreRunner *runner,
 	g_autoptr(GHashTable) observed = g_hash_table_new (NULL, NULL);
 	g_autoptr(GPtrArray) proxy_keys = g_ptr_array_new ();
 	g_autoptr(GPtrArray) proxies = g_ptr_array_new ();
+	g_autoptr(GPtrArray) proxy_groups = g_ptr_array_new_with_free_func ((GDestroyNotify) proxy_group_unref);
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	RunningJob *running;
 
@@ -448,7 +528,7 @@ run_job (GsStoreRunner *runner,
 	}
 	for (guint i = 0; i < proxies->len; i++)
 		observe_proxy (runner->store, job_id, g_ptr_array_index (proxy_keys, i),
-			       g_ptr_array_index (proxies, i), observed, observations);
+			       g_ptr_array_index (proxies, i), observed, observations, proxy_groups);
 
 	if (gs_app_list_length (apps) == 0) {
 		gs_store_post (runner->store, gs_msg_new_job_ended (job_id, 0, GS_JOB_OUTCOME_FAILED, NULL, NULL));
@@ -486,6 +566,7 @@ run_job (GsStoreRunner *runner,
 	running->job_id = job_id;
 	running->cancellable = g_cancellable_new ();
 	running->observations = g_array_ref (observations);
+	running->proxy_groups = g_ptr_array_ref (proxy_groups);
 	running->plugin_job = g_object_ref (plugin_job);
 	g_hash_table_insert (runner->running, g_memdup2 (&job_id, sizeof (job_id)), running);
 
