@@ -480,6 +480,55 @@ This fork fixes it by making `connection` a plain, unowned pointer
 (432982755, "gs-application: Do not unref the system bus connection it
 borrows").
 
+### The Source button on the details page hides and reappears on every reload
+
+Found: seen on a real system while testing this fork, before it was fixed
+here. The code is the same in `main` at e6a469ccb (2026-09-27).
+
+Related upstream: [#2983](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2983) (closed).
+
+Steps to reproduce:
+
+1. Open the details page of an app that isn't installed and is offered by a
+   Flatpak remote, so that the Source button is shown in the header.
+2. Click Install and stay on the page.
+
+What happens: when the install is done, the page reloads and the Source
+button disappears and comes back, first insensitive and then sensitive again.
+With Flatpak the installation's file monitor causes several reloads after one
+install, so the button flickers a few times. Each reload also sets a new
+alternates query and can switch the page to another instance of the app,
+which loads the page again.
+
+What I expected: the button stays where it is and only changes when the list
+of sources really changes.
+
+How often: every install, and every other reload of the page.
+
+`gs_details_page_reload()` (`src/gs-details-page.c:2182`) goes through
+`gs_details_page_load_stage1()` (2153), which hides `origin_box`
+unconditionally ("hide the alternates for now until the query is complete",
+2167) on every reload, also the one after an install. Stage 2
+(`gs_details_page_load_stage2()`, 1952) shows it again with
+`gs_details_page_update_origin_button (self, FALSE)` (1969), which makes it
+insensitive, until the alternates query returns and
+`gs_details_page_get_alternates_cb()` (795) calls it with `TRUE`.
+
+The callback also starts from scratch each time: it sets
+`origin_by_packaging_format` to `FALSE` and empties the popover's list box
+(808 to 809), and when an alternate that matches the page's app is a
+different object ("This can happen on reload of the page"), or the packaging
+format preference picks one, it calls `_set_app()` and refines, refreshes the
+screenshots and the whole page again.
+
+This fork fixes it by keeping the button and the list of alternates across a
+reload of the same app (99303d8f2, "gs-details-page: Keep the origin button
+across a reload of the page"). Its UI flow F30 (a8faf9312, "tests: Add a flow
+for the origin button across installs") installs an app from its details
+page, then a second one, and checks that the button stays shown and usable
+once the page is loaded. Before the fix it failed with the button greyed out
+after each reload.
+
 ## GNOME Software: performance
 
 ### Scrolling a large category runs at about 6 fps because of the blurred icon shadow
