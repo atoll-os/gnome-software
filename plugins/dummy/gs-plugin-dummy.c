@@ -35,7 +35,9 @@ G_DEFINE_TYPE (GsPluginDummy, gs_plugin_dummy, GS_TYPE_PLUGIN)
 
 static gboolean refine_app (GsPluginDummy               *self,
                             GsApp                       *app,
+                            GsPluginRefineFlags          job_flags,
                             GsPluginRefineRequireFlags   require_flags,
+                            guint                        read_at,
                             GCancellable                *cancellable,
                             GError                     **error);
 
@@ -497,10 +499,10 @@ uninstall_cb (GObject      *source_object,
 	/* Refine the app so it has the right post-uninstall state. */
 	gs_app_set_state (app_data->app, GS_APP_STATE_UNKNOWN);
 
-	if (!refine_app (self, app_data->app,
+	if (!refine_app (self, app_data->app, GS_PLUGIN_REFINE_FLAGS_NONE,
 			 GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN |
 			 GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION,
-			 cancellable, &local_error)) {
+			 gs_app_state_clock_now (), cancellable, &local_error)) {
 		g_debug ("Error refining app ‘%s’ after uninstall: %s",
 			 gs_app_get_id (app_data->app), local_error->message);
 		g_clear_error (&local_error);
@@ -728,7 +730,9 @@ gs_plugin_dummy_install_apps_finish (GsPlugin      *plugin,
 static gboolean
 refine_app (GsPluginDummy               *self,
             GsApp                       *app,
+            GsPluginRefineFlags          job_flags,
             GsPluginRefineRequireFlags   require_flags,
+            guint                        read_at,
             GCancellable                *cancellable,
             GError                     **error)
 {
@@ -736,7 +740,12 @@ refine_app (GsPluginDummy               *self,
 	if (gs_app_get_metadata_item (app, "GnomeSoftware::CpeName") != NULL)
 		gs_app_set_state (app, GS_APP_STATE_UNAVAILABLE);
 
-	/* state */
+	/* the state is read while unknown, and looked up when the refine
+	 * asks for it or the installation changed since it was read, as
+	 * PackageKit does */
+	if (gs_app_has_management_plugin (app, GS_PLUGIN (self)) &&
+	    gs_plugin_app_needs_state_lookup (GS_PLUGIN (self), app, job_flags))
+		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
 	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN) {
 		if (g_hash_table_lookup (self->installed_apps,
 					 gs_app_get_id (app)) != NULL)
@@ -744,6 +753,7 @@ refine_app (GsPluginDummy               *self,
 		if (g_hash_table_lookup (self->available_apps,
 					 gs_app_get_id (app)) != NULL)
 			gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
+		gs_app_set_state_read_at (app, read_at);
 	}
 
 	/* kind */
@@ -849,6 +859,7 @@ gs_plugin_dummy_refine_async (GsPlugin                   *plugin,
 	GsPluginDummy *self = GS_PLUGIN_DUMMY (plugin);
 	g_autoptr(GTask) task = NULL;
 	g_autoptr(GError) local_error = NULL;
+	guint read_at = gs_app_state_clock_now ();
 
 	task = g_task_new (plugin, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_dummy_refine_async);
@@ -856,7 +867,7 @@ gs_plugin_dummy_refine_async (GsPlugin                   *plugin,
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		GsApp *app = gs_app_list_index (list, i);
 
-		if (!refine_app (self, app, require_flags, cancellable, &local_error)) {
+		if (!refine_app (self, app, job_flags, require_flags, read_at, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}

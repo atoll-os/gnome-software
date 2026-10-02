@@ -37,6 +37,7 @@
 #include <string.h>
 
 #include "gs-app-list-private.h"
+#include "gs-app-private.h"
 #include "gs-download-utils.h"
 #include "gs-enums.h"
 #include "gs-os-release.h"
@@ -78,6 +79,7 @@ typedef struct
 	guint			 updates_changed_serial;  /* emission_mutex */
 	guint			 reload_serial;  /* emission_mutex */
 	guint			 emitted_serial;  /* main thread */
+	guint			 states_changed_at;  /* atomic, gs_app_state_clock_now() */
 } GsPluginPrivate;
 
 /* the last change request of any plugin (gs_plugin_get_change_serial()) */
@@ -1173,6 +1175,78 @@ gs_plugin_updates_changed (GsPlugin *plugin)
 	priv->updates_changed_source = g_steal_pointer (&idle_source);
 }
 
+/**
+ * gs_plugin_states_changed:
+ * @plugin: a #GsPlugin
+ *
+ * Tells that the installation of @plugin changed, so that the state of
+ * any app read from it before may be stale: the next refine of each such
+ * app looks it up (gs_plugin_app_needs_state_lookup()). A plugin calls
+ * this when it learns of a change it did not make itself and which it
+ * does not report with gs_plugin_reload() or
+ * gs_plugin_repository_changed(), which call it.
+ *
+ * Since: 51
+ **/
+void
+gs_plugin_states_changed (GsPlugin *plugin)
+{
+	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+
+	g_return_if_fail (GS_IS_PLUGIN (plugin));
+
+	g_atomic_int_set (&priv->states_changed_at, (gint) gs_app_state_clock_tick ());
+}
+
+/* Whether @state is one a lookup reads again: no operation on the app runs
+ * or waits, which would own its state */
+static gboolean
+state_is_settled (GsAppState state)
+{
+	return state == GS_APP_STATE_INSTALLED || state == GS_APP_STATE_AVAILABLE ||
+	       state == GS_APP_STATE_UPDATABLE || state == GS_APP_STATE_UPDATABLE_LIVE ||
+	       state == GS_APP_STATE_UNAVAILABLE;
+}
+
+/**
+ * gs_plugin_app_needs_state_lookup:
+ * @plugin: the #GsPlugin which reads the state of @app
+ * @app: a #GsApp
+ * @job_flags: the flags of the refine
+ *
+ * Whether a refine by @plugin looks the state of @app up from the
+ * installation, whatever state @app has: the refine asks for it with
+ * %GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE, or the installation of @plugin
+ * changed since the state was read (gs_plugin_states_changed()). Never
+ * while an operation on @app runs or waits, which owns its state.
+ *
+ * A plugin which otherwise reads the state only while it is unknown sets
+ * it to %GS_APP_STATE_UNKNOWN first, and marks the app with
+ * gs_app_set_state_read_at() once it read it.
+ *
+ * Returns: %TRUE if the refine looks the state up
+ *
+ * Since: 51
+ **/
+gboolean
+gs_plugin_app_needs_state_lookup (GsPlugin            *plugin,
+				  GsApp               *app,
+				  GsPluginRefineFlags  job_flags)
+{
+	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
+	guint changed_at;
+
+	g_return_val_if_fail (GS_IS_PLUGIN (plugin), FALSE);
+	g_return_val_if_fail (GS_IS_APP (app), FALSE);
+
+	if (!state_is_settled (gs_app_get_state (app)))
+		return FALSE;
+	if ((job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE) != 0)
+		return TRUE;
+	changed_at = (guint) g_atomic_int_get (&priv->states_changed_at);
+	return gs_app_get_state_read_at (app) < changed_at;
+}
+
 static gboolean
 gs_plugin_reload_cb (gpointer user_data)
 {
@@ -1211,6 +1285,7 @@ gs_plugin_reload (GsPlugin *plugin)
 
 	if (priv->shut_down)
 		return;
+	gs_plugin_states_changed (plugin);
 	/* a request while one is pending joins its emission */
 	priv->reload_serial = next_change_serial ();
 	if (priv->reload_source != NULL)
@@ -1961,6 +2036,7 @@ gs_plugin_repository_changed (GsPlugin *plugin,
 	g_return_if_fail (GS_IS_PLUGIN (plugin));
 	g_return_if_fail (GS_IS_APP (repository));
 
+	gs_plugin_states_changed (plugin);
 	helper = g_slice_new0 (GsPluginRepositoryChangedHelper);
 	g_weak_ref_init (&helper->plugin_weak, plugin);
 	helper->repository = g_object_ref (repository);

@@ -953,6 +953,7 @@ gs_plugin_loader_reload_cb (GsPlugin *in_plugin,
 			g_signal_handlers_block_by_func (plugin, gs_plugin_loader_reload_cb, plugin_loader);
 			plugin_class->reload (plugin);
 			g_signal_handlers_unblock_by_func (plugin, gs_plugin_loader_reload_cb, plugin_loader);
+			gs_plugin_states_changed (plugin);
 			gs_plugin_loader_post_source_changed_by (plugin_loader, plugin,
 								 GS_SOURCE_CHANGED_META | GS_SOURCE_CHANGED_INSTALL,
 								 in_plugin);

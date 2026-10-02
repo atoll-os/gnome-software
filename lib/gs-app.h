@@ -270,6 +270,10 @@ AsComponentKind	 gs_app_get_kind		(GsApp		*app);
 void		 gs_app_set_kind		(GsApp		*app,
 						 AsComponentKind kind);
 GsAppState	 gs_app_get_state		(GsApp		*app);
+guint		 gs_app_state_clock_now		(void);
+guint		 gs_app_get_state_read_at	(GsApp		*app);
+void		 gs_app_set_state_read_at	(GsApp		*app,
+						 guint		 read_at);
 void		 gs_app_set_state		(GsApp		*app,
 						 GsAppState	 state);
 AsComponentScope gs_app_get_scope		(GsApp		*app);

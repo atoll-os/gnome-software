@@ -188,6 +188,7 @@ typedef struct
 	gboolean		 mok_key_pending;
 	GPtrArray		*observers;  /* (nullable) (owned) (element-type OperationObserver), under mutex */
 	guint			 next_observer_id;  /* under mutex */
+	guint			 state_read_at;  /* atomic, gs_app_state_clock_now() */
 } GsAppPrivate;
 
 typedef enum {
@@ -1121,6 +1122,78 @@ gs_app_get_state (GsApp *app)
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 	g_return_val_if_fail (GS_IS_APP (app), GS_APP_STATE_UNKNOWN);
 	return priv->state;
+}
+
+/* Counts the changes of the plugins' installations (gs_plugin_states_changed()) */
+static guint state_clock;
+
+/**
+ * gs_app_state_clock_now:
+ *
+ * Gets the clock of the changes of the plugins' installations: a plugin
+ * which reads the state of apps from its installation takes it before it
+ * reads, and marks each app it read with gs_app_set_state_read_at().
+ *
+ * Returns: the current time of the clock
+ *
+ * Since: 51
+ **/
+guint
+gs_app_state_clock_now (void)
+{
+	return (guint) g_atomic_int_get (&state_clock);
+}
+
+/* Advances the clock for a change of an installation; returns its new time */
+guint
+gs_app_state_clock_tick (void)
+{
+	return (guint) g_atomic_int_add (&state_clock, 1) + 1;
+}
+
+/**
+ * gs_app_get_state_read_at:
+ * @app: a #GsApp
+ *
+ * Gets when the state of @app was last read from its installation, or
+ * when @app was made, in the time of gs_app_state_clock_now().
+ *
+ * Returns: the time of the clock
+ *
+ * Since: 51
+ **/
+guint
+gs_app_get_state_read_at (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_return_val_if_fail (GS_IS_APP (app), 0);
+	return (guint) g_atomic_int_get (&priv->state_read_at);
+}
+
+/**
+ * gs_app_set_state_read_at:
+ * @app: a #GsApp
+ * @read_at: the time of gs_app_state_clock_now() taken before the read
+ *
+ * Marks that the state of @app was read from its installation at
+ * @read_at. An earlier time than the one @app has is ignored.
+ *
+ * Since: 51
+ **/
+void
+gs_app_set_state_read_at (GsApp *app,
+			  guint  read_at)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	guint old;
+
+	g_return_if_fail (GS_IS_APP (app));
+
+	do {
+		old = (guint) g_atomic_int_get (&priv->state_read_at);
+		if (read_at <= old)
+			return;
+	} while (!g_atomic_int_compare_and_exchange ((gint *) &priv->state_read_at, (gint) old, (gint) read_at));
 }
 
 /**
@@ -6459,6 +6532,8 @@ gs_app_init (GsApp *app)
 	priv->size_installed_type = GS_SIZE_TYPE_UNKNOWN;
 	priv->size_cache_data_type = GS_SIZE_TYPE_UNKNOWN;
 	priv->size_user_data_type = GS_SIZE_TYPE_UNKNOWN;
+	/* what the app is made with is as fresh as the installation now */
+	priv->state_read_at = gs_app_state_clock_now ();
 	g_mutex_init (&priv->mutex);
 }
 

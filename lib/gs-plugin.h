@@ -507,6 +507,10 @@ gboolean	 gs_plugin_app_launch_filtered_finish	(GsPlugin	*plugin,
 							 GError		**error);
 void		 gs_plugin_updates_changed		(GsPlugin	*plugin);
 void		 gs_plugin_reload			(GsPlugin	*plugin);
+void		 gs_plugin_states_changed		(GsPlugin	*plugin);
+gboolean	 gs_plugin_app_needs_state_lookup	(GsPlugin		*plugin,
+							 GsApp			*app,
+							 GsPluginRefineFlags	 job_flags);
 void		 gs_plugin_report_event			(GsPlugin	*plugin,
 							 GsPluginEvent	*event);
 void		 gs_plugin_set_allow_updates		(GsPlugin	*plugin,
