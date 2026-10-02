@@ -54,7 +54,8 @@
  * been released some days ago (released_days_ago=<n>), provide tags such as
  * MIME types (provides=<list>), which the overview and the extras page ask
  * for, and come from a repository (repository=<name>), which the flow can
- * disable.
+ * disable. An app lists its addons (addons=<list> of the IDs of other
+ * groups, with kind=addon), which a refine for the addons gives it.
  *
  * The group [app <id>@<origin>] is the app <id> from another source: an
  * alternate of the app with the origin <origin> and the packaging format
@@ -87,6 +88,7 @@ typedef struct {
 	gchar		**provides;  /* (nullable), such as MIME types */
 	gchar		*repository;  /* (nullable) */
 	gboolean	 repository_off;
+	gchar		**addons;  /* (nullable), the IDs of its addons */
 } CatalogEntry;
 
 struct _GsPluginDummyCatalog {
@@ -138,6 +140,7 @@ catalog_entry_free (CatalogEntry *entry)
 	g_strfreev (entry->categories);
 	g_strfreev (entry->provides);
 	g_free (entry->repository);
+	g_strfreev (entry->addons);
 	g_free (entry);
 }
 
@@ -369,6 +372,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 			entry->released_days_ago = MAX (0, g_key_file_get_integer (key_file, groups[i], "released_days_ago", NULL));
 		entry->provides = g_key_file_get_string_list (key_file, groups[i], "provides", NULL, NULL);
 		entry->repository = g_key_file_get_string (key_file, groups[i], "repository", NULL);
+		entry->addons = g_key_file_get_string_list (key_file, groups[i], "addons", NULL, NULL);
 
 		catalog_add_entry (self, entry);
 	}
@@ -473,6 +477,30 @@ get_app (GsPluginDummyCatalog *self,
 	return g_steal_pointer (&app);
 }
 
+/* Gives @app the objects of the addons its entry lists */
+static void
+add_addons (GsPluginDummyCatalog *self,
+            GsApp                *app,
+            CatalogEntry         *entry)
+{
+	g_autoptr(GsAppList) addons = NULL;
+
+	if (entry->addons == NULL)
+		return;
+
+	addons = gs_app_list_new ();
+	for (guint i = 0; entry->addons[i] != NULL; i++) {
+		CatalogEntry *addon_entry = g_hash_table_lookup (self->entries, entry->addons[i]);
+		g_autoptr(GsApp) addon = NULL;
+
+		if (addon_entry == NULL)
+			continue;
+		addon = get_app (self, addon_entry);
+		gs_app_list_add (addons, addon);
+	}
+	gs_app_add_addons (app, addons);
+}
+
 static void
 refine_app (GsPluginDummyCatalog       *self,
             GsApp                      *app,
@@ -511,6 +539,9 @@ refine_app (GsPluginDummyCatalog       *self,
 		gs_app_permissions_seal (permissions);
 		gs_app_set_permissions (app, permissions);
 	}
+
+	if ((require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS) != 0)
+		add_addons (self, app, entry);
 }
 
 /* A GTask done after a delay, or at once without one */

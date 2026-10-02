@@ -1,0 +1,39 @@
+# F35: install an addon from the details page of its app. The addon's row
+# shows the install while it runs, with its progress, and then the button
+# to remove the addon, without the install button coming back.
+
+mark open
+search Host
+wait search.stack=results
+details org.flows.Host
+wait details.addons.0.button=install
+wait jobs=0
+
+mark install
+click details.addon:org.flows.SpellPack
+wait details.addons.0.button=remove 10
+wait ops=0
+sleep 1500
+quit
+
+[expect]
+sequence details.addons.0.id @install org\.flows\.SpellPack
+sequence details.addons.0.button @install install( remove:off)+ remove
+eventually details.addons.0.label=Installing @install
+eventually details.addons.0.progress~% @install
+time details.addons.0.button=remove @install < 4000
+
+[catalog]
+profile=flatpak
+install_ms=2000
+job_tail_ms=500
+
+[app org.flows.Host]
+name=Host
+state=installed
+addons=org.flows.SpellPack
+
+[app org.flows.SpellPack]
+name=Spell Pack
+kind=addon
+state=available

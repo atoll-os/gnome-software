@@ -94,7 +94,7 @@ Steps:
 | `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`) |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page) |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
@@ -117,7 +117,10 @@ A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
 where the path names a member of the frame (`mode`, `updates_badge` (the
 number on the Updates tab), `details.buttons`,
 `details.app.state`, `details.source` (`<origin>:<scope>` of the app
-shown), `installed.stack`, `updates.n_rows`, `search.ids`,
+shown), `details.addons` (the addon rows: `id`, `label`, the state label
+or none, `button`, `install` or `remove`, `(off)` while it cannot be
+pressed, and `progress`, `none`, `unknown` or a percentage),
+`installed.stack`, `updates.n_rows`, `search.ids`,
 `category.tiles`, …; a list is compared as its items joined with commas,
 and in `[expect]` a number picks an item of a list, as in
 `extras.rows.0.app.state`)
@@ -204,7 +207,9 @@ overview's featured and curated queries; a featured app has a 128 px icon,
 which the carousel needs), `released_days_ago=<n>` (its release date,
 found by the overview's recent query for up to 30 days), `provides=<list>`
 (tags such as MIME types, found by the extras page) and
-`repository=<name>` (for `fake repository`). The overview shows the
+`repository=<name>` (for `fake repository`) and `addons=<list>` (the IDs
+of other groups, with `kind=addon`, which the details page lists as the
+app's addons). The overview shows the
 curated section with 6 apps or more and the recent one with 12. A group
 `[app <id>@<origin>]` is the same app from another source: an alternate
 with that origin and the packaging format `flatpak`, as an app offered by
@@ -260,6 +265,7 @@ The flows
 | F30b the same with the real Flatpak plugin | the same, while the installation's file monitor fires after the install |
 | F31 details during a rebuild of the silo | the details page opened after an install waiting for the silo to be built again for the installed app (real Flatpak) |
 | F32 uninstall shown while it runs | an app shown available, with Install, on the details and Installed pages as soon as the operation on it is done, while its uninstall job still runs |
+| F35 install an addon | the row of an addon on the details page not showing its install or its progress, or showing Install again after it |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

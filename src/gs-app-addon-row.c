@@ -15,6 +15,7 @@
 #include "gs-app-addon-row.h"
 
 #include "gs-progress-button.h"
+#include "gs-ui-trace.h"
 
 struct _GsAppAddonRow
 {
@@ -25,6 +26,10 @@ struct _GsAppAddonRow
 	GtkWidget	*buttons_stack;
 	GtkWidget	*button_install;
 	GtkWidget	*button_remove;
+
+	/* the progress the active button shows, for the UI trace */
+	gboolean	 shows_progress;
+	guint		 shown_progress;
 };
 
 G_DEFINE_TYPE (GsAppAddonRow, gs_app_addon_row, ADW_TYPE_ACTION_ROW)
@@ -168,12 +173,15 @@ gs_app_addon_row_refresh (GsAppAddonRow *row)
 	case GS_APP_STATE_DOWNLOADING:
 	case GS_APP_STATE_REMOVING:
 		if (show_install || show_remove) {
+			row->shown_progress = gs_app_get_progress (row->app);
+			row->shows_progress = TRUE;
 			gs_progress_button_set_progress (GS_PROGRESS_BUTTON (active_button),
-			                                 gs_app_get_progress (row->app));
+			                                 row->shown_progress);
 			gs_progress_button_set_show_progress (GS_PROGRESS_BUTTON (active_button), TRUE);
 		}
 		break;
 	default:
+		row->shows_progress = FALSE;
 		gs_progress_button_set_show_progress (GS_PROGRESS_BUTTON (row->button_install), FALSE);
 		gs_progress_button_set_show_progress (GS_PROGRESS_BUTTON (row->button_remove), FALSE);
 		break;
@@ -303,3 +311,58 @@ gs_app_addon_row_new (GsApp *app)
 	gs_app_addon_row_set_addon (GS_APP_ADDON_ROW (row), app);
 	return row;
 }
+
+#ifdef ENABLE_UI_TRACE
+/* Adds what the row shows to the object being built, for the UI trace of
+ * the flow tests: the addon, the state label, the button and its progress */
+void
+gs_app_addon_row_describe_ui (GsAppAddonRow *row,
+                              JsonBuilder   *builder)
+{
+	GtkWidget *button = NULL;
+	g_autofree gchar *progress = NULL;
+
+	json_builder_set_member_name (builder, "id");
+	json_builder_add_string_value (builder, gs_app_get_id (row->app));
+
+	json_builder_set_member_name (builder, "label");
+	if (gtk_widget_get_visible (row->label))
+		json_builder_add_string_value (builder, gtk_label_get_label (GTK_LABEL (row->label)));
+	else
+		json_builder_add_null_value (builder);
+
+	json_builder_set_member_name (builder, "button");
+	if (gtk_widget_get_visible (row->buttons_stack))
+		button = gtk_stack_get_visible_child (GTK_STACK (row->buttons_stack));
+	if (button == NULL)
+		json_builder_add_string_value (builder, "none");
+	else if (gtk_widget_is_sensitive (button))
+		json_builder_add_string_value (builder, button == row->button_install ? "install" : "remove");
+	else
+		json_builder_add_string_value (builder, button == row->button_install ? "install(off)" : "remove(off)");
+
+	/* "none", "unknown" while it pulses, or the percentage */
+	json_builder_set_member_name (builder, "progress");
+	if (!row->shows_progress)
+		progress = g_strdup ("none");
+	else if (row->shown_progress == GS_APP_PROGRESS_UNKNOWN)
+		progress = g_strdup ("unknown");
+	else
+		progress = g_strdup_printf ("%u%%", MIN (row->shown_progress, 100));
+	json_builder_add_string_value (builder, progress);
+}
+
+/* Presses the visible button of the row, as long as a user could */
+gboolean
+gs_app_addon_row_click_ui (GsAppAddonRow *row)
+{
+	GtkWidget *button;
+
+	if (!gtk_widget_get_visible (row->buttons_stack))
+		return FALSE;
+	button = gtk_stack_get_visible_child (GTK_STACK (row->buttons_stack));
+	if (button == NULL || !gtk_widget_is_sensitive (button))
+		return FALSE;
+	return gs_ui_trace_click (button);
+}
+#endif  /* ENABLE_UI_TRACE */

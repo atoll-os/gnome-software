@@ -20,6 +20,7 @@
 
 #include "gs-common.h"
 #include "gs-shell.h"
+#include "gs-app-addon-row.h"
 #include "gs-store.h"
 #include "gs-basic-auth-dialog.h"
 #include "gs-details-page.h"
@@ -3229,6 +3230,60 @@ gs_shell_get_query_developer_verified_type (GsShell *self)
 }
 
 #ifdef ENABLE_UI_TRACE
+/* Adds the addon rows under @widget, in the order they are shown, to
+ * @rows */
+static void
+gs_shell_collect_addon_rows_ui (GtkWidget *widget,
+                                GPtrArray *rows)
+{
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		if (GS_IS_APP_ADDON_ROW (child)) {
+			g_ptr_array_add (rows, child);
+			continue;
+		}
+		gs_shell_collect_addon_rows_ui (child, rows);
+	}
+}
+
+/* The rows of the addons the details page shows, which the page builds
+ * itself; each describes what it shows */
+static void
+gs_shell_describe_addons_ui (GsShell     *self,
+                             JsonBuilder *builder)
+{
+	g_autoptr(GPtrArray) rows = g_ptr_array_new ();
+
+	gs_shell_collect_addon_rows_ui (GTK_WIDGET (self->pages[GS_SHELL_MODE_DETAILS]), rows);
+
+	json_builder_set_member_name (builder, "addons");
+	json_builder_begin_array (builder);
+	for (guint i = 0; i < rows->len; i++) {
+		json_builder_begin_object (builder);
+		gs_app_addon_row_describe_ui (g_ptr_array_index (rows, i), builder);
+		json_builder_end_object (builder);
+	}
+	json_builder_end_array (builder);
+}
+
+/* Presses the button of the row of the addon @id on the details page */
+static gboolean
+gs_shell_click_addon_ui (GsShell     *self,
+                         const gchar *id)
+{
+	g_autoptr(GPtrArray) rows = g_ptr_array_new ();
+
+	gs_shell_collect_addon_rows_ui (GTK_WIDGET (self->pages[GS_SHELL_MODE_DETAILS]), rows);
+	for (guint i = 0; i < rows->len; i++) {
+		GsAppAddonRow *row = g_ptr_array_index (rows, i);
+
+		if (g_strcmp0 (gs_app_get_id (gs_app_addon_row_get_addon (row)), id) == 0)
+			return gs_app_addon_row_click_ui (row);
+	}
+	return FALSE;
+}
+
 static void
 gs_shell_describe_page_ui (GsShell     *self,
                            GsShellMode  mode,
@@ -3241,6 +3296,7 @@ gs_shell_describe_page_ui (GsShell     *self,
 		json_builder_set_member_name (builder, "details");
 		json_builder_begin_object (builder);
 		gs_details_page_describe_ui (GS_DETAILS_PAGE (page), builder);
+		gs_shell_describe_addons_ui (self, builder);
 		json_builder_end_object (builder);
 		return;
 	case GS_SHELL_MODE_INSTALLED:
@@ -3330,6 +3386,9 @@ gs_shell_click_ui (GsShell     *self,
 
 	switch (mode) {
 	case GS_SHELL_MODE_DETAILS:
+		/* addon:ID, the button of the row of that addon */
+		if (g_str_has_prefix (button, "addon:"))
+			return gs_shell_click_addon_ui (self, button + strlen ("addon:"));
 		return gs_details_page_click_ui (GS_DETAILS_PAGE (self->pages[mode]), button);
 	case GS_SHELL_MODE_UPDATES:
 		return gs_updates_page_click_ui (GS_UPDATES_PAGE (self->pages[mode]), button);
