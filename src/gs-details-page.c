@@ -2276,10 +2276,9 @@ gs_details_page_switch_source (GsDetailsPage *self,
 }
 
 /* Shows the page failed if the app cannot be shown, once its fast fields
- * are settled (gs_compute_details_view()); returns whether it did */
+ * are settled (gs_compute_details_failed()); returns whether it did */
 static gboolean
-gs_details_page_show_failed (GsDetailsPage *self,
-			     GsNeedStatus   fast)
+gs_details_page_show_failed (GsDetailsPage *self)
 {
 	g_autofree gchar *str = NULL;
 	GsAppState state = gs_details_page_get_app_state (self);
@@ -2288,9 +2287,9 @@ gs_details_page_show_failed (GsDetailsPage *self,
 	/* a state the store does not know yet is the object's */
 	if (state == GS_APP_STATE_UNKNOWN)
 		state = gs_app_get_state (self->app);
-	if (gs_compute_details_view (gs_details_page_get_kind (self), state,
-				     gs_details_page_has_quirk (self, GS_APP_QUIRK_PARENTAL_FILTER),
-				     fast) != GS_DETAILS_VIEW_FAILED)
+	if (!gs_compute_details_failed (gs_details_page_get_kind (self), state,
+					gs_details_page_has_quirk (self, GS_APP_QUIRK_PARENTAL_FILTER),
+					self->fast_status))
 		return FALSE;
 
 	id = gs_app_get_id (self->app);
@@ -2345,7 +2344,7 @@ static void
 gs_details_page_settle (GsDetailsPage *self,
 			gboolean       check)
 {
-	if (check && gs_details_page_show_failed (self, self->fast_status))
+	if (check && gs_details_page_show_failed (self))
 		return;
 
 	gs_details_page_show_ready (self);
@@ -2372,7 +2371,7 @@ gs_details_page_settle (GsDetailsPage *self,
 static void
 gs_details_page_refresh_fast (GsDetailsPage *self)
 {
-	if (gs_details_page_show_failed (self, self->fast_status))
+	if (gs_details_page_show_failed (self))
 		return;
 
 	gs_details_page_show_ready (self);

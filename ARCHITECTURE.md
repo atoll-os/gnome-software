@@ -1590,7 +1590,7 @@ Can land before stage 0; it needs only the perf gate.
   shows is the store's object of its key, the one the store refined, so
   the alternates no longer switch it to another object of the app; they
   still switch it to another source, as a change of key. Whether it shows
-  the app or that it cannot is `gs_compute_details_view()`. Its watched
+  the app or that it cannot is `gs_compute_details_failed()`. Its watched
   load (`DETAILS_LOAD`), the stage 1 and 2 refines, the slow refine's
   cancellable and its own notify handlers on the `GsApp` are deleted.
   File-to-app and url-to-app stay page jobs: they make the app, which the
