@@ -1,0 +1,71 @@
+# F40: the System Updates row, the proxy app of the generic-updates plugin,
+# shows the update of its packages, which the plugins run in its place
+# (gs_utils_filter_apps_for_plugin()), here one package after the other.
+# The row shows one operation for all of them: installing from the first
+# package to the last, with a progress which grows across them, and the
+# section's Cancel and progress follow it. A cancelled update leaves it
+# updatable, with Update All; one done leaves it installed, and off the
+# list.
+
+mode updates
+wait updates.stack=view
+wait jobs=0
+
+mark cancel
+click updates.update-all
+wait ops=1
+sleep 2000
+click updates.cancel
+wait ops=0
+wait jobs=0
+sleep 500
+
+mark update
+click updates.update-all
+wait ops=1
+wait ops=0 20
+wait updates.stack=uptodate 10
+wait jobs=0
+sleep 500
+checkpoint
+quit
+
+[expect]
+# the sections are offline-firmware, offline, online, online-firmware
+sequence updates.sections.2.rows.0.app.id @cancel ^org\.gnome\.Software\.OsUpdate$
+# cancelled during the second package: the row shows the update until the
+# job ends, and is left updatable, with Update All
+sequence updates.sections.2.rows.0.state @cancel ^updatable-live installing updatable-live$
+sequence updates.sections.2.button @cancel ^update cancel( cancel:off)? update$
+sequence updates.sections.2.rows.0.progress @cancel ^none( unknown)?( [0-9]+%)+ none$
+rising updates.sections.2.rows.0.progress @cancel
+# one operation from the first package to the last, whose progress moves
+# rather than pulses and never starts again with a package; it ends
+# installed, never updatable again, and the row leaves the list
+sequence updates.sections.2.rows.0.state @update ^updatable-live installing installed$
+sequence updates.sections.2.rows.0.progress @update ^none( unknown)?( [0-9]+%){20,} none$
+rising updates.sections.2.rows.0.progress @update
+sequence updates.sections.2.progress @update ^none( unknown)?( [0-9]+%){20,} none$
+rising updates.sections.2.progress @update
+eventually updates.stack=uptodate @update
+count job-added:GsPluginJobUpdateApps @update == 1
+
+[catalog]
+update_ms=1500
+list_updates_ms=500
+installed_changed_after_op=true
+
+[app org.flows.PackageOne]
+name=package-one
+kind=package
+state=updatable
+
+[app org.flows.PackageTwo]
+name=package-two
+kind=package
+state=updatable
+
+[app org.flows.PackageThree]
+name=package-three
+kind=package
+state=updatable

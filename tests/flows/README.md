@@ -122,7 +122,10 @@ number on the Updates tab), `details.buttons`,
 shown), `details.addons` (the addon rows: `id`, `label`, the state label
 or none, `button`, `install` or `remove`, `(off)` while it cannot be
 pressed, and `progress`, `none`, `unknown` or a percentage),
-`installed.stack`, `updates.n_rows`, `updates.upgrade` (the upgrade banner: `visible`, `box`, which is `download`, `downloading`, `install` or `pending`, and `progress`, `none`, `unknown` or a percentage), `search.ids`,
+`installed.stack`, `updates.n_rows`, `updates.sections` (the sections
+offline-firmware, offline, online and online-firmware, each with `kind`,
+`visible`, `button`, which is `update`, `download` or `cancel`, `progress`,
+that of its Cancel, and `rows`), `updates.upgrade` (the upgrade banner: `visible`, `box`, which is `download`, `downloading`, `install` or `pending`, and `progress`, `none`, `unknown` or a percentage), `search.ids`,
 `category.tiles`, …; a list is compared as its items joined with commas,
 and in `[expect]` a number picks an item of a list, as in
 `extras.rows.0.app.state`)
@@ -157,13 +160,16 @@ The Installed page has `stack`, `scroll` and `sections` (`progress`,
 `apps`, `system`, `addons`, `web`), each with `visible` and `rows`. A row
 of an app list (Installed, Updates, search, extras) has `app` (the object's
 own `state` among its members), `state` (the state the row shows, which
-the store derives while an operation runs), `visible` and `button`.
+the store derives while an operation runs), `progress` (the progress it
+shows, which the store derives too: `none`, `unknown` while it pulses, or
+a percentage), `visible` and `button`.
 
 Rules of `[expect]`:
 
 | Rule | Meaning |
 |---|---|
 | `sequence <path> [@mark] <regex>` | the de-duplicated values of the path over the segment, joined with spaces, match; a list is written as its items joined with commas, `(off)` as `:off`; for `details.*` only frames of the ready page of the app shown last count, starting with the frame on screen when the segment began |
+| `rising <path> [@mark]` | the percentages of the path over the segment never go down, whatever it shows between them |
 | `never <predicate> [@mark]` | never holds in the segment |
 | `eventually <predicate> [@mark]` | holds at some point of the segment |
 | `count <event>[:<detail or job type or app id>] [@mark] <op> <n>` | number of events; `count job-added:GsPluginJobListApps @op <= 2` counts the jobs of one type the job manager got, `count job-added @op <= 8` all of them |
@@ -204,7 +210,7 @@ the app another unique ID), and `generate=<n>` with
 App groups take `name`, `summary`, `state=available|installed|updatable`,
 `offline=true` (an update installed offline, under Requires Restart, whose
 download leaves it with nothing more to download),
-`kind=desktop|addon|runtime|os-upgrade` (`os-upgrade`: a distro upgrade, which only the Updates page lists, with its `version=`), `desktop=false` (no desktop file, so no Open
+`kind=desktop|addon|runtime|os-upgrade|package` (`os-upgrade`: a distro upgrade, which only the Updates page lists, with its `version=`; `package`: a plain package of the system, a generic component with no desktop file, which the generic-updates plugin groups under its System Updates proxy when it is updatable, as it does PackageKit's; the plugins update the proxy's packages one after the other), `desktop=false` (no desktop file, so no Open
 button), `categories=<list>` (desktop categories, such as
 `Game;ActionGame`), `featured=true` and `curated=true` (found by the
 overview's featured and curated queries; a featured app has a 128 px icon,
@@ -274,6 +280,7 @@ The flows
 | F37 live updates never ask for a restart | a live update, such as every Flatpak update, shown under Requires Restart with Restart & Update while the store has its key but not yet its record; a reboot or a restart-required notification after updating live updates |
 | F38 download a distro upgrade | the upgrade banner not showing the download's progress, a Cancel which does not stop it, or the upgrade not ready to install after it; the download running outside the store's jobs |
 | F39 download offline updates | the rows not showing the download, a Cancel which does not stop it, or the section not offering Restart & Update after it; the download running outside the store's jobs |
+| F40 update the System Updates proxy | the proxy's row, whose packages the plugins update in its place, not showing the update, showing it again for each package, its progress going back with each package, or the row updatable again, with Update, when the last package is done; a Cancel which does not leave it updatable |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -302,6 +309,7 @@ all six fail before the first:
 | F21 | flatpak: Keep the listed refs of the remotes when no remote changed | its parent: FAIL, the refs of the remote listed twice after the uninstall, the details page opened meanwhile shown after 1.5 s and the jobs done after 1.5 s (0.1 s with the fix) | PASS |
 | F30 | gs-details-page: Keep the origin button across a reload of the page | its parent: FAIL, the button greyed out after the install until the alternates were loaded again, `shown shown:off shown` | PASS |
 | F32 | gs-state: Show an uninstall until its job ends | its parent: FAIL, the details page shows the app available 2.0 s after the click and the Installed page's row available with the job still running, 1.5 s before the job ends | PASS |
+| F40 | gs-store-runner: End the operation on a proxy with its last package | its parent: FAIL, the row's progress goes back to 0% with each package, as the operation ends and starts again, and the row is updatable again, with Update, when the last package is done | PASS |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was
