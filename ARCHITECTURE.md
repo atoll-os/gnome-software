@@ -1757,8 +1757,8 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   daemon). AppStream manages no installation, so it has nothing to look
   up. `gs_plugin_update_cache_state_for_repository()` and the AppStream
   `SOURCE_CHANGED` the loader posted with a repository change are gone;
-  F27 passes. Nothing connects to `GsApplication::repository-changed`
-  any more.
+  F27 passes. `GsApplication::repository-changed` and its emission are
+  gone: nothing connected to it.
 - **Status (6.2, wip/xf-lookup):** the AppStream and PackageKit `reload`
   resets are gone. They set every cached app to unknown so that the
   next refine read its state again, and the AppStream one did so on

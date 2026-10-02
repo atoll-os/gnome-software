@@ -966,15 +966,6 @@ gs_plugin_loader_repository_changed_cb (GsPlugin *plugin,
 					GsApp *repository,
 					GsPluginLoader *plugin_loader)
 {
-	GApplication *application = g_application_get_default ();
-
-	/* Can be NULL when running the tests */
-	if (application) {
-		g_signal_emit_by_name (application,
-			"repository-changed",
-			repository);
-	}
-
 	/* the apps of the repository change state, not what is known about
 	 * them: the store looks up the ones views show, and the plugin's
 	 * objects keep their state until then */
