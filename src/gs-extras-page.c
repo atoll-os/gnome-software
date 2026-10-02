@@ -58,6 +58,7 @@ typedef struct {
  * placeholder keyed by the SearchData which has no result (9.5's rule that
  * placeholders are not app state stays: they are never a store key). */
 typedef struct {
+	GsExtrasPage	*page;		/* (unowned): owns the entry */
 	GRefString	*ref_key;	/* (owned) (nullable): the store's key, of a real row */
 	GsApp		*app;		/* (owned) (nullable): the object a row of no store
 					 * key shows; a real row follows its key's object
@@ -441,11 +442,18 @@ gs_extras_page_handle_notify_cb (GObject    *object,
 				 GParamSpec *param,
 				 gpointer    user_data)
 {
-	GsExtrasPage *self = GS_EXTRAS_PAGE (user_data);
+	Entry *entry = user_data;
+	GsExtrasPage *self = entry->page;
 	guint n_can_install = 0;
 	gboolean any_busy = FALSE;
 
-	if (g_strcmp0 (param->name, "state") != 0)
+	/* the store saw the app move to another key: follow it, then
+	 * recompute from the new key's record */
+	if (g_strcmp0 (param->name, "moved-to") == 0)
+		gs_store_bind_handle (self->store, gs_app_row_get_app (GS_APP_ROW (entry->row)),
+				      &entry->handle, &entry->handle_notify_id,
+				      G_CALLBACK (gs_extras_page_handle_notify_cb), entry);
+	else if (g_strcmp0 (param->name, "state") != 0)
 		return;
 
 	/* No need to insensitive the button, when it's not visible */
@@ -936,7 +944,7 @@ gs_extras_page_refresh (GsExtrasPage *self)
 			g_set_object (&entry->app, item->app);
 			gs_app_row_set_app (GS_APP_ROW (entry->row), entry->app);
 			gs_store_bind_handle (self->store, entry->app, &entry->handle, &entry->handle_notify_id,
-					      G_CALLBACK (gs_extras_page_handle_notify_cb), self);
+					      G_CALLBACK (gs_extras_page_handle_notify_cb), entry);
 			continue;
 		}
 
@@ -947,6 +955,7 @@ gs_extras_page_refresh (GsExtrasPage *self)
 			continue;
 
 		entry = g_new0 (Entry, 1);
+		entry->page = self;
 		if (item->is_store_key)
 			entry->ref_key = g_ref_string_acquire (key);
 		else
@@ -954,7 +963,7 @@ gs_extras_page_refresh (GsExtrasPage *self)
 		entry->row = g_object_ref_sink (gs_extras_page_create_row (self, app, item->missing_title));
 		gtk_list_box_append (GTK_LIST_BOX (self->list_box_results), entry->row);
 		gs_store_bind_handle (self->store, app, &entry->handle, &entry->handle_notify_id,
-				      G_CALLBACK (gs_extras_page_handle_notify_cb), self);
+				      G_CALLBACK (gs_extras_page_handle_notify_cb), entry);
 		g_hash_table_insert (self->entries, key, entry);
 	}
 
