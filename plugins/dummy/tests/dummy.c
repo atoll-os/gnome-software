@@ -452,6 +452,70 @@ gs_plugins_dummy_refine_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_url (app, AS_URL_KIND_HOMEPAGE), ==, "http://www.test.org/");
 }
 
+/* Refines @app's ID with @job_flags */
+static void
+refine_state (GsPluginLoader      *plugin_loader,
+	      GsApp               *app,
+	      GsPluginRefineFlags  job_flags)
+{
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean ret;
+
+	plugin_job = gs_plugin_job_refine_new_for_app (app, job_flags, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	gs_test_flush_main_context ();
+	g_assert_no_error (error);
+	g_assert_true (ret);
+}
+
+/* A refine looks up the state of the apps whose state was read before the
+ * installation changed, and of no other, as no reload resets them */
+static void
+gs_plugins_dummy_refine_stale_func (GsPluginLoader *plugin_loader)
+{
+	GsPlugin *plugin = gs_plugin_loader_find_plugin (plugin_loader, "dummy");
+	g_autoptr(GsApp) app = gs_app_new ("chiron.desktop");
+	g_autoptr(GsApp) made_after = NULL;
+
+	gs_app_set_management_plugin (app, plugin);
+	refine_state (plugin_loader, app, GS_PLUGIN_REFINE_FLAGS_NONE);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+
+	/* the object holds a state the installation does not: a refine
+	 * keeps it while nothing changed */
+	gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
+	gs_app_set_state (app, GS_APP_STATE_INSTALLED);
+	refine_state (plugin_loader, app, GS_PLUGIN_REFINE_FLAGS_NONE);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
+
+	/* the installation changed: the next refine looks it up, once */
+	gs_plugin_states_changed (plugin);
+	made_after = gs_app_new ("chiron.desktop");
+	gs_app_set_management_plugin (made_after, plugin);
+	gs_app_set_state (made_after, GS_APP_STATE_INSTALLED);
+	refine_state (plugin_loader, app, GS_PLUGIN_REFINE_FLAGS_NONE);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+	gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
+	gs_app_set_state (app, GS_APP_STATE_INSTALLED);
+	refine_state (plugin_loader, app, GS_PLUGIN_REFINE_FLAGS_NONE);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
+
+	/* an object made after the change holds what it was made with */
+	refine_state (plugin_loader, made_after, GS_PLUGIN_REFINE_FLAGS_NONE);
+	g_assert_cmpint (gs_app_get_state (made_after), ==, GS_APP_STATE_INSTALLED);
+
+	/* a refine which asks for a lookup always looks the state up */
+	refine_state (plugin_loader, app, GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+
+	/* but not while an operation on the app runs */
+	gs_plugin_states_changed (plugin);
+	gs_app_set_state (app, GS_APP_STATE_INSTALLING);
+	refine_state (plugin_loader, app, GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLING);
+}
+
 static void
 gs_plugins_dummy_metadata_quirks (GsPluginLoader *plugin_loader)
 {
@@ -1244,6 +1308,9 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/plugins/dummy/refine",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_refine_func);
+	g_test_add_data_func ("/gnome-software/plugins/dummy/refine-stale",
+			      plugin_loader,
+			      (GTestDataFunc) gs_plugins_dummy_refine_stale_func);
 	g_test_add_data_func ("/gnome-software/plugins/dummy/updates",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_updates_func);

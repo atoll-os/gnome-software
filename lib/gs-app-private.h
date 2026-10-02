@@ -14,6 +14,8 @@
 
 G_BEGIN_DECLS
 
+guint		 gs_app_state_clock_tick	(void);
+
 void		 gs_app_set_priority		(GsApp		*app,
 						 guint		 priority);
 guint		 gs_app_get_priority		(GsApp		*app);

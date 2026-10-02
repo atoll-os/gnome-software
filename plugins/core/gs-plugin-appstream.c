@@ -691,22 +691,16 @@ gs_plugin_appstream_acquire_silo_wrapper (GsPluginAppstream *self,
 	return self->silo_wrapper;
 }
 
+/* The states of the apps no plugin manages, which are this plugin's, are
+ * looked up by their next refine, as the loader marks them stale
+ * (gs_plugin_states_changed()); the plugins which manage the others look
+ * theirs up themselves */
 static void
 gs_plugin_appstream_reload (GsPlugin *plugin)
 {
 	GsPluginAppstream *self;
-	g_autoptr(GsAppList) list = NULL;
-	guint sz;
 
 	g_return_if_fail (GS_IS_PLUGIN_APPSTREAM (plugin));
-
-	list = gs_plugin_list_cached (plugin);
-	sz = gs_app_list_length (list);
-	for (guint i = 0; i < sz; i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		/* to ensure the app states are refined */
-		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
-	}
 
 	self = GS_PLUGIN_APPSTREAM (plugin);
 	/* Invalidate the reference to the current silo */
@@ -1216,6 +1210,7 @@ refine_thread_cb (GTask        *task,
 	GHashTable *silo_installed_by_id;
 	AsComponentScope default_scope;
 	g_autoptr(GError) local_error = NULL;
+	guint read_at = gs_app_state_clock_now ();
 
 	assert_in_worker (self);
 
@@ -1238,6 +1233,7 @@ refine_thread_cb (GTask        *task,
 
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
 		gboolean found = FALSE;
+		gboolean unmanaged;
 		GsApp *app = gs_app_list_index (list, i);
 		g_autoptr(GsWorkerThreadClaim) claim = NULL;
 
@@ -1253,6 +1249,13 @@ refine_thread_cb (GTask        *task,
 		 * checks what the app has, then adds to it */
 		claim = gs_worker_thread_claim (self->worker, app);
 
+		/* the state of an app no plugin manages is this plugin's: it
+		 * is read while unknown, and looked up when the refine asks
+		 * for it or it is stale */
+		unmanaged = gs_app_has_management_plugin (app, NULL);
+		if (unmanaged && gs_plugin_app_needs_state_lookup (GS_PLUGIN (self), app, data->job_flags))
+			gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
+
 		/* find by ID then fall back to package name */
 		if (!gs_plugin_refine_from_id (self, app, require_flags, apps_by_id, apps_by_origin_and_id, silo, silo_filename,
 					       silo_installed_by_desktopid, silo_installed_by_id, default_scope, &found, &local_error)) {
@@ -1266,6 +1269,8 @@ refine_thread_cb (GTask        *task,
 				return;
 			}
 		}
+		if (unmanaged)
+			gs_app_set_state_read_at (app, read_at);
 	}
 
 	/* Refine wildcards.
