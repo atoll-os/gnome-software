@@ -13,7 +13,6 @@
 #include <gio/gio.h>
 
 #include "gs-app-key.h"
-#include "gs-app-list-private.h"
 #include "gs-app-row.h"
 #include "gs-app-update-details-dialog.h"
 #include "gs-application.h"
@@ -40,10 +39,13 @@ struct _GsUpdatesSection
 	GtkWidget		*section_header;
 	GtkWidget		*title;
 
-	GsAppList		*list;		/* the apps of @model, in its order */
-	gulong			 list_app_state_changed_id;
-	gulong			 list_notify_progress_id;
+	GsAppList		*list;		/* the apps of @keys, in their order */
 	GsResultModel		*model;		/* (owned), the keys shown */
+	GHashTable		*handles;	/* (owned) GRefString key → (owned) HandleEntry, of @keys */
+	gulong			 committed_id;
+	gboolean		 states_changed;	/* a handle notified "state" since the last commit */
+	gboolean		 progress_changed;	/* or "progress" */
+	GPtrArray		*download_watch;	/* (owned) (nullable) (element-type GsApp), during a download */
 	GHashTable		*apps;		/* (owned) GRefString key → (owned) GsApp */
 	GPtrArray		*keys;		/* (owned) (element-type GRefString), the section's keys */
 	GHashTable		*leaving;	/* (owned) (element-type GRefString), keys whose rows are unrevealed */
@@ -65,6 +67,20 @@ struct _GsUpdatesSection
 };
 
 G_DEFINE_TYPE (GsUpdatesSection, gs_updates_section, GTK_TYPE_BOX)
+
+/* The section's handle of one of its keys, and its handler */
+typedef struct {
+	GsAppHandle	*handle;  /* (owned) */
+	gulong		 notify_id;
+} HandleEntry;
+
+static void
+handle_entry_free (HandleEntry *entry)
+{
+	g_clear_signal_handler (&entry->notify_id, entry->handle);
+	g_object_unref (entry->handle);
+	g_free (entry);
+}
 
 typedef enum {
 	PROP_IS_NARROW = 1,
@@ -116,9 +132,8 @@ _app_row_button_clicked_cb (GsAppRow *app_row, GsUpdatesSection *self)
 	gs_page_update_app (GS_PAGE (self->page), app, cancellable);
 }
 
-static void gs_updates_section_app_state_changed_cb (GsAppList        *list,
-						     GsApp            *in_app,
-						     GsUpdatesSection *self);
+static void gs_updates_section_states_changed (GsUpdatesSection *self);
+static void gs_updates_section_sync_handles (GsUpdatesSection *self);
 
 static void _row_unrevealed_cb (GsAppRow         *app_row,
 				GsUpdatesSection *self);
@@ -288,7 +303,8 @@ gs_updates_section_set_keys (GsUpdatesSection  *self,
 
 	/* the buttons and the counter follow the apps, as when a state
 	 * changes; this also clears a Cancel whose apps all left */
-	gs_updates_section_app_state_changed_cb (self->list, NULL, self);
+	gs_updates_section_sync_handles (self);
+	gs_updates_section_states_changed (self);
 }
 
 /**
@@ -373,14 +389,25 @@ _all_offline_updates_downloaded (GsUpdatesSection *self)
 	return TRUE;
 }
 
+/* The state the section takes the update of @key to be in: the one the
+ * store derives, as its row shows it (ARCHITECTURE.md, 8.4) */
+static GsAppState
+gs_updates_section_get_state (GsUpdatesSection *self,
+			      GRefString       *key)
+{
+	HandleEntry *entry = g_hash_table_lookup (self->handles, key);
+
+	return gs_app_handle_state_to_show (entry != NULL ? entry->handle : NULL,
+					    g_hash_table_lookup (self->apps, key));
+}
+
 static guint
 gs_updates_section_count_busy_apps (GsUpdatesSection *self)
 {
-	guint ii, busy = 0;
+	guint busy = 0;
 
-	for (ii = 0; ii < gs_app_list_length (self->list); ii++) {
-		GsApp *app = gs_app_list_index (self->list, ii);
-		GsAppState state = gs_app_get_state (app);
+	for (guint i = 0; i < self->keys->len; i++) {
+		GsAppState state = gs_updates_section_get_state (self, g_ptr_array_index (self->keys, i));
 
 		if (state == GS_APP_STATE_INSTALLING ||
 		    state == GS_APP_STATE_REMOVING ||
@@ -555,6 +582,51 @@ _button_cancel_clicked_cb (GsUpdatesSection *self)
 	g_cancellable_cancel (self->cancellable);
 	_update_buttons (self);
 }
+static void _update_progress (GsUpdatesSection *self);
+
+static void
+_download_progress_notify_cb (GsApp            *app,
+			      GParamSpec       *pspec,
+			      GsUpdatesSection *self)
+{
+	_update_progress (self);
+}
+
+static void
+_stop_download_watch (GsUpdatesSection *self)
+{
+	for (guint i = 0; self->download_watch != NULL && i < self->download_watch->len; i++)
+		g_signal_handlers_disconnect_by_func (g_ptr_array_index (self->download_watch, i),
+						      _download_progress_notify_cb, self);
+	g_clear_pointer (&self->download_watch, g_ptr_array_unref);
+}
+
+/* A download runs outside the store, which knows nothing of its progress:
+ * the plugins report it on the objects only. While it runs, the section
+ * follows the progress of its apps, their addons and their related apps,
+ * as it always did. */
+static void
+_start_download_watch (GsUpdatesSection *self)
+{
+	_stop_download_watch (self);
+	self->download_watch = g_ptr_array_new_with_free_func (g_object_unref);
+	for (guint i = 0; i < gs_app_list_length (self->list); i++) {
+		GsApp *app = gs_app_list_index (self->list, i);
+		g_autoptr(GsAppList) addons = gs_app_dup_addons (app);
+		GsAppList *related = gs_app_get_related (app);
+
+		g_ptr_array_add (self->download_watch, g_object_ref (app));
+		for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++)
+			g_ptr_array_add (self->download_watch, g_object_ref (gs_app_list_index (addons, j)));
+		for (guint j = 0; j < gs_app_list_length (related); j++)
+			g_ptr_array_add (self->download_watch, g_object_ref (gs_app_list_index (related, j)));
+	}
+	for (guint i = 0; i < self->download_watch->len; i++)
+		g_signal_connect_object (g_ptr_array_index (self->download_watch, i), "notify::progress",
+					 G_CALLBACK (_download_progress_notify_cb), self, 0);
+	_update_progress (self);
+}
+
 static void
 _download_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
 {
@@ -582,8 +654,10 @@ _download_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
 		gs_application_send_notification (GS_APPLICATION (g_application_get_default ()), "updates-downloaded", notif, 60);
 	}
 
+	_stop_download_watch (self);
 	g_clear_object (&self->cancellable);
 	_update_buttons (self);
+	_update_progress (self);
 }
 
 static void
@@ -615,6 +689,7 @@ gs_updates_section_run_download (GsUpdatesSection *self,
 					    self->cancellable,
 					    _download_finished_cb,
 					    helper);
+	_start_download_watch (self);
 	_update_buttons (self);
 }
 
@@ -775,8 +850,10 @@ gs_updates_section_dispose (GObject *object)
 	GsUpdatesSection *self = GS_UPDATES_SECTION (object);
 
 	g_clear_object (&self->cancellable);
-	g_clear_signal_handler (&self->list_app_state_changed_id, self->list);
-	g_clear_signal_handler (&self->list_notify_progress_id, self->list);
+	_stop_download_watch (self);
+	if (self->store != NULL)
+		g_clear_signal_handler (&self->committed_id, self->store);
+	g_clear_pointer (&self->handles, g_hash_table_unref);
 	g_clear_object (&self->list);
 	g_clear_object (&self->model);
 	g_clear_pointer (&self->apps, g_hash_table_unref);
@@ -882,27 +959,125 @@ gs_updates_section_set_size_groups (GsUpdatesSection *self,
 	gtk_size_group_add_widget (self->sizegroup_header, self->section_header);
 }
 
+/* The average progress of @apps, unknown if any is unknown */
+static guint
+average_progress_of_apps (GPtrArray *apps)
+{
+	guint64 sum = 0;
+
+	if (apps->len == 0)
+		return GS_APP_PROGRESS_UNKNOWN;
+	for (guint i = 0; i < apps->len; i++) {
+		guint progress = gs_app_get_progress (g_ptr_array_index (apps, i));
+
+		if (progress == GS_APP_PROGRESS_UNKNOWN)
+			return GS_APP_PROGRESS_UNKNOWN;
+		sum += progress;
+	}
+	return sum / apps->len;
+}
+
+/* The progress of the section's operation: the average of the progress the
+ * store derives for its updates, unknown if any is unknown, or that of the
+ * objects during a download, which the store does not run */
+static guint
+gs_updates_section_get_progress (GsUpdatesSection *self)
+{
+	guint64 sum = 0;
+
+	if (self->download_watch != NULL)
+		return average_progress_of_apps (self->download_watch);
+	if (self->keys->len == 0)
+		return GS_APP_PROGRESS_UNKNOWN;
+
+	for (guint i = 0; i < self->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (self->keys, i);
+		HandleEntry *entry = g_hash_table_lookup (self->handles, key);
+		guint progress = gs_app_handle_progress_to_show (entry != NULL ? entry->handle : NULL,
+								 g_hash_table_lookup (self->apps, key));
+
+		if (progress == GS_APP_PROGRESS_UNKNOWN)
+			return GS_APP_PROGRESS_UNKNOWN;
+		sum += progress;
+	}
+	return sum / self->keys->len;
+}
+
 static void
-gs_updates_section_progress_notify_cb (GsAppList *list,
-				       GParamSpec *pspec,
-				       GsUpdatesSection *self)
+_update_progress (GsUpdatesSection *self)
 {
 	if (self->button_cancel == NULL)
 		return;
 
 	gs_progress_button_set_progress (GS_PROGRESS_BUTTON (self->button_cancel),
-					 gs_app_list_get_progress (list));
+					 gs_updates_section_get_progress (self));
+}
+
+/* A handle of the section's keys changed: the buttons, the counter and the
+ * progress follow once the commit is done, so a commit which changed many
+ * updates costs one pass over them */
+static void
+_handle_notify_cb (GObject          *object,
+		   GParamSpec       *pspec,
+		   GsUpdatesSection *self)
+{
+	if (g_strcmp0 (pspec->name, "state") == 0)
+		self->states_changed = TRUE;
+	else if (g_strcmp0 (pspec->name, "progress") == 0)
+		self->progress_changed = TRUE;
 }
 
 static void
-gs_updates_section_app_state_changed_cb (GsAppList *list,
-					 GsApp *in_app,
-					 GsUpdatesSection *self)
+_store_committed_cb (GsStore          *store,
+		     gpointer          commit,
+		     GsUpdatesSection *self)
+{
+	if (self->states_changed) {
+		self->states_changed = FALSE;
+		gs_updates_section_states_changed (self);
+	}
+	if (self->progress_changed) {
+		self->progress_changed = FALSE;
+		_update_progress (self);
+	}
+}
+
+/* Holds the handle of each of the section's keys, and only those; the
+ * handles notify the states and progress the store derives
+ * (ARCHITECTURE.md, 9.3) */
+static void
+gs_updates_section_sync_handles (GsUpdatesSection *self)
+{
+	g_autoptr(GHashTable) handles = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+							       (GDestroyNotify) g_ref_string_release,
+							       (GDestroyNotify) handle_entry_free);
+
+	for (guint i = 0; i < self->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (self->keys, i);
+		gpointer old_key = NULL;
+		HandleEntry *entry = NULL;
+
+		if (g_hash_table_steal_extended (self->handles, key, &old_key, (gpointer *) &entry)) {
+			g_ref_string_release (old_key);
+		} else {
+			entry = g_new0 (HandleEntry, 1);
+			entry->handle = gs_store_get_handle (self->store, key);
+			entry->notify_id = g_signal_connect (entry->handle, "notify",
+							     G_CALLBACK (_handle_notify_cb), self);
+		}
+		g_hash_table_replace (handles, g_ref_string_acquire (key), entry);
+	}
+	g_clear_pointer (&self->handles, g_hash_table_unref);
+	self->handles = g_steal_pointer (&handles);
+}
+
+static void
+gs_updates_section_states_changed (GsUpdatesSection *self)
 {
 	if (self->kind == GS_UPDATES_SECTION_KIND_ONLINE) {
 		guint busy, len;
 
-		len = gs_app_list_length (self->list);
+		len = self->keys->len;
 		busy = gs_updates_section_count_busy_apps (self);
 
 		if (busy == len && busy > 0 && self->cancellable == NULL) {
@@ -928,19 +1103,9 @@ gs_updates_section_init (GsUpdatesSection *self)
 	gtk_widget_init_template (GTK_WIDGET (self));
 
 	self->list = gs_app_list_new ();
-	gs_app_list_add_flag (self->list,
-			      GS_APP_LIST_FLAG_WATCH_APPS |
-			      GS_APP_LIST_FLAG_WATCH_APPS_ADDONS |
-			      GS_APP_LIST_FLAG_WATCH_APPS_RELATED);
-
-	self->list_app_state_changed_id =
-		g_signal_connect_object (self->list, "app-state-changed",
-					 G_CALLBACK (gs_updates_section_app_state_changed_cb),
-					 self, 0);
-	self->list_notify_progress_id =
-		g_signal_connect_object (self->list, "notify::progress",
-					 G_CALLBACK (gs_updates_section_progress_notify_cb),
-					 self, 0);
+	self->handles = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					       (GDestroyNotify) g_ref_string_release,
+					       (GDestroyNotify) handle_entry_free);
 
 	gtk_list_box_set_selection_mode (GTK_LIST_BOX (self->listbox),
 					 GTK_SELECTION_NONE);
@@ -1012,12 +1177,17 @@ gs_updates_section_get_counter (GsUpdatesSection *self)
 
 	g_return_val_if_fail (GS_IS_UPDATES_SECTION (self), 0);
 
-	for (unsigned int i = 0; i < gs_app_list_length (self->list); ++i) {
-		GsApp *app = gs_app_list_index (self->list, i);
+	for (guint i = 0; i < self->keys->len; i++) {
+		GRefString *key = g_ptr_array_index (self->keys, i);
+		GsApp *app = g_hash_table_lookup (self->apps, key);
+		GsAppState state = gs_updates_section_get_state (self, key);
 
-		if (gs_app_is_updatable (app) ||
-		    gs_app_get_state (app) == GS_APP_STATE_INSTALLING ||
-		    gs_app_get_state (app) == GS_APP_STATE_DOWNLOADING)
+		/* as gs_app_is_updatable(), with the state shown */
+		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_OPERATING_SYSTEM ||
+		    state == GS_APP_STATE_UPDATABLE ||
+		    state == GS_APP_STATE_UPDATABLE_LIVE ||
+		    state == GS_APP_STATE_INSTALLING ||
+		    state == GS_APP_STATE_DOWNLOADING)
 			counter++;
 	}
 
@@ -1034,6 +1204,8 @@ gs_updates_section_new (GsUpdatesSectionKind kind,
 	self->kind = kind;
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
+	self->committed_id = g_signal_connect (self->store, "committed",
+					       G_CALLBACK (_store_committed_cb), self);
 	self->operation_finished_id = g_signal_connect (plugin_loader, "operation-finished",
 							G_CALLBACK (_operation_finished_cb), self);
 	self->page = page;
