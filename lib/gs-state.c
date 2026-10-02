@@ -2352,6 +2352,25 @@ need_run_watches (const GsState *state,
 	}
 }
 
+/* Asks for a lookup of the state of @key, which a view watches, at the
+ * priority of its most urgent watch. As a watched need, it waits for a
+ * lookup which runs, and the end of that asks again if the installation
+ * changed meanwhile (reduce_need_done()). */
+static void
+need_ask_lookup (const GsState *state,
+		 GsPatch       *patch,
+		 GRefString    *key)
+{
+	const GsNeedEntry *entry = patch_lookup_request (patch, state, GS_REQUEST_NEED, key);
+	GsNeedPriority priority = GS_NEED_PRIORITY_VISIBLE;
+
+	if (entry == NULL || entry->watches->len == 0)
+		return;
+	for (guint i = 0; i < entry->watches->len; i++)
+		priority = MAX (priority, g_array_index (entry->watches, GsNeedWatch, i).priority);
+	need_ask (state, patch, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID, TRUE, priority, TRUE);
+}
+
 /* A refine asked for a need ended (GS_NEED_OP_DONE). What it read answers
  * the need if no change it could not see came since it was asked for: a
  * change of the metadata, or the end of an operation on the key. Its end,
@@ -2388,9 +2407,12 @@ reduce_need_done (const GsState *state,
 	}
 
 	/* a watched need which went stale while the refine ran, or which
-	 * waited for it, is asked for again now */
+	 * waited for it, is asked for again now; so is a lookup which a
+	 * change of the installation outran */
 	if (entry->watches->len > 0) {
 		need_run_watches (state, patch, msg->need.key);
+		if (refine.lookup_state && refine.sums.install < sums.install)
+			need_ask_lookup (state, patch, msg->need.key);
 		return;
 	}
 	patch->prune = TRUE;
@@ -3283,6 +3305,30 @@ keep_live_results_current (const GsState *state,
 	keep_live_result_current (state, patch, GS_QUERY_FOR_UPDATE, before);
 }
 
+/* The state of an app a view shows may have changed with the installation
+ * of its @source, as when a repository is disabled: the keys of @source
+ * which views watch are looked up, and no other. A plugin's objects keep
+ * the state they had until a lookup asks for it (ARCHITECTURE.md, 5.3). */
+static void
+lookup_watched_keys_of_source (const GsState *state,
+			       GsPatch       *patch,
+			       GsSourceId     source)
+{
+	g_autoptr(GPtrArray) needs = patch_collect_requests (state, patch, 1u << GS_REQUEST_NEED);
+
+	for (guint i = 0; i < needs->len; i++) {
+		const GsNeedEntry *entry = g_ptr_array_index (needs, i);
+		const GsAppRecord *record;
+
+		if (entry->watches->len == 0)
+			continue;
+		record = gs_patch_lookup_record (patch, state, entry->key);
+		if (record == NULL || record->source != source)
+			continue;
+		need_ask_lookup (state, patch, entry->key);
+	}
+}
+
 /* A change of the installation which a source reports for an operation of
  * the application (change_is_own()) is taken as the operation's own, which
  * the reducer applied to the live results when the operation reported its
@@ -3290,7 +3336,9 @@ keep_live_results_current (const GsState *state,
  * loaded again for it. The metadata part of such a change, as a plugin's
  * reload carries both, is taken with it. A change of metadata alone, and
  * any other change, as another program installing an app, loads them
- * again; the other watched results are loaded again either way. */
+ * again; the other watched results are loaded again either way. Such
+ * another change of the installation also looks up the watched keys of
+ * the source, which an operation's change leaves to its own lookup. */
 static void
 reduce_source_changed (const GsState *state,
 		       const GsMsg   *msg,
@@ -3308,6 +3356,8 @@ reduce_source_changed (const GsState *state,
 	rerun_stale_requests (state, patch, (1u << GS_REQUEST_QUERY) | (1u << GS_REQUEST_LOAD));
 	if (msg->source_changed.what & GS_SOURCE_CHANGED_META)
 		requests_invalidated (state, patch, NULL);
+	if ((msg->source_changed.what & GS_SOURCE_CHANGED_INSTALL) && !own)
+		lookup_watched_keys_of_source (state, patch, msg->source);
 }
 
 /* ------------------------------------------------------------------------ */

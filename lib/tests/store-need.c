@@ -527,7 +527,8 @@ test_watch_meta (Fixture       *fx,
 	g_assert_null (last_refine (fx));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
 
-	/* a change of the installation alone is not one of the fields */
+	/* a change of the installation alone is not one of the fields, and
+	 * the key has no record to look up (test_watch_install()) */
 	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
 	g_assert_null (last_refine (fx));
 	g_assert_cmpint (status (fx, REVIEWS), ==, GS_NEED_STATUS_READY);
@@ -635,6 +636,62 @@ test_unwatch (Fixture       *fx,
 	g_assert_null (gs_state_lookup_need (fx->state, fx->key));
 }
 
+/* A change of the installation of the source of a key a view watches, as
+ * when its repository is disabled, looks the key up: once for a burst of
+ * changes, and not for a change of another source or an operation's own */
+static void
+test_watch_install (Fixture       *fx,
+		    gconstpointer  data)
+{
+	GsGens gens = { 0, 0 };
+	const GsCommand *refine;
+	guint64 serial;
+	guint64 job;
+
+	/* a key nothing watches is not looked up */
+	post (fx, facts_msg (fx, &gens, 0, GS_PROVENANCE_CARRIED, GS_APP_STATE_AVAILABLE));
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_null (last_refine (fx));
+
+	done (fx, watch (fx, REVIEWS, FALSE), GS_NEED_DONE_OK);
+	post (fx, gs_msg_new_source_changed (SOURCE + 1, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_null (last_refine (fx));
+
+	/* the watched key of the source is looked up */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	refine = last_refine (fx);
+	g_assert_nonnull (refine);
+	g_assert_true (refine->lookup_state);
+	g_assert_cmpuint (refine->flags, ==, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID);
+	g_assert_cmpint (refine->priority, ==, GS_NEED_PRIORITY_FOCUS);
+	serial = refine->need_serial;
+
+	/* changes while it runs ask for one more lookup, once it ended */
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_null (last_refine (fx));
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_null (last_refine (fx));
+	post (fx, gs_msg_new_need_done (fx->key, serial, GS_NEED_DONE_OK));
+	refine = last_refine (fx);
+	g_assert_nonnull (refine);
+	g_assert_true (refine->lookup_state);
+
+	/* which reads what the source holds: nothing more is asked for */
+	gs_state_get_gens (fx->state, SOURCE, &gens);
+	post (fx, facts_msg (fx, &gens, 0, GS_PROVENANCE_LOOKUP, GS_APP_STATE_UNAVAILABLE));
+	done (fx, refine, GS_NEED_DONE_OK);
+	g_assert_null (last_refine (fx));
+	g_assert_cmpint (gs_state_lookup_record (fx->state, fx->key)->install->presence, ==,
+			 GS_APP_STATE_UNAVAILABLE);
+
+	/* a change an operation on the source makes is left to the lookup
+	 * at its end */
+	job = start_install (fx);
+	g_assert_cmpuint (job, !=, 0);
+	post (fx, gs_msg_new_source_changed (SOURCE, GS_SOURCE_CHANGED_INSTALL));
+	g_assert_null (last_refine (fx));
+}
+
 static void
 test_store_need (void)
 {
@@ -683,6 +740,7 @@ main (int argc, char **argv)
 	g_test_add ("/store-need/watch-failed", Fixture, NULL, fixture_setup, test_watch_failed, fixture_teardown);
 	g_test_add ("/store-need/watch-merge", Fixture, NULL, fixture_setup, test_watch_merge, fixture_teardown);
 	g_test_add ("/store-need/unwatch", Fixture, NULL, fixture_setup, test_unwatch, fixture_teardown);
+	g_test_add ("/store-need/watch-install", Fixture, NULL, fixture_setup, test_watch_install, fixture_teardown);
 	g_test_add_func ("/store-need/store", test_store_need);
 	g_test_add_func ("/store-need/details-view", test_details_view);
 
