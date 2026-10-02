@@ -749,6 +749,8 @@ gs_store_need (GsStore                    *self,
  * gs_store_watch_need:
  * @self: a #GsStore
  * @key: the app a view shows
+ * @app: (nullable): the object of @key the view shows, which the refines
+ *   of the fields run on (gs_store_note_object())
  * @flags: the fields the view needs
  * @lookup_state: whether the view needs a looked-up state (ARCHITECTURE.md, 7.2)
  * @priority: how urgently
@@ -764,14 +766,18 @@ gs_store_need (GsStore                    *self,
 void
 gs_store_watch_need (GsStore                    *self,
 		     GRefString                 *key,
+		     GsApp                      *app,
 		     GsPluginRefineRequireFlags  flags,
 		     gboolean                    lookup_state,
 		     GsNeedPriority              priority)
 {
 	g_return_if_fail (GS_IS_STORE (self));
 	g_return_if_fail (key != NULL);
+	g_return_if_fail (app == NULL || GS_IS_APP (app));
 	g_assert (g_main_context_is_owner (g_main_context_default ()));
 
+	if (app != NULL)
+		gs_store_note_object (self, key, app);
 	gs_store_post (self, gs_msg_new_need_watch (GS_NEED_OP_WATCH, key, flags, lookup_state, priority));
 }
 
@@ -1121,6 +1127,48 @@ gs_store_note_object (GsStore    *self,
 	g_mutex_lock (&self->mutex);
 	note_object_locked (self, key, app, unique_id);
 	g_mutex_unlock (&self->mutex);
+}
+
+/**
+ * gs_store_post_intent_for_apps:
+ * @self: a #GsStore
+ * @kind: what to do
+ * @apps: (array length=n_apps): the objects to do it on
+ * @n_apps: the number of @apps
+ *
+ * Posts one intent of @kind for the keys of @apps (ARCHITECTURE.md, 8.2),
+ * noting each object as the one its job runs on, as the view showed it
+ * (gs_store_note_object()). An object without a key is left out.
+ *
+ * Returns: (transfer container) (element-type GRefString) (nullable): the
+ *   keys posted, or %NULL if no object had a key and nothing was posted
+ */
+GPtrArray *
+gs_store_post_intent_for_apps (GsStore      *self,
+			       GsIntentKind  kind,
+			       GsApp * const *apps,
+			       guint         n_apps)
+{
+	g_autoptr(GPtrArray) keys = NULL;
+
+	g_return_val_if_fail (GS_IS_STORE (self), NULL);
+	g_return_val_if_fail (apps != NULL || n_apps == 0, NULL);
+
+	keys = g_ptr_array_new_full (n_apps, (GDestroyNotify) g_ref_string_release);
+	for (guint i = 0; i < n_apps; i++) {
+		GsApp *app = apps[i];
+		GRefString *key = gs_app_key_for_app (app);
+
+		if (key == NULL)
+			continue;
+		gs_store_note_object (self, key, app);
+		g_ptr_array_add (keys, key);
+	}
+	if (keys->len == 0)
+		return NULL;
+
+	gs_store_post (self, gs_msg_new_intent (kind, g_ptr_array_ref (keys), 0));
+	return g_steal_pointer (&keys);
 }
 
 /**

@@ -564,7 +564,7 @@ test_need_status (Fixture       *fx,
 
 	/* a view watches the reviews: the commit which asks for them says
 	 * so, and nothing else */
-	gs_store_watch_need (fx->store, fx->key, reviews, FALSE, GS_NEED_PRIORITY_FOCUS);
+	gs_store_watch_need (fx->store, fx->key, NULL, reviews, FALSE, GS_NEED_PRIORITY_FOCUS);
 	flush (fx);
 	g_assert_cmpuint (serial, !=, 0);
 	g_assert_cmpint (gs_app_handle_get_need_status (fx->handle, reviews), ==, GS_NEED_STATUS_LOADING);

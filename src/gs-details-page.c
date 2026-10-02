@@ -154,6 +154,9 @@ struct _GsDetailsPage
 	GRefString		*watched_key;  /* (owned) (nullable) */
 	gboolean		 slow_watched;
 	gboolean		 slow_wanted;
+	/* the page was given another app to show, whose object the store
+	 * refines for the needs once the page watches them */
+	gboolean		 subject_changed;
 	/* the status of the needs when the page last looked, to tell what
 	 * arrived since */
 	GsNeedStatus		 fast_status;
@@ -2243,18 +2246,6 @@ gs_details_page_cancel_jobs (GsDetailsPage *self)
 	g_cancellable_connect (self->cancellable, G_CALLBACK (gs_details_page_cancel_cb), self, NULL);
 }
 
-/* The store refines the page's app for its needs (ARCHITECTURE.md, 6.6):
- * its object of the app's key is the one the page shows */
-static void
-gs_details_page_note_app (GsDetailsPage *self,
-			  GsApp         *app)
-{
-	g_autoptr(GRefString) key = gs_app_key_for_app (app);
-
-	if (key != NULL)
-		gs_store_note_object (self->store, key, app);
-}
-
 /* Takes the store's object of the page's key as the app shown: the one the
  * store refined for the page's needs, which may be another object of the
  * same app than the one shown so far, as a list made its own */
@@ -2280,7 +2271,7 @@ static void
 gs_details_page_switch_source (GsDetailsPage *self,
 			       GsApp         *app)
 {
-	gs_details_page_note_app (self, app);
+	self->subject_changed = TRUE;
 	_set_app (self, app);
 }
 
@@ -2445,7 +2436,10 @@ gs_details_page_need_changed (GsDetailsPage *self)
  * (ARCHITECTURE.md, 6.6): its fast fields, and the slow ones once the fast
  * ones arrived. The store asks for them again whenever they go stale, as
  * new metadata or an operation on the app came, so the page never loads
- * its app itself. */
+ * its app itself. The store refines the object the page was given for
+ * them, so another object of the same key is watched again; the new
+ * watches go before the old ones end, so that a need watched throughout
+ * is not dropped in between. */
 static void
 gs_details_page_update_needs (GsDetailsPage *self)
 {
@@ -2458,27 +2452,34 @@ gs_details_page_update_needs (GsDetailsPage *self)
 		key = gs_app_handle_get_key (self->handle);
 	slow = key != NULL && self->slow_wanted;
 
-	if (key != self->watched_key) {
-		if (self->watched_key != NULL) {
-			gs_store_unwatch_need (self->store, self->watched_key, GS_DETAILS_PAGE_FAST_NEED,
-					       FALSE, GS_NEED_PRIORITY_FOCUS);
-			if (self->slow_watched)
-				gs_store_unwatch_need (self->store, self->watched_key, GS_DETAILS_PAGE_SLOW_NEED,
-						       FALSE, GS_NEED_PRIORITY_FOCUS);
-		}
-		g_clear_pointer (&self->watched_key, g_ref_string_release);
+	if (key != self->watched_key || (key != NULL && self->subject_changed)) {
+		g_autoptr(GRefString) old_key = g_steal_pointer (&self->watched_key);
+		gboolean old_slow = self->slow_watched;
+
 		self->slow_watched = FALSE;
 		if (key != NULL) {
 			self->watched_key = g_ref_string_acquire (key);
-			gs_store_watch_need (self->store, key, GS_DETAILS_PAGE_FAST_NEED,
+			self->subject_changed = FALSE;
+			gs_store_watch_need (self->store, key, self->app, GS_DETAILS_PAGE_FAST_NEED,
 					     FALSE, GS_NEED_PRIORITY_FOCUS);
+			if (slow)
+				gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED,
+						     FALSE, GS_NEED_PRIORITY_FOCUS);
+			self->slow_watched = slow;
+		}
+		if (old_key != NULL) {
+			gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_FAST_NEED,
+					       FALSE, GS_NEED_PRIORITY_FOCUS);
+			if (old_slow)
+				gs_store_unwatch_need (self->store, old_key, GS_DETAILS_PAGE_SLOW_NEED,
+						       FALSE, GS_NEED_PRIORITY_FOCUS);
 		}
 	}
 
 	if (key == NULL || slow == self->slow_watched)
 		return;
 	if (slow)
-		gs_store_watch_need (self->store, key, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
+		gs_store_watch_need (self->store, key, NULL, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
 	else
 		gs_store_unwatch_need (self->store, key, GS_DETAILS_PAGE_SLOW_NEED, FALSE, GS_NEED_PRIORITY_FOCUS);
 	self->slow_watched = slow;
@@ -2496,7 +2497,7 @@ gs_details_page_set_subject (GsDetailsPage *self,
 	self->fast_status = GS_NEED_STATUS_NEVER;
 	self->slow_status = GS_NEED_STATUS_NEVER;
 	if (needs && app != NULL)
-		gs_details_page_note_app (self, app);
+		self->subject_changed = TRUE;
 	_set_app (self, app);
 
 	/* the same app may have a key only now */

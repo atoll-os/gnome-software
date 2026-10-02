@@ -390,6 +390,99 @@ test_key_stable (void)
 	g_clear_signal_handler (&notify_id, handle);
 }
 
+static void
+intent_committed_cb (GsStore  *store,
+		     GsCommit *commit,
+		     gpointer  user_data)
+{
+	GPtrArray *intents = user_data;
+
+	for (guint i = 0; i < commit->msgs->len; i++) {
+		GsMsg *msg = g_ptr_array_index (commit->msgs, i);
+
+		if (msg->type == GS_MSG_INTENT)
+			g_ptr_array_add (intents, gs_msg_ref (msg));
+	}
+}
+
+/* An intent for apps notes each object as the one its job runs on and
+ * posts their keys in one intent; an object without a key is left out,
+ * and with none, nothing is posted. */
+static void
+test_post_intent_for_apps (void)
+{
+	g_autoptr(GsStore) store = gs_store_new ();
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App0");
+	g_autoptr(GsApp) keyless = gs_app_new (NULL);
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GPtrArray) keys = NULL;
+	g_autoptr(GPtrArray) intents = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_msg_unref);
+	g_autoptr(GsApp) object = NULL;
+	GsApp *apps[2];
+	GsMsg *msg;
+
+	set_up_flathub_app (app);
+	key = gs_app_key_for_app (app);
+	g_assert_null (gs_app_key_for_app (keyless));
+	g_signal_connect (store, "committed", G_CALLBACK (intent_committed_cb), intents);
+
+	/* without a key, nothing */
+	apps[0] = keyless;
+	g_assert_null (gs_store_post_intent_for_apps (store, GS_INTENT_INSTALL, apps, 1));
+
+	apps[1] = app;
+	keys = gs_store_post_intent_for_apps (store, GS_INTENT_INSTALL, apps, 2);
+	g_assert_nonnull (keys);
+	g_assert_cmpuint (keys->len, ==, 1);
+	g_assert_true (g_ptr_array_index (keys, 0) == key);
+	object = gs_store_dup_object (store, key);
+	g_assert_true (object == app);
+
+	gs_store_flush (store);
+	g_assert_cmpuint (intents->len, ==, 1);
+	msg = g_ptr_array_index (intents, 0);
+	g_assert_cmpint (msg->intent.kind, ==, GS_INTENT_INSTALL);
+	g_assert_cmpuint (msg->intent.keys->len, ==, 1);
+	g_assert_true (g_ptr_array_index (msg->intent.keys, 0) == key);
+
+	g_signal_handlers_disconnect_by_func (store, intent_committed_cb, intents);
+}
+
+/* A view which watches a need with its object makes that the object the
+ * refines of the need run on */
+static void
+test_watch_need_notes_object (void)
+{
+	g_autoptr(GsStore) store = gs_store_new ();
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App0");
+	g_autoptr(GsApp) shown = gs_app_new ("org.example.App0");
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GsApp) object = NULL;
+
+	set_up_flathub_app (app);
+	set_up_flathub_app (shown);
+	key = gs_app_key_for_app (app);
+	gs_store_note_object (store, key, app);
+
+	gs_store_watch_need (store, key, shown, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+			     FALSE, GS_NEED_PRIORITY_FOCUS);
+	object = gs_store_dup_object (store, key);
+	g_assert_true (object == shown);
+	g_clear_object (&object);
+
+	/* without an object, the store's stays */
+	gs_store_watch_need (store, key, NULL, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+			     FALSE, GS_NEED_PRIORITY_FOCUS);
+	object = gs_store_dup_object (store, key);
+	g_assert_true (object == shown);
+
+	gs_store_unwatch_need (store, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+			       FALSE, GS_NEED_PRIORITY_FOCUS);
+	gs_store_unwatch_need (store, key, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+			       FALSE, GS_NEED_PRIORITY_FOCUS);
+	gs_store_flush (store);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -405,6 +498,8 @@ main (int argc, char **argv)
 	g_test_add_func ("/store/meta-sent-once", test_meta_sent_once);
 	g_test_add_func ("/store/objects-pruned", test_objects_pruned);
 	g_test_add_func ("/store/key-stable", test_key_stable);
+	g_test_add_func ("/store/post-intent-for-apps", test_post_intent_for_apps);
+	g_test_add_func ("/store/watch-need-notes-object", test_watch_need_notes_object);
 
 	return g_test_run ();
 }

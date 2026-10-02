@@ -69,6 +69,7 @@ void		 gs_store_need			(GsStore		*self,
 						 GsNeedPriority		 priority);
 void		 gs_store_watch_need		(GsStore		*self,
 						 GRefString		*key,
+						 GsApp			*app,
 						 GsPluginRefineRequireFlags flags,
 						 gboolean		 lookup_state,
 						 GsNeedPriority		 priority);
@@ -118,6 +119,10 @@ gboolean	 gs_store_bind_handle		(GsStore		*self,
 						 gulong			*notify_id,
 						 GCallback		 notify_cb,
 						 gpointer		 user_data);
+GPtrArray	*gs_store_post_intent_for_apps	(GsStore		*self,
+						 GsIntentKind		 kind,
+						 GsApp * const		*apps,
+						 guint			 n_apps);
 void		 gs_store_note_object		(GsStore		*self,
 						 GRefString		*key,
 						 GsApp			*app);
