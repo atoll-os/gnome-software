@@ -82,22 +82,10 @@ typedef enum {
 	GS_REQUEST_KIND_LAST,
 } GsRequestKind;
 
-/* What the table finds a request by */
-typedef struct {
-	GsRequestKind	 kind;
-	GRefString	*key;
-} GsRequestId;
-
 typedef struct _GsRequest GsRequest;
 
 struct _GsRequest {
-	union {
-		GsRequestId	 id;
-		struct {
-			GsRequestKind	 kind;
-			GRefString	*key;
-		};
-	};
+	GRefString	*key;		/* what the table of its kind finds it by */
 	gatomicrefcount	 ref_count;
 	GsSourceChanged	 deps;		/* the generations its answer can change with */
 	GsGens		 gens;		/* the sums of the generations of every source its
@@ -109,6 +97,7 @@ struct _GsRequest {
 	guint		 n_running;	/* jobs for it dispatched and not ended */
 	guint		 n_watchers[GS_QUERY_PRIORITY_LAST];	/* views watching it, per priority */
 	guint64		 last_used;	/* when a view last used it, to prune */
+	guint		 kind : 2;	/* (type GsRequestKind) */
 	guint		 loaded : 1;	/* whether it was ever answered */
 	guint		 failed : 1;	/* whether the last job for it which ended failed */
 	guint		 requested : 1;	/* a command asked for it whose job did not start yet */
