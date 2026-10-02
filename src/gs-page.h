@@ -36,7 +36,6 @@ struct _GsPageClass
 
 GsPage		*gs_page_new				(void);
 GsShell		*gs_page_get_shell			(GsPage		*page);
-GsStore		*gs_page_get_store			(GsPage		*page);
 GtkWidget	*gs_page_get_header_start_widget	(GsPage		*page);
 void		 gs_page_set_header_start_widget	(GsPage		*page,
 							 GtkWidget	*widget);

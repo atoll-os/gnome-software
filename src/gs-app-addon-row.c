@@ -15,7 +15,6 @@
 #include "gs-app-addon-row.h"
 
 #include "gs-app-handle.h"
-#include "gs-page.h"
 #include "gs-progress-button.h"
 #include "gs-ui-trace.h"
 
@@ -255,49 +254,19 @@ gs_app_addon_row_update_handle (GsAppAddonRow *row)
 				     G_CALLBACK (gs_app_addon_row_handle_notify_cb), row);
 }
 
+/* The row shows the state and progress the store derives for @app
+ * (ARCHITECTURE.md, 9.3), once the store knows the addon, rather than the
+ * object's own; without a @store, or until the store knows the addon, what
+ * the object says */
 static void
-gs_app_addon_row_set_addon (GsAppAddonRow *row, GsApp *app)
-{
-	/* without a handle yet, the row shows what the object says */
-	row->app = g_object_ref (app);
-	gs_app_addon_row_refresh (row);
-}
-
-/**
- * gs_app_addon_row_set_store:
- * @row: a #GsAppAddonRow
- * @store: (nullable): the #GsStore to take the addon's state from
- *
- * Makes the row show the state and progress the store derives for its
- * addon (ARCHITECTURE.md, 9.3), once the store knows the addon, rather
- * than the object's own. A row without a store takes the one of the page
- * it is shown on.
- */
-void
-gs_app_addon_row_set_store (GsAppAddonRow *row,
+gs_app_addon_row_set_addon (GsAppAddonRow *row,
+			    GsApp         *app,
 			    GsStore       *store)
 {
-	g_return_if_fail (GS_IS_APP_ADDON_ROW (row));
-
-	if (!g_set_object (&row->store, store))
-		return;
-	if (gs_app_addon_row_update_handle (row))
-		gs_app_addon_row_schedule_refresh (row);
-}
-
-static void
-gs_app_addon_row_root (GtkWidget *widget)
-{
-	GsAppAddonRow *row = GS_APP_ADDON_ROW (widget);
-	GtkWidget *page;
-
-	GTK_WIDGET_CLASS (gs_app_addon_row_parent_class)->root (widget);
-
-	if (row->store != NULL)
-		return;
-	page = gtk_widget_get_ancestor (widget, GS_TYPE_PAGE);
-	if (page != NULL)
-		gs_app_addon_row_set_store (row, gs_page_get_store (GS_PAGE (page)));
+	row->app = g_object_ref (app);
+	g_set_object (&row->store, store);
+	gs_app_addon_row_update_handle (row);
+	gs_app_addon_row_refresh (row);
 }
 
 static void
@@ -323,7 +292,6 @@ gs_app_addon_row_class_init (GsAppAddonRowClass *klass)
 	GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
 
 	object_class->dispose = gs_app_addon_row_dispose;
-	widget_class->root = gs_app_addon_row_root;
 
 	g_type_ensure (GS_TYPE_PROGRESS_BUTTON);
 
@@ -373,15 +341,24 @@ gs_app_addon_row_activate (GsAppAddonRow *row)
 		gtk_widget_activate (button);
 }
 
+/**
+ * gs_app_addon_row_new:
+ * @app: the addon
+ * @store: (nullable): the #GsStore to take the addon's state from
+ *
+ * Returns: (transfer floating): a row showing @app
+ */
 GtkWidget *
-gs_app_addon_row_new (GsApp *app)
+gs_app_addon_row_new (GsApp   *app,
+		      GsStore *store)
 {
 	GtkWidget *row;
 
 	g_return_val_if_fail (GS_IS_APP (app), NULL);
+	g_return_val_if_fail (store == NULL || GS_IS_STORE (store), NULL);
 
 	row = g_object_new (GS_TYPE_APP_ADDON_ROW, NULL);
-	gs_app_addon_row_set_addon (GS_APP_ADDON_ROW (row), app);
+	gs_app_addon_row_set_addon (GS_APP_ADDON_ROW (row), app, store);
 	return row;
 }
 

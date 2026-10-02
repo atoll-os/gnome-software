@@ -47,23 +47,6 @@ gs_page_get_shell (GsPage *page)
 	return priv->shell;
 }
 
-/**
- * gs_page_get_store:
- * @page: a #GsPage
- *
- * Returns: (transfer none) (nullable): the store of the page's plugin
- *   loader, or %NULL before gs_page_setup()
- */
-GsStore *
-gs_page_get_store (GsPage *page)
-{
-	GsPagePrivate *priv = gs_page_get_instance_private (page);
-
-	if (priv->plugin_loader == NULL)
-		return NULL;
-	return gs_plugin_loader_get_store (priv->plugin_loader);
-}
-
 typedef struct {
 	GsApp		*app;
 	GsPage		*page;

@@ -1984,7 +1984,7 @@ gs_details_page_refresh_addons (GsDetailsPage *self)
 		if (gs_app_has_quirk (addon, GS_APP_QUIRK_HIDE_EVERYWHERE))
 			continue;
 
-		row = gs_app_addon_row_new (addon);
+		row = gs_app_addon_row_new (addon, self->store);
 
 		gtk_widget_set_sensitive (row, sensitive);
 
