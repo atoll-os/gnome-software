@@ -106,8 +106,6 @@ void		 gs_store_unwatch_load		(GsStore		*self,
 void		 gs_store_invalidate_load	(GsStore		*self,
 						 const gchar		*key,
 						 gboolean		 unwatched);
-void		 gs_store_begin_load		(GsStore		*self,
-						 const gchar		*key);
 void		 gs_store_end_load		(GsStore		*self,
 						 const gchar		*key,
 						 gboolean		 loaded);

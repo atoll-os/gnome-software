@@ -457,7 +457,7 @@ drop_unwatched_specs (GsStore *self)
 		if (spec->n_watchers > 0)
 			continue;
 		result = gs_state_lookup_result (self->state, key);
-		if (result == NULL || gs_result_set_get_n_watchers (result) == 0)
+		if (result == NULL || gs_request_get_n_watchers (result) == 0)
 			g_hash_table_iter_remove (&iter);
 	}
 }
@@ -1494,26 +1494,6 @@ gs_store_invalidate_load (GsStore     *self,
 	g_assert (g_main_context_is_owner (g_main_context_default ()));
 
 	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_INVALIDATE, key, 0, NULL, unwatched));
-}
-
-/**
- * gs_store_begin_load:
- * @self: a #GsStore
- * @key: a key gs_store_add_load() added
- *
- * The view starts a load itself, as for another app it shows: it reads
- * what the sources hold now, and runs until gs_store_end_load(). The
- * view drops the load it started before, if one runs. Main thread only.
- */
-void
-gs_store_begin_load (GsStore     *self,
-		     const gchar *key)
-{
-	g_return_if_fail (GS_IS_STORE (self));
-	g_return_if_fail (key != NULL);
-	g_assert (g_main_context_is_owner (g_main_context_default ()));
-
-	gs_store_post (self, gs_msg_new_load (GS_LOAD_OP_BEGIN, key, 0, NULL, FALSE));
 }
 
 /**

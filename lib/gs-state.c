@@ -213,9 +213,14 @@ request_value_free (gpointer value)
 		gs_request_unref (value);
 }
 
-/* How many views watch @request, at any priority */
-static guint
-request_get_n_watchers (const GsRequest *request)
+/**
+ * gs_request_get_n_watchers:
+ * @request: a request
+ *
+ * Returns: how many views watch @request, at any priority
+ */
+guint
+gs_request_get_n_watchers (const GsRequest *request)
 {
 	guint n = 0;
 
@@ -238,7 +243,7 @@ request_is_busy (const GsRequest *request)
 static gboolean
 request_is_wanted (const GsRequest *request)
 {
-	return request_get_n_watchers (request) > 0 || request->forced;
+	return gs_request_get_n_watchers (request) > 0 || request->forced;
 }
 
 /* The app whose operations change what @request reads, if any */
@@ -286,7 +291,7 @@ request_is_stale_at (const GsRequest *request,
 static gboolean
 request_is_prunable (const GsRequest *request)
 {
-	if (request_get_n_watchers (request) > 0 || request_is_busy (request))
+	if (gs_request_get_n_watchers (request) > 0 || request_is_busy (request))
 		return FALSE;
 	switch (request->kind) {
 	case GS_REQUEST_QUERY:
@@ -426,18 +431,6 @@ gs_result_set_get_status (const GsResultSet *result)
 	if (request_is_busy (result))
 		return result->loaded ? GS_RESULT_STATUS_REFRESHING : GS_RESULT_STATUS_LOADING;
 	return result->failed ? GS_RESULT_STATUS_FAILED : GS_RESULT_STATUS_READY;
-}
-
-/**
- * gs_result_set_get_n_watchers:
- * @result: a result set
- *
- * Returns: how many views watch @result, at any priority
- */
-guint
-gs_result_set_get_n_watchers (const GsResultSet *result)
-{
-	return request_get_n_watchers (result);
 }
 
 /**
@@ -1773,9 +1766,9 @@ static void update_live_results_for_presence (const GsState *state,
 static void keep_live_results_current (const GsState *state,
 				       GsPatch       *patch,
 				       const GsGens  *before);
-static void requests_op_ended (const GsState *state,
-			       GsPatch       *patch,
-			       GRefString    *subject);
+static void requests_invalidated (const GsState *state,
+				  GsPatch       *patch,
+				  GRefString    *subject);
 static void rerun_stale_requests (const GsState *state,
 				  GsPatch       *patch,
 				  guint          kinds);
@@ -1841,7 +1834,7 @@ reduce_job_op_done (const GsState *state,
 	gs_job_record_set_op (job, msg->job.key, &op);
 	set_or_remove_job (patch, g_steal_pointer (&job));
 
-	requests_op_ended (state, patch, msg->job.key);
+	requests_invalidated (state, patch, msg->job.key);
 	rerun_stale_requests (state, patch, 1u << GS_REQUEST_LOAD);
 }
 
@@ -1905,7 +1898,7 @@ reduce_job_finished (const GsState *state,
 		op.status = GS_OP_DONE_AWAITING_FACTS;
 		gs_job_record_set_op (job, key, &op);
 		patch_add_command (patch, GS_COMMAND_LOOKUP_STATE, source, key, 0);
-		requests_op_ended (state, patch, key);
+		requests_invalidated (state, patch, key);
 
 		gens = g_new0 (GsGens, 1);
 		gs_patch_get_gens (patch, state, source, gens);
@@ -2488,24 +2481,6 @@ need_go_stale (const GsState *state,
 	need_run_watches (state, patch, entry->key);
 }
 
-/* A source's metadata changed: what every need read is stale, as a load
- * which reads any source's metadata is (gs_load_is_stale()) */
-static void
-needs_meta_changed (const GsState *state,
-		    GsPatch       *patch)
-{
-	g_autoptr(GPtrArray) entries = patch_collect_requests (state, patch, 1u << GS_REQUEST_NEED);
-	GsGens sums;
-
-	patch_sum_gens (patch, state, &sums);
-	for (guint i = 0; i < entries->len; i++) {
-		const GsNeedEntry *old = g_ptr_array_index (entries, i);
-
-		need_go_stale (state, patch, patch_edit_request (patch, state, GS_REQUEST_NEED, old->key), &sums);
-	}
-	prune_requests (state, patch);
-}
-
 /* The object of @from moved to @to: what was read of it, and is still
  * current, is the new key's, unless the new key has its own already */
 static void
@@ -2953,15 +2928,17 @@ request_changed (const GsState   *state,
 }
 
 /* An operation on @subject ended: what the requests about it read changed,
- * whether or not a generation they read did. A need of it goes stale at
- * once; the others when they are next asked about. */
+ * whether or not a generation they read did. With %NULL, a source's
+ * metadata changed: what every need read is stale, as a request which
+ * reads the metadata is. A need goes stale at once; the others are asked
+ * about by a rerun of the stale ones (rerun_stale_requests()). */
 static void
-requests_op_ended (const GsState *state,
-		   GsPatch       *patch,
-		   GRefString    *subject)
+requests_invalidated (const GsState *state,
+		      GsPatch       *patch,
+		      GRefString    *subject)
 {
-	g_autoptr(GPtrArray) requests = patch_collect_requests (state, patch,
-							       (1u << GS_REQUEST_NEED) | (1u << GS_REQUEST_LOAD));
+	guint kinds = (1u << GS_REQUEST_NEED) | ((subject != NULL) ? (1u << GS_REQUEST_LOAD) : 0);
+	g_autoptr(GPtrArray) requests = patch_collect_requests (state, patch, kinds);
 	GsGens sums;
 
 	patch_sum_gens (patch, state, &sums);
@@ -2969,10 +2946,11 @@ requests_op_ended (const GsState *state,
 		const GsRequest *old = g_ptr_array_index (requests, i);
 		GsRequest *request;
 
-		if (request_get_subject (old) != subject)
+		if (subject != NULL && request_get_subject (old) != subject)
 			continue;
 		request = patch_edit_request (patch, state, old->kind, old->key);
-		request->serial++;
+		if (subject != NULL)
+			request->serial++;
 		if (request->kind == GS_REQUEST_NEED)
 			need_go_stale (state, patch, request, &sums);
 	}
@@ -3353,7 +3331,7 @@ reduce_source_changed (const GsState *state,
 		keep_live_results_current (state, patch, &before);
 	rerun_stale_requests (state, patch, (1u << GS_REQUEST_QUERY) | (1u << GS_REQUEST_LOAD));
 	if (msg->source_changed.what & GS_SOURCE_CHANGED_META)
-		needs_meta_changed (state, patch);
+		requests_invalidated (state, patch, NULL);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -3415,13 +3393,9 @@ reduce_load (const GsState *state,
 		patch_sum_gens (patch, state, &sums);
 		request_changed (state, patch, load, &sums);
 		break;
-	case GS_LOAD_OP_BEGIN:
-		load_start (state, patch, load);
-		break;
 	case GS_LOAD_OP_END:
 		/* a declined load leaves it as it was; one which loaded
-		 * read what the last load started read: a view which starts
-		 * a load drops the one before */
+		 * read what the sources held when it started */
 		load->requested = FALSE;
 		if (msg->load.flag) {
 			load->loaded = TRUE;

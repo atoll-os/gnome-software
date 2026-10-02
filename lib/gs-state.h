@@ -186,6 +186,7 @@ typedef GsRequest GsResultSet;
 typedef GsRequest GsLoad;
 
 GsRequest		*gs_request_ref		(GsRequest		*request);
+guint			 gs_request_get_n_watchers	(const GsRequest	*request);
 void			 gs_request_unref	(GsRequest		*request);
 GsNeedStatus		 gs_need_entry_get_status	(const GsNeedEntry	*entry,
 							 GsPluginRefineRequireFlags flags);
@@ -245,7 +246,6 @@ gboolean		 gs_result_set_is_current	(const GsResultSet	*result,
 							 const GsState		*state);
 gboolean		 gs_result_set_is_stale	(const GsResultSet	*result,
 						 const GsState		*state);
-guint			 gs_result_set_get_n_watchers	(const GsResultSet	*result);
 GPtrArray		*gs_result_set_get_candidates	(const GsResultSet	*result);
 GsSourceChanged		 gs_query_get_deps	(const gchar		*query);
 gboolean		 gs_result_set_is_foreground	(const GsResultSet	*result);

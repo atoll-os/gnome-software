@@ -93,7 +93,6 @@ typedef enum {
 	GS_LOAD_OP_WATCH,	/* the view shows it: it is loaded while it is stale */
 	GS_LOAD_OP_UNWATCH,	/* it does not any more */
 	GS_LOAD_OP_INVALIDATE,	/* what it reads changed otherwise than by a generation */
-	GS_LOAD_OP_BEGIN,	/* the view started a load itself */
 	GS_LOAD_OP_END,		/* the load which ran ended */
 	GS_LOAD_OP_REMOVE,	/* the view is gone */
 } GsLoadOp;
