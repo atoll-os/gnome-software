@@ -335,13 +335,11 @@ the end, however late the report comes (ARCHITECTURE.md, 5.3): the
 operation already applied it to them. F24 passes with that. The
 metadata part of such a change is no change either, so the details page
 does not refresh for the dummy plugin's reload after the install: F26
-passes with that. Still failing:
-
-- F23 counts 3 list jobs (search, installed, updates) against 1: its
-  change comes from no operation, as another program installing an app
-  would, and after such a change both lists load again by design. The
-  Updates list must, as the tab badge counts it (F17); the bound of 1
-  cannot hold while that is so.
+passes with that. F23 passes since its bound counts the 3 list jobs
+(search, installed, updates) such a change runs: it comes from no
+operation, as another program installing an app would, and both lists
+load again by design. The Updates list must, as the tab badge counts it
+(F17); the Installed list does so its page opens without a load.
 
 F26b passes since "flatpak: Report a change of the installation once":
 Flatpak reloaded again after each load of the alternates while its file

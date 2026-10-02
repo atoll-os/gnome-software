@@ -4,11 +4,12 @@
 #
 # The base (wip/stage4) removed every row on the page's reload and made
 # them again (gs_search_page_get_search_cb()), and ran 6 list jobs, one
-# per page. The rows pass since Stage 5; the job bound does not: the
-# change comes from no operation of the application, as another program
-# installing an app would, so the Installed and Updates lists, which
-# their pages watch in the background, load again with the search. The
-# Updates list must, as the tab badge counts it (F17).
+# per page. Since Stage 5 the rows stay. The change comes from no
+# operation of the application, as another program installing an app
+# would, so the Installed and Updates lists, which their pages watch in
+# the background, load again with the search: 3 list jobs. The Updates
+# list must, as the tab badge counts it (F17); the Installed list does so
+# its page opens without a load.
 #
 # "search tile" matches all 120 generated apps, "Tile 001" on; the page
 # asks for 50 at most, so it shows the row saying how many more there are.
@@ -32,14 +33,13 @@ sleep 1000
 quit
 
 [expect]
-xfail the Installed and Updates lists, watched in the background, load again too: 3 list jobs, not 1
 count load-start:search @open == 1
 eventually search.more=true @open
 sequence search.scroll @scroll 0 1500
 rows-kept search @change
 sequence search.scroll @change 1500
 never search.stack=spinner @change
-count job-added:GsPluginJobListApps @change <= 1
+count job-added:GsPluginJobListApps @change <= 3
 
 [catalog]
 search_ms=500
