@@ -426,11 +426,37 @@ gs_ui_trace_add_app_row (JsonBuilder *builder,
 	 * object's own in app.state */
 	json_builder_set_member_name (builder, "state");
 	json_builder_add_string_value (builder, gs_app_state_to_string (gs_app_row_get_state (GS_APP_ROW (row))));
+	json_builder_set_member_name (builder, "progress");
+	gs_ui_trace_add_progress (builder, gs_app_row_get_state (GS_APP_ROW (row)) == GS_APP_STATE_INSTALLING ||
+				  gs_app_row_get_state (GS_APP_ROW (row)) == GS_APP_STATE_DOWNLOADING,
+				  gs_app_row_get_progress (GS_APP_ROW (row)));
 	json_builder_set_member_name (builder, "visible");
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (row) && gtk_widget_get_child_visible (row));
 	json_builder_set_member_name (builder, "button");
 	json_builder_add_string_value (builder, describe_button (find_progress_button (row)));
 	json_builder_end_object (builder);
+}
+
+/* Adds a progress as a widget shows it: "none" when it shows none,
+ * "unknown" while it pulses, or the percentage */
+void
+gs_ui_trace_add_progress (JsonBuilder *builder,
+                          gboolean     shown,
+                          guint        progress)
+{
+	g_autofree gchar *text = NULL;
+
+	if (!shown) {
+		json_builder_add_string_value (builder, "none");
+		return;
+	}
+	if (progress == GS_APP_PROGRESS_UNKNOWN) {
+		json_builder_add_string_value (builder, "unknown");
+		return;
+	}
+
+	text = g_strdup_printf ("%u%%", MIN (progress, 100));
+	json_builder_add_string_value (builder, text);
 }
 
 void

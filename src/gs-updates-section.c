@@ -1172,6 +1172,11 @@ gs_updates_section_describe_ui (GsUpdatesSection *self,
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (GTK_WIDGET (self)));
 	json_builder_set_member_name (builder, "button");
 	json_builder_add_string_value (builder, gs_updates_section_get_button_ui (self));
+	json_builder_set_member_name (builder, "progress");
+	gs_ui_trace_add_progress (builder,
+				  gtk_widget_get_visible (self->button_stack) &&
+				  gtk_widget_get_visible (self->button_cancel),
+				  gs_updates_section_get_progress (self));
 	json_builder_set_member_name (builder, "rows");
 	json_builder_begin_array (builder);
 	for (GtkWidget *row = gtk_widget_get_first_child (self->listbox);

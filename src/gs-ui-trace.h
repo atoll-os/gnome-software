@@ -38,6 +38,9 @@ void		 gs_ui_trace_add_app_as_shown	(JsonBuilder	*builder,
 						 GsApp		*app,
 						 GsAppState	 state,
 						 guint		 progress);
+void		 gs_ui_trace_add_progress	(JsonBuilder	*builder,
+						 gboolean	 shown,
+						 guint		 progress);
 void		 gs_ui_trace_add_app_row	(JsonBuilder	*builder,
 						 GtkWidget	*row);
 void		 gs_ui_trace_add_button		(JsonBuilder	*builder,

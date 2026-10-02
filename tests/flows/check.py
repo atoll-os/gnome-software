@@ -319,6 +319,23 @@ class Checker:
             self.fail('sequence of %s%s is "%s", expected /%s/'
                       % (path, ' @' + mark if mark else '', seq, regex))
 
+    def rule_rising(self, args):
+        """rising <path> [@mark]: the percentages the path shows over the
+        segment never go down, whatever it shows between them."""
+        mark, rest = self.split_mark(args)
+        path = rest[0]
+        last = None
+        for f in self.segment(mark):
+            value = lookup(f, path)
+            if not isinstance(value, str) or not re.fullmatch(r'[0-9]+%', value):
+                continue
+            percent = int(value[:-1])
+            if last is not None and percent < last:
+                self.fail('rising %s: %d%% after %d%% at %.0f ms (mark %s)'
+                          % (path, percent, last, f['t'], f['mark']))
+                return
+            last = percent
+
     def rule_never(self, args):
         mark, rest = self.split_mark(args)
         pred = rest[0]

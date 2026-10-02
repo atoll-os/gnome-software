@@ -108,6 +108,27 @@ gs_app_row_get_state (GsAppRow *app_row)
 }
 
 /**
+ * gs_app_row_get_progress:
+ * @app_row: a #GsAppRow
+ *
+ * The progress the row shows while its state is an operation, as
+ * gs_app_row_get_state().
+ *
+ * Returns: a percentage, or %GS_APP_PROGRESS_UNKNOWN
+ */
+guint
+gs_app_row_get_progress (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	g_return_val_if_fail (GS_IS_APP_ROW (app_row), GS_APP_PROGRESS_UNKNOWN);
+
+	if (priv->app == NULL)
+		return GS_APP_PROGRESS_UNKNOWN;
+	return gs_app_handle_progress_to_show (priv->handle, priv->app);
+}
+
+/**
  * gs_app_row_get_key:
  * @app_row: a #GsAppRow
  *
@@ -435,7 +456,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 	case GS_APP_STATE_INSTALLING:
 	case GS_APP_STATE_DOWNLOADING:
 		gs_progress_button_set_progress (GS_PROGRESS_BUTTON (priv->button),
-		                                 gs_app_handle_progress_to_show (priv->handle, priv->app));
+		                                 gs_app_row_get_progress (app_row));
 		gs_progress_button_set_show_progress (GS_PROGRESS_BUTTON (priv->button), TRUE);
 		break;
 	default:
