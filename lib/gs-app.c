@@ -4844,8 +4844,7 @@ gs_app_is_updatable (GsApp *app)
 	g_return_val_if_fail (GS_IS_APP (app), FALSE);
 	if (priv->kind == AS_COMPONENT_KIND_OPERATING_SYSTEM)
 		return TRUE;
-	return (priv->state == GS_APP_STATE_UPDATABLE) ||
-	       (priv->state == GS_APP_STATE_UPDATABLE_LIVE);
+	return gs_app_state_is_updatable (priv->state);
 }
 
 /**

@@ -3127,12 +3127,6 @@ update_live_results_full (const GsState *state,
 	set_live_membership (state, patch, GS_QUERY_FOR_UPDATE, key, updatable, FALSE, before);
 }
 
-static gboolean
-presence_is_updatable (GsAppState presence)
-{
-	return presence == GS_APP_STATE_UPDATABLE || presence == GS_APP_STATE_UPDATABLE_LIVE;
-}
-
 /* A lookup found @key with @presence */
 static void
 update_live_results_for_presence (const GsState *state,
@@ -3140,7 +3134,7 @@ update_live_results_for_presence (const GsState *state,
 				  GRefString    *key,
 				  GsAppState     presence)
 {
-	gboolean updatable = presence_is_updatable (presence);
+	gboolean updatable = gs_app_state_is_updatable (presence);
 
 	update_live_results_full (state, patch, key,
 				  updatable || presence == GS_APP_STATE_INSTALLED,
@@ -3158,7 +3152,7 @@ update_live_results (const GsState     *state,
 		     GsAppState         presence,
 		     const GsGens      *before)
 {
-	gboolean updatable = presence_is_updatable (presence);
+	gboolean updatable = gs_app_state_is_updatable (presence);
 
 	/* a download, or anything done to a distro upgrade, which is no app
 	 * of the installation, changes no app's membership: the results hold

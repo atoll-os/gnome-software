@@ -1118,8 +1118,7 @@ gs_updates_section_get_counter (GsUpdatesSection *self)
 
 		/* as gs_app_is_updatable(), with the state shown */
 		if (gs_app_get_kind (app) == AS_COMPONENT_KIND_OPERATING_SYSTEM ||
-		    state == GS_APP_STATE_UPDATABLE ||
-		    state == GS_APP_STATE_UPDATABLE_LIVE ||
+		    gs_app_state_is_updatable (state) ||
 		    state == GS_APP_STATE_INSTALLING ||
 		    state == GS_APP_STATE_DOWNLOADING)
 			counter++;
