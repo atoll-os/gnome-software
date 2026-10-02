@@ -139,22 +139,6 @@ In `install_apps_thread_cb()` (`plugins/rpm-ostree/gs-plugin-rpm-ostree.c:1910`)
 (821) stops once `tp->complete` is set. After the first app it stays set.
 `options` and `local_filename` also carry over from one app to the next.
 
-### rpm-ostree: cancelling an update download shows "Failed to download updates: Operation was cancelled"
-
-Found: by reading the code, not reproduced.
-
-Related upstream: [#1679](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/1679) (closed), [#2260](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2260) (open).
-
-Steps that should show it: on an rpm-ostree system, start downloading OS
-updates, then cancel.
-
-What should happen: an error banner saying "Failed to download updates:
-Operation was cancelled". Cancelling should not show an error.
-
-The download path converts the error with `gs_rpmostree_error_convert()`
-(200), which turns `G_IO_ERROR_CANCELLED` into `GS_PLUGIN_ERROR_CANCELLED`,
-but the banner check (279) only skips `G_IO_ERROR_CANCELLED`.
-
 ### rpm-ostree: cancelling can freeze the window for up to 25 seconds
 
 Found: by reading the code, not reproduced.
@@ -179,8 +163,9 @@ the first one with the same priority.
 
 ### Queued installs are installed a second time when the network comes back
 
-Found: by reading the code. Upstream already has
-[#2845](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2845).
+Found: by reading the code, not reproduced. Related upstream:
+[#2845](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2845) (open),
+a tracker that lists this code for checking; it doesn't report a double install.
 
 When the network comes back, the queue flush also picks up apps whose install
 job is only waiting, and installs them again.
@@ -436,8 +421,8 @@ session of the install.
 
 ### The system bus connection is unreffed once too often on every priority change
 
-Found: seen in the log of this fork's build at quit, after the window had
-been hidden and shown a few times; the cause was found by reading the code. The code is the same in `main` at e6a469ccb (2026-09-27), where it was
+Found: seen in the log at quit in this fork's benchmark runs; the cause was
+found by reading the code. The code is the same in `main` at e6a469ccb (2026-09-27), where it was
 introduced by 902d3fada ("gs-application: Change threads' CPU niceness if
 window is hidden", January 2026).
 
@@ -470,7 +455,7 @@ every other user of the system bus connection.
 `gs_application_update_priority()` (`src/gs-application.c:238`) declares
 `g_autoptr(GDBusConnection) connection` (245) and assigns it from
 `gs_plugin_loader_get_system_bus_connection()` (284). That function is
-documented `(transfer none)` (`lib/gs-plugin-loader.c:2603`) and just returns
+documented `(transfer none)` (`lib/gs-plugin-loader.c:2598`) and just returns
 `plugin_loader->system_bus_connection`, so the application never owned a
 reference, but the autoptr unrefs one when the function returns. The function
 runs when a window is shown or hidden (307, 316), when the shell loaded (326)
@@ -516,7 +501,7 @@ insensitive, until the alternates query returns and
 
 The callback also starts from scratch each time: it sets
 `origin_by_packaging_format` to `FALSE` and empties the popover's list box
-(808 to 809), and when an alternate that matches the page's app is a
+(812 to 813), and when an alternate that matches the page's app is a
 different object ("This can happen on reload of the page"), or the packaging
 format preference picks one, it calls `_set_app()` and refines, refreshes the
 screenshots and the whole page again.
@@ -528,6 +513,85 @@ for the origin button across installs") installs an app from its details
 page, then a second one, and checks that the button stays shown and usable
 once the page is loaded. Before the fix it failed with the button greyed out
 after each reload.
+
+### rpm-ostree: Restart & Update after a manual Download waits a long time with no progress
+
+Found: seen on a real system (Fedora Silverblue), with this fork's build
+based on 51.0; the cause was found by reading the code. The code is the same
+in `main` at e6a469ccb (2026-09-27). The time it takes was not measured.
+
+Steps to reproduce:
+
+1. On an rpm-ostree system with OS updates available, open the Updates page
+   and click Download.
+2. When it is done, click "Restart & Update…".
+
+What happens: for a long time nothing seems to happen and no progress is
+shown, then the system restarts.
+
+What I expected: a quick restart, as the update was already downloaded, or
+at least progress.
+
+How often: seen after a manual Download; not counted.
+
+Download runs the update job with `NO_APPLY` and `INTERACTIVE`
+(`src/gs-updates-section.c:454-455`), "Restart & Update…" runs it with only
+`INTERACTIVE` (496-497). In the rpm-ostree plugin `update_apps_thread_cb()`
+(`plugins/rpm-ostree/gs-plugin-rpm-ostree.c:1441`) the second job runs a
+download-only `Upgrade` again (1479, 1483), then
+`trigger_rpmostree_update()` (1332) runs an `Upgrade` with
+`RPMOSTREE_OPTION_CACHE_ONLY` (1362), which deploys the update. That second
+call has no progress: its `TransactionProgress` (1343) has neither an app nor
+a download list, which is where the signal handler reports progress (693,
+708-710). The background download is started without `INTERACTIVE`
+(`src/gs-update-monitor.c:671-672`), so it does a full `Upgrade` (1479) and
+the update is ready on reboot (comment at 1476-1478).
+
+This fork doesn't change it. A fix would stage the update during Download,
+or skip the repeated download and report progress for the deploy step.
+
+### Back swipe from the details page fails when the pointer reaches a carousel on the page underneath
+
+Found: seen on a real system (two-finger touchpad swipe) and measured on this
+fork; the cause was found by reading the code. The leaflets and carousels are
+the same in `main` at e6a469ccb (2026-09-27).
+
+Steps to reproduce:
+
+1. Open a category page with the featured carousel and wait until it shows
+   the second app.
+2. Open an app's details page.
+3. Swipe back with two fingers, with the pointer where the carousel of the
+   category page is.
+
+What happens: the carousel goes back to the first app and the swipe doesn't
+complete.
+
+What I expected: the details page slides away, and the carousel stays.
+
+How often: in this fork's bench before the fix, the carousel moved from app 2
+to app 1 in 8 of 8 swipes with the pointer over it; after the fix it stayed
+in 8 of 8. A swipe that starts on a carousel with nothing laid over it still
+moves the carousel.
+
+During the swipe the details page lies over the category page, and the
+category page's widgets come under the pointer. Once that is the featured
+carousel and it can move back, its swipe tracker gets the scroll events first
+and takes the rest of the gesture, so the leaflet stops tracking the
+fingers. In `main` the `details_leaflet` holds the `main_leaflet` and the
+details page (`src/gs-shell.ui:113-124`, 343), the category page is on the
+`main_leaflet`'s "sub" page (277, 315) and has a `GsFeaturedCarousel`
+(`src/gs-category-page.ui:29`), and nothing sets the carousels' `interactive`
+property. Also, the end of the swipe can start a second one on the
+`main_leaflet`, which has `can-navigate-back` too (124) and keeps it during
+the transition, and leaves the user on the overview.
+
+This fork binds the carousels' `interactive` to the shell's
+`transition-running` property while they are mapped ("gs-common: Keep
+carousels still while a page slides over them", e58795ac5), which needs that
+property (97448649e, "gs-shell: Add a property telling whether a page
+transition runs"); `main` has no such property. The second swipe is fixed
+separately in "gs-shell: Swipe one leaflet at a time" (129b6de80).
 
 ## GNOME Software: performance
 
@@ -592,8 +656,9 @@ sorting.
 
 ### Installing, updating or removing an app makes the next query refresh all metadata
 
-Found: measured. Upstream has
-[#2913](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2913).
+Found: measured. Related upstream:
+[#2913](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2913) (open), which is
+broader: updates blocking searches in general.
 
 After any change to an installation, the next query refreshes the AppStream
 data of every remote older than 60 seconds, on the worker that serves all
@@ -879,14 +944,18 @@ and `main`) ends the gesture on a stop event without adding its delta, and
 doesn't read `gdk_scroll_event_get_history()`. The swipe ends at about 8 %
 and snaps back.
 
-### Swipe velocity is 0 because the first scroll event is recorded twice
+### The first scroll event is handled twice by the swipe tracker
 
-Found: by reading the code.
+Found: by reading the code, not reproduced.
 
 The first scroll event goes through both `scroll_begin_cb` and `scroll_cb` in
-`src/adw-swipe-tracker.c` (909 to 929). That leaves two history entries with
-the same timestamp, and `calculate_velocity()` (318 to 338) returns 0, so a
-short fast swipe doesn't count as a fling.
+`src/adw-swipe-tracker.c` (909 to 929), so it is handled twice: it is added to
+the history more than once, and the first step of progress is applied twice.
+We first wrote that this makes the swipe velocity 0, so that a short fast
+swipe doesn't count as a fling. From the code that doesn't follow:
+`calculate_velocity()` (318 to 338) also returns 0 when the retained entries
+all have the same timestamp, which a single entry has too. Only the double
+handling is a lead; the velocity was never measured.
 
 ## Elsewhere
 
