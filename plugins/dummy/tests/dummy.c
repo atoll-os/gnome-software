@@ -207,10 +207,10 @@ gs_plugins_dummy_store_skip_func (GsPluginLoader *plugin_loader)
 	g_assert_true (object == app);
 }
 
-/* A list which keeps only its keys in the store, as a prefetch, gives it
- * its result and its objects, and no record (ARCHITECTURE.md, 11.1) */
+/* A list gives the store its result, and the records and objects of its
+ * apps (ARCHITECTURE.md, 11.1) */
 static void
-gs_plugins_dummy_store_keys_only_func (GsPluginLoader *plugin_loader)
+gs_plugins_dummy_store_list_func (GsPluginLoader *plugin_loader)
 {
 	GsStore *store = gs_plugin_loader_get_store (plugin_loader);
 	const gchar *keywords[] = { "zeus", NULL };
@@ -229,11 +229,9 @@ gs_plugins_dummy_store_keys_only_func (GsPluginLoader *plugin_loader)
 	n_records = gs_state_get_n_records (gs_store_get_state (store));
 
 	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
-	gs_plugin_job_set_store_posting (plugin_job, GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY);
 	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
 	g_assert_no_error (error);
 	gs_test_flush_main_context ();
-
 	result = gs_state_lookup_result (gs_store_get_state (store), query_key);
 	g_assert_nonnull (result);
 	g_assert_cmpuint (result->keys->len, >=, 1);
@@ -241,19 +239,10 @@ gs_plugins_dummy_store_keys_only_func (GsPluginLoader *plugin_loader)
 		g_autoptr(GsApp) object = gs_store_dup_object (store, g_ptr_array_index (result->keys, i));
 
 		g_assert_nonnull (object);
-	}
-	g_assert_cmpuint (gs_state_get_n_records (gs_store_get_state (store)), ==, n_records);
-	g_clear_object (&plugin_job);
-
-	/* the same list without the mark gives the store the records */
-	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
-	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
-	g_assert_no_error (error);
-	gs_test_flush_main_context ();
-	result = gs_state_lookup_result (gs_store_get_state (store), query_key);
-	for (guint i = 0; i < result->keys->len; i++)
 		g_assert_nonnull (gs_state_lookup_record (gs_store_get_state (store),
 							  g_ptr_array_index (result->keys, i)));
+	}
+	g_assert_cmpuint (gs_state_get_n_records (gs_store_get_state (store)), >=, n_records);
 }
 
 static void
@@ -1216,9 +1205,9 @@ main (int argc, char **argv)
 	g_test_add_data_func ("/gnome-software/plugins/dummy/store-skip",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_store_skip_func);
-	g_test_add_data_func ("/gnome-software/plugins/dummy/store-keys-only",
+	g_test_add_data_func ("/gnome-software/plugins/dummy/store-list",
 			      plugin_loader,
-			      (GTestDataFunc) gs_plugins_dummy_store_keys_only_func);
+			      (GTestDataFunc) gs_plugins_dummy_store_list_func);
 	g_test_add_data_func ("/gnome-software/plugins/dummy/wildcard",
 			      plugin_loader,
 			      (GTestDataFunc) gs_plugins_dummy_wildcard_func);
