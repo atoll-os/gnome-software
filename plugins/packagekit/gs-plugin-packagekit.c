@@ -3185,6 +3185,7 @@ gs_plugin_packagekit_refine_add_history (GsApp *app, GVariant *dict)
 static void gs_plugin_packagekit_download_async (GsPluginPackagekit    *self,
                                                  GsAppList             *list,
                                                  gboolean               interactive,
+                                                 gboolean               set_downloading,
                                                  GsPluginEventCallback  event_callback,
                                                  void                  *event_user_data,
                                                  GCancellable          *cancellable,
@@ -3274,7 +3275,7 @@ prepare_update_get_updates_cb (GObject      *source_object,
 	}
 
 	/* It’s OK to call this with an empty list; it’ll return immediately */
-	gs_plugin_packagekit_download_async (self, list, interactive,
+	gs_plugin_packagekit_download_async (self, list, interactive, FALSE,
 					     prepare_update_event_cb, NULL,
 					     cancellable,
 					     prepare_update_download_cb, g_steal_pointer (&task));
@@ -4751,10 +4752,12 @@ typedef struct {
 	GsAppList *progress_list;  /* (owned) */
 
 	/* The state of each of @download_list before it was set downloading,
-	 * or %NULL before the download started. */
+	 * or %NULL before the download started or if @set_downloading is
+	 * %FALSE. */
 	GArray *prior_states;  /* (owned) (nullable) (element-type GsAppState) */
 
 	gboolean interactive;
+	gboolean set_downloading;
 	GsPluginEventCallback event_callback;
 	void *event_user_data;
 
@@ -4789,10 +4792,15 @@ static void download_update_packages_cb (GObject      *source_object,
 static void finish_download (GTask  *task,
                              GError *error);
 
+/* Downloads the updates of @list. With @set_downloading, the apps are
+ * downloading while it runs, so the store follows the download as an
+ * operation on them; only a download which is the whole of its job is one,
+ * as an update stays an install until it is applied. */
 static void
 gs_plugin_packagekit_download_async (GsPluginPackagekit    *self,
                                      GsAppList             *list,
                                      gboolean               interactive,
+                                     gboolean               set_downloading,
                                      GsPluginEventCallback  event_callback,
                                      void                  *event_user_data,
                                      GCancellable          *cancellable,
@@ -4811,6 +4819,7 @@ gs_plugin_packagekit_download_async (GsPluginPackagekit    *self,
 	data->download_list = gs_app_list_new ();
 	data->progress_list = g_object_ref (list);
 	data->interactive = interactive;
+	data->set_downloading = set_downloading;
 	data->event_callback = event_callback;
 	data->event_user_data = event_user_data;
 	data->helper = gs_packagekit_helper_new (plugin);
@@ -4955,13 +4964,16 @@ download_get_updates_cb (GObject      *source_object,
 	pk_package_sack_remove_by_filter (sack, update_system_filter_cb, NULL);
 
 	package_ids = pk_package_sack_get_ids (sack);
-	data->prior_states = g_array_sized_new (FALSE, FALSE, sizeof (GsAppState),
-						gs_app_list_length (data->download_list));
+	if (data->set_downloading)
+		data->prior_states = g_array_sized_new (FALSE, FALSE, sizeof (GsAppState),
+							gs_app_list_length (data->download_list));
 	for (guint i = 0; i < gs_app_list_length (data->download_list); i++) {
 		GsApp *app = gs_app_list_index (data->download_list, i);
 		GsAppState state = gs_app_get_state (app);
 
 		gs_packagekit_helper_add_app (data->helper, app);
+		if (data->prior_states == NULL)
+			continue;
 
 		/* as for an upgrade download, so the progress is reported as
 		 * that of an operation */
@@ -5109,6 +5121,7 @@ gs_plugin_packagekit_update_apps_async (GsPlugin                           *plug
 	if (!(flags & GS_PLUGIN_UPDATE_APPS_FLAGS_NO_DOWNLOAD)) {
 		/* FIXME: Add progress reporting */
 		gs_plugin_packagekit_download_async (self, apps, interactive,
+						     (flags & GS_PLUGIN_UPDATE_APPS_FLAGS_NO_APPLY) != 0,
 						     event_callback, event_user_data,
 						     cancellable, update_apps_download_cb, g_steal_pointer (&task));
 	} else {
