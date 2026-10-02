@@ -943,16 +943,29 @@ and snaps back.
 
 ### The first scroll event is handled twice by the swipe tracker
 
-Found: by reading the code, not reproduced.
+Found: measured on the bench with an instrumented libadwaita 1.10.0. Fork
+issue: [#63](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/work_items/63).
 
-The first scroll event goes through both `scroll_begin_cb` and `scroll_cb` in
-`src/adw-swipe-tracker.c` (909 to 929), so it is handled twice: it is added to
-the history more than once, and the first step of progress is applied twice.
-We first wrote that this makes the swipe velocity 0, so that a short fast
-swipe doesn't count as a fling. From the code that doesn't follow:
-`calculate_velocity()` (318 to 338) also returns 0 when the retained entries
-all have the same timestamp, which a single entry has too. Only the double
-handling is a lead; the velocity was never measured.
+What happens: a slow, short two-finger back swipe on the details page, which
+should snap back, goes back in 5 of 8 tries. Identical input gives different
+results.
+
+GTK emits `scroll-begin` and then `scroll` for the same first event, so
+`handle_scroll_event()` in `src/adw-swipe-tracker.c` (909 and 920) runs twice
+for it. The event is added to the history three times (868, 895 and the second
+call) and `gesture_update()` (897) runs twice, so the first step of progress
+is doubled. `calculate_velocity()` takes the first entry only as the time
+reference, so the copies add the first delta to the sum twice more. The
+velocity is never 0 (0.5 to 2.9 px/ms measured); it is too high. A 0.5 px/ms
+swipe is measured at 0.56 to 0.70 px/ms, around the 0.6 px/ms touchpad fling
+threshold, depending on how GTK's scroll compression sized the first delta.
+
+With the first event handled once, the same slow swipe snaps back 8 of 8
+times, and fast swipes still land. Their velocity, and so the end animation,
+is 10 to 25 % too high today.
+
+Possibly related: libadwaita#19 (asking GTK for the velocity instead of
+calculating it) may be the same issue from another angle.
 
 ## Elsewhere
 
