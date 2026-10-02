@@ -35,9 +35,9 @@ void				 gs_age_rating_context_dialog_set_store	(GsAgeRatingContextDialog	*self,
 
 gchar *gs_age_rating_context_dialog_format_age_short (AsContentRatingSystem system,
                                                       guint                 age);
-void gs_age_rating_context_dialog_update_lozenge (GsApp     *app,
-                                                  GsLozenge *lozenge,
-                                                  gboolean  *is_unknown_out);
+void gs_age_rating_context_dialog_update_lozenge (AsContentRating *content_rating,
+                                                  GsLozenge       *lozenge,
+                                                  gboolean        *is_unknown_out);
 
 
 typedef void (*GsAgeRatingContextDialogAttributeFunc) (const gchar          *attribute,

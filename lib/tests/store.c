@@ -202,6 +202,15 @@ test_meta_sent_once (void)
 	g_clear_pointer (&facts, gs_app_facts_free);
 	g_assert_true (gs_store_has_meta_from (store, key, app, 1, icon));
 
+	/* so are review ratings, which change the rating */
+	gs_app_set_review_ratings (app, (const unsigned int[]) { 0, 0, 0, 0, 10, 40 }, 6);
+	g_assert_false (gs_store_has_meta_from (store, key, app, 1, 0));
+	facts = gs_app_snapshot_facts (app, icon, &gens, GS_PROVENANCE_CARRIED, TRUE);
+	g_assert_cmpint (facts->meta->rating, ==, gs_app_get_rating (app));
+	gs_store_note_facts (store, app, facts);
+	g_clear_pointer (&facts, gs_app_facts_free);
+	g_assert_true (gs_store_has_meta_from (store, key, app, 1, icon));
+
 	/* facts without the metadata part change nothing of that */
 	facts = gs_app_snapshot_facts (app, icon, &gens, GS_PROVENANCE_CARRIED, FALSE);
 	g_assert_null (facts->meta);

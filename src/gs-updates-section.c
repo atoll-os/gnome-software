@@ -46,6 +46,8 @@ struct _GsUpdatesSection
 	gboolean		 states_changed;	/* a handle notified "state" since the last commit */
 	gboolean		 progress_changed;	/* or "progress" */
 	GPtrArray		*download_watch;	/* (owned) (nullable) (element-type GsApp), during a download */
+	guint			 download_poll_id;	/* reads their progress while it runs */
+	guint			 download_progress;	/* their progress last read */
 	GHashTable		*apps;		/* (owned) GRefString key → (owned) GsApp */
 	GPtrArray		*keys;		/* (owned) (element-type GRefString), the section's keys */
 	GHashTable		*leaving;	/* (owned) (element-type GRefString), keys whose rows are unrevealed */
@@ -583,28 +585,36 @@ _button_cancel_clicked_cb (GsUpdatesSection *self)
 	_update_buttons (self);
 }
 static void _update_progress (GsUpdatesSection *self);
+static guint gs_updates_section_get_progress (GsUpdatesSection *self);
 
-static void
-_download_progress_notify_cb (GsApp            *app,
-			      GParamSpec       *pspec,
-			      GsUpdatesSection *self)
+/* How often the section reads the progress of a download */
+#define DOWNLOAD_POLL_MS 250
+
+static gboolean
+_download_poll_cb (gpointer user_data)
 {
-	_update_progress (self);
+	GsUpdatesSection *self = GS_UPDATES_SECTION (user_data);
+	guint progress = gs_updates_section_get_progress (self);
+
+	if (progress != self->download_progress) {
+		self->download_progress = progress;
+		_update_progress (self);
+	}
+	return G_SOURCE_CONTINUE;
 }
 
 static void
 _stop_download_watch (GsUpdatesSection *self)
 {
-	for (guint i = 0; self->download_watch != NULL && i < self->download_watch->len; i++)
-		g_signal_handlers_disconnect_by_func (g_ptr_array_index (self->download_watch, i),
-						      _download_progress_notify_cb, self);
+	g_clear_handle_id (&self->download_poll_id, g_source_remove);
 	g_clear_pointer (&self->download_watch, g_ptr_array_unref);
 }
 
 /* A download runs outside the store, which knows nothing of its progress:
- * the plugins report it on the objects only. While it runs, the section
- * follows the progress of its apps, their addons and their related apps,
- * as it always did. */
+ * the plugins report it on the objects only, from their threads. While it
+ * runs, the section reads the progress of its apps, their addons and their
+ * related apps a few times a second, rather than listening to the objects,
+ * which notify no one any more. */
 static void
 _start_download_watch (GsUpdatesSection *self)
 {
@@ -621,9 +631,8 @@ _start_download_watch (GsUpdatesSection *self)
 		for (guint j = 0; j < gs_app_list_length (related); j++)
 			g_ptr_array_add (self->download_watch, g_object_ref (gs_app_list_index (related, j)));
 	}
-	for (guint i = 0; i < self->download_watch->len; i++)
-		g_signal_connect_object (g_ptr_array_index (self->download_watch, i), "notify::progress",
-					 G_CALLBACK (_download_progress_notify_cb), self, 0);
+	self->download_progress = gs_updates_section_get_progress (self);
+	self->download_poll_id = g_timeout_add (DOWNLOAD_POLL_MS, _download_poll_cb, self);
 	_update_progress (self);
 }
 

@@ -121,6 +121,124 @@ fixture_teardown (Fixture       *fx,
 	g_hash_table_unref (fx->notified);
 }
 
+/* A quirk the plugin sets or clears, as fwupd's "needs user action" when
+ * the device changed, reaches the handle with the next facts of the app */
+static void
+test_quirk (Fixture       *fx,
+	    gconstpointer  data)
+{
+	GsAppMeta *meta = meta_new ("App", "Does things");
+
+	meta->quirk = GS_APP_QUIRK_NEEDS_USER_ACTION;
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "quirk"), ==, 1);
+	g_assert_true (gs_app_record_has_quirk (gs_app_handle_get_record (fx->handle),
+						GS_APP_QUIRK_NEEDS_USER_ACTION));
+
+	/* the same facts again change nothing */
+	meta = meta_new ("App", "Does things");
+	meta->quirk = GS_APP_QUIRK_NEEDS_USER_ACTION;
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "quirk"), ==, 0);
+
+	post_facts (fx, meta_new ("App", "Does things"), NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "quirk"), ==, 1);
+	g_assert_false (gs_app_record_has_quirk (gs_app_handle_get_record (fx->handle),
+						 GS_APP_QUIRK_NEEDS_USER_ACTION));
+}
+
+/* The relations, the content rating and the URLs reach the handle with the
+ * facts which carry them, and the readers prefer them to the object's */
+static void
+test_dialog_fields (Fixture       *fx,
+		    gconstpointer  data)
+{
+	GsAppMeta *meta = meta_new ("App", "Does things");
+	g_autoptr(AsContentRating) content_rating = as_content_rating_new ();
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App1");
+	g_autoptr(AsContentRating) app_rating = NULL;
+	g_autoptr(GPtrArray) relations = NULL;
+
+	gs_app_set_url (app, AS_URL_KIND_HOMEPAGE, "https://object.example.org");
+	g_assert_cmpstr (gs_app_handle_get_url_or_app (fx->handle, app, AS_URL_KIND_HOMEPAGE), ==,
+			 "https://object.example.org");
+
+	meta->relations = g_ptr_array_new_with_free_func (g_object_unref);
+	g_ptr_array_add (meta->relations, as_relation_new ());
+	meta->content_rating = g_object_ref (content_rating);
+	meta->urls = gs_app_urls_new ();
+	g_ptr_array_index (meta->urls, AS_URL_KIND_HOMEPAGE) = g_ref_string_new ("https://example.org");
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "relations"), ==, 1);
+	g_assert_cmpuint (n_notified (fx, "content-rating"), ==, 1);
+	g_assert_cmpuint (n_notified (fx, "urls"), ==, 1);
+
+	g_assert_cmpstr (gs_app_handle_get_url_or_app (fx->handle, app, AS_URL_KIND_HOMEPAGE), ==,
+			 "https://example.org");
+	app_rating = gs_app_handle_dup_content_rating_or_app (fx->handle, app);
+	g_assert_true (app_rating == content_rating);
+	relations = gs_app_handle_dup_relations_or_app (fx->handle, app);
+	g_assert_cmpuint (relations->len, ==, 1);
+
+	/* facts without them keep them */
+	post_facts (fx, meta_new ("App", "Does other things"), NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "summary"), ==, 1);
+	g_assert_cmpuint (n_notified (fx, "relations"), ==, 0);
+	g_assert_cmpuint (n_notified (fx, "content-rating"), ==, 0);
+	g_assert_cmpuint (n_notified (fx, "urls"), ==, 0);
+}
+
+/* A rating reaches the handle with the facts which carry one, and facts
+ * without one keep it */
+static void
+test_rating (Fixture       *fx,
+	     gconstpointer  data)
+{
+	GsAppMeta *meta = meta_new ("App", "Does things");
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App1");
+
+	g_assert_cmpint (gs_app_handle_get_rating_or_app (fx->handle, app), ==, -1);
+
+	meta->rating = 80;
+	post_facts (fx, meta, NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "rating"), ==, 1);
+	g_assert_cmpint (gs_app_handle_get_rating_or_app (fx->handle, app), ==, 80);
+
+	post_facts (fx, meta_new ("App", "Does things"), NULL);
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "rating"), ==, 0);
+	g_assert_cmpint (gs_app_handle_get_rating_or_app (fx->handle, app), ==, 80);
+}
+
+/* The icons of an app becoming available change no record: the handle of
+ * its key notifies its icons, once per commit, and no other handle does */
+static void
+test_icon_ready (Fixture       *fx,
+		 gconstpointer  data)
+{
+	const GsAppRecord *record = gs_app_handle_get_record (fx->handle);
+	g_autoptr(GRefString) other_key = key_n (2);
+	g_autoptr(GsAppHandle) other = gs_store_get_handle (fx->store, other_key);
+
+	gs_store_post (fx->store, gs_msg_new_icon_ready (fx->key));
+	gs_store_post (fx->store, gs_msg_new_icon_ready (fx->key));
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "icons"), ==, 1);
+	g_assert_cmpuint (g_hash_table_size (fx->notified), ==, 1);
+	g_assert_true (gs_app_handle_get_record (fx->handle) == record);
+
+	/* the icons of another app are that app's handle's */
+	gs_store_post (fx->store, gs_msg_new_icon_ready (other_key));
+	flush (fx);
+	g_assert_cmpuint (n_notified (fx, "icons"), ==, 0);
+}
+
 static void
 test_one_per_key (Fixture       *fx,
 		  gconstpointer  data)
@@ -490,6 +608,10 @@ main (int argc, char **argv)
 	g_test_add ("/app-handle/no-record", Fixture, NULL, fixture_setup, test_no_record, fixture_teardown);
 	g_test_add ("/app-handle/or-app", Fixture, NULL, fixture_setup, test_or_app, fixture_teardown);
 	g_test_add ("/app-handle/need-status", Fixture, NULL, fixture_setup, test_need_status, fixture_teardown);
+	g_test_add ("/app-handle/quirk", Fixture, NULL, fixture_setup, test_quirk, fixture_teardown);
+	g_test_add ("/app-handle/icon-ready", Fixture, NULL, fixture_setup, test_icon_ready, fixture_teardown);
+	g_test_add ("/app-handle/dialog-fields", Fixture, NULL, fixture_setup, test_dialog_fields, fixture_teardown);
+	g_test_add ("/app-handle/rating", Fixture, NULL, fixture_setup, test_rating, fixture_teardown);
 
 	return g_test_run ();
 }

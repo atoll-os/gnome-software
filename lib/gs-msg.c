@@ -480,6 +480,29 @@ gs_msg_new_key_moved (GRefString *from,
 	return msg;
 }
 
+/**
+ * gs_msg_new_icon_ready:
+ * @key: the key of an app
+ *
+ * The icon downloader has the icons of an object of @key on disk, so they
+ * can be drawn now (ARCHITECTURE.md, 9.4). The record does not change: the
+ * handle of @key notifies #GsAppHandle:icons, for the widgets showing the
+ * app to draw them.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_icon_ready (GRefString *key)
+{
+	GsMsg *msg;
+
+	g_return_val_if_fail (key != NULL, NULL);
+
+	msg = msg_new (GS_MSG_ICON_READY, 0, NULL);
+	msg->icon.key = g_ref_string_acquire (key);
+	return msg;
+}
+
 GsMsg *
 gs_msg_ref (GsMsg *msg)
 {
@@ -531,6 +554,9 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_KEY_MOVED:
 		g_clear_pointer (&msg->moved.from, g_ref_string_release);
 		g_clear_pointer (&msg->moved.to, g_ref_string_release);
+		break;
+	case GS_MSG_ICON_READY:
+		g_clear_pointer (&msg->icon.key, g_ref_string_release);
 		break;
 	case GS_MSG_SOURCE_CHANGED:
 	case GS_MSG_REFRESH_STARTED:

@@ -26,9 +26,13 @@
  *
  * The #GsPluginLoader de-duplicates the GsApp instances that are produced by
  * plugins to ensure that there is a single instance of GsApp for each id, making
- * the id the primary key for this object. This ensures that actions triggered on
- * a #GsApp in different parts of gnome-software can be observed by connecting to
- * signals on the #GsApp.
+ * the id the primary key for this object.
+ *
+ * A #GsApp notifies none of its properties: its setters are called from the
+ * plugins' threads, and the views read the store's records of the apps
+ * through #GsAppHandle, which notifies on the main thread when a record
+ * changed (ARCHITECTURE.md, 9.3). An operation reports its progress through
+ * an operation observer (gs_app_add_operation_observer()).
  *
  * Information about other #GsApp objects can be stored in this object, for
  * instance in the gs_app_add_related() method or gs_app_get_history().
@@ -181,7 +185,6 @@ typedef struct
 	gboolean		 mok_key_pending;
 	GPtrArray		*observers;  /* (nullable) (owned) (element-type OperationObserver), under mutex */
 	guint			 next_observer_id;  /* under mutex */
-	GPtrArray		*pending_notify;  /* (nullable) (owned) (element-type GParamSpec), under notify_lock */
 } GsAppPrivate;
 
 typedef enum {
@@ -896,71 +899,6 @@ gs_app_to_string_append (GsApp *app, GString *str)
 	g_string_append_printf (str, "\n");
 }
 
-/* The "notify" signal, looked up once in gs_app_class_init(). */
-static guint notify_signal_id = 0;
-
-/* Guards every app's pending_notify; never held while calling out. */
-static GMutex notify_lock;
-
-/* Emits the property notifications queued for one app since its idle was
- * added, in the order they were first queued. */
-static gboolean
-notify_idle_cb (gpointer data)
-{
-	g_autoptr(GsApp) app = data;
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GPtrArray) pspecs = NULL;
-
-	g_mutex_lock (&notify_lock);
-	pspecs = g_steal_pointer (&priv->pending_notify);
-	g_mutex_unlock (&notify_lock);
-
-	for (guint i = 0; pspecs != NULL && i < pspecs->len; i++)
-		g_object_notify_by_pspec (G_OBJECT (app), g_ptr_array_index (pspecs, i));
-
-	return G_SOURCE_REMOVE;
-}
-
-/* Whether anything listens to @pspec's notifications on @app: a handler of
- * plain "notify" or of "notify::<name>", including property bindings and
- * expression watches, which connect the same way. */
-static gboolean
-has_notify_listener (GsApp *app, GParamSpec *pspec)
-{
-	return g_signal_has_handler_pending (app, notify_signal_id, 0, TRUE) ||
-	       g_signal_has_handler_pending (app, notify_signal_id,
-					     g_param_spec_get_name_quark (pspec), TRUE);
-}
-
-/* Notifies @pspec on the main thread, as the setters are called from worker
- * threads too. The views read handles, not apps (ARCHITECTURE.md, 9.3), so
- * most apps have no listener at all: those queue nothing. The rest queue
- * one idle per app, whatever number of properties change before it runs.
- *
- * A listener connected after the check reads the value the setter already
- * wrote, so it misses nothing it could have shown: the signal lock taken by
- * both the check and the connection orders the two. */
-static void
-gs_app_queue_notify (GsApp *app, GParamSpec *pspec)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	gboolean add_idle;
-
-	if (!has_notify_listener (app, pspec))
-		return;
-
-	g_mutex_lock (&notify_lock);
-	add_idle = (priv->pending_notify == NULL);
-	if (add_idle)
-		priv->pending_notify = g_ptr_array_new ();
-	if (!g_ptr_array_find (priv->pending_notify, pspec, NULL))
-		g_ptr_array_add (priv->pending_notify, pspec);
-	g_mutex_unlock (&notify_lock);
-
-	if (add_idle)
-		g_idle_add (notify_idle_cb, g_object_ref (app));
-}
-
 /**
  * gs_app_get_id:
  * @app: a #GsApp
@@ -1124,7 +1062,6 @@ gs_app_set_special_kind	(GsApp *app, GsAppSpecialKind kind)
 		return;
 	gs_app_set_kind (app, AS_COMPONENT_KIND_GENERIC);
 	priv->special_kind = kind;
-	gs_app_queue_notify (app, obj_props[PROP_SPECIAL_KIND]);
 }
 
 /**
@@ -1232,8 +1169,6 @@ gs_app_set_state_recover (GsApp *app)
 	/* not reported to the operation observer: a recovered state is a
 	 * failed operation, not a finished one */
 	priv->state = priv->state_recover;
-	gs_app_queue_notify (app, obj_props[PROP_STATE]);
-	gs_app_queue_notify (app, obj_props[PROP_SHOW_REVIEWS]);
 }
 
 /* mutex must be held */
@@ -1270,9 +1205,6 @@ gs_app_set_state_internal (GsApp *app, GsAppState state)
 		priv->state_recover = state;
 		break;
 	}
-
-	gs_app_queue_notify (app, obj_props[PROP_STATE]);
-	gs_app_queue_notify (app, obj_props[PROP_SHOW_REVIEWS]);
 
 	return TRUE;
 }
@@ -1507,7 +1439,6 @@ gs_app_set_progress (GsApp *app, guint percentage)
 		percentage = 100;
 	}
 	priv->progress = percentage;
-	gs_app_queue_notify (app, obj_props[PROP_PROGRESS]);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
 	gs_app_report_to_observer (app);
@@ -1534,7 +1465,6 @@ gs_app_set_allow_cancel (GsApp *app, gboolean allow_cancel)
 	if (priv->allow_cancel == allow_cancel)
 		return;
 	priv->allow_cancel = allow_cancel;
-	gs_app_queue_notify (app, obj_props[PROP_CAN_CANCEL_INSTALLATION]);
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
 	gs_app_report_to_observer (app);
@@ -1667,8 +1597,6 @@ gs_app_set_kind (GsApp *app, AsComponentKind kind)
 	}
 
 	priv->kind = kind;
-	gs_app_queue_notify (app, obj_props[PROP_KIND]);
-	gs_app_queue_notify (app, obj_props[PROP_SHOW_REVIEWS]);
 
 	/* no longer valid */
 	priv->unique_id_valid = FALSE;
@@ -1768,8 +1696,7 @@ gs_app_set_name (GsApp *app, GsAppQuality quality, const gchar *name)
 	if (quality < priv->name_quality)
 		return;
 	priv->name_quality = quality;
-	if (g_set_str (&priv->name, name))
-		gs_app_queue_notify (app, obj_props[PROP_NAME]);
+	g_set_str (&priv->name, name);
 }
 
 /**
@@ -2537,8 +2464,7 @@ gs_app_set_content_rating (GsApp *app, AsContentRating *content_rating)
 	g_autoptr(GMutexLocker) locker = NULL;
 	g_return_if_fail (GS_IS_APP (app));
 	locker = g_mutex_locker_new (&priv->mutex);
-	if (g_set_object (&priv->content_rating, content_rating))
-		gs_app_queue_notify (app, obj_props[PROP_CONTENT_RATING]);
+	g_set_object (&priv->content_rating, content_rating);
 }
 
 /**
@@ -2578,10 +2504,6 @@ gs_app_set_runtime (GsApp *app, GsApp *runtime)
 	g_return_if_fail (app != runtime);
 	locker = g_mutex_locker_new (&priv->mutex);
 	g_set_object (&priv->runtime, runtime);
-
-	/* The runtime adds to the main app’s sizes. */
-	gs_app_queue_notify (app, obj_props[PROP_SIZE_DOWNLOAD_DEPENDENCIES_TYPE]);
-	gs_app_queue_notify (app, obj_props[PROP_SIZE_DOWNLOAD_DEPENDENCIES]);
 }
 
 /**
@@ -2694,10 +2616,8 @@ gs_app_ui_versions_populate (GsApp *app)
 	for (i = 0; flags[i] != 0; i++) {
 		priv->version_ui = gs_app_get_ui_version (priv->version, flags[i]);
 		priv->update_version_ui = gs_app_get_ui_version (priv->update_version, flags[i]);
-		if (g_strcmp0 (priv->version_ui, priv->update_version_ui) != 0) {
-			gs_app_queue_notify (app, obj_props[PROP_VERSION]);
+		if (g_strcmp0 (priv->version_ui, priv->update_version_ui) != 0)
 			return;
-		}
 		gs_app_ui_versions_invalidate (app);
 	}
 
@@ -2768,10 +2688,8 @@ gs_app_set_version (GsApp *app, const gchar *version)
 
 	locker = g_mutex_locker_new (&priv->mutex);
 
-	if (g_set_str (&priv->version, version)) {
+	if (g_set_str (&priv->version, version))
 		gs_app_ui_versions_invalidate (app);
-		gs_app_queue_notify (app, obj_props[PROP_VERSION]);
-	}
 }
 
 /**
@@ -2815,8 +2733,7 @@ gs_app_set_summary (GsApp *app, GsAppQuality quality, const gchar *summary)
 	if (quality < priv->summary_quality)
 		return;
 	priv->summary_quality = quality;
-	if (g_set_str (&priv->summary, summary))
-		gs_app_queue_notify (app, obj_props[PROP_SUMMARY]);
+	g_set_str (&priv->summary, summary);
 }
 
 /**
@@ -2907,7 +2824,6 @@ gs_app_set_url (GsApp *app, AsUrlKind kind, const gchar *url)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 	g_autoptr(GMutexLocker) locker = NULL;
-	gboolean changed;
 
 	g_return_if_fail (GS_IS_APP (app));
 
@@ -2918,15 +2834,9 @@ gs_app_set_url (GsApp *app, AsUrlKind kind, const gchar *url)
 						    NULL, g_free);
 
 	if (url != NULL)
-		changed = g_hash_table_insert (priv->urls,
-					       GINT_TO_POINTER (kind),
-					       g_strdup (url));
+		g_hash_table_insert (priv->urls, GINT_TO_POINTER (kind), g_strdup (url));
 	else
-		changed = g_hash_table_remove (priv->urls,
-					       GINT_TO_POINTER (kind));
-
-	if (changed)
-		gs_app_queue_notify (app, obj_props[PROP_URLS]);
+		g_hash_table_remove (priv->urls, GINT_TO_POINTER (kind));
 }
 
 /**
@@ -2972,7 +2882,6 @@ gs_app_set_url_missing (GsApp *app, const gchar *url)
 		return;
 	g_free (priv->url_missing);
 	priv->url_missing = g_strdup (url);
-	gs_app_queue_notify (app, obj_props[PROP_URL_MISSING]);
 }
 
 /**
@@ -3093,8 +3002,7 @@ gs_app_set_license (GsApp *app, GsAppQuality quality, const gchar *license)
 
 	priv->license_is_free = as_license_is_free_license (license);
 
-	if (g_set_str (&priv->license, license))
-		gs_app_queue_notify (app, obj_props[PROP_LICENSE]);
+	g_set_str (&priv->license, license);
 }
 
 /**
@@ -3505,7 +3413,6 @@ gs_app_set_update_version (GsApp *app, const gchar *update_version)
 	g_return_if_fail (GS_IS_APP (app));
 	locker = g_mutex_locker_new (&priv->mutex);
 	gs_app_set_update_version_internal (app, update_version);
-	gs_app_queue_notify (app, obj_props[PROP_VERSION]);
 }
 
 /**
@@ -3865,8 +3772,6 @@ gs_app_set_review_ratings (GsApp              *app,
 	}
 
 	priv->review_ratings_set = (review_ratings != NULL);
-
-	gs_app_queue_notify (app, obj_props[PROP_RATING]);
 }
 
 static gint
@@ -4125,15 +4030,8 @@ gs_app_set_size_download (GsApp      *app,
 	if (size_type != GS_SIZE_TYPE_VALID)
 		size_bytes = 0;
 
-	if (priv->size_download_type != size_type) {
-		priv->size_download_type = size_type;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_DOWNLOAD_TYPE]);
-	}
-
-	if (priv->size_download != size_bytes) {
-		priv->size_download = size_bytes;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_DOWNLOAD]);
-	}
+	priv->size_download_type = size_type;
+	priv->size_download = size_bytes;
 }
 
 /* Add two sizes, accounting for their validity, and checking for overflow. This
@@ -4327,15 +4225,8 @@ gs_app_set_size_installed (GsApp      *app,
 	if (size_type != GS_SIZE_TYPE_VALID)
 		size_bytes = 0;
 
-	if (priv->size_installed_type != size_type) {
-		priv->size_installed_type = size_type;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_INSTALLED_TYPE]);
-	}
-
-	if (priv->size_installed != size_bytes) {
-		priv->size_installed = size_bytes;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_INSTALLED]);
-	}
+	priv->size_installed_type = size_type;
+	priv->size_installed = size_bytes;
 }
 
 static GsSizeType
@@ -4461,15 +4352,8 @@ gs_app_set_size_user_data (GsApp      *app,
 	if (size_type != GS_SIZE_TYPE_VALID)
 		size_bytes = 0;
 
-	if (priv->size_user_data_type != size_type) {
-		priv->size_user_data_type = size_type;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_USER_DATA_TYPE]);
-	}
-
-	if (priv->size_user_data != size_bytes) {
-		priv->size_user_data = size_bytes;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_USER_DATA]);
-	}
+	priv->size_user_data_type = size_type;
+	priv->size_user_data = size_bytes;
 }
 
 /**
@@ -4524,15 +4408,8 @@ gs_app_set_size_cache_data (GsApp      *app,
 	if (size_type != GS_SIZE_TYPE_VALID)
 		size_bytes = 0;
 
-	if (priv->size_cache_data_type != size_type) {
-		priv->size_cache_data_type = size_type;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_CACHE_DATA_TYPE]);
-	}
-
-	if (priv->size_cache_data != size_bytes) {
-		priv->size_cache_data = size_bytes;
-		gs_app_queue_notify (app, obj_props[PROP_SIZE_CACHE_DATA]);
-	}
+	priv->size_cache_data_type = size_type;
+	priv->size_cache_data = size_bytes;
 }
 
 /**
@@ -4777,12 +4654,6 @@ gs_app_add_related (GsApp *app, GsApp *app2)
 		gs_app_set_state_internal (app, GS_APP_STATE_UPDATABLE);
 
 	gs_app_list_add (priv->related, app2);
-
-	/* The related apps add to the main app’s sizes. */
-	gs_app_queue_notify (app, obj_props[PROP_SIZE_DOWNLOAD_DEPENDENCIES_TYPE]);
-	gs_app_queue_notify (app, obj_props[PROP_SIZE_DOWNLOAD_DEPENDENCIES]);
-	gs_app_queue_notify (app, obj_props[PROP_SIZE_INSTALLED_DEPENDENCIES_TYPE]);
-	gs_app_queue_notify (app, obj_props[PROP_SIZE_INSTALLED_DEPENDENCIES]);
 }
 
 /**
@@ -4895,8 +4766,6 @@ gs_app_set_release_date (GsApp *app, guint64 release_date)
 	if (release_date == priv->release_date)
 		return;
 	priv->release_date = release_date;
-
-	gs_app_queue_notify (app, obj_props[PROP_RELEASE_DATE]);
 }
 
 /**
@@ -5219,8 +5088,7 @@ gs_app_set_key_colors (GsApp *app, GArray *key_colors)
 	g_return_if_fail (key_colors != NULL);
 	locker = g_mutex_locker_new (&priv->mutex);
 	priv->user_key_colors = FALSE;
-	if (_g_set_array (&priv->key_colors, key_colors))
-		gs_app_queue_notify (app, obj_props[PROP_KEY_COLORS]);
+	_g_set_array (&priv->key_colors, key_colors);
 }
 
 /**
@@ -5245,7 +5113,6 @@ gs_app_add_key_color (GsApp *app, GdkRGBA *key_color)
 
 	priv->user_key_colors = FALSE;
 	g_array_append_val (priv->key_colors, *key_color);
-	gs_app_queue_notify (app, obj_props[PROP_KEY_COLORS]);
 }
 
 /**
@@ -5589,10 +5456,6 @@ gs_app_add_quirk (GsApp *app, GsAppQuirk quirk)
 
 	locker = g_mutex_locker_new (&priv->mutex);
 	priv->quirk |= quirk;
-
-	gs_app_queue_notify (app, obj_props[PROP_QUIRK]);
-	if (quirk == GS_APP_QUIRK_NOT_REVIEWABLE)
-		gs_app_queue_notify (app, obj_props[PROP_SHOW_REVIEWS]);
 }
 
 /**
@@ -5617,10 +5480,6 @@ gs_app_remove_quirk (GsApp *app, GsAppQuirk quirk)
 
 	locker = g_mutex_locker_new (&priv->mutex);
 	priv->quirk &= ~quirk;
-
-	gs_app_queue_notify (app, obj_props[PROP_QUIRK]);
-	if (quirk == GS_APP_QUIRK_NOT_REVIEWABLE)
-		gs_app_queue_notify (app, obj_props[PROP_SHOW_REVIEWS]);
 }
 
 /**
@@ -6055,7 +5914,6 @@ gs_app_finalize (GObject *object)
 	g_clear_object (&priv->action_screenshot);
 	g_clear_object (&priv->update_permissions);
 	g_clear_object (&priv->permissions);
-	g_clear_pointer (&priv->pending_notify, g_ptr_array_unref);
 
 	G_OBJECT_CLASS (gs_app_parent_class)->finalize (object);
 }
@@ -6069,42 +5927,40 @@ gs_app_class_init (GsAppClass *klass)
 	object_class->get_property = gs_app_get_property;
 	object_class->set_property = gs_app_set_property;
 
-	notify_signal_id = g_signal_lookup ("notify", G_TYPE_OBJECT);
-
 	/**
 	 * GsApp:id:
 	 */
 	obj_props[PROP_ID] = g_param_spec_string ("id", NULL, NULL,
 				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:name:
 	 */
 	obj_props[PROP_NAME] = g_param_spec_string ("name", NULL, NULL,
 				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:version:
 	 */
 	obj_props[PROP_VERSION] = g_param_spec_string ("version", NULL, NULL,
 				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:summary:
 	 */
 	obj_props[PROP_SUMMARY] = g_param_spec_string ("summary", NULL, NULL,
 				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:description:
 	 */
 	obj_props[PROP_DESCRIPTION] = g_param_spec_string ("description", NULL, NULL,
 				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:rating:
@@ -6133,7 +5989,7 @@ gs_app_class_init (GsAppClass *klass)
 				   AS_COMPONENT_KIND_UNKNOWN,
 				   AS_COMPONENT_KIND_LAST,
 				   AS_COMPONENT_KIND_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:special-kind:
@@ -6146,7 +6002,7 @@ gs_app_class_init (GsAppClass *klass)
 	obj_props[PROP_SPECIAL_KIND] = g_param_spec_enum ("special-kind", NULL, NULL,
 					GS_TYPE_APP_SPECIAL_KIND,
 					GS_APP_SPECIAL_KIND_NONE,
-					G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+					G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:state:
@@ -6166,21 +6022,21 @@ gs_app_class_init (GsAppClass *klass)
 	 */
 	obj_props[PROP_PROGRESS] = g_param_spec_uint ("progress", NULL, NULL,
 				   0, GS_APP_PROGRESS_UNKNOWN, GS_APP_PROGRESS_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:allow-cancel:
 	 */
 	obj_props[PROP_CAN_CANCEL_INSTALLATION] =
 		g_param_spec_boolean ("allow-cancel", NULL, NULL, TRUE,
-				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:install-date:
 	 */
 	obj_props[PROP_INSTALL_DATE] = g_param_spec_uint64 ("install-date", NULL, NULL,
 				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:release-date:
@@ -6192,20 +6048,20 @@ gs_app_class_init (GsAppClass *klass)
 	 */
 	obj_props[PROP_RELEASE_DATE] = g_param_spec_uint64 ("release-date", NULL, NULL,
 				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:quirk:
 	 */
 	obj_props[PROP_QUIRK] = g_param_spec_flags ("quirk", NULL, NULL,
 				     GS_TYPE_APP_QUIRK, GS_APP_QUIRK_NONE,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:key-colors:
 	 */
 	obj_props[PROP_KEY_COLORS] = g_param_spec_boxed ("key-colors", NULL, NULL,
-				    G_TYPE_ARRAY, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+				    G_TYPE_ARRAY, G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:urls: (nullable) (element-type AsUrlKind utf8)
@@ -6234,7 +6090,7 @@ gs_app_class_init (GsAppClass *klass)
 	 */
 	obj_props[PROP_URL_MISSING] = g_param_spec_string ("url-missing", NULL, NULL,
 					NULL,
-					G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+					G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:content-rating: (nullable)
@@ -6520,7 +6376,7 @@ gs_app_class_init (GsAppClass *klass)
 	obj_props[PROP_ICONS_STATE] = g_param_spec_enum ("icons-state", NULL, NULL,
 					GS_TYPE_APP_ICONS_STATE,
 					GS_APP_ICONS_STATE_UNKNOWN,
-					G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+					G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsApp:mok-key-pending
@@ -6760,7 +6616,6 @@ gs_app_set_origin_ui (GsApp *app,
 
 	g_free (priv->origin_ui);
 	priv->origin_ui = g_strdup (origin_ui);
-	gs_app_queue_notify (app, obj_props[PROP_ORIGIN_UI]);
 }
 
 /**
@@ -6923,7 +6778,6 @@ gs_app_set_permissions (GsApp *app,
 	g_clear_object (&priv->permissions);
 	if (permissions != NULL)
 		priv->permissions = g_object_ref (permissions);
-	gs_app_queue_notify (app, obj_props[PROP_PERMISSIONS]);
 }
 
 /**
@@ -7131,8 +6985,6 @@ gs_app_add_relation (GsApp      *app,
 	if (priv->relations == NULL)
 		priv->relations = g_ptr_array_new_with_free_func (g_object_unref);
 	g_ptr_array_add (priv->relations, g_object_ref (relation));
-
-	gs_app_queue_notify (app, obj_props[PROP_RELATIONS]);
 }
 
 /**
@@ -7166,8 +7018,6 @@ gs_app_set_relations (GsApp     *app,
 
 	if (relations != NULL)
 		priv->relations = g_ptr_array_ref (relations);
-
-	gs_app_queue_notify (app, obj_props[PROP_RELATIONS]);
 }
 
 /**
@@ -7213,7 +7063,6 @@ gs_app_set_has_translations (GsApp    *app,
 		return;
 
 	priv->has_translations = has_translations;
-	gs_app_queue_notify (app, obj_props[PROP_HAS_TRANSLATIONS]);
 }
 
 /**
@@ -7292,7 +7141,6 @@ gs_app_set_icons_state (GsApp           *app,
 		return;
 
 	priv->icons_state = icons_state;
-	gs_app_queue_notify (app, obj_props[PROP_ICONS_STATE]);
 }
 
 /**
@@ -7373,7 +7221,6 @@ gs_app_set_mok_key_pending (GsApp    *app,
 		return;
 
 	priv->mok_key_pending = mok_key_pending;
-	gs_app_queue_notify (app, obj_props[PROP_MOK_KEY_PENDING]);
 	#else
 	g_return_if_fail (GS_IS_APP (app));
 	#endif
@@ -7467,6 +7314,26 @@ snapshot_meta_unlocked (GsAppPrivate  *priv,
 	meta->release_date = priv->release_date;
 	meta->special_kind = priv->special_kind;
 
+	/* the app may add to its list of relations later: a copy, of the
+	 * same relations, which are never modified once set */
+	if (priv->relations != NULL && priv->relations->len > 0) {
+		meta->relations = g_ptr_array_copy (priv->relations, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+		g_ptr_array_set_free_func (meta->relations, g_object_unref);
+	}
+	if (priv->content_rating != NULL)
+		meta->content_rating = g_object_ref (priv->content_rating);
+	if (priv->urls != NULL && g_hash_table_size (priv->urls) > 0) {
+		GHashTableIter iter;
+		gpointer kind, url;
+
+		meta->urls = gs_app_urls_new ();
+		g_hash_table_iter_init (&iter, priv->urls);
+		while (g_hash_table_iter_next (&iter, &kind, &url)) {
+			if (GPOINTER_TO_INT (kind) >= 0 && GPOINTER_TO_INT (kind) < AS_URL_KIND_LAST)
+				g_ptr_array_index (meta->urls, GPOINTER_TO_INT (kind)) = g_ref_string_new (url);
+		}
+	}
+
 	if (priv->addons != NULL)
 		*out_addons = g_object_ref (priv->addons);
 	if (priv->related != NULL)
@@ -7525,8 +7392,11 @@ gs_app_snapshot_facts (GsApp                      *app,
 	key = g_ref_string_new_intern (priv->unique_id);
 	kind = priv->kind;
 
-	if (with_meta)
+	if (with_meta) {
 		meta = snapshot_meta_unlocked (priv, gens->meta, &addons, &related, &runtime);
+		/* computed from the review ratings; takes no lock */
+		meta->rating = gs_app_get_rating (app);
+	}
 
 	if (gs_app_state_is_presence (priv->state)) {
 		install = gs_app_install_new (gens->install, provenance, priv->state);

@@ -15,11 +15,10 @@
 
 typedef struct {
 	GsApp				*app;
-	guint				 app_notify_idle_id;
+	guint				 refresh_idle_id;
 	GsStore				*store;  /* (owned) (nullable) */
 	GsAppHandle			*handle;  /* (owned) (nullable), of app's key in store */
 	gulong				 handle_notify_id;
-	gboolean			 following_app;  /* reads the object, not the handle */
 } GsAppTilePrivate;
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (GsAppTile, gs_app_tile, GTK_TYPE_FLOW_BOX_CHILD)
@@ -90,13 +89,13 @@ gs_app_tile_get_app (GsAppTile *self)
 }
 
 static gboolean
-gs_app_tile_app_notify_idle_cb (gpointer user_data)
+gs_app_tile_refresh_idle_cb (gpointer user_data)
 {
 	GsAppTile *self = GS_APP_TILE (user_data);
 	GsAppTileClass *klass = GS_APP_TILE_GET_CLASS (self);
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
-	priv->app_notify_idle_id = 0;
+	priv->refresh_idle_id = 0;
 	klass->refresh (self);
 
 	return G_SOURCE_REMOVE;
@@ -108,57 +107,10 @@ gs_app_tile_schedule_refresh (GsAppTile *self)
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
 	/* Already pending, or nothing to refresh */
-	if (priv->app_notify_idle_id != 0 || GS_APP_TILE_GET_CLASS (self)->refresh == NULL)
+	if (priv->refresh_idle_id != 0 || GS_APP_TILE_GET_CLASS (self)->refresh == NULL)
 		return;
 
-	priv->app_notify_idle_id = g_idle_add (gs_app_tile_app_notify_idle_cb, self);
-}
-
-static void gs_app_tile_app_notify_cb (GsApp      *app,
-				       GParamSpec *pspec,
-				       GsAppTile  *self);
-
-/* A tile hears of its app's state and record from the handle once the
- * store knows the app (ARCHITECTURE.md, 9.3), and of the app moving to
- * another key. From the object it hears of its icons being downloaded,
- * which no record says, and, while the store does not know the app, of
- * what the tile shows of it then. */
-static void
-gs_app_tile_connect_app (GsAppTile *self)
-{
-	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-
-	if (priv->app == NULL)
-		return;
-
-	g_signal_handlers_disconnect_by_func (priv->app, gs_app_tile_app_notify_cb, self);
-	g_signal_connect (priv->app, "notify::icons-state",
-			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
-	if (!priv->following_app)
-		return;
-
-	g_signal_connect (priv->app, "notify::state",
-			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
-	g_signal_connect (priv->app, "notify::name",
-			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
-	g_signal_connect (priv->app, "notify::summary",
-			  G_CALLBACK (gs_app_tile_app_notify_cb), self);
-}
-
-/* Whether the tile reads its app's state off the object rather than the
- * handle, as the gs_app_handle_*_or_app() readers do while the store does
- * not know the app; returns whether that changed. */
-static gboolean
-gs_app_tile_follow_app (GsAppTile *self)
-{
-	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-	gboolean follow = !gs_app_handle_is_known (priv->handle);
-
-	if (follow == priv->following_app)
-		return FALSE;
-	priv->following_app = follow;
-	gs_app_tile_connect_app (self);
-	return TRUE;
+	priv->refresh_idle_id = g_idle_add (gs_app_tile_refresh_idle_cb, self);
 }
 
 static void gs_app_tile_show_app (GsAppTile *self,
@@ -166,9 +118,12 @@ static void gs_app_tile_show_app (GsAppTile *self,
 				  gboolean   update_handle);
 static gboolean gs_app_tile_update_handle (GsAppTile *self);
 
-/* gs_app_tile_get_state() is the only thing a tile reads off the handle;
- * progress and actions are filtered to spare a refresh for a property
- * change nothing here shows, unless they made the store know the app.
+/* A tile hears of its app's state and record from the handle
+ * (ARCHITECTURE.md, 9.3), its icons becoming available included
+ * (GS_MSG_ICON_READY); progress and actions are filtered to spare a
+ * refresh for a property change nothing here shows. Until the store knows
+ * the app, the readers show the object's own values, and the handle
+ * notifies when the store learns of it.
  *
  * When the app moved to another key, the tile takes the handle of that
  * key. A tile bound to a key the store had no object for takes the object
@@ -198,11 +153,6 @@ gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_
 		return;
 	}
 
-	if (gs_app_tile_follow_app (self)) {
-		gs_app_tile_schedule_refresh (self);
-		return;
-	}
-
 	if (g_strcmp0 (pspec->name, "progress") == 0 ||
 	    g_strcmp0 (pspec->name, "actions") == 0)
 		return;
@@ -218,20 +168,8 @@ gs_app_tile_update_handle (GsAppTile *self)
 {
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
-	if (!gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
-				   G_CALLBACK (gs_app_tile_handle_notify_cb), self))
-		return FALSE;
-	gs_app_tile_follow_app (self);
-	return TRUE;
-}
-
-static void
-gs_app_tile_app_notify_cb (GsApp *app, GParamSpec *pspec, GsAppTile *self)
-{
-	/* a store which does not know the app yet may know its new key */
-	if (g_strcmp0 (pspec->name, "state") == 0)
-		gs_app_tile_update_handle (self);
-	gs_app_tile_schedule_refresh (self);
+	return gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
+				     G_CALLBACK (gs_app_tile_handle_notify_cb), self);
 }
 
 /**
@@ -328,23 +266,15 @@ gs_app_tile_show_app (GsAppTile *self,
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
 
 	/* cancel pending refresh */
-	g_clear_handle_id (&priv->app_notify_idle_id, g_source_remove);
+	g_clear_handle_id (&priv->refresh_idle_id, g_source_remove);
 
-	/* disconnect old app */
-	if (priv->app != NULL)
-		g_signal_handlers_disconnect_by_func (priv->app, gs_app_tile_app_notify_cb, self);
 	g_set_object (&priv->app, app);
 	if (update_handle)
 		gs_app_tile_update_handle (self);
-	gs_app_tile_follow_app (self);
 
-	if (priv->app != NULL) {
-		gs_app_tile_connect_app (self);
-
-		/* optional refresh */
-		if (klass->refresh != NULL)
-			klass->refresh (self);
-	}
+	/* optional refresh */
+	if (priv->app != NULL && klass->refresh != NULL)
+		klass->refresh (self);
 
 	if (app)
 		gtk_widget_add_css_class (GTK_WIDGET (self), "activatable");
@@ -437,7 +367,7 @@ void
 gs_app_tile_init (GsAppTile *self)
 {
 	GsAppTilePrivate *priv = gs_app_tile_get_instance_private (self);
-	priv->app_notify_idle_id = 0;
+	priv->refresh_idle_id = 0;
 
 	gtk_widget_add_css_class (GTK_WIDGET (self), "card");
 }

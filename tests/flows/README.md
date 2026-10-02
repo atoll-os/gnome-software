@@ -96,7 +96,7 @@ Steps:
 | `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page) |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page) |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
@@ -106,7 +106,7 @@ Steps:
 | `fake network off\|on` | take the network away or give it back |
 | `fake refresh` | run a background check for updates |
 | `fake invalidate-cache` | empty the plugin cache, as Flatpak does |
-| `fake fail next install\|uninstall\|update` | make the next operation fail |
+| `fake fail next install\|uninstall\|update\|upgrade` | make the next operation fail (`upgrade`: the download of a distro upgrade) |
 | `fake fail list-updates on\|off` | make every list of updates fail as cancelled by the plugin (a list job drops the other errors of a plugin), or stop doing so |
 | `fake updatable <id>` | give an installed app an update, silently |
 | `scroll <page> <pixels>\|end` | scroll the visible page |
@@ -122,7 +122,7 @@ number on the Updates tab), `details.buttons`,
 shown), `details.addons` (the addon rows: `id`, `label`, the state label
 or none, `button`, `install` or `remove`, `(off)` while it cannot be
 pressed, and `progress`, `none`, `unknown` or a percentage),
-`installed.stack`, `updates.n_rows`, `search.ids`,
+`installed.stack`, `updates.n_rows`, `updates.upgrade` (the upgrade banner: `visible`, `box`, which is `download`, `downloading`, `install` or `pending`, and `progress`, `none`, `unknown` or a percentage), `search.ids`,
 `category.tiles`, …; a list is compared as its items joined with commas,
 and in `[expect]` a number picks an item of a list, as in
 `extras.rows.0.app.state`)
@@ -192,7 +192,7 @@ behaviour of the switches below; `install_ms`, `uninstall_ms`, `update_ms`
 (duration of an operation), `refine_ms`, `slow_refine_ms` (added when the
 permissions or the data size are asked for), `list_updates_ms`,
 `refresh_ms`, `search_ms` (a search), `category_ms` (the apps of a
-category), `job_tail_ms` (the job goes on after the operation),
+category), `upgrade_ms` (the download of a distro upgrade), `job_tail_ms` (the job goes on after the operation),
 `state_at=op-done|job-end`, `uninstall_progress=none`,
 `new_object_after_op`, `installed_changed_after_op`, `serial_ops`,
 `refresh_cached_after_op`, `refine_state_at_start` (a refine sets the
@@ -202,7 +202,7 @@ installed app has that branch, an available one none, so an install gives
 the app another unique ID), and `generate=<n>` with
 `generate_categories=<list>` for n available apps `org.flows.Tile001` on.
 App groups take `name`, `summary`, `state=available|installed|updatable`,
-`kind=desktop|addon|runtime`, `desktop=false` (no desktop file, so no Open
+`kind=desktop|addon|runtime|os-upgrade` (`os-upgrade`: a distro upgrade, which only the Updates page lists, with its `version=`), `desktop=false` (no desktop file, so no Open
 button), `categories=<list>` (desktop categories, such as
 `Game;ActionGame`), `featured=true` and `curated=true` (found by the
 overview's featured and curated queries; a featured app has a 128 px icon,
@@ -270,6 +270,7 @@ The flows
 | F35 details from a file and a link (real Flatpak) | the details page of a Flatpak bundle, or of an appstream:// link, not shown, shown as failed, or shown with Cancel, as the page loads the app first without a key |
 | F36 install an addon | the row of an addon on the details page not showing its install or its progress, or showing Install again after it |
 | F37 live updates never ask for a restart | a live update, such as every Flatpak update, shown under Requires Restart with Restart & Update while the store has its key but not yet its record; a reboot or a restart-required notification after updating live updates |
+| F38 download a distro upgrade | the upgrade banner not showing the download's progress, a Cancel which does not stop it, or the upgrade not ready to install after it; the download running outside the store's jobs |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

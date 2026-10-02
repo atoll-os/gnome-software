@@ -49,6 +49,10 @@ typedef enum {
 	PROP_KIND,
 	PROP_QUIRK,
 	PROP_PERMISSIONS,
+	PROP_RATING,
+	PROP_RELATIONS,
+	PROP_CONTENT_RATING,
+	PROP_URLS,
 	PROP_MOVED_TO,
 	PROP_NEED,
 } GsAppHandleProperty;
@@ -190,9 +194,18 @@ notify_meta (GsAppHandle     *self,
 		notify (self, PROP_QUIRK);
 
 	/* the sealed permissions object is replaced, never modified in place
-	 * (gs-app-record.c, meta_merge_into()), so a pointer compare is enough */
+	 * (gs-app-record.c, meta_merge_into()), so a pointer compare is enough;
+	 * so are the relations, the content rating and the URLs */
 	if ((old != NULL ? old->permissions : NULL) != (new != NULL ? new->permissions : NULL))
 		notify (self, PROP_PERMISSIONS);
+	if ((old != NULL ? old->rating : -1) != (new != NULL ? new->rating : -1))
+		notify (self, PROP_RATING);
+	if ((old != NULL ? old->relations : NULL) != (new != NULL ? new->relations : NULL))
+		notify (self, PROP_RELATIONS);
+	if ((old != NULL ? old->content_rating : NULL) != (new != NULL ? new->content_rating : NULL))
+		notify (self, PROP_CONTENT_RATING);
+	if ((old != NULL ? old->urls : NULL) != (new != NULL ? new->urls : NULL))
+		notify (self, PROP_URLS);
 }
 
 /* Notifies the install fields which differ between @old and @new. */
@@ -292,6 +305,18 @@ gs_app_handle_get_property (GObject    *object,
 	case PROP_PERMISSIONS:
 		g_value_set_object (value, meta_of (self->record) != NULL ? meta_of (self->record)->permissions : NULL);
 		break;
+	case PROP_RATING:
+		g_value_set_int (value, meta_of (self->record) != NULL ? meta_of (self->record)->rating : -1);
+		break;
+	case PROP_RELATIONS:
+		g_value_set_boxed (value, meta_of (self->record) != NULL ? meta_of (self->record)->relations : NULL);
+		break;
+	case PROP_CONTENT_RATING:
+		g_value_set_object (value, meta_of (self->record) != NULL ? meta_of (self->record)->content_rating : NULL);
+		break;
+	case PROP_URLS:
+		g_value_set_boxed (value, meta_of (self->record) != NULL ? meta_of (self->record)->urls : NULL);
+		break;
 	case PROP_MOVED_TO:
 		g_value_set_string (value, self->moved_to);
 		break;
@@ -360,7 +385,9 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 	 *
 	 * The metadata part's icons: an array shared with the record, never
 	 * modified. Reading the property takes a reference to the array;
-	 * gs_app_handle_get_icons() borrows it.
+	 * gs_app_handle_get_icons() borrows it. It also notifies when the
+	 * icon downloader has the icons of the app on disk, so they can be
+	 * drawn now (%GS_MSG_ICON_READY), although the array is the same.
 	 */
 	obj_props[PROP_ICONS] = g_param_spec_boxed ("icons", NULL, NULL,
 						    G_TYPE_PTR_ARRAY,
@@ -442,6 +469,46 @@ gs_app_handle_class_init (GsAppHandleClass *klass)
 	obj_props[PROP_PERMISSIONS] = g_param_spec_object ("permissions", NULL, NULL,
 							   GS_TYPE_APP_PERMISSIONS,
 							   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:rating:
+	 *
+	 * The metadata part's rating, 0–100 from the review ratings, or -1 if
+	 * unknown.
+	 */
+	obj_props[PROP_RATING] = g_param_spec_int ("rating", NULL, NULL,
+						   -1, 100, -1,
+						   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:relations: (type GPtrArray(AsRelation))
+	 *
+	 * The metadata part's relations, as the hardware an app supports or
+	 * requires; shared with the record, never modified.
+	 */
+	obj_props[PROP_RELATIONS] = g_param_spec_boxed ("relations", NULL, NULL,
+							G_TYPE_PTR_ARRAY,
+							G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:content-rating:
+	 *
+	 * The metadata part's content rating; never modified.
+	 */
+	obj_props[PROP_CONTENT_RATING] = g_param_spec_object ("content-rating", NULL, NULL,
+							      AS_TYPE_CONTENT_RATING,
+							      G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * GsAppHandle:urls: (type GPtrArray(utf8))
+	 *
+	 * The metadata part's URLs, %AS_URL_KIND_LAST of them by #AsUrlKind,
+	 * each nullable, or %NULL without any; shared with the record, never
+	 * modified. gs_app_handle_get_url_or_app() reads one.
+	 */
+	obj_props[PROP_URLS] = g_param_spec_boxed ("urls", NULL, NULL,
+						   G_TYPE_PTR_ARRAY,
+						   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * GsAppHandle:moved-to: (nullable)
@@ -609,6 +676,23 @@ gs_app_handle_set_moved_to (GsAppHandle *self,
 	if (moved_to != NULL)
 		self->moved_to = g_ref_string_acquire (moved_to);
 	notify (self, PROP_MOVED_TO);
+}
+
+/**
+ * gs_app_handle_icons_ready:
+ * @self: a #GsAppHandle
+ *
+ * Notifies #GsAppHandle:icons: the icons of the app can be drawn now. Only
+ * #GsStore calls this, on the main thread, for the keys of the commit's
+ * %GS_MSG_ICON_READY messages.
+ */
+void
+gs_app_handle_icons_ready (GsAppHandle *self)
+{
+	g_return_if_fail (GS_IS_APP_HANDLE (self));
+	g_assert (g_main_context_is_owner (g_main_context_default ()));
+
+	notify (self, PROP_ICONS);
 }
 
 /**
@@ -880,6 +964,93 @@ gs_app_handle_dup_permissions_or_app (GsAppHandle *self,
 	if (meta != NULL && meta->permissions != NULL)
 		return g_object_ref (meta->permissions);
 	return gs_app_dup_permissions (app);
+}
+
+/**
+ * gs_app_handle_get_rating_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ *
+ * The record's rating, once the store has one, or @app's own otherwise
+ * (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: the rating, 0–100, or -1 if unknown
+ */
+gint
+gs_app_handle_get_rating_or_app (GsAppHandle *self,
+				 GsApp       *app)
+{
+	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
+
+	if (meta != NULL && meta->rating >= 0)
+		return meta->rating;
+	return gs_app_get_rating (app);
+}
+
+/**
+ * gs_app_handle_dup_relations_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ *
+ * The record's relations, once the store has them, or @app's own
+ * otherwise (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: (transfer full) (nullable) (element-type AsRelation): the
+ *   relations, never to be modified
+ */
+GPtrArray *
+gs_app_handle_dup_relations_or_app (GsAppHandle *self,
+				    GsApp       *app)
+{
+	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
+
+	if (meta != NULL && meta->relations != NULL)
+		return g_ptr_array_ref (meta->relations);
+	return gs_app_get_relations (app);
+}
+
+/**
+ * gs_app_handle_dup_content_rating_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ *
+ * The record's content rating, once the store has it, or @app's own
+ * otherwise (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: (transfer full) (nullable): the content rating
+ */
+AsContentRating *
+gs_app_handle_dup_content_rating_or_app (GsAppHandle *self,
+					 GsApp       *app)
+{
+	const GsAppMeta *meta = meta_of ((self != NULL) ? self->record : NULL);
+
+	if (meta != NULL && meta->content_rating != NULL)
+		return g_object_ref (meta->content_rating);
+	return gs_app_dup_content_rating (app);
+}
+
+/**
+ * gs_app_handle_get_url_or_app:
+ * @self: (nullable): the #GsAppHandle of @app
+ * @app: a #GsApp
+ * @kind: an #AsUrlKind
+ *
+ * The record's URL of @kind, once the store has read the app's URLs, or
+ * @app's own otherwise (ARCHITECTURE.md, 9.4).
+ *
+ * Returns: (nullable): the URL
+ */
+const gchar *
+gs_app_handle_get_url_or_app (GsAppHandle *self,
+			      GsApp       *app,
+			      AsUrlKind    kind)
+{
+	const GsAppRecord *record = (self != NULL) ? self->record : NULL;
+
+	if (record != NULL && record->meta->urls != NULL)
+		return gs_app_record_get_url (record, kind);
+	return gs_app_get_url (app, kind);
 }
 
 /* A string field of the metadata part, once the store has read it, and

@@ -285,6 +285,105 @@ test_meta_view_fields (void)
 	g_assert_cmpint (r3->meta->special_kind, ==, GS_APP_SPECIAL_KIND_OS_UPDATE);
 }
 
+static GsAppFacts *
+dialog_facts (GPtrArray       *relations,
+	      AsContentRating *content_rating,
+	      const gchar     *homepage)
+{
+	g_autoptr(GRefString) key = test_key ();
+	GsAppMeta *meta = gs_app_meta_new (1);
+
+	if (relations != NULL)
+		meta->relations = g_ptr_array_ref (relations);
+	if (content_rating != NULL)
+		meta->content_rating = g_object_ref (content_rating);
+	if (homepage != NULL) {
+		meta->urls = gs_app_urls_new ();
+		g_ptr_array_index (meta->urls, AS_URL_KIND_HOMEPAGE) = g_ref_string_new (homepage);
+	}
+	return gs_app_facts_new (key, AS_COMPONENT_KIND_DESKTOP_APP, 0, meta, NULL);
+}
+
+/* The fields the context dialogs show: relations, a content rating and URLs
+ * a plugin reported replace the ones there, unset ones keep them, and the
+ * same ones again change nothing */
+static void
+test_meta_dialog_fields (void)
+{
+	GsGens gens = { 1, 0 };
+	g_autoptr(GPtrArray) relations = g_ptr_array_new_with_free_func (g_object_unref);
+	g_autoptr(GPtrArray) same_relations = NULL;
+	g_autoptr(AsContentRating) content_rating = as_content_rating_new ();
+	g_autoptr(GsAppFacts) first = NULL;
+	g_autoptr(GsAppFacts) unset = NULL;
+	g_autoptr(GsAppFacts) again = NULL;
+	g_autoptr(GsAppFacts) other_url = NULL;
+	g_autoptr(GsAppRecord) r1 = NULL;
+	g_autoptr(GsAppRecord) r2 = NULL;
+	g_autoptr(GsAppRecord) r3 = NULL;
+	g_autoptr(GsAppRecord) r4 = NULL;
+
+	g_ptr_array_add (relations, as_relation_new ());
+	/* a snapshot copies the app's list, of the same relations */
+	same_relations = g_ptr_array_copy (relations, (GCopyFunc) (void (*)(void)) g_object_ref, NULL);
+	g_ptr_array_set_free_func (same_relations, g_object_unref);
+
+	first = dialog_facts (relations, content_rating, "https://example.org");
+	unset = dialog_facts (NULL, NULL, NULL);
+	again = dialog_facts (same_relations, content_rating, "https://example.org");
+	other_url = dialog_facts (NULL, NULL, "https://example.com");
+
+	r1 = gs_app_record_merge (NULL, first, &gens);
+	g_assert_true (r1->meta->relations == relations);
+	g_assert_true (r1->meta->content_rating == content_rating);
+	g_assert_cmpstr (gs_app_record_get_url (r1, AS_URL_KIND_HOMEPAGE), ==, "https://example.org");
+	g_assert_null (gs_app_record_get_url (r1, AS_URL_KIND_BUGTRACKER));
+
+	r2 = gs_app_record_merge (r1, unset, &gens);
+	g_assert_true (r2 == r1);
+	r3 = gs_app_record_merge (r2, again, &gens);
+	g_assert_true (r3 == r1);
+
+	r4 = gs_app_record_merge (r3, other_url, &gens);
+	g_assert_true (r4 != r3);
+	g_assert_cmpstr (gs_app_record_get_url (r4, AS_URL_KIND_HOMEPAGE), ==, "https://example.com");
+	/* the other fields are shared */
+	g_assert_true (r4->meta->relations == relations);
+	g_assert_true (r4->meta->content_rating == content_rating);
+}
+
+/* A snapshot takes the app's relations, content rating and URLs, and a
+ * relation the app gets later does not change it */
+static void
+test_snapshot_dialog_fields (void)
+{
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App");
+	g_autoptr(AsContentRating) content_rating = as_content_rating_new ();
+	g_autoptr(AsRelation) relation = as_relation_new ();
+	g_autoptr(AsRelation) later = as_relation_new ();
+	g_autoptr(GsAppFacts) facts = NULL;
+	GsGens gens = { 1, 0 };
+
+	gs_app_set_scope (app, AS_COMPONENT_SCOPE_SYSTEM);
+	gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_FLATPAK);
+	gs_app_set_origin (app, "flathub");
+	gs_app_set_branch (app, "stable");
+	gs_app_set_content_rating (app, content_rating);
+	gs_app_add_relation (app, relation);
+	gs_app_set_url (app, AS_URL_KIND_DONATION, "https://example.org/donate");
+
+	facts = gs_app_snapshot_facts (app, GS_PLUGIN_REFINE_REQUIRE_FLAGS_URL, &gens,
+				       GS_PROVENANCE_CARRIED, TRUE);
+	g_assert_nonnull (facts);
+	g_assert_true (facts->have & GS_PLUGIN_REFINE_REQUIRE_FLAGS_URL);
+	g_assert_true (facts->meta->content_rating == content_rating);
+	g_assert_cmpuint (facts->meta->relations->len, ==, 1);
+	g_assert_cmpstr (g_ptr_array_index (facts->meta->urls, AS_URL_KIND_DONATION), ==, "https://example.org/donate");
+
+	gs_app_add_relation (app, later);
+	g_assert_cmpuint (facts->meta->relations->len, ==, 1);
+}
+
 static void
 test_kind_rank (void)
 {
@@ -391,6 +490,8 @@ main (int argc, char **argv)
 	g_test_add_func ("/app-record/meta/stale-dropped", test_meta_stale_dropped);
 	g_test_add_func ("/app-record/parts-shared", test_parts_shared);
 	g_test_add_func ("/app-record/meta/view-fields", test_meta_view_fields);
+	g_test_add_func ("/app-record/meta/dialog-fields", test_meta_dialog_fields);
+	g_test_add_func ("/app-record/snapshot/dialog-fields", test_snapshot_dialog_fields);
 	g_test_add_func ("/app-record/kind-rank", test_kind_rank);
 	g_test_add_func ("/app-record/sort-keys/memoised", test_sort_keys_memoised);
 	g_test_add_func ("/app-record/sort-keys/compare-kind", test_sort_keys_compare_kind);

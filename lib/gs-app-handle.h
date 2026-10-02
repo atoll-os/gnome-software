@@ -80,6 +80,18 @@ GsSizeType		 gs_app_handle_get_size_download_dependencies_or_app
 							(GsAppHandle		*self,
 							 GsApp			*app,
 							 guint64		*out_size);
+gint			 gs_app_handle_get_rating_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+GPtrArray		*gs_app_handle_dup_relations_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+AsContentRating		*gs_app_handle_dup_content_rating_or_app
+							(GsAppHandle		*self,
+							 GsApp			*app);
+const gchar		*gs_app_handle_get_url_or_app	(GsAppHandle		*self,
+							 GsApp			*app,
+							 AsUrlKind		 kind);
 GsAppPermissions	*gs_app_handle_dup_permissions_or_app
 							(GsAppHandle		*self,
 							 GsApp			*app);
@@ -120,6 +132,7 @@ void			 gs_app_handle_update		(GsAppHandle		*self,
 							 const GsOpState	*op);
 void			 gs_app_handle_set_moved_to	(GsAppHandle		*self,
 							 GRefString		*moved_to);
+void			 gs_app_handle_icons_ready	(GsAppHandle		*self);
 void			 gs_app_handle_set_need		(GsAppHandle		*self,
 							 const GsNeedEntry	*need);
 

@@ -256,14 +256,19 @@ gs_plugins_flatpak_repo_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpint (gs_app_get_progress (app), ==, GS_APP_PROGRESS_UNKNOWN);
 }
 
+/* The operation observer (ARCHITECTURE.md, 7.3): called on the thread
+ * which runs the operation, as a #GsApp notifies nothing */
 static void
-progress_notify_cb (GObject *obj, GParamSpec *pspec, gpointer user_data)
+progress_observer_cb (GsApp      *app,
+		      GsAppState  state,
+		      guint       progress,
+		      gboolean    allow_cancel,
+		      gpointer    user_data)
 {
-	gboolean *seen_unknown = user_data;
-	GsApp *app = GS_APP (obj);
+	gint *seen_unknown = user_data;
 
-	if (gs_app_get_progress (app) == GS_APP_PROGRESS_UNKNOWN)
-		*seen_unknown = TRUE;
+	if (progress == GS_APP_PROGRESS_UNKNOWN)
+		g_atomic_int_set (seen_unknown, TRUE);
 }
 
 static void
@@ -306,8 +311,8 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	g_autoptr(GsPluginJob) plugin_job_manage_repository2 = NULL;
 	g_autoptr(GsPluginJob) plugin_job_uninstall_apps3 = NULL;
 	g_autoptr(GsPluginJob) plugin_job_manage_repository3 = NULL;
-	gulong signal_id;
-	gboolean seen_unknown;
+	guint observer_id;
+	gint seen_unknown;
 	GsPlugin *plugin;
 	g_autoptr(GsAppQuery) query = NULL;
 	const gchar *keywords[2] = { NULL, };
@@ -534,25 +539,22 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	/* install again, to check whether the progress gets initialized;
 	 * since installation happens in another thread, we have to monitor all
 	 * changes to the progress and see if we see the one we want */
-	seen_unknown = (gs_app_get_progress (app) == GS_APP_PROGRESS_UNKNOWN);
-	signal_id = g_signal_connect (app, "notify::progress",
-				      G_CALLBACK (progress_notify_cb), &seen_unknown);
+	seen_unknown = FALSE;
+	observer_id = gs_app_add_operation_observer (app, progress_observer_cb, &seen_unknown, NULL);
 
 	plugin_job_install_apps2 = gs_plugin_job_install_apps_new (list,
 								   GS_PLUGIN_INSTALL_APPS_FLAGS_NONE);
 	ret = gs_plugin_loader_job_process (plugin_loader, plugin_job_install_apps2, NULL, &error);
 
 	/* progress should be set to unknown right before installing */
-	while (!seen_unknown)
-		g_main_context_iteration (NULL, TRUE);
-	g_assert_true (seen_unknown);
+	g_assert_true (g_atomic_int_get (&seen_unknown));
 	g_assert_no_error (error);
 	g_assert_true (ret);
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
 	g_assert_cmpstr (gs_app_get_version (app), ==, "1.2.3");
 	g_assert_true (gs_app_get_progress (app) == GS_APP_PROGRESS_UNKNOWN ||
 		       gs_app_get_progress (app) == 100);
-	g_signal_handler_disconnect (app, signal_id);
+	gs_app_remove_operation_observer (app, observer_id);
 
 	/* remove the application */
 	plugin_job_uninstall_apps2 = gs_plugin_job_uninstall_apps_new (list, GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE);
@@ -695,25 +697,26 @@ gs_plugins_flatpak_app_missing_runtime_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpint (gs_app_get_state (app_source), ==, GS_APP_STATE_UNAVAILABLE);
 }
 
-static void
-update_app_progress_notify_cb (GsApp *app, GParamSpec *pspec, gpointer user_data)
-{
-	g_debug ("progress now %u%%", gs_app_get_progress (app));
-	if (user_data != NULL) {
-		guint *tmp = (guint *) user_data;
-		(*tmp)++;
-	}
-}
+typedef struct {
+	gint	 got_progress_installing;  /* atomic */
+	gint	 progress_cnt;  /* atomic */
+} UpdateObserved;
 
+/* The operation observer (ARCHITECTURE.md, 7.3): called on the thread
+ * which runs the update, as a #GsApp notifies nothing */
 static void
-update_app_state_notify_cb (GsApp *app, GParamSpec *pspec, gpointer user_data)
+update_app_observer_cb (GsApp      *app,
+			GsAppState  state,
+			guint       progress,
+			gboolean    allow_cancel,
+			gpointer    user_data)
 {
-	GsAppState state = gs_app_get_state (app);
-	g_debug ("state now %s", gs_app_state_to_string (state));
-	if (state == GS_APP_STATE_INSTALLING) {
-		gboolean *tmp = (gboolean *) user_data;
-		*tmp = TRUE;
-	}
+	UpdateObserved *observed = user_data;
+
+	g_debug ("state now %s, progress %u%%", gs_app_state_to_string (state), progress);
+	if (state == GS_APP_STATE_INSTALLING)
+		g_atomic_int_set (&observed->got_progress_installing, TRUE);
+	g_atomic_int_inc (&observed->progress_cnt);
 }
 
 static gboolean
@@ -1444,13 +1447,11 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 	GsApp *app;
 	GsApp *app_tmp;
 	GsApp *runtime;
-	gboolean got_progress_installing = FALSE;
+	UpdateObserved observed = { FALSE, 0 };
 	gboolean ret;
-	guint notify_progress_id;
-	guint notify_state_id;
+	guint observer_id;
 	guint pending_app_changed_cnt = 0;
 	guint pending_apps_changed_id;
-	guint progress_cnt = 0;
 	guint updates_changed_cnt = 0;
 	guint updates_changed_id;
 	g_autofree gchar *repodir1_fn = NULL;
@@ -1618,14 +1619,7 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 		g_signal_connect (plugin, "updates-changed",
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
 				  &updates_changed_cnt);
-	notify_state_id =
-		g_signal_connect (app, "notify::state",
-				  G_CALLBACK (update_app_state_notify_cb),
-				  &got_progress_installing);
-	notify_progress_id =
-		g_signal_connect (app, "notify::progress",
-				  G_CALLBACK (update_app_progress_notify_cb),
-				  &progress_cnt);
+	observer_id = gs_app_add_operation_observer (app, update_app_observer_cb, &observed, NULL);
 
 	/* use a mainloop so we get the events in the default context */
 	update_apps_list = gs_app_list_new ();
@@ -1643,8 +1637,8 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_update_details_markup (app), ==, NULL);
 	g_assert_true (gs_app_get_progress (app) == GS_APP_PROGRESS_UNKNOWN ||
 		       gs_app_get_progress (app) == 100);
-	g_assert_true (got_progress_installing);
-	//g_assert_cmpint (progress_cnt, >, 20); //FIXME: bug in OSTree
+	g_assert_true (g_atomic_int_get (&observed.got_progress_installing));
+	//g_assert_cmpint (g_atomic_int_get (&observed.progress_cnt), >, 20); //FIXME: bug in OSTree
 	g_assert_cmpint (pending_app_changed_cnt, ==, 0);
 	g_assert_cmpint (updates_changed_cnt, ==, 1);
 
@@ -1659,8 +1653,7 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 	/* no longer care */
 	g_signal_handler_disconnect (plugin_loader, pending_apps_changed_id);
 	g_signal_handler_disconnect (plugin, updates_changed_id);
-	g_signal_handler_disconnect (app, notify_state_id);
-	g_signal_handler_disconnect (app, notify_progress_id);
+	gs_app_remove_operation_observer (app, observer_id);
 
 	/* remove the app */
 	plugin_job_uninstall_apps = gs_plugin_job_uninstall_apps_new (update_apps_list, GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE);
@@ -1706,13 +1699,11 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	GsApp *app;
 	GsApp *runtime;
 	GsApp *app_tmp;
-	gboolean got_progress_installing = FALSE;
+	UpdateObserved observed = { FALSE, 0 };
 	gboolean ret;
-	guint notify_progress_id;
-	guint notify_state_id;
+	guint observer_id;
 	guint pending_app_changed_cnt = 0;
 	guint pending_apps_changed_id;
-	guint progress_cnt = 0;
 	guint updates_changed_cnt = 0;
 	guint updates_changed_id;
 	g_autofree gchar *repodir1_fn = NULL;
@@ -1873,14 +1864,7 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 		g_signal_connect (plugin, "updates-changed",
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
 				  &updates_changed_cnt);
-	notify_state_id =
-		g_signal_connect (app, "notify::state",
-				  G_CALLBACK (update_app_state_notify_cb),
-				  &got_progress_installing);
-	notify_progress_id =
-		g_signal_connect (app, "notify::progress",
-				  G_CALLBACK (update_app_progress_notify_cb),
-				  &progress_cnt);
+	observer_id = gs_app_add_operation_observer (app, update_app_observer_cb, &observed, NULL);
 
 	/* use a mainloop so we get the events in the default context */
 	update_apps_list = gs_app_list_new ();
@@ -1895,7 +1879,7 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
 	g_assert_cmpstr (gs_app_get_version (app), ==, "1.2.3");
-	g_assert_true (got_progress_installing);
+	g_assert_true (g_atomic_int_get (&observed.got_progress_installing));
 	g_assert_cmpint (pending_app_changed_cnt, ==, 0);
 
 	/* The install refreshes GsApp-s cache, thus re-get the extension */
@@ -1913,8 +1897,7 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	/* no longer care */
 	g_signal_handler_disconnect (plugin_loader, pending_apps_changed_id);
 	g_signal_handler_disconnect (plugin, updates_changed_id);
-	g_signal_handler_disconnect (app, notify_state_id);
-	g_signal_handler_disconnect (app, notify_progress_id);
+	gs_app_remove_operation_observer (app, observer_id);
 
 	/* Reload the 'app', as it could change due to repo change */
 	keywords[0] = "Bingo";

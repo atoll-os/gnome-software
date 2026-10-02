@@ -13,11 +13,19 @@
 #include <stdlib.h>
 
 #include "gs-upgrade-banner.h"
+#include "gs-app-handle.h"
 #include "gs-common.h"
+#ifdef ENABLE_UI_TRACE
+#include "gs-ui-trace.h"
+#endif
 
 typedef struct
 {
 	GsApp		*app;
+	GsStore		*store;  /* (owned) (nullable) */
+	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
+	gulong		 handle_notify_id;
+	gboolean	 triggering;  /* the page prepares the upgrade's install */
 
 	GtkWidget	*box_upgrades_info;
 	GtkWidget	*box_upgrades_download;
@@ -78,9 +86,17 @@ gs_upgrade_banner_refresh (GsUpgradeBanner *self)
 	guint percentage;
 	GsSizeType size_download_type;
 	guint64 size_download_bytes;
+	GsAppState state;
 
 	if (priv->app == NULL)
 		return;
+
+	/* the store's state and progress: the download is one of its jobs
+	 * (ARCHITECTURE.md, 8.1). While the page prepares the install, the
+	 * upgrade shows as pending, as the plugins set it for that time. */
+	state = gs_app_handle_state_to_show (priv->handle, priv->app);
+	if (priv->triggering)
+		state = GS_APP_STATE_PENDING_INSTALL;
 
 	version = gs_app_get_version (priv->app);
 
@@ -104,7 +120,7 @@ gs_upgrade_banner_refresh (GsUpgradeBanner *self)
 	 * UPDATABLE (packages are downloaded and upgrade is ready to go)
 	 * PENDING_INSTALL (upgrade is preparing, will ask to reboot when finished)
 	 */
-	switch (gs_app_get_state (priv->app)) {
+	switch (state) {
 	case GS_APP_STATE_AVAILABLE:
 	case GS_APP_STATE_QUEUED_FOR_INSTALL:
 		gtk_widget_set_visible (priv->box_upgrades_download, TRUE);
@@ -133,14 +149,14 @@ gs_upgrade_banner_refresh (GsUpgradeBanner *self)
 		break;
 	default:
 		g_critical ("Unexpected app state ‘%s’ of app ‘%s’",
-			    gs_app_state_to_string (gs_app_get_state (priv->app)),
+			    gs_app_state_to_string (state),
 			    gs_app_get_unique_id (priv->app));
 		break;
 	}
 
 	/* Hide the upgrade box until the app state is known. */
 	gtk_widget_set_visible (GTK_WIDGET (self),
-				(gs_app_get_state (priv->app) != GS_APP_STATE_UNKNOWN));
+				(state != GS_APP_STATE_UNKNOWN));
 
 	/* Refresh the summary if we got anything better than the default blurb */
 	summary = gs_app_get_summary (priv->app);
@@ -169,10 +185,10 @@ gs_upgrade_banner_refresh (GsUpgradeBanner *self)
 	}
 
 	/* do a fill bar for the current progress */
-	switch (gs_app_get_state (priv->app)) {
+	switch (state) {
 	case GS_APP_STATE_INSTALLING:
 	case GS_APP_STATE_DOWNLOADING:
-		percentage = gs_app_get_progress (priv->app);
+		percentage = gs_app_handle_progress_to_show (priv->handle, priv->app);
 		if (percentage == GS_APP_PROGRESS_UNKNOWN) {
 			if (priv->progress_pulse_id == 0)
 				priv->progress_pulse_id = g_timeout_add (50, _pulse_cb, self);
@@ -228,16 +244,31 @@ schedule_app_refresh (GsUpgradeBanner *self)
 	g_idle_add (app_refresh_idle, g_object_ref (self));
 }
 
+/* The handle's state and progress are what the banner follows; when the
+ * upgrade moved to another key, it takes the handle of that key. */
 static void
-app_state_changed (GsApp *app, GParamSpec *pspec, GsUpgradeBanner *self)
+handle_notify_cb (GObject    *object,
+		  GParamSpec *pspec,
+		  gpointer    user_data)
 {
+	GsUpgradeBanner *self = GS_UPGRADE_BANNER (user_data);
+	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
+
+	if (g_strcmp0 (pspec->name, "moved-to") == 0)
+		gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
+				      G_CALLBACK (handle_notify_cb), self);
 	schedule_app_refresh (self);
 }
 
 static void
-app_progress_changed (GsApp *app, GParamSpec *pspec, GsUpgradeBanner *self)
+gs_upgrade_banner_clear_handle (GsUpgradeBanner *self)
 {
-	schedule_app_refresh (self);
+	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
+
+	if (priv->handle == NULL)
+		return;
+	g_clear_signal_handler (&priv->handle_notify_id, priv->handle);
+	g_clear_object (&priv->handle);
 }
 
 static void
@@ -268,25 +299,62 @@ gs_upgrade_banner_set_app (GsUpgradeBanner *self, GsApp *app)
 	g_return_if_fail (GS_IS_UPGRADE_BANNER (self));
 	g_return_if_fail (GS_IS_APP (app) || app == NULL);
 
-	if (priv->app) {
-		g_signal_handlers_disconnect_by_func (priv->app, app_state_changed, self);
-		g_signal_handlers_disconnect_by_func (priv->app, app_progress_changed, self);
-	}
-
+	gs_upgrade_banner_clear_handle (self);
 	g_set_object (&priv->app, app);
 	if (!app)
 		return;
 
-	g_signal_connect (priv->app, "notify::state",
-			  G_CALLBACK (app_state_changed), self);
-	g_signal_connect (priv->app, "notify::progress",
-	                  G_CALLBACK (app_progress_changed), self);
+	if (priv->store != NULL)
+		gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
+				      G_CALLBACK (handle_notify_cb), self);
 
 	/* perhaps set custom css */
 	css = gs_app_get_metadata_item (app, "GnomeSoftware::UpgradeBanner-css");
 	modified_css = gs_utils_set_key_colors_in_css (css, app);
 	gs_utils_widget_set_css (priv->box_upgrades_info, &priv->banner_provider, modified_css);
 
+	gs_upgrade_banner_refresh (self);
+}
+
+/**
+ * gs_upgrade_banner_set_store:
+ * @self: a #GsUpgradeBanner
+ * @store: the store whose handle of the upgrade the banner follows
+ *
+ * Call before gs_upgrade_banner_set_app(): the banner shows the state and
+ * the progress the store has for its upgrade (ARCHITECTURE.md, 9.3).
+ */
+void
+gs_upgrade_banner_set_store (GsUpgradeBanner *self,
+			     GsStore         *store)
+{
+	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_UPGRADE_BANNER (self));
+	g_return_if_fail (GS_IS_STORE (store));
+
+	g_set_object (&priv->store, store);
+}
+
+/**
+ * gs_upgrade_banner_set_triggering:
+ * @self: a #GsUpgradeBanner
+ * @triggering: whether the page prepares the install of the upgrade
+ *
+ * The preparation is no job of the store: the page says when it runs, and
+ * the banner shows the upgrade as pending meanwhile.
+ */
+void
+gs_upgrade_banner_set_triggering (GsUpgradeBanner *self,
+				  gboolean         triggering)
+{
+	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
+
+	g_return_if_fail (GS_IS_UPGRADE_BANNER (self));
+
+	if (priv->triggering == triggering)
+		return;
+	priv->triggering = triggering;
 	gs_upgrade_banner_refresh (self);
 }
 
@@ -308,12 +376,9 @@ gs_upgrade_banner_dispose (GObject *object)
 
 	stop_progress_pulsing (self);
 
-	if (priv->app) {
-		g_signal_handlers_disconnect_by_func (priv->app, app_state_changed, self);
-		g_signal_handlers_disconnect_by_func (priv->app, app_progress_changed, self);
-	}
-
+	gs_upgrade_banner_clear_handle (self);
 	g_clear_object (&priv->app);
+	g_clear_object (&priv->store);
 	g_clear_object (&priv->banner_provider);
 
 	G_OBJECT_CLASS (gs_upgrade_banner_parent_class)->dispose (object);
@@ -418,3 +483,51 @@ gs_upgrade_banner_new (void)
 			     NULL);
 	return GTK_WIDGET (self);
 }
+
+#ifdef ENABLE_UI_TRACE
+/* What the banner shows, for the UI trace of the flow tests: whether it is
+ * visible, which of its boxes (download, downloading, install, pending)
+ * and the progress of a download, none, unknown or a percentage */
+void
+gs_upgrade_banner_describe_ui (GsUpgradeBanner *self,
+			       JsonBuilder     *builder)
+{
+	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
+	const gchar *box = "none";
+	g_autofree gchar *progress = NULL;
+
+	if (gtk_widget_get_visible (priv->box_upgrades_download))
+		box = "download";
+	else if (gtk_widget_get_visible (priv->box_upgrades_downloading))
+		box = "downloading";
+	else if (gtk_widget_get_visible (priv->box_upgrades_install))
+		box = gtk_widget_get_visible (priv->button_upgrades_install) ? "install" : "pending";
+
+	if (g_str_equal (box, "downloading"))
+		progress = (priv->progress_pulse_id != 0) ? g_strdup ("unknown") :
+			   g_strdup_printf ("%.0f", 100 * gtk_progress_bar_get_fraction (GTK_PROGRESS_BAR (priv->progressbar)));
+	else
+		progress = g_strdup ("none");
+
+	json_builder_set_member_name (builder, "visible");
+	json_builder_add_boolean_value (builder, gtk_widget_get_visible (GTK_WIDGET (self)) && priv->app != NULL);
+	json_builder_set_member_name (builder, "box");
+	json_builder_add_string_value (builder, box);
+	json_builder_set_member_name (builder, "progress");
+	json_builder_add_string_value (builder, progress);
+}
+
+/* Presses the Download or the Cancel button of the banner, as a user does */
+gboolean
+gs_upgrade_banner_click_ui (GsUpgradeBanner *self,
+			    const gchar     *button)
+{
+	GsUpgradeBannerPrivate *priv = gs_upgrade_banner_get_instance_private (self);
+
+	if (g_strcmp0 (button, "download") == 0)
+		return gs_ui_trace_click (priv->button_upgrades_download);
+	if (g_strcmp0 (button, "cancel") == 0)
+		return gs_ui_trace_click (priv->button_upgrades_cancel);
+	return FALSE;
+}
+#endif  /* ENABLE_UI_TRACE */

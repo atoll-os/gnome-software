@@ -25,7 +25,6 @@ typedef struct
 	GsStore		*store;  /* (owned) (nullable) */
 	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in store */
 	gulong		 handle_notify_id;
-	gboolean	 following_app;  /* reads the object, not the handle */
 	GtkWidget	*image;
 	GtkWidget	*name_box;
 	GtkWidget	*name_label;
@@ -419,6 +418,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 	const gchar *tmp;
 	gboolean missing_search_result;
 	gboolean is_markup = FALSE;
+	gint rating;
 	guint64 size_installed_bytes = 0;
 	GsSizeType size_installed_type = GS_SIZE_TYPE_UNKNOWN;
 	g_autoptr(GIcon) icon = NULL;
@@ -559,14 +559,14 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 		gtk_widget_set_visible (priv->star, FALSE);
 	} else {
 		gtk_widget_set_visible (priv->version_box, FALSE);
-		if (missing_search_result || gs_app_get_rating (priv->app) <= 0 ||
+		rating = gs_app_handle_get_rating_or_app (priv->handle, priv->app);
+		if (missing_search_result || rating <= 0 ||
 		    !priv->show_rating || !gs_app_get_show_reviews (priv->app)) {
 			gtk_widget_set_visible (priv->star, FALSE);
 		} else {
 			gtk_widget_set_visible (priv->star, TRUE);
 			gtk_widget_set_sensitive (priv->star, FALSE);
-			gs_star_widget_set_rating (GS_STAR_WIDGET (priv->star),
-						   gs_app_get_rating (priv->app));
+			gs_star_widget_set_rating (GS_STAR_WIDGET (priv->star), rating);
 		}
 	}
 
@@ -846,64 +846,14 @@ gs_app_row_schedule_refresh (GsAppRow *app_row)
 }
 
 static gboolean gs_app_row_update_handle (GsAppRow *app_row);
-static void gs_app_row_notify_props_changed_cb (GsApp      *app,
-						GParamSpec *pspec,
-						GsAppRow   *app_row);
-
-/* A row hears of its app's state, progress, actions and record from the
- * handle once the store knows the app (ARCHITECTURE.md, 9.3), and of the
- * app moving to another key. From the object it hears of the rating, which
- * no record holds, and, while the store does not know the app, as in the
- * dialogs which show apps no store knows, of what it shows. */
-static void
-gs_app_row_connect_app (GsAppRow *app_row)
-{
-	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
-
-	if (priv->app == NULL)
-		return;
-
-	g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
-	g_signal_connect_object (priv->app, "notify::rating",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	if (!priv->following_app)
-		return;
-
-	g_signal_connect_object (priv->app, "notify::state",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::show-reviews",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::progress",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-	g_signal_connect_object (priv->app, "notify::allow-cancel",
-				 G_CALLBACK (gs_app_row_notify_props_changed_cb),
-				 app_row, 0);
-}
-
-/* Whether the row reads its app's state and progress off the object rather
- * than the handle, as gs_app_handle_state_to_show() does while the store
- * does not know the app; returns whether that changed. */
-static gboolean
-gs_app_row_follow_app (GsAppRow *app_row)
-{
-	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
-	gboolean follow = !gs_app_handle_is_known (priv->handle);
-
-	if (follow == priv->following_app)
-		return FALSE;
-	priv->following_app = follow;
-	gs_app_row_connect_app (app_row);
-	return TRUE;
-}
 
 /* The row reads "state" and "progress" off the handle (gs_app_row_get_state(),
- * the progress bar below); "actions" is never read, so it is filtered to
- * spare a refresh for a property change nothing here shows, unless it made
- * the store know the app.
+ * the progress bar below), and its record, the rating included
+ * (ARCHITECTURE.md, 9.3); "actions" is never read, so it is filtered to
+ * spare a refresh for a property change nothing here shows. Until the
+ * store knows the app, as in the dialogs which show apps no store knows,
+ * the readers show the object's own values, and the handle notifies when
+ * the store learns of it.
  *
  * When the app moved to another key, the row takes the handle of that key;
  * the object of the old key is not one to swap in then.
@@ -924,11 +874,6 @@ gs_app_row_handle_notify_cb (GObject    *object,
 	if (g_strcmp0 (pspec->name, "moved-to") == 0) {
 		if (gs_app_row_update_handle (app_row))
 			gs_app_row_schedule_refresh (app_row);
-		return;
-	}
-
-	if (gs_app_row_follow_app (app_row)) {
-		gs_app_row_schedule_refresh (app_row);
 		return;
 	}
 
@@ -954,22 +899,8 @@ gs_app_row_update_handle (GsAppRow *app_row)
 {
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
 
-	if (!gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
-				   G_CALLBACK (gs_app_row_handle_notify_cb), app_row))
-		return FALSE;
-	gs_app_row_follow_app (app_row);
-	return TRUE;
-}
-
-static void
-gs_app_row_notify_props_changed_cb (GsApp      *app,
-				    GParamSpec *pspec,
-				    GsAppRow   *app_row)
-{
-	/* a store which does not know the app yet may know its new key */
-	if (g_strcmp0 (pspec->name, "state") == 0)
-		gs_app_row_update_handle (app_row);
-	gs_app_row_schedule_refresh (app_row);
+	return gs_store_bind_handle (priv->store, priv->app, &priv->handle, &priv->handle_notify_id,
+				     G_CALLBACK (gs_app_row_handle_notify_cb), app_row);
 }
 
 /**
@@ -995,18 +926,14 @@ gs_app_row_set_app (GsAppRow *app_row, GsApp *app)
 	if (priv->app == app)
 		return;
 
-	if (priv->app != NULL)
-		g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
 	g_set_object (&priv->app, app);
 
 	g_object_notify_by_pspec (G_OBJECT (app_row), obj_props[PROP_APP]);
 
 	gs_app_row_update_handle (app_row);
-	gs_app_row_follow_app (app_row);
 	if (priv->app == NULL)
 		return;
 
-	gs_app_row_connect_app (app_row);
 	gs_app_row_schedule_refresh (app_row);
 }
 
@@ -1122,9 +1049,6 @@ gs_app_row_dispose (GObject *object)
 {
 	GsAppRow *app_row = GS_APP_ROW (object);
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
-
-	if (priv->app)
-		g_signal_handlers_disconnect_by_func (priv->app, gs_app_row_notify_props_changed_cb, app_row);
 
 	if (priv->handle != NULL)
 		g_clear_signal_handler (&priv->handle_notify_id, priv->handle);

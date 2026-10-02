@@ -1342,6 +1342,7 @@ notify_setup_complete (GsPluginLoader *plugin_loader)
 	/* Currently a 160px icon is needed for #GsFeatureTile, at most.
 	   Scaling is applied inside the downloader. */
 	plugin_loader->icon_downloader = gs_icon_downloader_new (plugin_loader->icon_downloader_soup_session, 160);
+	gs_icon_downloader_set_store (plugin_loader->icon_downloader, plugin_loader->store);
 }
 
 /**
@@ -2699,6 +2700,39 @@ post_facts (GsPluginLoader             *plugin_loader,
 	gs_store_post (store, msg);
 }
 
+/* Posts the addons of @apps, which a job asking for the addons refined with
+ * them, with the fields it asked for but the addons' own
+ * (gs-plugin-job-refine.c): the details page shows a row for each, which
+ * reads the addon's state off the store (ARCHITECTURE.md, 5.2) */
+static void
+post_addons (GsPluginLoader             *plugin_loader,
+	     GPtrArray                  *apps,
+	     GsPluginRefineRequireFlags  have,
+	     GsProvenance                provenance,
+	     GArray                     *gens)
+{
+	g_autoptr(GsAppList) addons = gs_app_list_new ();
+	g_autoptr(GPtrArray) addon_apps = NULL;
+
+	for (guint i = 0; i < apps->len; i++) {
+		g_autoptr(GsAppList) app_addons = gs_app_dup_addons (g_ptr_array_index (apps, i));
+
+		if (app_addons != NULL)
+			gs_app_list_add_list (addons, app_addons);
+	}
+	if (gs_app_list_length (addons) == 0)
+		return;
+
+	/* the list keeps its apps while they are posted */
+	addon_apps = g_ptr_array_sized_new (gs_app_list_length (addons));
+	for (guint i = 0; i < gs_app_list_length (addons); i++)
+		g_ptr_array_add (addon_apps, gs_app_list_index (addons, i));
+	have &= ~(GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS |
+		  GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS |
+		  GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEW_RATINGS);
+	post_facts (plugin_loader, addon_apps, NULL, NULL, have, provenance, gens, NULL, FALSE, 0);
+}
+
 /* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
  * one FACTS message per source, stamped with the generations the job was
  * dispatched with, and the result set of a list the store keeps. */
@@ -2779,6 +2813,10 @@ post_job_facts (GsPluginLoader *plugin_loader,
 
 	post_facts (plugin_loader, apps, extras, alternates, have, provenance, gens, query, installed,
 		    truncated_peak);
+
+	if ((have & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS) != 0 &&
+	    gs_plugin_job_get_store_posting (plugin_job) != GS_PLUGIN_JOB_STORE_POST_KEYS_ONLY)
+		post_addons (plugin_loader, apps, have, provenance, gens);
 }
 
 /* Posts the end of a refine the store asked for a need (6.6), after its
@@ -3412,6 +3450,33 @@ gs_plugin_loader_emit_operation_finished (GsPluginLoader *plugin_loader,
 	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
 
 	g_signal_emit (plugin_loader, signals[SIGNAL_OPERATION_FINISHED], 0, plugin_job, error);
+}
+
+/**
+ * gs_plugin_loader_post_app_state:
+ * @plugin_loader: a #GsPluginLoader
+ * @app: an object of a plugin whose state the caller changed itself
+ *
+ * Posts what @app says now to the store, as the end of an operation does
+ * (ARCHITECTURE.md, 7.3), at the current generations: for the rare state a
+ * page sets on a plugin's object, such as a downloaded upgrade it learns is
+ * out of date. Main thread only.
+ */
+void
+gs_plugin_loader_post_app_state (GsPluginLoader *plugin_loader,
+				 GsApp          *app)
+{
+	g_autoptr(GArray) gens = NULL;
+	g_autoptr(GPtrArray) apps = NULL;
+
+	g_return_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader));
+	g_return_if_fail (GS_IS_APP (app));
+
+	gens = gs_store_dup_gens (plugin_loader->store);
+	apps = g_ptr_array_new ();
+	g_ptr_array_add (apps, app);
+	post_facts (plugin_loader, apps, NULL, NULL, 0, GS_PROVENANCE_OPERATION, gens,
+		    NULL, FALSE, 0);
 }
 
 /**

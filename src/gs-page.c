@@ -68,7 +68,8 @@ typedef struct {
 	GsApp		*app;
 	GsPage		*page;
 	GCancellable	*cancellable;
-	gulong		 notify_quirk_id;
+	GsAppHandle	*handle;  /* (owned) (nullable), of app's key, while the dialog shows */
+	gulong		 handle_notify_id;
 	AdwDialog	*dialog_install;
 	GsPluginJob	*job;  /* (not nullable) (owned) */
 	GsShellInteraction interaction;
@@ -79,8 +80,10 @@ typedef struct {
 static void
 gs_page_helper_free (GsPageHelper *helper)
 {
-	if (helper->notify_quirk_id > 0)
-		g_signal_handler_disconnect (helper->app, helper->notify_quirk_id);
+	if (helper->handle != NULL) {
+		g_clear_signal_handler (&helper->handle_notify_id, helper->handle);
+		g_clear_object (&helper->handle);
+	}
 	if (helper->app_needs_user_action_id != 0)
 		g_signal_handler_disconnect (helper->job, helper->app_needs_user_action_id);
 	g_clear_object (&helper->job);
@@ -481,13 +484,33 @@ gs_page_update_app_response_cb (AdwAlertDialog *dialog,
 	g_steal_pointer (&helper);
 }
 
+/* The device is ready once its firmware no longer needs the user to act:
+ * the plugin says so on the app, whose record the store replaces when the
+ * updates are listed again after the device changed */
 static void
-gs_page_notify_quirk_cb (GsApp *app, GParamSpec *pspec, GsPageHelper *helper)
+gs_page_update_install_response (GsPageHelper *helper)
 {
 	adw_alert_dialog_set_response_enabled (ADW_ALERT_DIALOG (helper->dialog_install),
 					       "install",
-					       !gs_app_has_quirk (helper->app,
-								  GS_APP_QUIRK_NEEDS_USER_ACTION));
+					       !gs_app_handle_has_quirk_or_app (helper->handle, helper->app,
+										GS_APP_QUIRK_NEEDS_USER_ACTION));
+}
+
+static void
+gs_page_handle_notify_quirk_cb (GObject    *object,
+				GParamSpec *pspec,
+				gpointer    user_data)
+{
+	GsPageHelper *helper = user_data;
+	GsPagePrivate *priv = gs_page_get_instance_private (helper->page);
+
+	if (g_strcmp0 (pspec->name, "moved-to") == 0)
+		gs_store_bind_handle (gs_plugin_loader_get_store (priv->plugin_loader), helper->app,
+				      &helper->handle, &helper->handle_notify_id,
+				      G_CALLBACK (gs_page_handle_notify_quirk_cb), helper);
+	else if (g_strcmp0 (pspec->name, "quirk") != 0)
+		return;
+	gs_page_update_install_response (helper);
 }
 
 static void update_app_needs_user_action_cb (GsPluginJobUpdateApps *plugin_job,
@@ -572,13 +595,10 @@ update_app_needs_user_action_cb (GsPluginJobUpdateApps *plugin_job,
 
 	/* this will be enabled when the device is in the right mode */
 	new_helper->dialog_install = dialog;
-	new_helper->notify_quirk_id =
-		g_signal_connect (new_helper->app, "notify::quirk",
-				  G_CALLBACK (gs_page_notify_quirk_cb),
-				  new_helper);
-	adw_alert_dialog_set_response_enabled (ADW_ALERT_DIALOG (dialog),
-						 "install",
-						 !gs_app_has_quirk (new_helper->app, GS_APP_QUIRK_NEEDS_USER_ACTION));
+	gs_store_bind_handle (gs_plugin_loader_get_store (priv->plugin_loader), new_helper->app,
+			      &new_helper->handle, &new_helper->handle_notify_id,
+			      G_CALLBACK (gs_page_handle_notify_quirk_cb), new_helper);
+	gs_page_update_install_response (new_helper);
 
 	/* load screenshot */
 	if (as_screenshot_is_valid (action_screenshot)) {

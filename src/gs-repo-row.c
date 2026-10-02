@@ -22,7 +22,6 @@ typedef struct
 	GtkWidget	*remove_button;
 	GtkWidget	*disable_switch;
 	gulong		 switch_handler_id;
-	guint		 refresh_idle_id;
 	guint		 busy_counter;
 	gboolean	 supports_remove;
 	gboolean	 supports_enable_disable;
@@ -110,43 +109,6 @@ refresh_ui (GsRepoRow *row)
 		gtk_switch_set_active (GTK_SWITCH (priv->disable_switch), active);
 
 	g_signal_handler_unblock (priv->disable_switch, priv->switch_handler_id);
-}
-
-static gboolean
-refresh_idle (gpointer user_data)
-{
-	g_autofree GWeakRef *weak_ref = user_data;
-	g_autoptr(GsRepoRow) row = NULL;
-
-	row = g_weak_ref_get (weak_ref);
-	if (row != NULL) {
-		GsRepoRowPrivate *priv = gs_repo_row_get_instance_private (row);
-
-		priv->refresh_idle_id = 0;
-
-		/* The row can be removed from the list box between scheduling the idle
-		   callback and dispatching it. */
-		if (gtk_widget_get_parent (GTK_WIDGET (row)) != NULL)
-			refresh_ui (row);
-	}
-
-	g_weak_ref_clear (weak_ref);
-
-	return G_SOURCE_REMOVE;
-}
-
-static void
-repo_state_changed_cb (GsApp *repo, GParamSpec *pspec, GsRepoRow *row)
-{
-	GsRepoRowPrivate *priv = gs_repo_row_get_instance_private (row);
-	GWeakRef *weak_ref;
-
-	if (priv->refresh_idle_id > 0)
-		return;
-
-	weak_ref = g_new0 (GWeakRef, 1);
-	g_weak_ref_init (weak_ref, row);
-	priv->refresh_idle_id = g_idle_add (refresh_idle, weak_ref);
 }
 
 static gchar *
@@ -266,10 +228,10 @@ gs_repo_row_set_repo (GsRepoRow *self, GsApp *repo)
 
 	g_assert (priv->repo == NULL);
 
+	/* the row shows the repository's state as the dialog's jobs on it
+	 * leave it: the dialog marks the row busy while one runs, and the row
+	 * refreshes when it is no longer busy (gs_repo_row_unmark_busy()) */
 	priv->repo = g_object_ref (repo);
-	g_signal_connect_object (priv->repo, "notify::state",
-	                         G_CALLBACK (repo_state_changed_cb),
-	                         self, 0);
 
 	plugin = gs_app_dup_management_plugin (repo);
 	if (plugin) {
@@ -381,15 +343,7 @@ gs_repo_row_dispose (GObject *object)
 	GsRepoRow *self = GS_REPO_ROW (object);
 	GsRepoRowPrivate *priv = gs_repo_row_get_instance_private (self);
 
-	if (priv->repo != NULL) {
-		g_signal_handlers_disconnect_by_func (priv->repo, repo_state_changed_cb, self);
-		g_clear_object (&priv->repo);
-	}
-
-	if (priv->refresh_idle_id != 0) {
-		g_source_remove (priv->refresh_idle_id);
-		priv->refresh_idle_id = 0;
-	}
+	g_clear_object (&priv->repo);
 
 	g_clear_object (&priv->cancellable);
 

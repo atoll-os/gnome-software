@@ -203,6 +203,11 @@ msg_from_json (JsonObject *obj)
 			to = g_ref_string_new_intern (json_object_get_string_member (obj, "to"));
 		return gs_msg_new_key_moved (from, to);
 	}
+	if (g_strcmp0 (type, "icon-ready") == 0) {
+		g_autoptr(GRefString) key = g_ref_string_new_intern (json_object_get_string_member (obj, "key"));
+
+		return gs_msg_new_icon_ready (key);
+	}
 	if (g_strcmp0 (type, "source-changed") == 0)
 		return gs_msg_new_source_changed_by (source, json_object_get_int_member (obj, "what"),
 						     json_object_get_int_member_with_default (obj, "cause", source),

@@ -173,6 +173,8 @@ gs_op_type_for_job_kind (GsJobKind kind)
 	switch (kind) {
 	case GS_JOB_KIND_UNINSTALL:
 		return GS_OP_TYPE_REMOVE;
+	case GS_JOB_KIND_UPGRADE_DOWNLOAD:
+		return GS_OP_TYPE_DOWNLOAD;
 	case GS_JOB_KIND_INSTALL:
 	case GS_JOB_KIND_UPDATE:
 	default:

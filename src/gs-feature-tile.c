@@ -104,7 +104,6 @@ struct _GsFeatureTile
 	GsApp		*app;
 	GsAppHandle	*handle;  /* (owned) (nullable), of app's key in the store */
 	gulong		 handle_notify_id;
-	gboolean	 following_app;  /* reads the object, not the handle */
 	guint		 refresh_id;
 };
 
@@ -738,23 +737,12 @@ gs_feature_tile_new (GsApp *app)
 			     NULL);
 }
 
-/* Whether the tile reads its app off the object rather than the handle, as
- * the gs_app_handle_*_or_app() readers do while the store does not know
- * the app; returns whether that changed. */
-static gboolean
-gs_feature_tile_follow_app (GsFeatureTile *self)
-{
-	gboolean follow = !gs_app_handle_is_known (self->handle);
-
-	if (follow == self->following_app)
-		return FALSE;
-	self->following_app = follow;
-	return TRUE;
-}
-
-/* The name, summary and state come from the handle; progress and actions
- * show nowhere on the tile, so they are filtered to spare a refresh on
- * every install tick, unless they made the store know the app. */
+/* The name, summary and state come from the handle, and so does the news
+ * of the icons becoming available (GS_MSG_ICON_READY); progress and
+ * actions show nowhere on the tile, so they are filtered to spare a
+ * refresh on every install tick. Until the store knows the app, the
+ * readers show the object's own values, and the handle notifies when the
+ * store learns of it. */
 static void
 gs_feature_tile_handle_notify_cb (GObject    *object,
 				  GParamSpec *pspec,
@@ -762,26 +750,8 @@ gs_feature_tile_handle_notify_cb (GObject    *object,
 {
 	GsFeatureTile *self = GS_FEATURE_TILE (user_data);
 
-	if (gs_feature_tile_follow_app (self)) {
-		schedule_refresh (self);
-		return;
-	}
-
 	if (g_strcmp0 (pspec->name, "progress") == 0 ||
 	    g_strcmp0 (pspec->name, "actions") == 0)
-		return;
-
-	schedule_refresh (self);
-}
-
-/* A tile hears of everything but its icons from the handle once the store
- * knows the app, and of every change of the object before. */
-static void
-gs_feature_tile_app_notify_cb (GsApp         *app,
-			       GParamSpec    *pspec,
-			       GsFeatureTile *self)
-{
-	if (!self->following_app && g_strcmp0 (pspec->name, "icons-state") != 0)
 		return;
 
 	schedule_refresh (self);
@@ -794,9 +764,8 @@ gs_feature_tile_app_notify_cb (GsApp         *app,
  *
  * Creates a tile which shows the name, summary and state of the store's
  * record of @handle (ARCHITECTURE.md, 9.3), and follows the handle for
- * their changes. The icon and the tile's decoration are not in the record,
- * and are read off @app, which the tile listens to only for its icons
- * becoming available.
+ * their changes and for the icons becoming available. The icon and the
+ * tile's decoration are not in the record, and are read off @app.
  *
  * Returns: (transfer full): a new #GsFeatureTile
  */
@@ -867,18 +836,11 @@ gs_feature_tile_set_app (GsFeatureTile *self, GsApp *app)
 	/* cancel pending refresh */
 	g_clear_handle_id (&self->refresh_id, g_source_remove);
 
-	/* disconnect old app */
-	if (self->app != NULL)
-		g_signal_handlers_disconnect_by_func (self->app, gs_feature_tile_app_notify_cb, self);
-
+	/* a tile made for an object, without a handle, shows what the object
+	 * says when it is set */
 	g_set_object (&self->app, app);
-	gs_feature_tile_follow_app (self);
-
-	if (self->app != NULL) {
-		g_signal_connect (app, "notify",
-				  G_CALLBACK (gs_feature_tile_app_notify_cb), self);
+	if (self->app != NULL)
 		schedule_refresh (self);
-	}
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_APP]);
 }
