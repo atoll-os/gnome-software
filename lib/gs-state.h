@@ -79,6 +79,7 @@ typedef enum {
 	GS_REQUEST_QUERY,	/* the result set of a query (9.1); @key is the query's */
 	GS_REQUEST_NEED,	/* the fields views need of an app (6.6); @key is the app's */
 	GS_REQUEST_LOAD,	/* a view's watched load (9.5); @key is the view's name for it */
+	GS_REQUEST_KIND_LAST,
 } GsRequestKind;
 
 /* What the table finds a request by */

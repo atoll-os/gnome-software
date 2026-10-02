@@ -811,7 +811,8 @@ query (9.1), the fields of an app (6.6) and a watched load, something it
 loads itself which is not a list, as the overview's categories, the
 distro upgrades or the repositories (9.5). Each is a request
 (`GsRequest`), and the state keeps one table of them, found by kind and
-key:
+key. The table has a part per kind, so that a pass over the queries or
+the loads never walks the needs, of which there is one per app shown:
 
 ```c
 struct _GsRequest {
