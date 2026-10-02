@@ -393,54 +393,19 @@ dispatch_query (GsStoreRunner       *runner,
 					    callback, callback_data);
 }
 
-/* The first queued load whose result a view shows meanwhile, taken out of
- * the queue; the reducer asks for such a load again at the view's priority,
- * which takes it out first, so this only keeps a shown result from waiting
- * for the foreground it is part of. */
-static QueryRun *
-pop_foreground_query (GsStoreRunner *runner,
-		      const GsState *state)
-{
-	for (GList *l = runner->background.head; l != NULL; l = l->next) {
-		QueryRun *queued = l->data;
-		const GsResultSet *result = gs_state_lookup_result (state, queued->key);
-
-		if (result == NULL || !gs_result_set_is_foreground (result))
-			continue;
-		g_queue_delete_link (&runner->background, l);
-		return queued;
-	}
-	return NULL;
-}
-
-/* Starts the next prefetch, one at a time, once the foreground settled
- * (gs_state_foreground_busy()). The Flatpak and AppStream plugins run a
- * prefetch in their background lane, so it no longer holds up a list on
- * screen which comes after it; but it still takes the CPU and the disk from
- * the first load of what is on screen (refining a category's apps is most
- * of the startup's work), and the plugins without lanes, and PackageKit's
- * daemon, still run their jobs one after the other. The runner looks again
- * after every commit. */
+/* Starts the next prefetch, one at a time. The plugins run it in their
+ * background lane, which a load a view waits for (the interactive lane)
+ * does not queue behind. The runner looks again after every commit. */
 static void
 run_next_background_query (GsStoreRunner *runner)
 {
 	g_autoptr(QueryRun) run = NULL;
-	const GsState *state;
-	gboolean interactive = FALSE;
 
 	if (runner->background_running || g_queue_is_empty (&runner->background))
 		return;
-	state = gs_store_get_state (runner->store);
-	if (gs_state_foreground_busy (state)) {
-		run = pop_foreground_query (runner, state);
-		interactive = TRUE;
-	} else {
-		run = g_queue_pop_head (&runner->background);
-	}
-	if (run == NULL)
-		return;
+	run = g_queue_pop_head (&runner->background);
 	runner->background_running = TRUE;
-	dispatch_query (runner, run, interactive, background_query_done_cb, g_rc_box_acquire (runner->self_ref));
+	dispatch_query (runner, run, FALSE, background_query_done_cb, g_rc_box_acquire (runner->self_ref));
 }
 
 /* Loads the result of a watched query; one at a time and not interactively
@@ -839,7 +804,7 @@ committed_cb (GsStore  *store,
 		}
 	}
 
-	/* the foreground may have settled: the held prefetch goes on */
+	/* the previous prefetch may have ended: the next goes on */
 	run_next_background_query (runner);
 }
 

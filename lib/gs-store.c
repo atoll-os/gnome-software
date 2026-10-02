@@ -849,7 +849,7 @@ gs_store_unwatch_need (GsStore                    *self,
  * gs_store_unwatch_query() is called with the same priority. The view
  * reads the result set under the returned key, and learns of every change
  * to it from #GsStore::committed. %GS_QUERY_PRIORITY_BACKGROUND loads one
- * query at a time, once the foreground settled (gs_state_foreground_busy()):
+ * query at a time:
  * watching and unwatching at once prefetches a result.
  *
  * Every call needs its own gs_store_unwatch_query(). Main thread only.

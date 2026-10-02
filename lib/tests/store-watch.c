@@ -452,61 +452,6 @@ test_priority (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (gs_request_get_n_watchers (lookup (fx)), ==, 2);
 }
 
-/* The foreground is busy, and the runner holds the prefetch, while a view
- * waits for the first load of a result it shows: not for a prefetch, a
- * result which loads again with its keys shown, or one which failed */
-static void
-test_foreground_busy (Fixture *fx, gconstpointer data)
-{
-	const gchar *prefetch = "keywords=prefetch";
-	const gchar *visible = "keywords=visible";
-
-	g_assert_false (gs_state_foreground_busy (fx->state));
-
-	/* a prefetch alone is not the foreground */
-	commit (fx, gs_msg_new_watch (prefetch, FALSE, GS_QUERY_PRIORITY_BACKGROUND), NULL);
-	g_assert_cmpuint (fx->runs->len, ==, 1);
-	g_assert_cmpint (fx->priority, ==, GS_QUERY_PRIORITY_BACKGROUND);
-	g_assert_false (gs_state_foreground_busy (fx->state));
-
-	/* the page shown asks for its result in the same commit as a second
-	 * prefetch: that one is held, also once the page's job started */
-	commit (fx, watch (GS_QUERY_PRIORITY_FOCUS),
-		gs_msg_new_watch ("keywords=later", FALSE, GS_QUERY_PRIORITY_BACKGROUND), NULL);
-	g_assert_cmpuint (fx->runs->len, ==, 2);
-	g_assert_true (gs_result_set_is_foreground (lookup (fx)));
-	g_assert_true (gs_state_foreground_busy (fx->state));
-	commit (fx, started (), NULL);
-	g_assert_true (gs_state_foreground_busy (fx->state));
-
-	/* and released once it loaded */
-	commit (fx, result (fx, 3), NULL);
-	g_assert_false (gs_state_foreground_busy (fx->state));
-
-	/* loading again, it shows its keys meanwhile */
-	commit (fx, changed (GS_SOURCE_CHANGED_INSTALL), NULL);
-	g_assert_cmpint (gs_result_set_get_status (lookup (fx)), ==, GS_RESULT_STATUS_REFRESHING);
-	g_assert_false (gs_state_foreground_busy (fx->state));
-	commit (fx, started (), NULL);
-	commit (fx, result (fx, 3), NULL);
-
-	/* a visible list which failed does not hold it for ever */
-	commit (fx, gs_msg_new_watch (visible, FALSE, GS_QUERY_PRIORITY_VISIBLE), NULL);
-	g_assert_true (gs_state_foreground_busy (fx->state));
-	commit (fx, gs_msg_new_result_started (visible, FALSE), NULL);
-	commit (fx, gs_msg_new_result_failed (visible), NULL);
-	g_assert_cmpint (gs_state_get_result_status (fx->state, visible), ==, GS_RESULT_STATUS_FAILED);
-	g_assert_false (gs_state_foreground_busy (fx->state));
-
-	/* nor one its view stopped showing */
-	commit (fx, gs_msg_new_unwatch (visible, GS_QUERY_PRIORITY_VISIBLE),
-		gs_msg_new_watch ("keywords=gone", FALSE, GS_QUERY_PRIORITY_FOCUS), NULL);
-	g_assert_true (gs_state_foreground_busy (fx->state));
-	commit (fx, gs_msg_new_unwatch ("keywords=gone", GS_QUERY_PRIORITY_FOCUS), NULL);
-	g_assert_false (gs_result_set_is_foreground (gs_state_lookup_result (fx->state, "keywords=gone")));
-	g_assert_false (gs_state_foreground_busy (fx->state));
-}
-
 static void
 load_other_results (Fixture *fx, guint first, guint n)
 {
@@ -597,7 +542,6 @@ main (int argc, char **argv)
 	ADD ("prefetch", test_prefetch);
 	ADD ("prefetch-promoted", test_prefetch_promoted);
 	ADD ("priority", test_priority);
-	ADD ("foreground-busy", test_foreground_busy);
 	ADD ("watched-not-pruned", test_watched_not_pruned);
 #undef ADD
 	g_test_add_func ("/store-watch/store-specs", test_store_specs);

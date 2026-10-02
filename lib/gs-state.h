@@ -271,7 +271,6 @@ const GsLoad		*gs_state_lookup_load	(const GsState		*state,
 						 const gchar		*key);
 gboolean		 gs_state_load_is_running	(const GsState		*state,
 							 const gchar		*key);
-gboolean		 gs_state_foreground_busy	(const GsState		*state);
 void			 gs_state_sum_gens	(const GsState		*state,
 						 GsGens			*out_sum);
 void			 gs_state_get_gens	(const GsState		*state,
