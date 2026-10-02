@@ -845,8 +845,6 @@ gs_app_row_schedule_refresh (GsAppRow *app_row)
 	priv->pending_refresh_id = g_idle_add (gs_app_row_refresh_idle_cb, app_row);
 }
 
-static gboolean gs_app_row_update_handle (GsAppRow *app_row);
-
 /* The row reads "state" and "progress" off the handle (gs_app_row_get_state(),
  * the progress bar below), and its record, the rating included
  * (ARCHITECTURE.md, 9.3); "actions" is never read, so it is filtered to

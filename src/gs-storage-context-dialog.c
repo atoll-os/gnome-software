@@ -222,8 +222,7 @@ handle_notify_cb (GObject    *obj,
 {
 	GsStorageContextDialog *self = GS_STORAGE_CONTEXT_DIALOG (user_data);
 
-	if (g_strcmp0 (pspec->name, "progress") == 0 ||
-	    g_strcmp0 (pspec->name, "actions") == 0)
+	if (gs_app_handle_pspec_is_op (pspec))
 		return;
 
 	update_sizes_list (self);

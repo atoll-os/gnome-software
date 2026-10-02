@@ -116,7 +116,6 @@ gs_app_tile_schedule_refresh (GsAppTile *self)
 static void gs_app_tile_show_app (GsAppTile *self,
 				  GsApp     *app,
 				  gboolean   update_handle);
-static gboolean gs_app_tile_update_handle (GsAppTile *self);
 
 /* A tile hears of its app's state and record from the handle
  * (ARCHITECTURE.md, 9.3), its icons becoming available included
@@ -142,8 +141,7 @@ gs_app_tile_handle_notify_cb (GObject *object, GParamSpec *pspec, gpointer user_
 		return;
 	}
 
-	if (g_strcmp0 (pspec->name, "progress") == 0 ||
-	    g_strcmp0 (pspec->name, "actions") == 0)
+	if (gs_app_handle_pspec_is_op (pspec))
 		return;
 
 	gs_app_tile_schedule_refresh (self);
