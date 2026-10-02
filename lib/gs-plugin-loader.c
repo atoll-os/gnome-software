@@ -2783,9 +2783,12 @@ post_job_facts (GsPluginLoader *plugin_loader,
 		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE)
 			provenance = GS_PROVENANCE_LOOKUP;
 	} else if (GS_IS_PLUGIN_JOB_FILE_TO_APP (plugin_job)) {
+		/* the job refines the app it made with these */
 		list = gs_plugin_job_file_to_app_get_result_list (GS_PLUGIN_JOB_FILE_TO_APP (plugin_job));
+		g_object_get (plugin_job, "refine-require-flags", &have, NULL);
 	} else if (GS_IS_PLUGIN_JOB_URL_TO_APP (plugin_job)) {
 		list = gs_plugin_job_url_to_app_get_result_list (GS_PLUGIN_JOB_URL_TO_APP (plugin_job));
+		g_object_get (plugin_job, "refine-require-flags", &have, NULL);
 	} else if (GS_IS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job)) {
 		list = gs_plugin_job_list_distro_upgrades_get_result_list (GS_PLUGIN_JOB_LIST_DISTRO_UPGRADES (plugin_job));
 	} else if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
