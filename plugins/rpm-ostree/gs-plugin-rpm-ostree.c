@@ -2770,12 +2770,15 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	g_autoptr(GsRPMOSTreeSysroot) sysroot_proxy = NULL;
 	g_autoptr(OstreeRepo) ot_repo = NULL;
 	g_autoptr(GsAppList) todo_apps = gs_app_list_new ();
+	g_autoptr(GHashTable) looked_up = NULL;  /* (element-type GsApp) */
 	g_auto(GStrv) layered_packages_strv = NULL;
 	g_auto(GStrv) layered_local_packages_strv = NULL;
 	g_auto(rpmts) ts = NULL;
 	g_autofree gchar *checksum = NULL;
 	gboolean interactive = (job_flags & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0;
 	gboolean sysroot_changed = FALSE;
+	gboolean deployment_changed;
+	guint read_at;
 
 	/* first check whether there's any rpm-ostree-related app, to not run the proxy for nothing */
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
@@ -2863,7 +2866,15 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	locker = g_mutex_locker_new (&self->mutex);
 	if (g_strcmp0 (self->pkglist_checksum, checksum) == 0)
 		pkglist = g_ptr_array_ref (self->pkglist);
+	deployment_changed = (self->pkglist_checksum != NULL && pkglist == NULL);
 	g_clear_pointer (&locker, g_mutex_locker_free);
+
+	/* a new deployment, made by this plugin or another program, changes
+	 * the state of the apps read from the old one: they are looked up
+	 * (gs_plugin_app_needs_state_lookup()) */
+	if (deployment_changed)
+		gs_plugin_states_changed (plugin);
+	read_at = gs_app_state_clock_now ();
 
 	if (pkglist == NULL) {
 		pkglist = rpm_ostree_db_query_all (ot_repo, checksum, cancellable, error);
@@ -2899,15 +2910,25 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	}
 
 	lookup_apps = g_hash_table_new (g_str_hash, g_str_equal);
+	looked_up = g_hash_table_new (NULL, NULL);
 
 	for (guint i = 0; i < gs_app_list_length (todo_apps); i++) {
 		GsApp *app = gs_app_list_index (todo_apps, i);
 		g_autoptr(GsWorkerThreadClaim) claim = gs_worker_thread_claim (self->worker, app);
 
+		/* the state is read while unknown, and looked up when the
+		 * refine asks for it or the deployment changed since */
+		if (gs_plugin_app_needs_state_lookup (plugin, app, job_flags)) {
+			gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
+			g_hash_table_add (looked_up, app);
+		}
+
 		/* first try to resolve from installed packages and
 		   if we didn't find anything, try resolving from available packages */
-		if (resolve_installed_packages_app (plugin, packages, layered_packages, layered_local_packages, app))
+		if (resolve_installed_packages_app (plugin, packages, layered_packages, layered_local_packages, app)) {
+			gs_app_set_state_read_at (app, read_at);
 			continue;
+		}
 
 		/* an app the list's filter drops whatever the daemon answers,
 		 * or unless installed: asking it costs a second or more a
@@ -2963,6 +2984,19 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 
 			if (!gs_app_is_installed (app) && is_hidden_unless_installed (app))
 				gs_app_add_quirk (app, GS_APP_QUIRK_HIDE_FROM_SEARCH);
+		}
+
+		/* every app asked about was read; one looked up which no
+		 * enabled repository has cannot be installed */
+		g_hash_table_iter_init (&iter, lookup_apps);
+		while (g_hash_table_iter_next (&iter, NULL, &value)) {
+			GsApp *app = value;
+			g_autoptr(GsWorkerThreadClaim) claim = gs_worker_thread_claim (self->worker, app);
+
+			if (g_hash_table_contains (looked_up, app) &&
+			    gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
+				gs_app_set_state (app, GS_APP_STATE_UNAVAILABLE);
+			gs_app_set_state_read_at (app, read_at);
 		}
 	}
 
