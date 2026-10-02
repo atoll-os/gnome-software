@@ -32,6 +32,5 @@ gboolean	 gs_updates_page_click_ui	(GsUpdatesPage	*self,
 						 const gchar	*button);
 #endif
 
-void		 gs_updates_page_keep_live	(GsUpdatesPage		*self);
 
 G_END_DECLS

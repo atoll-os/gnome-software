@@ -600,23 +600,6 @@ gs_installed_page_switch_to (GsPage *page)
 	gs_query_view_set_active (self->view, TRUE);
 }
 
-/**
- * gs_installed_page_keep_live:
- * @self: a #GsInstalledPage
- *
- * Keeps the installed apps loaded, and current, while the page is not
- * shown; called once the overview was shown, so this list does not hold
- * up the overview's category counts, which load one at a time with it.
- */
-void
-gs_installed_page_keep_live (GsInstalledPage *self)
-{
-	g_return_if_fail (GS_IS_INSTALLED_PAGE (self));
-
-	if (self->view != NULL)
-		gs_query_view_set_active (self->view, TRUE);
-}
-
 static void
 gs_installed_page_switch_from (GsPage *page)
 {
@@ -658,16 +641,14 @@ gs_installed_page_setup (GsPage *page,
 					       self);
 
 	/* watched for the page's whole lifetime, at BACKGROUND priority: the
-	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5). It is
-	 * watched from gs_installed_page_keep_live(), once the overview was
-	 * shown, as the store loads the background lists one at a time and
-	 * this one is not shown; switch_to() raises it to FOCUS while shown */
+	 * reducer loads it once and keeps it live (ARCHITECTURE.md, 9.5). switch_to() raises it to FOCUS while shown */
 	query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
 				  "refine-require-flags", gs_installed_page_get_refine_require_flags (self),
 				  "filter-func", filter_app_kinds_cb,
 				  NULL);
 	self->view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_BACKGROUND);
 	gs_query_view_set_query (self->view, query, GS_PLUGIN_LIST_APPS_FLAGS_NONE, NULL, NULL);
+	gs_query_view_set_active (self->view, TRUE);
 
 	gs_installed_page_refresh (self);
 	return TRUE;
