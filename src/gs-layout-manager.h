@@ -23,7 +23,4 @@ struct _GsLayoutManagerClass {
 	GtkLayoutManagerClass parent_class;
 };
 
-GtkLayoutManager *
-		gs_layout_manager_new		(void);
-
 G_END_DECLS

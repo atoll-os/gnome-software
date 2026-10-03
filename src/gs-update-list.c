@@ -119,14 +119,6 @@ gs_update_list_class_init (GsUpdateListClass *klass)
 	gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 }
 
-GtkWidget *
-gs_update_list_new (void)
-{
-	GsUpdateList *update_list;
-	update_list = g_object_new (GS_TYPE_UPDATE_LIST, NULL);
-	return GTK_WIDGET (update_list);
-}
-
 void
 gs_update_list_remove_all (GsUpdateList *update_list)
 {

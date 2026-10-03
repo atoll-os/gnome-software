@@ -1093,12 +1093,6 @@ gs_page_class_init (GsPageClass *klass)
 	gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 }
 
-GsPage *
-gs_page_new (void)
-{
-	return GS_PAGE (g_object_new (GS_TYPE_PAGE, NULL));
-}
-
 GsAppQueryLicenseType
 gs_page_get_query_license_type (GsPage *self)
 {

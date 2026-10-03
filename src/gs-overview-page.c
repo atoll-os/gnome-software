@@ -1539,12 +1539,6 @@ gs_overview_page_class_init (GsOverviewPageClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, app_activated_cb);
 }
 
-GsOverviewPage *
-gs_overview_page_new (void)
-{
-	return GS_OVERVIEW_PAGE (g_object_new (GS_TYPE_OVERVIEW_PAGE, NULL));
-}
-
 void
 gs_overview_page_override_featured (GsOverviewPage	*self,
 				    GsApp		*app)

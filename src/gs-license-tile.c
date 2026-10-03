@@ -380,25 +380,6 @@ gs_license_tile_class_init (GsLicenseTileClass *klass)
 }
 
 /**
- * gs_license_tile_new:
- * @app: (nullable) (transfer none): app to display the license information for
- *
- * Create a new #GsLicenseTile.
- *
- * Returns: (transfer full) (type GsLicenseTile): a new #GsLicenseTile
- * Since: 41
- */
-GtkWidget *
-gs_license_tile_new (GsApp *app)
-{
-	g_return_val_if_fail (app == NULL || GS_IS_APP (app), NULL);
-
-	return g_object_new (GS_TYPE_LICENSE_TILE,
-			     "app", app,
-			     NULL);
-}
-
-/**
  * gs_license_tile_get_app:
  * @self: a #GsLicenseTile
  *

@@ -1671,12 +1671,6 @@ gs_updates_page_set_is_narrow (GsUpdatesPage *self, gboolean is_narrow)
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_IS_NARROW]);
 }
 
-GsUpdatesPage *
-gs_updates_page_new (void)
-{
-	return GS_UPDATES_PAGE (g_object_new (GS_TYPE_UPDATES_PAGE, NULL));
-}
-
 #ifdef ENABLE_UI_TRACE
 /* Adds what the page shows to the object being built, for the UI trace of
  * the flow tests: the stack, the header spinner and each visible section */

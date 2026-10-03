@@ -1048,25 +1048,6 @@ gs_app_context_bar_class_init (GsAppContextBarClass *klass)
 }
 
 /**
- * gs_app_context_bar_new:
- * @app: (nullable): the app to display context tiles for, or %NULL
- *
- * Create a new #GsAppContextBar and set its initial app to @app.
- *
- * Returns: (transfer full): a new #GsAppContextBar
- * Since: 41
- */
-GtkWidget *
-gs_app_context_bar_new (GsApp *app)
-{
-	g_return_val_if_fail (app == NULL || GS_IS_APP (app), NULL);
-
-	return g_object_new (GS_TYPE_APP_CONTEXT_BAR,
-			     "app", app,
-			     NULL);
-}
-
-/**
  * gs_app_context_bar_get_app:
  * @self: a #GsAppContextBar
  *

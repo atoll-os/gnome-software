@@ -17,7 +17,6 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsOverviewPage, gs_overview_page, GS, OVERVIEW_PAGE, GsPage)
 
-GsOverviewPage	*gs_overview_page_new		(void);
 void		 gs_overview_page_load		(GsOverviewPage	*self);
 void		 gs_overview_page_override_featured
 						(GsOverviewPage	*self,

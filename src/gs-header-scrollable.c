@@ -515,20 +515,6 @@ gs_header_scrollable_init (GsHeaderScrollable *self)
 }
 
 /**
- * gs_header_scrollable_new:
- *
- * Create a new #GsHeaderScrollable.
- *
- * Returns: (transfer full): a new #GsHeaderScrollable
- * Since: 51
- */
-GtkWidget *
-gs_header_scrollable_new (void)
-{
-	return g_object_new (GS_TYPE_HEADER_SCROLLABLE, NULL);
-}
-
-/**
  * gs_header_scrollable_set_header:
  * @self: a #GsHeaderScrollable
  * @header: (nullable) (transfer none): the new header

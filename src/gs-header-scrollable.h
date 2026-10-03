@@ -16,7 +16,6 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsHeaderScrollable, gs_header_scrollable, GS, HEADER_SCROLLABLE, GtkWidget)
 
-GtkWidget	*gs_header_scrollable_new		(void);
 
 void		 gs_header_scrollable_set_header	(GsHeaderScrollable	*self,
 							 GtkWidget		*header);

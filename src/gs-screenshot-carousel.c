@@ -562,18 +562,3 @@ gs_screenshot_carousel_init (GsScreenshotCarousel *self)
 	/* setup networking */
 	self->session = gs_build_soup_session ();
 }
-
-/**
- * gs_screenshot_carousel_new:
- *
- * Create a new #GsScreenshotCarousel.
- *
- * Returns: (transfer full): a new #GsScreenshotCarousel
- *
- * Since: 41
- */
-GsScreenshotCarousel *
-gs_screenshot_carousel_new (void)
-{
-	return GS_SCREENSHOT_CAROUSEL (g_object_new (GS_TYPE_SCREENSHOT_CAROUSEL, NULL));
-}

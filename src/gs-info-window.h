@@ -26,7 +26,6 @@ struct _GsInfoWindowClass
 	AdwDialogClass	 parent_class;
 };
 
-GsInfoWindow	*gs_info_window_new	(void);
 
 void		gs_info_window_set_child (GsInfoWindow *self,
 					  GtkWidget    *widget);

@@ -1409,12 +1409,6 @@ gs_category_page_class_init (GsCategoryPageClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, other_apps_activate_cb);
 }
 
-GsCategoryPage *
-gs_category_page_new (void)
-{
-	return g_object_new (GS_TYPE_CATEGORY_PAGE, NULL);
-}
-
 
 #ifdef ENABLE_UI_TRACE
 typedef struct {
