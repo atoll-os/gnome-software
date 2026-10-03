@@ -244,7 +244,9 @@ The main causes:
   keeps a parsed copy next to the file and loads the ratings in a thread.
 - The first download, often the first screenshot of a details page, loaded
   the system's TLS certificates on the main thread, 0.1 to 0.3 s. The fork
-  loads them in a thread at the start.
+  loads them in a thread when the first download is asked for, and the
+  download waits for them there, so a session without downloads doesn't hold
+  them at all.
 
 How it was measured: an Intel Core i5-10310U laptop with 8 GB of RAM and
 Intel UHD graphics, a Fedora 45 toolbox with GTK 4.24, libadwaita 1.10 and
