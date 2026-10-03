@@ -38,6 +38,7 @@ struct _GsUpdatesSection
 	GtkWidget		*section_header;
 	GtkWidget		*title;
 
+	GsAppList		*list;		/* the apps of @keys, in their order */
 	GsResultModel		*model;		/* (owned), the keys shown */
 	GHashTable		*handles;	/* (owned) GRefString key → (owned) HandleEntry, of @keys */
 	gulong			 committed_id;
@@ -257,9 +258,11 @@ gs_updates_section_set_keys (GsUpdatesSection  *self,
 
 	/* the objects are needed by the rows made in the diff */
 	g_ptr_array_set_size (self->keys, 0);
+	gs_app_list_remove_all (self->list);
 	for (guint i = 0; i < n_keys; i++) {
 		g_hash_table_replace (self->apps, g_ref_string_acquire (keys[i]), g_object_ref (apps[i]));
 		g_ptr_array_add (self->keys, g_ref_string_acquire (keys[i]));
+		gs_app_list_add (self->list, apps[i]);
 	}
 
 	/* the updates which left: their rows are unrevealed first */
@@ -341,7 +344,7 @@ _reboot_failed_cb (GObject *source, GAsyncResult *res, gpointer user_data)
 
 	/* Cancel trigger. The app list might have changed while this async
 	 * function was in flight. If so, ignore it. */
-	if (self->keys != NULL && self->keys->len > 0) {
+	if (self->list != NULL && gs_app_list_length (self->list) > 0) {
 		plugin_job = gs_plugin_job_cancel_offline_update_new (GS_PLUGIN_CANCEL_OFFLINE_UPDATE_FLAGS_INTERACTIVE);
 		gs_plugin_loader_job_process_async (self->plugin_loader, plugin_job,
 						    NULL,
@@ -356,8 +359,8 @@ static gboolean
 _all_offline_updates_downloaded (GsUpdatesSection *self)
 {
 	/* use the download size to figure out what is downloaded and what not */
-	for (guint i = 0; i < self->keys->len; i++) {
-		GsApp *app = g_hash_table_lookup (self->apps, g_ptr_array_index (self->keys, i));
+	for (guint i = 0; i < gs_app_list_length (self->list); i++) {
+		GsApp *app = gs_app_list_index (self->list, i);
 		if (!gs_app_is_downloaded (app))
 			return FALSE;
 	}
@@ -427,7 +430,7 @@ _update_buttons (GsUpdatesSection *self)
 		return;
 	}
 
-	len = self->keys->len;
+	len = gs_app_list_length (self->list);
 	busy = gs_updates_section_count_busy_apps (self);
 
 	gtk_widget_set_sensitive (self->button_update, busy == 0 || busy < len);
@@ -596,17 +599,18 @@ _jobs_refused (GsUpdatesSection *self,
 	_update_progress (self);
 }
 
-/* Posts @intent for the apps of the section and returns the id of the job
- * it makes (ARCHITECTURE.md, 8.2), or 0 if no app has a key; the commit
+/* Posts @intent for the apps of @list and returns the id of the job it
+ * makes (ARCHITECTURE.md, 8.2), or 0 if no app has a key; the commit
  * refuses it if every app has a job already (_jobs_refused()) */
 static guint64
-_post_intent_for_all (GsUpdatesSection *self,
-		      GsIntentKind      intent)
+_post_intent_for_list (GsUpdatesSection *self,
+		       GsIntentKind      intent,
+		       GsAppList        *list)
 {
-	g_autoptr(GPtrArray) apps = g_ptr_array_sized_new (self->keys->len);
+	g_autoptr(GPtrArray) apps = g_ptr_array_sized_new (gs_app_list_length (list));
 
-	for (guint i = 0; i < self->keys->len; i++)
-		g_ptr_array_add (apps, g_hash_table_lookup (self->apps, g_ptr_array_index (self->keys, i)));
+	for (guint i = 0; i < gs_app_list_length (list); i++)
+		g_ptr_array_add (apps, gs_app_list_index (list, i));
 	return gs_store_post_intent_for_apps (self->store, intent, (GsApp * const *) apps->pdata, apps->len);
 }
 
@@ -640,7 +644,7 @@ gs_updates_section_run_download (GsUpdatesSection *self,
 	if (only_app != NULL)
 		job = gs_store_post_intent_for_apps (self->store, GS_INTENT_DOWNLOAD_UPDATES, &only_app, 1);
 	else
-		job = _post_intent_for_all (self, GS_INTENT_DOWNLOAD_UPDATES);
+		job = _post_intent_for_list (self, GS_INTENT_DOWNLOAD_UPDATES, self->list);
 	if (job == 0)
 		return;
 
@@ -669,8 +673,8 @@ _button_update_all_clicked_cb (GsUpdatesSection *self)
 	}
 
 	/* look at each app in turn */
-	for (guint i = 0; i < self->keys->len; i++) {
-		GsApp *app = g_hash_table_lookup (self->apps, g_ptr_array_index (self->keys, i));
+	for (guint i = 0; i < gs_app_list_length (self->list); i++) {
+		GsApp *app = gs_app_list_index (self->list, i);
 
 		if (!do_reboot && gs_app_get_state (app) == GS_APP_STATE_UPDATABLE)
 			do_reboot = TRUE;
@@ -683,7 +687,7 @@ _button_update_all_clicked_cb (GsUpdatesSection *self)
 	 * updated already, in which case the commit refuses the job */
 	self->update_do_reboot = do_reboot;
 	self->update_do_reboot_notification = do_reboot_notification;
-	self->update_job = _post_intent_for_all (self, GS_INTENT_UPDATE);
+	self->update_job = _post_intent_for_list (self, GS_INTENT_UPDATE, self->list);
 	if (self->update_job != 0 && self->cancellable == NULL)
 		self->cancellable = g_cancellable_new ();
 	_update_buttons (self);
@@ -794,6 +798,7 @@ gs_updates_section_dispose (GObject *object)
 	if (self->store != NULL)
 		g_clear_signal_handler (&self->committed_id, self->store);
 	g_clear_pointer (&self->handles, g_hash_table_unref);
+	g_clear_object (&self->list);
 	g_clear_object (&self->model);
 	g_clear_pointer (&self->apps, g_hash_table_unref);
 	g_clear_pointer (&self->keys, g_ptr_array_unref);
@@ -1022,6 +1027,7 @@ gs_updates_section_init (GsUpdatesSection *self)
 
 	gtk_widget_init_template (GTK_WIDGET (self));
 
+	self->list = gs_app_list_new ();
 	self->download_jobs = g_array_new (FALSE, FALSE, sizeof (guint64));
 	self->handles = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 					       (GDestroyNotify) g_ref_string_release,
