@@ -1,10 +1,11 @@
 # A new core for GNOME Software (fork design)
 
-> The commit hashes in this document refer to the history of `wip/next`
-> before it was streamlined on 2026-09-25. That history is kept under the tag
+> The commit hashes in this document refer to the history of `wip/next`,
+> the fork's branch before the new core, as it was before it was
+> streamlined on 2026-09-25. That history is kept under the tag
 > `archive/wip-next-pre-streamline`, so the links still work.
 
-Status: implemented on `wip/next` up to stage 6, which is closed with a
+Status: implemented on `wip/core` up to stage 6, which is closed with a
 narrower goal than planned (section 13 says what each stage left), and
 kept to match the code. First written as a design against
 `wip/next` at 438252a59, before the point fixes for the Installed page
@@ -79,10 +80,13 @@ flowchart TD
     subgraph WORKERS["Workers"]
         LOADER["GsPluginLoader"]
         PLUGINS["Plugins<br/>own GsApp objects; workers with an interactive<br/>and a background lane, per-object claims (7.5)"]
+        ICONS["Icon downloader"]
     end
 
     PAGES -->|"INTENT, NEED, WATCH, LOAD"| INBOX
-    LOADER -->|"FACTS, RESULT, SOURCE_CHANGED,<br/>JOB_*, NEED done, ICON_READY"| INBOX
+    LOADER -->|"FACTS, RESULT, SOURCE_CHANGED,<br/>NEED done, REFRESH_STARTED"| INBOX
+    RUNNER -->|"JOB_* from its operation observer,<br/>ENVIRONMENT"| INBOX
+    ICONS -->|"ICON_READY"| INBOX
     INBOX --> FLUSH
     FLUSH --> REDUCE
     REDUCE <--> STATE
@@ -166,7 +170,7 @@ sequenceDiagram
     X->>L: install job, operation observer on its objects
     L->>G: install
     G-->>L: state INSTALLING, progress
-    L->>S: JOB_OP_STARTED, JOB_PROGRESS via the observer
+    L->>S: JOB_OP_STARTED, JOB_PROGRESS via the runner's observer
     S-->>U: handle notifies progress
     G-->>L: state INSTALLED
     L->>S: JOB_OP_DONE with facts, provenance OPERATION
@@ -265,7 +269,8 @@ There are no exceptions and no "within noise" arguments; a failing stage is
 fixed or split, not merged.
 
 **Correctness.** All meson suites pass in the CI-identical build
-(`--werror`). All flows F1 to F11 pass with invariants I1 to I5. The flows
+(`--werror`). All flows pass with invariants I1 to I5 (F1 to F11 when
+the gate was set; `tests/flows` holds 45 now). The flows
 the stage names as its proof pass and, where the stage fixes a bug, fail
 on its base commit.
 
@@ -273,7 +278,7 @@ on its base commit.
 test home with Flathub data), one warm-up and three measured runs per
 scenario, the base commit and the stage's head in the same session:
 
-| Metric | Tool | README (fork) | Tolerance for rule (b) |
+| Metric | Tool | README (fork, when the gate was set) | Tolerance for rule (b) |
 |---|---|---|---|
 | Start until the overview shows its apps | perf gate `startup` | 1.30 s | +max(25 %, 150 ms) |
 | Games first time: tiles shown | perf gate `catopen` | 0.38 s | +max(25 %, 60 ms) |
@@ -333,10 +338,11 @@ which made the identity problems visible, and then added corrections in
 the pages and the Flatpak plugin, each re-implementing "is this the same
 app" locally (01-F1).
 
-**State of the point fixes.** On `wip/next` today B1, B2 and B3 are fixed
-by the `fix/app-state-races` series, and B4 and B5 by the
-`fix/installed-flicker` and `fix/updates-double-load` series. Each fix
-covers the objects and paths that were measured. What stays open:
+**State of the point fixes** when this design was written. On `wip/next`
+then, B1, B2 and B3 were fixed by the `fix/app-state-races` series, and
+B4 and B5 by the `fix/installed-flicker` and `fix/updates-double-load`
+series. Each fix covered the objects and paths that were measured. What
+stayed open (section 10 says how the new core closes each):
 
 - R6's check-then-act gap for any object other than the job's and the
   cached one (races notes, "Not fixed");
@@ -394,7 +400,7 @@ per key; lists are models of handles updated by keyed diffs; pages have no
 | Watched needs | details page shows from the record at once and fetches the slow fields interactively (B6, 02-S9, S11) |
 | `LOOKUP_STATE` refine flag | a lookup really looks up (property 2), without copying any `GsApp` |
 | Operation observer bound to the operation's thread | R12 without work inside libflatpak's signal emission; no private copies |
-| Memoised sort keys and origin index | the costs 94a9e1edf and 12bf70593 measured (collation per compare; 90,000 iterations for 300 apps) |
+| Memoised sort keys | the cost 94a9e1edf measured (collation per compare); the origin index of 12bf70593 (90,000 iterations for 300 apps) is no longer needed (6.5) |
 
 Concepts the first version of this design had and that are cut, with the
 reason, are listed in 15.4.
@@ -542,10 +548,11 @@ typedef struct {
   plugin left on its cached object (which property 2 says may be stale),
   never replaces a `LOOKUP` or `OPERATION` presence at any generation; it
   only fills an empty install part or replaces another `CARRIED` one.
-- So a stale install part is refreshed by a lookup, never by a list: a
-  view that shows it posts a state lookup (6.6), and a key that enters or
-  leaves an `is-installed` or `is-for-update` result at a newer generation
-  gets one from the reducer.
+- So a stale install part is refreshed by a lookup, never by a list. The
+  reducer asks for the lookups: for the keys views watch when their
+  source's installation changed otherwise than by an operation of the
+  application (stage 6, 13), and for a key that enters or leaves an
+  `is-installed` or `is-for-update` result at a newer generation.
 - A plugin posts `SOURCE_CHANGED` only after its own caches reflect the
   change. That is already the order in `gs_flatpak_claim_changed_idle_cb()`
   (invalidate, then reload); it becomes the documented rule.
@@ -584,15 +591,24 @@ internal cache and gets its fixes inside the plugin (14.2).
 ### 6.1 State
 
 ```c
+/* lib/gs-state.c, abridged */
 struct _GsState {
 	GHashTable	*records;	/* GRefString key → GsAppRecord */
-	GHashTable	*requests;	/* (kind, key) → GsRequest: result sets, needs, loads (6.7) */
-	GsJobTable	*jobs;		/* 8.1 */
 	GArray		*sources;	/* GsSourceId → GsGens */
-	GsEnvironment	*environment;	/* network, metered, filters, app info serial */
+	GHashTable	*jobs;		/* job id → GsJobRecord (8.1) */
+	GHashTable	*requests[GS_REQUEST_KIND_LAST];	/* per kind, key → GsRequest:
+					 * result sets, needs, loads (6.7) */
+	GHashTable	*op_ends;	/* source → the change serial at its last operation's end (5.3) */
+	GHashTable	*upgrades;	/* the keys of downloaded distro upgrades (8.4) */
+	gboolean	 online;
+	gboolean	 metered;
 	guint64		 version;	/* increases with every commit */
 };
 ```
+
+The environment is the network: online and metered. The filters are
+part of the queries (9.1), and whether an app can be launched is read
+where it is shown (8.4).
 
 The containers are mutated in place, but only by `gs_state_apply()` on the
 main thread between frames. The values in them are immutable. A persistent
@@ -602,8 +618,9 @@ Workers never see the containers.
 
 How the core rules are held, without machinery:
 
-- `gs_state_apply()`, the handle updates and `gs_store_dispatch()` start
-  with `g_assert (g_main_context_is_owner (g_main_context_default ()))`.
+- `gs_store_flush()`, which reduces and applies, and the store's other
+  main-thread calls (handles, watches, binding) start with
+  `g_assert (g_main_context_is_owner (g_main_context_default ()))`.
   A write from a worker fails at once in every test run.
 - Records and their parts have no setters. Everything outside the reducer
   gets them as `const` pointers; the reducer builds new ones and publishes
@@ -666,52 +683,56 @@ the store.
 
 ### 6.3 Posting from any thread
 
-`gs_inbox_post (inbox, msg)` is thread-safe and takes ownership of the
-message. The inbox is a `GMutex`, a `GQueue` and a `GSource` whose ready
-time is set to 0 on the first post after a flush. The source only asks for a frame
-(6.4). A newer progress message for the same (job, key) replaces the queued
-one, so a burst of progress never builds a backlog. Nothing else is
-coalesced; everything else is reduced in the order it was posted.
+`gs_store_post (store, msg)` is thread-safe and takes ownership of the
+message. The inbox is the store's `GMutex`, a `GQueue` and a `GSource`
+whose ready time is set to 0 on the first post after a flush. The source
+only asks for a flush, which the shell ties to a frame (6.4). Nothing is
+coalesced: every message is reduced, in the order it was posted, and a
+burst of progress costs one commit per frame, not one per message.
 
 User intents come from event handlers on the main thread and go through
-the same inbox (`gs_store_dispatch()`), so every change takes one path.
+the same inbox (`gs_store_post_intent_for_apps()`, 8.2), so every change
+takes one path.
 
 ### 6.4 Commits are tied to the frame clock
 
 ```c
-static gboolean
-gs_store_tick_cb (GtkWidget     *widget,
-		  GdkFrameClock *frame_clock,
-		  gpointer       user_data)
+/* src/gs-shell.c, the store's scheduler (gs_store_set_scheduler()) */
+static void
+gs_shell_store_schedule_cb (GsStore  *store,
+			    gpointer  user_data)
 {
-	GsStore *self = GS_STORE (user_data);
+	GsShell *shell = GS_SHELL (user_data);
 
-	gs_store_flush (self);
-	self->tick_id = 0;
-	return G_SOURCE_REMOVE;
+	if (!gtk_widget_get_mapped (GTK_WIDGET (shell)) ||
+	    gs_shell_get_mode (shell) == GS_SHELL_MODE_LOADING ||
+	    gs_shell_is_suspended (shell)) {
+		gs_store_flush (store);
+		return;
+	}
+	if (shell->store_tick_id != 0)
+		return;
+	shell->store_tick_id = gtk_widget_add_tick_callback (GTK_WIDGET (shell), gs_shell_store_tick_cb, NULL, NULL);
 }
 
-static void
+/* lib/gs-store.c, abridged */
+void
 gs_store_flush (GsStore *self)
 {
-	g_autoptr(GsPatch) patch = gs_patch_new ();
-	g_autoptr(GsChangeset) changes = NULL;
+	/* take every message out of the inbox, under the lock */
 
-	for (;;) {
-		g_autoptr(GsMsg) msg = gs_inbox_pop (self->inbox);
+	for (guint i = 0; i < msgs->len; i++)
+		gs_reduce (self->state, g_ptr_array_index (msgs, i), self->patch);
+	changes = gs_state_apply (self->state, self->patch);
 
-		if (msg == NULL)
-			break;
-		gs_reduce (self->state, msg, patch);
-	}
+	update_handles (self, changes);		/* notify, frozen per handle */
+	update_result_refs (self, changes);
 
-	if (gs_patch_is_empty (patch))
-		return;
+	run_loads (self, commit.commands);	/* the views' watched loads */
+	g_signal_emit (self, signals[SIGNAL_COMMITTED], 0, &commit);
 
-	changes = gs_state_apply (self->state, patch);
-	gs_store_update_models (self, changes);		/* keyed diffs, items-changed */
-	gs_store_update_handles (self, changes);	/* notify, frozen per handle */
-	gs_store_run_commands (self, gs_patch_get_commands (patch));
+	drop_unwatched_specs (self);
+	prune_objects (self);
 }
 ```
 
@@ -719,13 +740,17 @@ The tick callback (`gtk_widget_add_tick_callback()` on the main window) is
 added when the inbox becomes non-empty and removes itself, so an idle app
 does not keep the frame clock running. It runs in the update phase, after
 input and before layout and paint, so everything reduced in a tick is drawn
-in the same frame. Without a mapped window (`--gapplication-service`) the
-inbox source flushes directly at `G_PRIORITY_DEFAULT`, and so it does while
-the compositor suspends the window (`GDK_TOPLEVEL_STATE_SUSPENDED`): a
-window the user cannot see, on another workspace or minimized, gets no
-frames, and the loads, the queued operations and the notifications must
-not wait until it is shown again. A tick asked for before the window was
-suspended is replaced by a flush when the state changes.
+in the same frame. The models and the runner follow the commit through
+`GsStore::committed`: each `GsQueryView` applies the keyed diff to its
+model (9.2), and the runner (`GsStoreRunner`) runs the commands. Without
+a mapped window (`--gapplication-service`), and while the loading page is
+shown, the store flushes at once, from the inbox source at
+`G_PRIORITY_DEFAULT`. So it does while the compositor suspends the window
+(`GDK_TOPLEVEL_STATE_SUSPENDED`): a window the user cannot see, on
+another workspace or minimized, gets no frames, and the loads, the queued
+operations and the notifications must not wait until it is shown again.
+A tick asked for before the window was suspended is replaced by a flush
+when the state changes.
 
 There is no time budget per flush. A budget can split a batch but not a
 message, and the largest cost, the 763 keys of Games, arrives as one result
@@ -745,11 +770,12 @@ it emits `notify` only for values that differ.
 Memoisation is used where a cost was measured:
 
 - **Sort keys.** 94a9e1edf measured collating the name on every compare.
-  A result model keeps the sort key per record pointer; a new record
-  pointer is the only reason to build it again.
+  `GsSortKeys` (`lib/gs-app-record.c`) keeps the collated name per key
+  and builds it again only when the record's name changed. The
+  Installed, Updates and Category pages use it.
 - **The origin index.** 12bf70593 measured 90,000 iterations for 300 apps.
-  `GsAppFuzzyIndex` is built once per version of a result set, not per
-  row.
+  No page builds it any more: `GsAppFuzzyIndex` in `src/gs-common.c` has
+  no caller.
 - **Search match values**, computed by the search job today, stay where
   they are.
 
@@ -889,9 +915,10 @@ the end of a job, and that no page ever reads one again.
   `gs_app_snapshot_facts()` for each result on the worker, which takes the
   object's lock once and copies a consistent set of fields, and post one
   `FACTS` message (and, for a list, one `RESULT` with the keys) stamped
-  with the generations the job was dispatched with. Pages that have not
-  moved yet still get their `GsAppList` callback as today, so the adapter
-  is permanent code from the first stage, not a bridge. The plugin object
+  with the generations the job was dispatched with. A caller of the job
+  still gets its `GsAppList`, as the shell search provider and the page
+  jobs (file to app, URL to app) do, so the adapter is permanent code, not
+  a bridge. The plugin object
   table remembers which metadata generation and fields it was sent from
   the object it holds, so a list that returns the same object again, at
   that generation and with no new fields, sends only its install part.
@@ -930,8 +957,9 @@ for this (15.3 says why the first version's copies were dropped).
 
 ### 7.3 Operations are observed, on their own thread
 
-An operation job (install, update, uninstall, repository operations,
-upgrade download) runs on the plugin's objects as today, so the plugin's
+An operation job (install, update, uninstall, the downloads of updates
+and of a distro upgrade, the preparation of an upgrade's install) runs
+on the plugin's objects as before, so the plugin's
 caches stay updated by the operation, as they are now. Before calling the
 plugin, the job registers an observer on each of its objects:
 
@@ -972,7 +1000,8 @@ Signatures stay. What changes:
 |---|---|
 | `refine_async` | unchanged; honours `LOOKUP_STATE` where the plugin had the "only when unknown" rule |
 | `list_apps_async`, `file_to_app_async`, `url_to_app_async`, `list_distro_upgrades_async` | unchanged; the job's end posts `FACTS` and `RESULT` |
-| install, update, uninstall, upgrade and repository operations | unchanged; observed as in 7.3 |
+| install, update, uninstall and upgrade operations | unchanged; observed as in 7.3 |
+| repository operations | unchanged; page jobs, not store jobs: the repository row refreshes when its job ends (stage 6) |
 | `refresh_metadata_async` | unchanged; its end reaches the store through the plugin's `reload` |
 | `reload` signal | posts `SOURCE_CHANGED (meta, install)` instead of fanning out to pages |
 | `updates-changed` signal | posts `SOURCE_CHANGED (install)` |
@@ -1020,13 +1049,17 @@ typedef struct {
 	gatomicrefcount	 ref_count;
 	guint64		 id;
 	GsJobKind	 kind;		/* install, uninstall, update, upgrade download,
-					 * update download, upgrade trigger, repository */
+					 * update download, upgrade trigger */
 	GsJobStatus	 status;
-	GRefString	**keys;		/* what the user asked for */
+	guint		 source;	/* the source it runs on; 0 if unknown */
+	gboolean	 finished;	/* the loader job ended; kept while a lookup is on its way */
+	GPtrArray	*keys;		/* what the user asked for */
 	GHashTable	*ops;		/* key → GsOpState: status, type, progress (unknown at start) */
-	GCancellable	*cancellable;	/* held here, never by a page or an app */
 } GsJobRecord;
 ```
+
+The job's `GCancellable` is held by the runner while the loader job
+runs, never by a page or an app.
 
 Job records are immutable like app records; a progress message replaces
 one (a few dozen bytes). Only operations are jobs. Refines and lists are
@@ -1054,9 +1087,8 @@ download and the updates page for the upgrade's jobs, reads it from
 ### 8.2 Intents
 
 `gs_page_install_app()`, `gs_page_update_app()` and `gs_page_remove_app()`
-in `gs-page.c` are the entry points every page uses. In stage 3 they
-dispatch intents, so pages that have not moved yet take the same path.
-Every intent for apps goes through one store call, which notes each
+in `gs-page.c` are the entry points every page uses, and they post
+intents. Every intent for apps goes through one store call, which notes each
 object as the one its job runs on (7.1) and posts the keys:
 
 ```c
@@ -1081,7 +1113,6 @@ have a job already makes none: the commit lists its id in
 | `DOWNLOAD_UPDATES (keys)` | as `UPDATE`; the job downloads the updates for a later install (`GS_JOB_KIND_UPDATE_DOWNLOAD`) |
 | `DOWNLOAD_UPGRADE (key)`, `TRIGGER_UPGRADE (key)` | the download of a distro upgrade, and the preparation of a downloaded one's install, which the reboot does (`GS_JOB_KIND_UPGRADE_DOWNLOAD`, `GS_JOB_KIND_UPGRADE_TRIGGER`) |
 | `CANCEL (job id)` | `QUEUED_OFFLINE` or `WAITING`: removed. `RUNNING`: `CANCELLING` and a command to cancel the job's `GCancellable`. By job id, so it works whatever object a page shows (the unfixed case in the races notes) |
-| `LAUNCH (key)`, `REFRESH` | command only |
 | environment: network back | each `QUEUED_OFFLINE` job moves to `WAITING` once; there is no second path that could start it again (R3) |
 
 A command runs the existing loader job with the plugin objects of its
@@ -1178,11 +1209,12 @@ the apps being removed, until `JOB_FINISHED`. When several jobs have the
 app, an operation still to come is the one it shows, before one which is
 done: an install asked for while an uninstall job ends shows as pending.
 
-Open is offered when the environment's app info index knows the desktop
-file: a `GAppInfoMonitor` `changed` posts `ENVIRONMENT`, and "can launch"
-is derived. The header shows Open insensitive until then: one sensitivity
-change, no layout change, and no wait in the progress logic (R13, without
-9ce3b3533).
+Open is offered when the system's app info knows the desktop file. The
+details page reads it when it draws its buttons
+(`gs_details_page_get_launch_state()`) and draws them again on the
+`GAppInfoMonitor`'s `changed`; it is not store state. The header shows
+Open insensitive until then: one sensitivity change, no layout change,
+and no wait in the progress logic (R13, without 9ce3b3533).
 
 ### 8.5 The offline install queue
 
@@ -1202,17 +1234,20 @@ that added or removed one.
 
 ### 9.1 One list model
 
-`GsResultModel` implements `GListModel` with `GsAppHandle` items. It is a
-view of one stored result set: the keys of a query (installed apps,
-updates, a search, a category, an overview section, alternates, addons,
-developer apps, the file or URL a details page was opened on). It stores
-keys, not handles; `get_item()` asks the store for the key's handle, so a
-model of 763 keys creates handles only for the items GTK asks for.
+`GsResultModel` implements `GListModel` over the keys of one stored
+result set: the keys of a query (installed apps, updates, a search, a
+category, an overview section, alternates, developer apps). It stores
+keys, not items; `get_item()` calls the model's item function, which on
+every page is `gs_store_handle_item_func()` or a wrapper of it, so the
+items are the store's `GsAppHandle`s, and a model of 763 keys creates
+handles only for the items GTK asks for. A `GsQueryView` watches the
+query and changes the model's keys by the keyed diff (9.2).
 
-- A view-side filter and sort (the free and verified filters, the match
-  value, name order) are applied between the result set and the model.
-  A filter change is an environment message and re-filters without a
-  query (02-S20).
+- The free and verified filters are part of the query
+  (`license-type`, `developer-verified-type`), so a filter change shows
+  another result set, which keeps its keys while it loads (02-S20). The
+  sort is the query's (`sort-func`), or the page's own over the keys a
+  view without a model hands it.
 - The reducer keeps installed and update results live without a query: a
   `JOB_OP_DONE` that installs a key adds it to a stored `is-installed`
   result, an uninstall removes it, an update removes it from
@@ -1303,8 +1338,10 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle *self);	/* derived */
   references, created on first request. Every model and page that shows an
   app gets the same handle.
 - Properties are read-only (`G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY`):
-  `name`, `summary`, `icon`, `state`, `progress`, `actions`, `version`,
-  `origin-ui`, sizes and so on.
+  `key`, `name`, `summary`, `description`, `license`, `developer`,
+  `origin-ui`, `icons`, `version`, `update-version`, the sizes, `state`,
+  `progress`, `actions`, `kind`, `quirk`, `permissions`, `rating`,
+  `relations`, `content-rating`, `urls` and `need`.
 - On commit the store swaps the record pointer and emits `notify` only for
   properties whose part or derived value changed, inside one
   `g_object_freeze_notify()` and `g_object_thaw_notify()` pair. A state
@@ -1334,8 +1371,9 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle *self);	/* derived */
   from 16 ms to about 12 ms by avoiding unbind work). Reading a record
   takes no lock, where the GsApp getters take the app's mutex once per
   field.
-- A tile bound to a key whose install part is stale posts one `need` in
-  `bind`; nothing is released in `unbind`.
+- A tile posts nothing in `bind` and releases nothing in `unbind`: a
+  stale install part is looked up by the reducer (5.3), not by the
+  tile.
 - The icon downloader stays as it is, queued by the tile's `bind`
   (3dc123bd3); when the icons of an app become available, downloaded or
   with nothing to download, it posts `ICON_READY (key)`. The reducer
@@ -1345,24 +1383,28 @@ GsAppActions		 gs_app_handle_get_actions	(GsAppHandle *self);	/* derived */
 
 ### 9.5 Each page
 
-A result set has a status: `NEVER`, `LOADING` (first load), `READY`,
-`REFRESHING` (a newer generation is being fetched; the old keys are still
-shown), `FAILED`. Only `NEVER` and `LOADING` show a spinner, after a short
-delay as the search page does today. No page has a `reload` vfunc, a load
+A result set has a status (`GsResultStatus`): `LOADING` (first load),
+`READY`, `REFRESHING` (a newer generation is being fetched; the old keys
+are still shown), `FAILED`. A query the store has no result set for was
+never asked for, or was dropped, and a view shows it as `LOADING`. Only
+`LOADING` shows a spinner, after a short delay, as the search page
+did before. No page has a `reload` vfunc, a load
 function, `waiting`, `action_cnt`, `loading_*` flags or stamps.
 
 | Page | Models and derived values | What it no longer does |
 |---|---|---|
-| Details | one handle; result models for alternates, addons, developer apps, reviews; derived header actions and context bars; watched needs. It shows as soon as the record has what a tile shows, which the clicked tile already had | stage 1 and 2 loads, the slow refine and its cancellable, the remembered unique ID (9aa3735b5), switching to another GsApp from the alternates callback, the per-notify `refresh_all()` idles (02-S12), the full reload on "back" (02-S11), the reload after an install (02-S14) |
-| Installed | `is-installed` model, sections by stable facts; sort keys and the origin index memoised | clearing rows and the spinner on reload (02-S1), unrevealed rows (02-S2), `waiting` (02-S5), the keep-row-while-unknown and reload-after-invalidation fixes, the per-row sort key qdata |
+| Details | one handle; watched queries for the alternates and the developer apps (a result model for the latter); the addons and reviews read from the store's object of its key when its needs arrive; derived header actions and context bars; watched needs. It shows as soon as the record has what a tile shows, which the clicked tile already had | stage 1 and 2 loads, the slow refine and its cancellable, the remembered unique ID (9aa3735b5), switching to another GsApp from the alternates callback, the per-notify `refresh_all()` idles (02-S12), the full reload on "back" (02-S11), the reload after an install (02-S14) |
+| Installed | `is-installed` model, sections by stable facts; sort keys memoised | clearing rows and the spinner on reload (02-S1), unrevealed rows (02-S2), `waiting` (02-S5), the keep-row-while-unknown and reload-after-invalidation fixes, the per-row sort key qdata |
 | Updates | `is-for-update` model, sections by kind and live or offline; distro upgrade and OS update from their result sets | both reload paths, the 6 s rule, `action_cnt`, the ignore-reload-during-update fix, section rebuilds (02-S6, S8) |
 | Search | model of the `keywords` query, sorted by match value; "more results" from the result's truncated flag | re-searching on every reload, list rebuilds (02-S15), stale results while hidden (01, cache 15) |
 | Category | models for the featured subcategory and the category | `CachedCategory` and its invalidation rules, `same_apps()`, tiles bound to old objects (01, cache 14) |
 | Overview | models for the featured, curated, recent and deployment-featured queries; the carousel is a view of the featured model | five list jobs per reload, `loading_*`, the `empty` reset (02-S17), rebuilt sections |
 
-The update monitor counts the updates model instead of listing updates
-itself (at startup the same query runs twice today, audit 02, 1.5). The
-shell search provider reads a result set.
+The update monitor lists with the Updates page's query and reuses a
+current result instead of listing updates itself (at startup the same
+query used to run twice, audit 02, 1.5). The shell search provider still
+runs its own list job and keeps the list it returns; like every list
+job, it also posts its result to the store.
 
 ## 10. What disappears
 
@@ -1403,7 +1445,7 @@ failure, not that a guard catches it. The stage column refers to section
 | 02-S17 overview empty flash | result sets keep keys while refreshing | 5 |
 | 02-S18 rows blank for a frame | rows read the record in `bind` | 4 |
 | 02-S19 12 to 15 jobs per operation | one `SOURCE_CHANGED`; only shown results re-run | 5 |
-| 02-S20 direct reload emissions | filters are environment messages | 5 |
+| 02-S20 direct reload emissions | filters are part of the query | 5 |
 
 Of audit 01's 26 caches, these go: the category page cache (14), search
 results (15), the Installed sort key qdata (16, replaced by the memoised
@@ -1471,7 +1513,7 @@ These are estimates; the merge gate measures the real ones.
 | Category cache (8966314ab) | replaced by result sets in the store |
 | Icon downloader (da1e73d0f, cd14cd05b, 542cfcdbb) | kept; completion posts `ICON_READY` |
 | Silo indices, merge silos, ODRS cache, rpm-ostree caches | kept |
-| Grid view, header scrollable, shadow CSS, screenshot loading | kept; the grid's model becomes a `GsResultModel` |
+| Grid view, header scrollable, shadow CSS, screenshot loading | kept; the grid's model is a `GsResultModel` |
 | FIFO worker order (4a5e96fd6), interactive refines (53b5596a6) | kept; stage 1 adds the priorities that put visible work first, and the workers' two lanes keep interactive work from waiting for background work (7.5) |
 
 ## 12. What stays, and where the design departs from GNOME practice
@@ -1490,8 +1532,9 @@ These are estimates; the merge gate measures the real ones.
   screenshot loading, the 304 handling, ODRS.
 - **Widgets that only draw** (tiles, `GsProgressButton`, context bars,
   dialogs, review widgets, the screenshot carousel, the header scrollable
-  and grid view, the shadow CSS): `set_app()` takes a handle; the drawing
-  does not change.
+  and grid view, the shadow CSS): `set_app()` still takes the object, and
+  the widget binds the handle of its key (9.3); the drawing does not
+  change.
 - **Shell and navigation**: the `.ui` files, CSS, and `AdwLeaflet` with
   the fork's swipe fixes (0556639f8, 1c2a9bdef, 97448649e).
 - **The fork's upstream bug fixes** that audit 03 rates KEEP, unless a
@@ -1538,8 +1581,9 @@ pages whose point fixes can be deleted.
   and f513f9ada). c1059d105 and 9ce3b3533 stay until stage 3 (section
   15.2).
 - **Proof:** each flow fails on the commit before its fix and passes after
-  (audit 04, step 11). F7 to F9 pass on today's `wip/next` (B4 and B5 are
-  point-fixed); they are the baseline the later stages keep green.
+  (audit 04, step 11). F7 to F9 passed on `wip/next` when the plan was
+  written (B4 and B5 were point-fixed); they are the baseline the later
+  stages keep green.
 - **Size:** about +3,500 lines of tests and tooling, 8 to 9 days.
 - **Deletes:** the dead dogtail scripts; the 21 dropped commits.
 - **Untouched:** all production code outside the dropped commits and the
@@ -1634,7 +1678,8 @@ Can land before stage 0; it needs only the perf gate.
   cancellable and its own notify handlers on the `GsApp` are deleted.
   File-to-app and url-to-app stay page jobs: they make the app, which the
   page then needs like any other; so does a refine of an app without a
-  key. A metainfo file stays outside the store.
+  key. A metainfo file stays outside the store. The addons list is still
+  rebuilt by `refresh_addons()` when the page refreshes its app.
 - **Status of stage 3b** (after stage 4): c1059d105's lookup after an
   operation is deleted, as the observer and the lookup at
   `DONE_AWAITING_FACTS` do it. b78d85802's correction of the cached
@@ -1671,8 +1716,8 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   the operations the store does not run, such as the update monitor's
   auto-updates). The section's Update All is an `UPDATE` intent now, so
   its rows show the job's progress and the Installed page shows its apps
-  as in progress. The pages' `reload` is one line that loads, until
-  stage 5 removes it. Two things the plan did not foresee stay: the
+  as in progress. The pages' `reload` was one line that loaded, until
+  stage 5 removed it. Two things the plan did not foresee stay: the
   Installed page keeps one row per key, which it hands to the list box of
   whichever section the key enters, as its sections are five list boxes
   and a move between them is a removal and an insertion; and the Updates
@@ -1726,7 +1771,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   cached-instance correction, the AppStream and PackageKit `reload` resets,
   `GsAppList`'s mutex where lists became single-owner.
 - **Untouched:** GsApp's data API used by plugins.
-- **Status (6.9, wip/phase2):** `GsApp` notifies nothing:
+- **Status (6.9):** `GsApp` notifies nothing:
   `gs_app_queue_notify()`, its idle and its lock are gone, its property
   specs are `G_PARAM_EXPLICIT_NOTIFY`, and so are `GsAppList`'s watch
   flags and its `app-state-changed` signal. What listened to an app before
@@ -1746,7 +1791,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   always the `CANCEL` intent. The pages follow the end of these jobs from
   the changeset (`GsJobEnd`, 8.1), and the reducer resets a downloaded
   upgrade when the updates change (8.4).
-- **Status (6.1 to 6.3, wip/xf-lookup):** a change of a source's
+- **Status (6.1 to 6.3):** a change of a source's
   installation which no operation of the application made, such as a
   disabled repository, looks up the state of the keys of that source
   which views watch (`lookup_watched_keys_of_source()`), and no other:
@@ -1767,7 +1812,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   `SOURCE_CHANGED` the loader posted with a repository change are gone;
   F27 passes. `GsApplication::repository-changed` and its emission are
   gone: nothing connected to it.
-- **Status (6.2, wip/xf-lookup):** the AppStream and PackageKit `reload`
+- **Status (6.2):** the AppStream and PackageKit `reload`
   resets are gone. They set every cached app to unknown so that the
   next refine read its state again, and the AppStream one did so on
   every plugin's reload, which is what kept the states of PackageKit,
@@ -1796,7 +1841,7 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   external `dnf` (dnf5) transaction reaches PackageKit not at all, so no
   version of the application sees it. rpm-ostree and Epiphany are not
   checked against the real services.
-- **Status (6.4 to 6.11, wip/stage6-finish):** Flatpak corrects no other
+- **Status (6.4 to 6.11):** Flatpak corrects no other
   object after an operation (6.4) and leaves running installs out of the
   updates list (6.5); `gs_app_set_state_recover()` recovers under the
   app's lock (6.6, kept, as plugins still write transient states); the
@@ -2054,6 +2099,7 @@ stage 7.
 |---|---|---|
 | `FACTS (source, gens, facts[])` | job ends, operation observer | merge into records; drop older install facts; precedence |
 | `RESULT (query, gens, keys[], truncated)` | list, file-to-app, url-to-app job ends | store the result set; status `READY`; lookups for keys entering or leaving installed results |
+| `RESULT_STARTED (query)`, `RESULT_FAILED (query)` | loader, when a list job for a query is dispatched or fails | status `LOADING` or `REFRESHING`; `FAILED`, keeping the keys (9.5) |
 | `SOURCE_CHANGED (source, what, cause, serial)` | plugin `reload`, `updates-changed`, `repository-changed` | bump generations; mark parts and results stale; re-run shown queries, but keep the live results current for an operation's change (5.3) |
 | `INTENT (kind, keys, job id)` | UI | job table (8.2); the id of the job it makes, or the job to cancel; the kinds are install, uninstall, update, download of updates, download of a distro upgrade, preparation of its install, and cancel |
 | `NEED (watch or unwatch, key, flags)` | details page | count the watches; a refine command unless fresh or in flight, one per key and batch; asked for again when stale |
@@ -2067,4 +2113,4 @@ stage 7.
 | `JOB_FINISHED (job, serial, outcome, error)` | runner, at the loader job's end | job leaves the table; lookups for keys that reported no result; the change requests made by then are the job's (5.3); the changeset lists how it ended (`GsJobEnd`, 8.1) |
 | `REFRESH_STARTED` | loader, adding a check for updates | no change reported from then on is an operation's (5.3) |
 | `ICON_READY (key)` | icon downloader | nothing of the state; the changeset lists the key, and its handle notifies `icons` |
-| `ENVIRONMENT (change)` | network monitor, GSettings, app info monitor | environment; derived values recompute |
+| `ENVIRONMENT (online, metered)` | runner, when the loader's network state changes | environment; jobs waiting for the network may move on (8.2) |
