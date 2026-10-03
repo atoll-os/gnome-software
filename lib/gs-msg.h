@@ -43,6 +43,8 @@ typedef enum {
 	GS_MSG_UNWATCH,		/* it does not any more */
 	GS_MSG_LOAD,		/* about a view's watched load (GsLoadOp) */
 	GS_MSG_ICON_READY,	/* the icons of an app can be drawn now */
+	GS_MSG_SHOWN,		/* the window was shown or hidden */
+	GS_MSG_FORGET,		/* records nothing names may be dropped */
 } GsMsgType;
 
 /* What a %GS_MSG_NEED says (ARCHITECTURE.md, 6.6) */
@@ -173,6 +175,12 @@ typedef struct {
 		struct {
 			GRefString *key;	/* (owned), of the app whose icons were downloaded */
 		} icon;
+		struct {
+			gboolean shown;		/* whether a window shows the views */
+		} shown;
+		struct {
+			GPtrArray *keys;	/* (owned) (element-type GRefString) */
+		} forget;
 	};
 } GsMsg;
 
@@ -224,6 +232,8 @@ GsMsg	*gs_msg_new_job_ended		(guint64	 job_id,
 GsMsg	*gs_msg_new_refresh_started	(void);
 GsMsg	*gs_msg_new_environment		(gboolean	 online,
 					 gboolean	 metered);
+GsMsg	*gs_msg_new_shown		(gboolean	 shown);
+GsMsg	*gs_msg_new_forget		(GPtrArray	*keys);
 GsMsg	*gs_msg_new_need_watch		(GsNeedOp	 op,
 					 GRefString	*key,
 					 GsPluginRefineRequireFlags flags);

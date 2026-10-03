@@ -28,6 +28,7 @@ struct _GsState {
 	guint64		 next_need_serial;	/* the next GsNeedRefine.serial */
 	gboolean	 online;
 	gboolean	 metered;
+	gboolean	 shown;		/* a window shows the views (GS_MSG_SHOWN) */
 	guint64		 version;	/* increases with every commit */
 };
 
@@ -50,6 +51,9 @@ struct _GsPatch {
 	guint64		 next_need_serial;	/* 0 if unchanged */
 	gint		 online;	/* -1 if unchanged */
 	gint		 metered;	/* -1 if unchanged */
+	gint		 shown;		/* -1 if unchanged */
+	GHashTable	*forget;	/* (owned) GRefString set: records to drop, unless
+					 * the patch replaces them (GS_MSG_FORGET) */
 	gboolean	 prune;		/* whether the commit prunes the requests first
 					 * (prune_requests()) */
 	GPtrArray	*icons;		/* (owned) (element-type GRefString), of GS_MSG_ICON_READY */
@@ -79,6 +83,9 @@ job_id_key (guint64 id)
 static gboolean result_is_live (const gchar *query);
 static void prune_requests (const GsState *state,
 			    GsPatch       *patch);
+static GPtrArray *patch_collect_requests (const GsState *state,
+					  const GsPatch *patch,
+					  GsRequestKind  kind);
 
 static GsRequest *
 request_new (GsRequestKind  kind,
@@ -263,11 +270,13 @@ request_is_prunable (const GsRequest *request)
 }
 
 /* How many prunable requests of @kind the state keeps, the least recently
- * used dropped first */
+ * used dropped first: while no window is shown none, as nothing will show
+ * them before the window is opened again */
 static guint
-request_kind_keeps (GsRequestKind kind)
+request_kind_keeps (GsRequestKind kind,
+		    gboolean      shown)
 {
-	return (kind == GS_REQUEST_QUERY) ? GS_STATE_MAX_UNWATCHED_RESULTS : 0;
+	return (kind == GS_REQUEST_QUERY && shown) ? GS_STATE_MAX_UNWATCHED_RESULTS : 0;
 }
 
 /* The fields of a refine which runs for @entry */
@@ -502,6 +511,7 @@ gs_state_new (void)
 	state->next_use = 1;
 	state->next_need_serial = 1;
 	state->online = TRUE;
+	state->shown = TRUE;
 	return state;
 }
 
@@ -725,6 +735,20 @@ gs_state_get_version (const GsState *state)
 	return state->version;
 }
 
+/**
+ * gs_state_get_shown:
+ * @state: the state
+ *
+ * Whether a window shows the views (%GS_MSG_SHOWN).
+ *
+ * Returns: %TRUE if it does
+ */
+gboolean
+gs_state_get_shown (const GsState *state)
+{
+	return state->shown;
+}
+
 guint
 gs_state_get_n_records (const GsState *state)
 {
@@ -937,6 +961,13 @@ gs_state_apply (GsState *state,
 		g_hash_table_replace (state->records, g_ref_string_acquire (k), gs_app_record_ref (v));
 		changeset_add_key (changes, keys_seen, k);
 	}
+	/* no handle shows a forgotten record, so no handle is told */
+	g_hash_table_iter_init (&iter, patch->forget);
+	while (g_hash_table_iter_next (&iter, &k, NULL)) {
+		if (!g_hash_table_contains (patch->records, k))
+			g_hash_table_remove (state->records, k);
+	}
+	g_hash_table_remove_all (patch->forget);
 	g_hash_table_remove_all (patch->records);
 
 	g_hash_table_iter_init (&iter, patch->gens);
@@ -1023,6 +1054,9 @@ gs_state_apply (GsState *state,
 	if (patch->metered >= 0)
 		state->metered = patch->metered;
 	patch->metered = -1;
+	if (patch->shown >= 0)
+		state->shown = patch->shown;
+	patch->shown = -1;
 
 	state->version++;
 	return changes;
@@ -1116,6 +1150,9 @@ gs_patch_new (void)
 						 (GDestroyNotify) g_ref_string_release, NULL);
 	patch->online = -1;
 	patch->metered = -1;
+	patch->shown = -1;
+	patch->forget = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					       (GDestroyNotify) g_ref_string_release, NULL);
 	patch->icons = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 	patch->icons_seen = g_hash_table_new (g_direct_hash, g_direct_equal);
 	patch->commands = g_ptr_array_new_with_free_func ((GDestroyNotify) command_free);
@@ -1126,6 +1163,7 @@ void
 gs_patch_free (GsPatch *patch)
 {
 	g_hash_table_unref (patch->records);
+	g_hash_table_unref (patch->forget);
 	g_hash_table_unref (patch->gens);
 	g_hash_table_unref (patch->jobs);
 	for (guint i = 0; i < GS_REQUEST_KIND_LAST; i++) {
@@ -1146,6 +1184,7 @@ gboolean
 gs_patch_is_empty (const GsPatch *patch)
 {
 	return g_hash_table_size (patch->records) == 0 &&
+	       g_hash_table_size (patch->forget) == 0 &&
 	       g_hash_table_size (patch->gens) == 0 &&
 	       g_hash_table_size (patch->jobs) == 0 &&
 	       g_hash_table_size (patch->requests[GS_REQUEST_QUERY]) == 0 &&
@@ -1158,6 +1197,7 @@ gs_patch_is_empty (const GsPatch *patch)
 	       patch->next_need_serial == 0 &&
 	       patch->online < 0 &&
 	       patch->metered < 0 &&
+	       patch->shown < 0 &&
 	       !patch->prune &&
 	       patch->icons->len == 0 &&
 	       patch->ended == NULL &&
@@ -1172,7 +1212,11 @@ gs_patch_lookup_record (const GsPatch *patch,
 {
 	const GsAppRecord *record = g_hash_table_lookup (patch->records, key);
 
-	return (record != NULL) ? record : gs_state_lookup_record (state, key);
+	if (record != NULL)
+		return record;
+	if (g_hash_table_contains (patch->forget, key))
+		return NULL;
+	return gs_state_lookup_record (state, key);
 }
 
 void
@@ -1386,6 +1430,13 @@ patch_asks_lookup (const GsPatch *patch,
 			return TRUE;
 	}
 	return FALSE;
+}
+
+static gboolean
+patch_get_shown (const GsPatch *patch,
+		 const GsState *state)
+{
+	return (patch->shown >= 0) ? patch->shown : state->shown;
 }
 
 static gboolean
@@ -2027,6 +2078,83 @@ reduce_environment (const GsState *state,
 		start_offline_jobs (patch, state);
 }
 
+/* The window was shown or hidden: a hidden one drops the result sets no
+ * view watches (request_kind_keeps()), and with them the objects of their
+ * keys (gs_store_flush()) */
+static void
+reduce_shown (const GsState *state,
+	      const GsMsg   *msg,
+	      GsPatch       *patch)
+{
+	if (msg->shown.shown == patch_get_shown (patch, state))
+		return;
+	patch->shown = msg->shown.shown;
+	patch->prune = TRUE;
+}
+
+/* Adds the keys @request names to @named: a result set's keys, the key of
+ * a need, the subject of a load */
+static void
+add_request_keys (const GsRequest *request,
+		  GHashTable      *named)
+{
+	GPtrArray *keys;
+
+	switch (request->kind) {
+	case GS_REQUEST_QUERY:
+		keys = (request->candidates != NULL) ? request->candidates : request->keys;
+		for (guint i = 0; keys != NULL && i < keys->len; i++)
+			g_hash_table_add (named, g_ptr_array_index (keys, i));
+		break;
+	case GS_REQUEST_NEED:
+		g_hash_table_add (named, request->key);
+		break;
+	case GS_REQUEST_LOAD:
+		if (request->subject != NULL)
+			g_hash_table_add (named, request->subject);
+		break;
+	default:
+		g_assert_not_reached ();
+	}
+}
+
+/* Drops the records of the keys the store found nothing to name while no
+ * window is shown (gs_store_flush()): unless a request, a job or a
+ * downloaded upgrade names one by now, or this batch wrote it. A list
+ * makes the record again, with the facts it posts with its result, once a
+ * view shows it. */
+static void
+reduce_forget (const GsState *state,
+	       const GsMsg   *msg,
+	       GsPatch       *patch)
+{
+	g_autoptr(GHashTable) named = NULL;
+
+	if (patch_get_shown (patch, state))
+		return;
+
+	named = g_hash_table_new (g_direct_hash, g_direct_equal);
+	for (GsRequestKind kind = 0; kind < GS_REQUEST_KIND_LAST; kind++) {
+		g_autoptr(GPtrArray) requests = patch_collect_requests (state, patch, kind);
+
+		for (guint i = 0; i < requests->len; i++)
+			add_request_keys (g_ptr_array_index (requests, i), named);
+	}
+
+	for (guint i = 0; i < msg->forget.keys->len; i++) {
+		GRefString *key = g_ptr_array_index (msg->forget.keys, i);
+
+		if (g_hash_table_contains (named, key) ||
+		    g_hash_table_contains (patch->records, key) ||
+		    g_hash_table_contains (state->upgrades, key) ||
+		    g_hash_table_contains (patch->upgrades, key) ||
+		    patch_lookup_job_for_key (patch, state, key, NULL) != NULL ||
+		    gs_state_lookup_record (state, key) == NULL)
+			continue;
+		g_hash_table_add (patch->forget, g_ref_string_acquire (key));
+	}
+}
+
 /* ------------------------------------------------------------------------ */
 /* requests in the patch (ARCHITECTURE.md, 6.7) */
 
@@ -2138,7 +2266,7 @@ prune_requests (const GsState *state,
 	for (GsRequestKind kind = 0; kind < GS_REQUEST_KIND_LAST; kind++) {
 		g_autoptr(GPtrArray) all = patch_collect_requests (state, patch, kind);
 		g_autoptr(GPtrArray) prunable = g_ptr_array_new ();
-		guint keeps = request_kind_keeps (kind);
+		guint keeps = request_kind_keeps (kind, patch_get_shown (patch, state));
 
 		for (guint i = 0; i < all->len; i++) {
 			if (request_is_prunable (g_ptr_array_index (all, i)))
@@ -3464,6 +3592,12 @@ gs_reduce (const GsState *state,
 		break;
 	case GS_MSG_ENVIRONMENT:
 		reduce_environment (state, msg, patch);
+		break;
+	case GS_MSG_SHOWN:
+		reduce_shown (state, msg, patch);
+		break;
+	case GS_MSG_FORGET:
+		reduce_forget (state, msg, patch);
 		break;
 	case GS_MSG_NEED:
 		reduce_need (state, msg, patch);

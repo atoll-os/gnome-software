@@ -154,6 +154,16 @@ msg_from_json (JsonObject *obj)
 	}
 	if (g_strcmp0 (type, "refresh-started") == 0)
 		return gs_msg_new_refresh_started ();
+	if (g_strcmp0 (type, "shown") == 0)
+		return gs_msg_new_shown (json_object_get_boolean_member (obj, "shown"));
+	if (g_strcmp0 (type, "forget") == 0) {
+		JsonArray *array = json_object_get_array_member (obj, "keys");
+		GPtrArray *keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+
+		for (guint i = 0; i < json_array_get_length (array); i++)
+			g_ptr_array_add (keys, g_ref_string_new_intern (json_array_get_string_element (array, i)));
+		return gs_msg_new_forget (keys);
+	}
 	if (g_strcmp0 (type, "environment") == 0)
 		return gs_msg_new_environment (json_object_get_boolean_member (obj, "online"),
 					       json_object_get_boolean_member_with_default (obj, "metered", FALSE));

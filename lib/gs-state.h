@@ -269,6 +269,7 @@ guint			 gs_state_get_n_requests	(const GsState		*state,
 							 GsRequestKind		 kind);
 guint64			 gs_state_get_version	(const GsState		*state);
 guint			 gs_state_get_n_records	(const GsState		*state);
+gboolean		 gs_state_get_shown	(const GsState		*state);
 const GsJobRecord	*gs_state_lookup_job	(const GsState		*state,
 						 guint64		 job_id);
 const GsJobRecord	*gs_state_lookup_job_for_key	(const GsState		*state,

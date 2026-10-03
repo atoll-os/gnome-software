@@ -744,6 +744,10 @@ msg_type_to_string (GsMsgType type)
 		return "load";
 	case GS_MSG_ICON_READY:
 		return "icon-ready";
+	case GS_MSG_SHOWN:
+		return "shown";
+	case GS_MSG_FORGET:
+		return "forget";
 	default:
 		return "unknown";
 	}
@@ -872,6 +876,17 @@ store_committed_cb (GsStore  *store,
 				json_builder_set_member_name (builder, "serial");
 				json_builder_add_int_value (builder, msg->job.serial);
 			}
+			break;
+		case GS_MSG_SHOWN:
+			json_builder_set_member_name (builder, "shown");
+			json_builder_add_boolean_value (builder, msg->shown.shown);
+			break;
+		case GS_MSG_FORGET:
+			json_builder_set_member_name (builder, "keys");
+			json_builder_begin_array (builder);
+			for (guint j = 0; j < msg->forget.keys->len; j++)
+				json_builder_add_string_value (builder, g_ptr_array_index (msg->forget.keys, j));
+			json_builder_end_array (builder);
 			break;
 		case GS_MSG_ENVIRONMENT:
 			json_builder_set_member_name (builder, "online");
