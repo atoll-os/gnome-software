@@ -62,3 +62,11 @@ gs_review_bar_class_init (GsReviewBarClass *klass)
 
 	gtk_widget_class_set_css_name (widget_class, "review-bar");
 }
+
+GtkWidget *
+gs_review_bar_new (void)
+{
+	GsReviewBar *bar;
+	bar = g_object_new (GS_TYPE_REVIEW_BAR, NULL);
+	return GTK_WIDGET (bar);
+}

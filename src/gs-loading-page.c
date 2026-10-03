@@ -247,3 +247,11 @@ gs_loading_page_init (GsLoadingPage *self)
 {
 	gtk_widget_init_template (GTK_WIDGET (self));
 }
+
+GsLoadingPage *
+gs_loading_page_new (void)
+{
+	GsLoadingPage *self;
+	self = g_object_new (GS_TYPE_LOADING_PAGE, NULL);
+	return GS_LOADING_PAGE (self);
+}

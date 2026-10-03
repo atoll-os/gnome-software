@@ -444,6 +444,12 @@ gs_description_box_class_init (GsDescriptionBoxClass *klass)
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 }
 
+GtkWidget *
+gs_description_box_new (void)
+{
+	return g_object_new (GS_TYPE_DESCRIPTION_BOX, NULL);
+}
+
 const gchar *
 gs_description_box_get_text (GsDescriptionBox *box)
 {

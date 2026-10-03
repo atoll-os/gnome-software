@@ -34,6 +34,7 @@ struct _GsPageClass
 	void		(*query_filters_changed)(GsPage		 *page);
 };
 
+GsPage		*gs_page_new				(void);
 GsShell		*gs_page_get_shell			(GsPage		*page);
 GtkWidget	*gs_page_get_header_start_widget	(GsPage		*page);
 void		 gs_page_set_header_start_widget	(GsPage		*page,

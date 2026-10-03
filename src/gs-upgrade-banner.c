@@ -441,6 +441,16 @@ gs_upgrade_banner_class_init (GsUpgradeBannerClass *klass)
 	gtk_widget_class_bind_template_child_private (widget_class, GsUpgradeBanner, progressbar);
 }
 
+GtkWidget *
+gs_upgrade_banner_new (void)
+{
+	GsUpgradeBanner *self;
+	self = g_object_new (GS_TYPE_UPGRADE_BANNER,
+			     "vexpand", FALSE,
+			     NULL);
+	return GTK_WIDGET (self);
+}
+
 #ifdef ENABLE_UI_TRACE
 /* What the banner shows, for the UI trace of the flow tests: whether it is
  * visible, which of its boxes (download, downloading, install, pending)

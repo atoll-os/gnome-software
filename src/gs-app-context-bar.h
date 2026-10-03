@@ -23,6 +23,7 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsAppContextBar, gs_app_context_bar, GS, APP_CONTEXT_BAR, GtkBox)
 
+GtkWidget	*gs_app_context_bar_new		(GsApp			*app);
 
 GsApp		*gs_app_context_bar_get_app	(GsAppContextBar	*self);
 void		 gs_app_context_bar_set_app	(GsAppContextBar	*self,

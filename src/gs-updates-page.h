@@ -17,6 +17,7 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsUpdatesPage, gs_updates_page, GS, UPDATES_PAGE, GsPage)
 
+GsUpdatesPage	*gs_updates_page_new		(void);
 
 void		 gs_updates_page_refresh_updates (GsUpdatesPage *self);
 

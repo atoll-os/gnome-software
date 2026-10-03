@@ -16,6 +16,7 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsDescriptionBox, gs_description_box, GS, DESCRIPTION_BOX, GtkWidget)
 
+GtkWidget	*gs_description_box_new		(void);
 const gchar	*gs_description_box_get_text	(GsDescriptionBox *box);
 void		 gs_description_box_set_text	(GsDescriptionBox *box,
 						 const gchar *text);

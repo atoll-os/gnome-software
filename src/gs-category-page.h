@@ -17,6 +17,7 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsCategoryPage, gs_category_page, GS, CATEGORY_PAGE, GsPage)
 
+GsCategoryPage	*gs_category_page_new		(void);
 void		 gs_category_page_set_category	(GsCategoryPage		*self,
 						 GsCategory		*category);
 GsCategory	*gs_category_page_get_category	(GsCategoryPage		*self);

@@ -87,6 +87,20 @@ gs_info_window_class_init (GsInfoWindowClass *klass)
 }
 
 /**
+ * gs_info_window_new:
+ *
+ * Create a new #GsInfoWindow.
+ *
+ * Returns: (transfer full): a new #GsInfoWindow
+ * Since: 42
+ */
+GsInfoWindow *
+gs_info_window_new (void)
+{
+	return g_object_new (GS_TYPE_INFO_WINDOW, NULL);
+}
+
+/**
  * gs_info_window_set_child:
  * @self: a #GsInfoWindow
  * @widget: (nullable): the new child of @self

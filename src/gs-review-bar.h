@@ -16,6 +16,7 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsReviewBar, gs_review_bar, GS, REVIEW_BAR, GtkWidget)
 
+GtkWidget	*gs_review_bar_new		(void);
 
 void		 gs_review_bar_set_fraction	(GsReviewBar	*bar,
 						 gdouble	 fraction);

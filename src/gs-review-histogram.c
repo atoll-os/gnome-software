@@ -135,3 +135,11 @@ gs_review_histogram_class_init (GsReviewHistogramClass *klass)
 	gtk_widget_class_bind_template_child_private (widget_class, GsReviewHistogram, star_value_4);
 	gtk_widget_class_bind_template_child_private (widget_class, GsReviewHistogram, star_value_5);
 }
+
+GtkWidget *
+gs_review_histogram_new (void)
+{
+	GsReviewHistogram *histogram;
+	histogram = g_object_new (GS_TYPE_REVIEW_HISTOGRAM, NULL);
+	return GTK_WIDGET (histogram);
+}

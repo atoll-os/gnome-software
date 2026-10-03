@@ -17,6 +17,7 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsDetailsPage, gs_details_page, GS, DETAILS_PAGE, GsPage)
 
+GsDetailsPage	*gs_details_page_new		(void);
 void		 gs_details_page_set_app	(GsDetailsPage		*self,
 						 GsApp			*app);
 void		 gs_details_page_set_local_file(GsDetailsPage		*self,

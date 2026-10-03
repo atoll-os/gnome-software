@@ -341,3 +341,9 @@ gs_progress_button_class_init (GsProgressButtonClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsProgressButton, label);
 	gtk_widget_class_bind_template_child (widget_class, GsProgressButton, stack);
 }
+
+GtkWidget *
+gs_progress_button_new (void)
+{
+	return g_object_new (GS_TYPE_PROGRESS_BUTTON, NULL);
+}

@@ -368,6 +368,25 @@ gs_featured_carousel_class_init (GsFeaturedCarouselClass *klass)
 }
 
 /**
+ * gs_featured_carousel_new:
+ * @apps: (nullable): a list of apps to display in the carousel, or %NULL
+ *
+ * Create a new #GsFeaturedCarousel and set its initial app list to @apps.
+ *
+ * Returns: (transfer full): a new #GsFeaturedCarousel
+ * Since: 40
+ */
+GtkWidget *
+gs_featured_carousel_new (GsAppList *apps)
+{
+	g_return_val_if_fail (apps == NULL || GS_IS_APP_LIST (apps), NULL);
+
+	return g_object_new (GS_TYPE_FEATURED_CAROUSEL,
+			     "apps", apps,
+			     NULL);
+}
+
+/**
  * gs_featured_carousel_get_apps:
  * @self: a #GsFeaturedCarousel
  *

@@ -24,5 +24,6 @@ struct _GsLoadingPageClass
 	void	(*refreshed)	(GsLoadingPage	*self);
 };
 
+GsLoadingPage	*gs_loading_page_new		(void);
 
 G_END_DECLS

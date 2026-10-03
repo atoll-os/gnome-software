@@ -1674,6 +1674,14 @@ gs_extras_page_class_init (GsExtrasPageClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsExtrasPage, stack);
 }
 
+GsExtrasPage *
+gs_extras_page_new (void)
+{
+	GsExtrasPage *self;
+	self = g_object_new (GS_TYPE_EXTRAS_PAGE, NULL);
+	return GS_EXTRAS_PAGE (self);
+}
+
 #ifdef ENABLE_UI_TRACE
 /* Adds what the page shows to the object being built, for the UI trace of
  * the flow tests */
