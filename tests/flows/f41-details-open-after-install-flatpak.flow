@@ -1,0 +1,30 @@
+# F41: install an app from its details page with the real Flatpak plugin
+# and stay on the page. Once the install is done, Open can be pressed: it
+# may be insensitive while GLib's index of the desktop files has not seen
+# the exported desktop file yet, but not for long, and not any more once
+# the job ended (#50: `open(off)` 5 s after the install).
+
+search chiron
+wait search.stack=results 20
+details org.test.Chiron
+wait details.stack=ready 20
+wait jobs=0 30
+
+mark op
+click details.install
+wait details.app.state=installed 15
+wait details.buttons=open,trash 5
+
+mark after
+wait jobs=0 15
+sleep 5000
+quit
+
+[expect]
+time details.buttons=open,trash @op < 5000
+sequence details.buttons @after open,trash
+never details.buttons~open(off) @after
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime

@@ -1,0 +1,35 @@
+# F42: click Install on the details page of an app which is not installed
+# as soon as the page shows it, while the slow part of the refine of the
+# app still runs. The click is not lost: the install starts at once and
+# the app ends up installed (#51: no install job, the button stayed
+# Install).
+
+mark open
+search Fresh
+wait search.stack=results
+details org.flows.Fresh
+wait details.buttons=install
+sleep 600
+wait jobs!=0 1
+
+mark install
+click details.install
+wait details.app.state=installed 10
+wait jobs=0
+sleep 300
+checkpoint
+quit
+
+[expect]
+never details.buttons~install(off) @open
+time details.app.state=installing @install < 1000
+count job-added:GsPluginJobInstallApps @install == 1
+count toast == 0
+
+[catalog]
+slow_refine_ms=3000
+install_ms=500
+
+[app org.flows.Fresh]
+name=Fresh
+state=available

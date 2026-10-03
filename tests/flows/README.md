@@ -281,6 +281,8 @@ The flows
 | F38 download a distro upgrade | the upgrade banner not showing the download's progress, a Cancel which does not stop it, or the upgrade not ready to install after it; the download running outside the store's jobs |
 | F39 download offline updates | the rows not showing the download, a Cancel which does not stop it, or the section not offering Restart & Update after it; the download running outside the store's jobs |
 | F40 update the System Updates proxy | the proxy's row, whose packages the plugins update in its place, not showing the update, showing it again for each package, its progress going back with each package, or the row updatable again, with Update, when the last package is done; a Cancel which does not leave it updatable |
+| F41 Open after an install (real Flatpak) | Open insensitive after the install is done, as GLib's index of the desktop files has not seen the exported desktop file (#50) |
+| F42 install while the details page refines | a click on Install lost while the slow refine of the app runs: no install job, Install shown again (#51) |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -318,6 +320,11 @@ plugin, where the dummy catalogue cannot see them; b78d85802 is covered by
 the `app-with-runtime` case of the Flatpak tests. F30b passes on the parent
 of the F30 fix as well: the local test repository loads the page and its
 alternates again within one frame, so no frame shows the button greyed out.
+F41 and F42 pass on a95cabf1d, the commit #50 and #51 were seen at, as
+well (3 runs each, 2026-10-03): the desktop file of the local test
+repository is known in the frame the install ends, and the dummy
+catalogue's slow refine does not refuse the click. They guard the
+symptoms, but do not reproduce them.
 
 F23 to F28 describe the target of Stages 5 and 6 and were written before
 it (2026-09-27, on `wip/stage4`); each is marked `xfail` until the commit
