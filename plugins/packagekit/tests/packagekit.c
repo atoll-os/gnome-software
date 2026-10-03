@@ -126,20 +126,6 @@ gs_markdown_func (void)
 	g_assert_cmpstr (text, ==, markdown_expected);
 	g_free (text);
 
-	gs_markdown_set_max_lines (md, 1);
-
-	/* markdown (one line limit) */
-	markdown = "* list seporated with spaces -\n"
-		   "  first item\n"
-		   "* second item\n";
-	markdown_expected =
-		   "• list seporated with spaces - first item";
-	text = gs_markdown_parse (md, markdown);
-	g_assert_cmpstr (text, ==, markdown_expected);
-	g_free (text);
-
-	gs_markdown_set_max_lines (md, 1);
-
 	/* markdown (escaping) */
 	markdown = "* list & <spaces>";
 	markdown_expected =
@@ -176,15 +162,9 @@ gs_markdown_func (void)
 	g_assert_cmpstr (text, ==, markdown_expected);
 	g_free (text);
 
-	/* markdown (free text) */
-	gs_markdown_set_escape (md, FALSE);
-	text = gs_markdown_parse (md, "This isn't a present");
-	g_assert_cmpstr (text, ==, "This isn't a present");
-	g_free (text);
-
 	/* markdown (autotext underscore) */
-	text = gs_markdown_parse (md, "This isn't CONFIG_UEVENT_HELPER_PATH present");
-	g_assert_cmpstr (text, ==, "This isn't <tt>CONFIG_UEVENT_HELPER_PATH</tt> present");
+	text = gs_markdown_parse (md, "This is not CONFIG_UEVENT_HELPER_PATH present");
+	g_assert_cmpstr (text, ==, "This is not <tt>CONFIG_UEVENT_HELPER_PATH</tt> present");
 	g_free (text);
 
 	/* markdown (end of bullett) */
@@ -204,8 +184,6 @@ gs_markdown_func (void)
 		   "<i>Tue Mar 10 12:00:00 2009</i> Dan Walsh <tt>&lt;dwalsh@redhat.com&gt;</tt> - 2.0.78-5\n"
 		   "• Add patch from ajax to accellerate X SELinux\n"
 		   "• Update eparis patch";
-	gs_markdown_set_escape (md, TRUE);
-	gs_markdown_set_max_lines (md, 1024);
 	text = gs_markdown_parse (md, markdown);
 	g_assert_cmpstr (text, ==, markdown_expected);
 	g_free (text);

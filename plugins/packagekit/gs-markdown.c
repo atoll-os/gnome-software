@@ -82,8 +82,6 @@ struct _GsMarkdown {
 	GsMarkdownMode		 mode;
 	GsMarkdownTags		 tags;
 	GsMarkdownOutputKind	 output;
-	gint			 max_lines;
-	gint			 line_count;
 	gboolean		 smart_quoting;
 	gboolean		 escape;
 	gboolean		 autocode;
@@ -435,10 +433,6 @@ gs_markdown_add_pending (GsMarkdown *self, const gchar *line)
 {
 	g_autofree gchar *copy = NULL;
 
-	/* would put us over the limit */
-	if (self->max_lines > 0 && self->line_count >= self->max_lines)
-		return FALSE;
-
 	copy = g_strdup (line);
 
 	/* strip leading and trailing spaces */
@@ -694,7 +688,6 @@ gs_markdown_flush_pending (GsMarkdown *self)
 					self->tags.bullet_start,
 					temp,
 					self->tags.bullet_end);
-		self->line_count++;
 	} else if (self->mode == GS_MARKDOWN_MODE_H1) {
 		g_string_append_printf (self->processed, "%s%s%s\n",
 					self->tags.h1_start,
@@ -728,7 +721,6 @@ gs_markdown_flush_pending (GsMarkdown *self)
 	} else if (self->mode == GS_MARKDOWN_MODE_PARA ||
 		   self->mode == GS_MARKDOWN_MODE_RULE) {
 		g_string_append_printf (self->processed, "%s\n", temp);
-		self->line_count++;
 	}
 
 	/* clear */
@@ -956,24 +948,10 @@ gs_markdown_set_output_kind (GsMarkdown *self, GsMarkdownOutputKind output)
 }
 
 void
-gs_markdown_set_max_lines (GsMarkdown *self, gint max_lines)
-{
-	g_return_if_fail (GS_IS_MARKDOWN (self));
-	self->max_lines = max_lines;
-}
-
-void
 gs_markdown_set_smart_quoting (GsMarkdown *self, gboolean smart_quoting)
 {
 	g_return_if_fail (GS_IS_MARKDOWN (self));
 	self->smart_quoting = smart_quoting;
-}
-
-void
-gs_markdown_set_escape (GsMarkdown *self, gboolean escape)
-{
-	g_return_if_fail (GS_IS_MARKDOWN (self));
-	self->escape = escape;
 }
 
 void
@@ -1004,7 +982,6 @@ gs_markdown_parse (GsMarkdown *self, const gchar *markdown)
 
 	/* process */
 	self->mode = GS_MARKDOWN_MODE_UNKNOWN;
-	self->line_count = 0;
 	g_string_truncate (self->pending, 0);
 	g_string_truncate (self->processed, 0);
 	lines = g_strsplit (markdown, "\n", -1);
@@ -1062,7 +1039,6 @@ gs_markdown_init (GsMarkdown *self)
 	self->mode = GS_MARKDOWN_MODE_UNKNOWN;
 	self->pending = g_string_new ("");
 	self->processed = g_string_new ("");
-	self->max_lines = -1;
 	self->smart_quoting = FALSE;
 	self->escape = FALSE;
 	self->autocode = FALSE;

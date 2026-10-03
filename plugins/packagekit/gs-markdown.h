@@ -25,12 +25,8 @@ typedef enum {
 } GsMarkdownOutputKind;
 
 GsMarkdown	*gs_markdown_new			(GsMarkdownOutputKind	 output);
-void		 gs_markdown_set_max_lines		(GsMarkdown		*self,
-							 gint			 max_lines);
 void		 gs_markdown_set_smart_quoting		(GsMarkdown		*self,
 							 gboolean		 smart_quoting);
-void		 gs_markdown_set_escape			(GsMarkdown		*self,
-							 gboolean		 escape);
 void		 gs_markdown_set_autocode		(GsMarkdown		*self,
 							 gboolean		 autocode);
 void		 gs_markdown_set_autolinkify		(GsMarkdown		*self,
