@@ -109,6 +109,7 @@ typedef struct
 	gchar			*developer_name;
 	gchar			*agreement;
 	gchar			*version;
+	gchar			*version_ui;
 	gchar			*summary;
 	GsAppQuality		 summary_quality;
 	gchar			*summary_missing;
@@ -127,6 +128,7 @@ typedef struct
 	gchar			*origin_appstream;
 	gchar			*origin_hostname;
 	gchar			*update_version;
+	gchar			*update_version_ui;
 	gchar			*update_details_markup;
 	gboolean		 update_details_set;
 	AsUrgencyKind		 update_urgency;
@@ -705,8 +707,12 @@ gs_app_to_string_append (GsApp *app, GString *str)
 		gs_app_kv_printf (str, "priority", "%u", gs_app_get_priority (app));
 	if (priv->version != NULL)
 		gs_app_kv_lpad (str, "version", priv->version);
+	if (priv->version_ui != NULL)
+		gs_app_kv_lpad (str, "version-ui", priv->version_ui);
 	if (priv->update_version != NULL)
 		gs_app_kv_lpad (str, "update-version", priv->update_version);
+	if (priv->update_version_ui != NULL)
+		gs_app_kv_lpad (str, "update-version-ui", priv->update_version_ui);
 	if (priv->update_details_markup != NULL)
 		gs_app_kv_lpad (str, "update-details-markup", priv->update_details_markup);
 	if (priv->update_urgency != AS_URGENCY_KIND_UNKNOWN) {
@@ -2663,14 +2669,21 @@ gs_app_get_ui_version (const gchar *version, guint64 flags)
 	return new;
 }
 
-/* Works out the two UI versions together: each is shortened only as far
- * as it still differs from the other. */
 static void
-gs_app_ui_versions (GsApp   *app,
-		    gchar  **out_version_ui,
-		    gchar  **out_update_version_ui)
+gs_app_ui_versions_invalidate (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_free (priv->version_ui);
+	g_free (priv->update_version_ui);
+	priv->version_ui = NULL;
+	priv->update_version_ui = NULL;
+}
+
+static void
+gs_app_ui_versions_populate (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	guint i;
 	guint64 flags[] = { GS_APP_VERSION_FIXUP_RELEASE |
 			    GS_APP_VERSION_FIXUP_DISTRO_SUFFIX |
 			    GS_APP_VERSION_FIXUP_GIT_SUFFIX,
@@ -2680,19 +2693,17 @@ gs_app_ui_versions (GsApp   *app,
 			    0 };
 
 	/* try each set of bitfields in order */
-	for (guint i = 0; flags[i] != 0; i++) {
-		g_autofree gchar *version_ui = gs_app_get_ui_version (priv->version, flags[i]);
-		g_autofree gchar *update_version_ui = gs_app_get_ui_version (priv->update_version, flags[i]);
-		if (g_strcmp0 (version_ui, update_version_ui) != 0) {
-			*out_version_ui = g_steal_pointer (&version_ui);
-			*out_update_version_ui = g_steal_pointer (&update_version_ui);
+	for (i = 0; flags[i] != 0; i++) {
+		priv->version_ui = gs_app_get_ui_version (priv->version, flags[i]);
+		priv->update_version_ui = gs_app_get_ui_version (priv->update_version, flags[i]);
+		if (g_strcmp0 (priv->version_ui, priv->update_version_ui) != 0)
 			return;
-		}
+		gs_app_ui_versions_invalidate (app);
 	}
 
 	/* we tried, but failed */
-	*out_version_ui = g_strdup (priv->version);
-	*out_update_version_ui = g_strdup (priv->update_version);
+	priv->version_ui = g_strdup (priv->version);
+	priv->update_version_ui = g_strdup (priv->update_version);
 }
 
 /**
@@ -2714,26 +2725,28 @@ gs_app_get_version (GsApp *app)
 }
 
 /**
- * gs_app_dup_version_ui:
+ * gs_app_get_version_ui:
  * @app: a #GsApp
  *
  * Gets a version string that can be displayed in a UI.
  *
- * Returns: (transfer full) (nullable): a string, or %NULL for unset
+ * Returns: a string, or %NULL for unset
+ *
+ * Since: 3.22
  **/
-gchar *
-gs_app_dup_version_ui (GsApp *app)
+const gchar *
+gs_app_get_version_ui (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	gchar *version_ui = NULL;
-	g_autofree gchar *update_version_ui = NULL;
-
 	g_return_val_if_fail (GS_IS_APP (app), NULL);
 
-	if (priv->version == NULL)
-		return NULL;
-	gs_app_ui_versions (app, &version_ui, &update_version_ui);
-	return version_ui;
+	/* work out the two version numbers */
+	if (priv->version != NULL &&
+	    priv->version_ui == NULL) {
+		gs_app_ui_versions_populate (app);
+	}
+
+	return priv->version_ui;
 }
 
 /**
@@ -2755,7 +2768,8 @@ gs_app_set_version (GsApp *app, const gchar *version)
 
 	locker = g_mutex_locker_new (&priv->mutex);
 
-	g_set_str (&priv->version, version);
+	if (g_set_str (&priv->version, version))
+		gs_app_ui_versions_invalidate (app);
 }
 
 /**
@@ -3339,33 +3353,36 @@ gs_app_get_update_version (GsApp *app)
 }
 
 /**
- * gs_app_dup_update_version_ui:
+ * gs_app_get_update_version_ui:
  * @app: a #GsApp
  *
  * Gets the update version for the UI.
  *
- * Returns: (transfer full) (nullable): a string, or %NULL for unset
+ * Returns: a string, or %NULL for unset
+ *
+ * Since: 3.22
  **/
-gchar *
-gs_app_dup_update_version_ui (GsApp *app)
+const gchar *
+gs_app_get_update_version_ui (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autofree gchar *version_ui = NULL;
-	gchar *update_version_ui = NULL;
-
 	g_return_val_if_fail (GS_IS_APP (app), NULL);
 
-	if (priv->update_version == NULL)
-		return NULL;
-	gs_app_ui_versions (app, &version_ui, &update_version_ui);
-	return update_version_ui;
+	/* work out the two version numbers */
+	if (priv->update_version != NULL &&
+	    priv->update_version_ui == NULL) {
+		gs_app_ui_versions_populate (app);
+	}
+
+	return priv->update_version_ui;
 }
 
 static void
 gs_app_set_update_version_internal (GsApp *app, const gchar *update_version)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_set_str (&priv->update_version, update_version);
+	if (g_set_str (&priv->update_version, update_version))
+		gs_app_ui_versions_invalidate (app);
 }
 
 /**
@@ -5622,10 +5639,12 @@ gs_app_finalize (GObject *object)
 	g_free (priv->developer_name);
 	g_free (priv->agreement);
 	g_free (priv->version);
+	g_free (priv->version_ui);
 	g_free (priv->summary);
 	g_free (priv->summary_missing);
 	g_clear_pointer (&priv->description, g_ref_string_release);
 	g_free (priv->update_version);
+	g_free (priv->update_version_ui);
 	g_free (priv->update_details_markup);
 	g_hash_table_unref (priv->metadata);
 	g_clear_pointer (&priv->key_colors, g_array_unref);

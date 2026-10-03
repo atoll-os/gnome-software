@@ -639,8 +639,6 @@ static void
 gs_app_func (void)
 {
 	g_autoptr(GsApp) app = NULL;
-	g_autofree gchar *version_ui = NULL;
-	g_autofree gchar *update_version_ui = NULL;
 
 	app = gs_app_new ("gnome-software.desktop");
 	g_assert (GS_IS_APP (app));
@@ -652,10 +650,8 @@ gs_app_func (void)
 	gs_app_set_update_version (app, "2.8.6-4.fc20");
 	g_assert_cmpstr (gs_app_get_version (app), ==, "2.8.6-3.fc20");
 	g_assert_cmpstr (gs_app_get_update_version (app), ==, "2.8.6-4.fc20");
-	version_ui = gs_app_dup_version_ui (app);
-	update_version_ui = gs_app_dup_update_version_ui (app);
-	g_assert_cmpstr (version_ui, ==, "2.8.6-3");
-	g_assert_cmpstr (update_version_ui, ==, "2.8.6-4");
+	g_assert_cmpstr (gs_app_get_version_ui (app), ==, "2.8.6-3");
+	g_assert_cmpstr (gs_app_get_update_version_ui (app), ==, "2.8.6-4");
 
 	/* check the quality stuff works */
 	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "dave");
