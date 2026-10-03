@@ -112,6 +112,12 @@ typedef struct {
 	guint		 n_running;	/* of @members, under @mutex */
 	gboolean	 started;	/* the operation started, under @mutex */
 	gboolean	 progress_known;	/* a member reported a progress, under @mutex */
+	/* the last progress posted for the operation, under @mutex: a plugin
+	 * sets the same percentage on every related app, so most reports
+	 * leave the average as it was */
+	gboolean	 progress_posted;
+	guint		 posted_progress;
+	gboolean	 posted_allow_cancel;
 } ProxyGroup;
 
 /* What the observer of one member of a #ProxyGroup knows */
@@ -335,6 +341,7 @@ proxy_group_end_unlocked (ProxyGroup *group)
 	group->n_running = 0;
 	group->started = FALSE;
 	group->progress_known = FALSE;
+	group->progress_posted = FALSE;
 	gs_store_post (group->store, gs_msg_new_job_op_done (group->job_id, group->key, facts));
 }
 
@@ -354,6 +361,8 @@ proxy_member_cb (GsApp      *app,
 	MemberOp *op = &g_array_index (group->members, MemberOp, member->index);
 
 	if (state_is_operation (state)) {
+		guint group_progress;
+
 		if (op->status != MEMBER_RUNNING) {
 			op->status = MEMBER_RUNNING;
 			group->n_running++;
@@ -366,9 +375,20 @@ proxy_member_cb (GsApp      *app,
 		op->progress = progress;
 		if (progress != GS_APP_PROGRESS_UNKNOWN)
 			group->progress_known = TRUE;
+
+		/* one report per change of the average, not one per member:
+		 * rpm-ostree sets each download progress on every package of
+		 * the update, hundreds of them, and each report is a commit */
+		group_progress = proxy_group_get_progress_unlocked (group);
+		if (group->progress_posted &&
+		    group->posted_progress == group_progress &&
+		    group->posted_allow_cancel == allow_cancel)
+			return;
+		group->progress_posted = TRUE;
+		group->posted_progress = group_progress;
+		group->posted_allow_cancel = allow_cancel;
 		gs_store_post (group->store, gs_msg_new_job_progress (group->job_id, group->key,
-								      proxy_group_get_progress_unlocked (group),
-								      allow_cancel));
+								      group_progress, allow_cancel));
 		return;
 	}
 
