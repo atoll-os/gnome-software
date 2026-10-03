@@ -335,16 +335,6 @@ gs_packagekit_task_setup (GsPackagekitTask *task,
 	pk_client_set_background (PK_CLIENT (task), !interactive);
 }
 
-GsPackagekitTaskQuestionType
-gs_packagekit_task_get_question_type (GsPackagekitTask *task)
-{
-	GsPackagekitTaskPrivate *priv = gs_packagekit_task_get_instance_private (task);
-
-	g_return_val_if_fail (GS_IS_PACKAGEKIT_TASK (task), GS_PACKAGEKIT_TASK_QUESTION_TYPE_NONE);
-
-	return priv->question_type;
-}
-
 void
 gs_packagekit_task_take_helper (GsPackagekitTask *task,
 				GsPackagekitHelper *helper)

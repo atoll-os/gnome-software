@@ -29,7 +29,6 @@ FlatpakRefKind		 gs_flatpak_app_get_ref_kind		(GsApp		*app);
 const gchar		*gs_flatpak_app_get_ref_kind_as_str	(GsApp		*app);
 gchar			*gs_flatpak_app_get_ref_display		(GsApp		*app);
 
-const gchar		*gs_flatpak_app_get_commit		(GsApp		*app);
 const gchar		*gs_flatpak_app_get_object_id		(GsApp		*app);
 const gchar		*gs_flatpak_app_get_repo_gpgkey		(GsApp		*app);
 const gchar		*gs_flatpak_app_get_repo_url		(GsApp		*app);

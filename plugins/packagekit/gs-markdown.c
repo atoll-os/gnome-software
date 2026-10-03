@@ -217,21 +217,6 @@ gs_markdown_to_text_line_is_header2_type2 (const gchar *line)
 	return g_str_has_prefix (line, "---");
 }
 
-#if 0
-static gboolean
-gs_markdown_to_text_line_is_code (const gchar *line)
-{
-	return (g_str_has_prefix (line, "    ") ||
-		g_str_has_prefix (line, "\t"));
-}
-
-static gboolean
-gs_markdown_to_text_line_is_blockquote (const gchar *line)
-{
-	return (g_str_has_prefix (line, "> "));
-}
-#endif
-
 static gboolean
 gs_markdown_to_text_line_is_blank (const gchar *line)
 {

@@ -49,7 +49,6 @@ PkTask		*gs_packagekit_task_new		(GsPlugin		*plugin);
 void		 gs_packagekit_task_setup	(GsPackagekitTask	*task,
 						 GsPackagekitTaskQuestionType question_type,
 						 gboolean		 interactive);
-GsPackagekitTaskQuestionType gs_packagekit_task_get_question_type (GsPackagekitTask	*task);
 void		 gs_packagekit_task_take_helper	(GsPackagekitTask	*task,
 						 GsPackagekitHelper	*helper);
 GsPackagekitHelper *
