@@ -631,7 +631,7 @@ update_sdk (GsSafetyContextDialog *self)
 
 	if (runtime != NULL) {
 		g_autofree gchar *label = NULL;
-		const gchar *version = gs_app_get_version_ui (runtime);
+		g_autofree gchar *version = gs_app_dup_version_ui (runtime);
 		gboolean is_eol = gs_app_get_metadata_item (runtime, "GnomeSoftware::EolReason") != NULL;
 
 		if (version != NULL) {

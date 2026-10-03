@@ -40,7 +40,6 @@ gboolean		 gs_query_view_set_query	(GsQueryView		*self,
 							 GsPluginListAppsFlags	 flags,
 							 GsAppListSortFunc	 presort_func,
 							 gpointer		 presort_data);
-GsAppQuery		*gs_query_view_get_query	(GsQueryView		*self);
 const gchar		*gs_query_view_get_key		(GsQueryView		*self);
 void			 gs_query_view_set_active	(GsQueryView		*self,
 							 gboolean		 active);

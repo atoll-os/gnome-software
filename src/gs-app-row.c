@@ -527,11 +527,13 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 	                     gs_app_get_name (priv->app));
 
 	if (priv->show_update) {
+		g_autofree gchar *version_ui = gs_app_dup_version_ui (priv->app);
+		g_autofree gchar *update_version_ui = gs_app_dup_update_version_ui (priv->app);
 		const gchar *version_current = NULL;
 		const gchar *version_update = NULL;
 
 		/* current version */
-		tmp = gs_app_get_version_ui (priv->app);
+		tmp = version_ui;
 		if (tmp != NULL && tmp[0] != '\0') {
 			version_current = tmp;
 			gtk_label_set_label (GTK_LABEL (priv->version_current_label),
@@ -542,7 +544,7 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 		}
 
 		/* update version */
-		tmp = gs_app_get_update_version_ui (priv->app);
+		tmp = update_version_ui;
 		if (tmp != NULL && tmp[0] != '\0' &&
 		    g_strcmp0 (tmp, version_current) != 0) {
 			version_update = tmp;

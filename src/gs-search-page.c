@@ -638,14 +638,6 @@ gs_search_page_init (GsSearchPage *self)
 	self->max_results = GS_SEARCH_PAGE_MAX_RESULTS;
 }
 
-GsSearchPage *
-gs_search_page_new (void)
-{
-	GsSearchPage *self;
-	self = g_object_new (GS_TYPE_SEARCH_PAGE, NULL);
-	return GS_SEARCH_PAGE (self);
-}
-
 #ifdef ENABLE_UI_TRACE
 /* Adds what the page shows to the object being built, for the UI trace of
  * the flow tests */

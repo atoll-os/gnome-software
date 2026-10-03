@@ -361,6 +361,7 @@ test_snapshot_dialog_fields (void)
 	g_autoptr(AsContentRating) content_rating = as_content_rating_new ();
 	g_autoptr(AsRelation) relation = as_relation_new ();
 	g_autoptr(AsRelation) later = as_relation_new ();
+	g_autoptr(GPtrArray) relations = g_ptr_array_new ();
 	g_autoptr(GsAppFacts) facts = NULL;
 	GsGens gens = { 1, 0 };
 
@@ -369,7 +370,8 @@ test_snapshot_dialog_fields (void)
 	gs_app_set_origin (app, "flathub");
 	gs_app_set_branch (app, "stable");
 	gs_app_set_content_rating (app, content_rating);
-	gs_app_add_relation (app, relation);
+	g_ptr_array_add (relations, relation);
+	gs_app_set_relations (app, relations);
 	gs_app_set_url (app, AS_URL_KIND_DONATION, "https://example.org/donate");
 
 	facts = gs_app_snapshot_facts (app, GS_PLUGIN_REFINE_REQUIRE_FLAGS_URL, &gens,
@@ -380,7 +382,8 @@ test_snapshot_dialog_fields (void)
 	g_assert_cmpuint (facts->meta->relations->len, ==, 1);
 	g_assert_cmpstr (g_ptr_array_index (facts->meta->urls, AS_URL_KIND_DONATION), ==, "https://example.org/donate");
 
-	gs_app_add_relation (app, later);
+	g_ptr_array_add (relations, later);
+	gs_app_set_relations (app, relations);
 	g_assert_cmpuint (facts->meta->relations->len, ==, 1);
 }
 

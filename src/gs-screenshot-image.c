@@ -67,13 +67,6 @@ gs_screenshot_image_clicked_cb (GtkGestureClick *gesture,
 		g_signal_emit (self, signals[SIGNAL_CLICKED], 0);
 }
 
-AsScreenshot *
-gs_screenshot_image_get_screenshot (GsScreenshotImage *ssimg)
-{
-	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), NULL);
-	return ssimg->screenshot;
-}
-
 static void
 gs_screenshot_image_start_spinner (GsScreenshotImage *ssimg)
 {

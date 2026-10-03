@@ -38,17 +38,9 @@ struct _GsAppList
 	GRecMutex		 mutex;		/* see gs_app_list_lock() */
 	guint			 size_peak;
 	GsAppListFlags		 flags;
-	guint			 custom_progress; /* the progress, or %GS_APP_PROGRESS_UNKNOWN */
 };
 
 G_DEFINE_TYPE (GsAppList, gs_app_list, G_TYPE_OBJECT)
-
-enum {
-	PROP_PROGRESS = 1,
-	PROP_LAST
-};
-
-static GParamSpec *properties [PROP_LAST];
 
 static void gs_app_list_merge_pending (GsAppList *list);
 
@@ -95,57 +87,6 @@ static void
 gs_app_list_ensure_merged (GsAppList *list)
 {
 	g_autoptr(GsAppListLocker) locker = gs_app_list_lock (list);
-}
-
-/**
- * gs_app_list_get_progress:
- * @list: A #GsAppList
- *
- * Gets the progress set with gs_app_list_override_progress().
- *
- * Returns: the percentage completion (0–100 inclusive), or %GS_APP_PROGRESS_UNKNOWN for unknown
- *
- * Since: 3.30
- **/
-guint
-gs_app_list_get_progress (GsAppList *list)
-{
-	g_return_val_if_fail (GS_IS_APP_LIST (list), GS_APP_PROGRESS_UNKNOWN);
-	return list->custom_progress;
-}
-
-static gboolean
-app_list_notify_progress_idle_cb (gpointer user_data)
-{
-	GsAppList *list = user_data;
-
-	g_object_notify_by_pspec (G_OBJECT (list), properties[PROP_PROGRESS]);
-	g_object_unref (list);
-
-	return G_SOURCE_REMOVE;
-}
-
-/**
- * gs_app_list_override_progress:
- * @list: a #GsAppList
- * @progress: a progress to set, between 0 and 100 inclusive, or %GS_APP_PROGRESS_UNKNOWN
- *
- * Set the progress property to this value, or use %GS_APP_PROGRESS_UNKNOWN,
- * to unset it. This can be used when only the overall progress is known,
- * instead of a per-application progress.
- *
- * Since: 42
- **/
-void
-gs_app_list_override_progress (GsAppList *list,
-			       guint progress)
-{
-	g_return_if_fail (GS_IS_APP_LIST (list));
-
-	if (list->custom_progress != progress) {
-		list->custom_progress = progress;
-		g_idle_add (app_list_notify_progress_idle_cb, g_object_ref (list));
-	}
 }
 
 /**
@@ -242,23 +183,6 @@ gboolean
 gs_app_list_has_flag (GsAppList *list, GsAppListFlags flag)
 {
 	return (list->flags & flag) > 0;
-}
-
-/**
- * gs_app_list_add_flag:
- * @list: A #GsAppList
- * @flag: A flag to test, e.g. %GS_APP_LIST_FLAG_IS_TRUNCATED
- *
- * Gets if a specific flag is set.
- *
- * Returns: %TRUE if the flag is set
- *
- * Since: 3.30
- **/
-void
-gs_app_list_add_flag (GsAppList *list, GsAppListFlags flag)
-{
-	list->flags |= flag;
 }
 
 /* Finds the ID part of a unique ID, setting @out_len to its length, or
@@ -535,7 +459,7 @@ gs_app_list_merge_pending (GsAppList *list)
  *
  * Applications that have the application ID lazy-loaded will always be added
  * to the list, and to clean these up the plugin loader will also call the
- * gs_app_list_filter_duplicates() method when all plugins have run.
+ * gs_app_list_filter_duplicates_full() method when all plugins have run.
  *
  * Since: 3.22
  **/
@@ -927,29 +851,14 @@ dedupe_group_merge (GHashTable *groups,
 }
 
 /**
- * gs_app_list_filter_duplicates:
- * @list: A #GsAppList
- * @flags: a #GsAppListFilterFlags, e.g. GS_APP_LIST_FILTER_KEY_ID
- *
- * Filter any duplicate applications from the list.
- *
- * Since: 3.22
- **/
-void
-gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
-{
-	gs_app_list_filter_duplicates_full (list, flags, NULL);
-}
-
-/**
  * gs_app_list_filter_duplicates_full:
  * @list: A #GsAppList
  * @flags: a #GsAppListFilterFlags, e.g. GS_APP_LIST_FILTER_KEY_ID
  * @groups: (nullable) (element-type GsApp GPtrArray): the duplicates
  *   of each kept app, updated
  *
- * Like gs_app_list_filter_duplicates(), and notes in @groups, for each
- * app kept, every app it was kept over and itself, in the order they
+ * Filters any duplicate applications from the list, and notes in
+ * @groups, if not %NULL, for each app kept, every app it was kept over and itself, in the order they
  * were met, in no particular order: an app kept → a #GPtrArray of
  * #GsApp. Filtering again with the same @groups, as after adding more
  * apps, merges the groups of the duplicates it removes into those of the
@@ -1052,30 +961,6 @@ gs_app_list_copy (GsAppList *list)
 }
 
 static void
-gs_app_list_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
-{
-	GsAppList *self = GS_APP_LIST (object);
-	switch (prop_id) {
-	case PROP_PROGRESS:
-		g_value_set_uint (value, self->custom_progress);
-		break;
-	default:
-		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
-		break;
-	}
-}
-
-static void
-gs_app_list_set_property (GObject *object, guint prop_id, const GValue *value, GParamSpec *pspec)
-{
-	switch (prop_id) {
-	default:
-		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
-		break;
-	}
-}
-
-static void
 gs_app_list_finalize (GObject *object)
 {
 	GsAppList *list = GS_APP_LIST (object);
@@ -1090,24 +975,7 @@ static void
 gs_app_list_class_init (GsAppListClass *klass)
 {
 	GObjectClass *object_class = G_OBJECT_CLASS (klass);
-	object_class->get_property = gs_app_list_get_property;
-	object_class->set_property = gs_app_list_set_property;
 	object_class->finalize = gs_app_list_finalize;
-
-	/**
-	 * GsAppList:progress:
-	 *
-	 * A percentage (0–100, inclusive) indicating the progress through the
-	 * current task on this app list, as gs_app_list_override_progress()
-	 * set it. The value may otherwise be %GS_APP_PROGRESS_UNKNOWN if the
-	 * progress is unknown.
-	 */
-	properties[PROP_PROGRESS] =
-		g_param_spec_uint ("progress", NULL, NULL,
-				   0, GS_APP_PROGRESS_UNKNOWN, GS_APP_PROGRESS_UNKNOWN,
-				   G_PARAM_READABLE);
-
-	g_object_class_install_properties (object_class, PROP_LAST, properties);
 }
 
 static void
@@ -1116,7 +984,6 @@ gs_app_list_init (GsAppList *list)
 	g_rec_mutex_init (&list->mutex);
 	list->array = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	list->pending = g_ptr_array_new_with_free_func (g_object_unref);
-	list->custom_progress = GS_APP_PROGRESS_UNKNOWN;
 }
 
 /**

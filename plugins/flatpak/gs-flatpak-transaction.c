@@ -99,13 +99,6 @@ gs_flatpak_transaction_finalize (GObject *object)
 	G_OBJECT_CLASS (gs_flatpak_transaction_parent_class)->finalize (object);
 }
 
-GsApp *
-gs_flatpak_transaction_get_app_by_ref (FlatpakTransaction *transaction, const gchar *ref)
-{
-	GsFlatpakTransaction *self = GS_FLATPAK_TRANSACTION (transaction);
-	return g_hash_table_lookup (self->refhash, ref);
-}
-
 static void
 gs_flatpak_transaction_add_app_internal (GsFlatpakTransaction *self, GsApp *app)
 {

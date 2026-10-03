@@ -42,7 +42,6 @@ struct _GsCategoryPage
 
 	GsPluginLoader	*plugin_loader;
 	GsStore		*store;  /* (owned) (nullable) until setup */
-	GsShell		*shell;  /* (unowned) (nullable), owns the page */
 	GsCategory	*category;
 	GsCategory	*subcategory;
 
@@ -1331,7 +1330,6 @@ gs_category_page_setup (GsPage *page,
 
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
-	self->shell = shell;
 	self->main_view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_FOCUS);
 	self->featured_view = gs_query_view_new (self->store, NULL, GS_QUERY_PRIORITY_FOCUS);
 	g_signal_connect (self->main_view, "changed", G_CALLBACK (view_changed_cb), self);
@@ -1409,12 +1407,6 @@ gs_category_page_class_init (GsCategoryPageClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, other_apps_setup_cb);
 	gtk_widget_class_bind_template_callback (widget_class, other_apps_bind_cb);
 	gtk_widget_class_bind_template_callback (widget_class, other_apps_activate_cb);
-}
-
-GsCategoryPage *
-gs_category_page_new (void)
-{
-	return g_object_new (GS_TYPE_CATEGORY_PAGE, NULL);
 }
 
 

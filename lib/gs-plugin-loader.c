@@ -9,7 +9,6 @@
 
 #include "config.h"
 
-#include <locale.h>
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
 #include <appstream.h>
@@ -48,7 +47,6 @@ struct _GsPluginLoader
 
 	GPtrArray		*plugins;
 	GPtrArray		*locations;
-	gchar			*language;
 	gboolean		 plugin_dir_dirty;
 	GPtrArray		*file_monitors;
 
@@ -76,7 +74,6 @@ struct _GsPluginLoader
 	gboolean		 shutting_down;  /* main thread only */
 	GPtrArray		*idle_tasks;  /* (owned) (not nullable) (element-type GTask); pending gs_plugin_loader_wait_until_idle_async() calls */
 	GsStore			*store;  /* (owned) (not nullable) */
-	gulong			 store_committed_id;
 	GsStoreRunner		*store_runner;  /* (owned) (not nullable) */
 	GsCategoryManager	*category_manager;
 	GsOdrsProvider		*odrs_provider;  /* (owned) (nullable) */
@@ -96,7 +93,6 @@ static void gs_plugin_loader_monitor_network (GsPluginLoader *plugin_loader);
 G_DEFINE_TYPE (GsPluginLoader, gs_plugin_loader, G_TYPE_OBJECT)
 
 enum {
-	SIGNAL_PENDING_APPS_CHANGED,
 	SIGNAL_BASIC_AUTH_START,
 	SIGNAL_ASK_UNTRUSTED,
 	SIGNAL_OPERATION_FINISHED,
@@ -648,45 +644,6 @@ gs_plugin_loader_get_allow_updates (GsPluginLoader *plugin_loader)
 	return FALSE;
 }
 
-static void
-add_pending_objects_cb (gpointer key,
-			gpointer value,
-			gpointer user_data)
-{
-	const GsJobRecord *job = value;
-	GsPluginLoader *plugin_loader = ((gpointer *) user_data)[0];
-	GsAppList *list = ((gpointer *) user_data)[1];
-
-	if (job->kind != GS_JOB_KIND_INSTALL && job->kind != GS_JOB_KIND_UNINSTALL)
-		return;
-	for (guint i = 0; i < job->keys->len; i++) {
-		g_autoptr(GsApp) app = gs_store_dup_object (plugin_loader->store,
-							    g_ptr_array_index (job->keys, i));
-
-		if (app != NULL)
-			gs_app_list_add (list, app);
-	}
-}
-
-/**
- * gs_plugin_loader_get_pending:
- * @plugin_loader: a #GsPluginLoader
- *
- * Get the apps with an install or uninstall job in the store, whether it
- * runs, waits or is queued for the network. Main thread only.
- *
- * Returns: (transfer full): the apps, possibly empty
- */
-GsAppList *
-gs_plugin_loader_get_pending (GsPluginLoader *plugin_loader)
-{
-	GsAppList *list = gs_app_list_new ();
-	gpointer data[] = { plugin_loader, list };
-
-	gs_state_foreach_job (gs_store_get_state (plugin_loader->store), add_pending_objects_cb, data);
-	return list;
-}
-
 gboolean
 gs_plugin_loader_get_enabled (GsPluginLoader *plugin_loader,
 			      const gchar *plugin_name)
@@ -1010,7 +967,6 @@ gs_plugin_loader_open_plugin (GsPluginLoader *plugin_loader,
 	g_signal_connect (plugin, "ask-untrusted",
 			  G_CALLBACK (gs_plugin_loader_ask_untrusted_cb),
 			  plugin_loader);
-	gs_plugin_set_language (plugin, plugin_loader->language);
 	gs_plugin_set_scale (plugin, gs_plugin_loader_get_scale (plugin_loader));
 	gs_plugin_set_network_monitor (plugin, plugin_loader->network_monitor);
 
@@ -1899,7 +1855,6 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_pointer (&plugin_loader->idle_tasks, g_ptr_array_unref);
 	g_clear_pointer (&plugin_loader->store_runner, gs_store_runner_free);
 	if (plugin_loader->store != NULL)
-		g_clear_signal_handler (&plugin_loader->store_committed_id, plugin_loader->store);
 	g_clear_object (&plugin_loader->store);
 	g_clear_object (&plugin_loader->category_manager);
 	g_clear_object (&plugin_loader->odrs_provider);
@@ -1927,7 +1882,6 @@ gs_plugin_loader_finalize (GObject *object)
 
 	g_strfreev (plugin_loader->compatible_projects);
 	g_ptr_array_unref (plugin_loader->locations);
-	g_free (plugin_loader->language);
 	g_ptr_array_unref (plugin_loader->file_monitors);
 	g_hash_table_unref (plugin_loader->events_by_id);
 	g_hash_table_unref (plugin_loader->disallow_updates);
@@ -2075,11 +2029,6 @@ gs_plugin_loader_class_init (GsPluginLoaderClass *klass)
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
 			      0, NULL, NULL, NULL,
 			      G_TYPE_NONE, 1, GS_TYPE_PLUGIN_JOB);
-	signals [SIGNAL_PENDING_APPS_CHANGED] =
-		g_signal_new ("pending-apps-changed",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
-			      G_TYPE_NONE, 0);
 	signals [SIGNAL_BASIC_AUTH_START] =
 		g_signal_new ("basic-auth-start",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
@@ -2118,25 +2067,10 @@ gs_plugin_loader_settings_changed_cb (GSettings *settings,
 		gs_plugin_loader_allow_updates_recheck (plugin_loader);
 }
 
-/* The pending apps are those of the install and uninstall jobs, so they
- * change when such a job is added or removed; commits are on the main
- * thread. */
-static void
-store_committed_cb (GsStore  *store,
-		    GsCommit *commit,
-		    gpointer  user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (user_data);
-
-	if (commit->changes->job_kinds & ((1u << GS_JOB_KIND_INSTALL) | (1u << GS_JOB_KIND_UNINSTALL)))
-		g_signal_emit (plugin_loader, signals[SIGNAL_PENDING_APPS_CHANGED], 0);
-}
-
 static void
 gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 {
 	const gchar *tmp;
-	gchar *match;
 	gchar **projects;
 	guint i;
 	g_autofree gchar *review_server = NULL;
@@ -2144,7 +2078,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	g_autoptr(GError) local_error = NULL;
 	const guint64 odrs_review_max_cache_age_secs = 237000;  /* 1 week */
 	const guint odrs_review_n_results_max = 50;
-	const gchar *locale;
 
 	plugin_loader->setup_complete_cancellable = g_cancellable_new ();
 	plugin_loader->scale = 1;
@@ -2168,8 +2101,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	plugin_loader->idle_tasks = g_ptr_array_new_with_free_func (g_object_unref);
 	plugin_loader->store = gs_store_new ();
 	plugin_loader->store_runner = gs_store_runner_new (plugin_loader, plugin_loader->store);
-	plugin_loader->store_committed_id = g_signal_connect (plugin_loader->store, "committed",
-							      G_CALLBACK (store_committed_cb), plugin_loader);
 
 	/* get the category manager */
 	plugin_loader->category_manager = gs_category_manager_new ();
@@ -2217,16 +2148,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	plugin_loader->disallow_updates = g_hash_table_new (g_direct_hash, g_direct_equal);
 	plugin_loader->set_up_plugins = g_hash_table_new (g_direct_hash, g_direct_equal);
 	gs_plugin_loader_allow_updates_recheck (plugin_loader);
-
-	/* get the language from the locale (i.e. strip the territory, codeset
-	 * and modifier) */
-	locale = setlocale (LC_MESSAGES, NULL);
-	plugin_loader->language = g_strdup (locale);
-	match = strpbrk (plugin_loader->language, "._@");
-	if (match != NULL)
-		*match = '\0';
-
-	g_debug ("Using locale = %s, language = %s", locale, plugin_loader->language);
 
 	g_mutex_init (&plugin_loader->events_by_id_mutex);
 
@@ -2279,28 +2200,6 @@ gs_plugin_loader_new (GDBusConnection *session_bus_connection,
 			     "session-bus-connection", session_bus_connection,
 			     "system-bus-connection", system_bus_connection,
 			     NULL);
-}
-
-/**
- * gs_plugin_loader_get_session_bus_connection:
- * @plugin_loader: a plugin loader
- *
- * Gets the session D-Bus connection used by the plugin loader.
- *
- * This is guaranteed to return a non-`NULL` D-Bus connection after the plugin
- * loader has been successfully set up (and before it’s shut down). Otherwise,
- * it will return `NULL`.
- *
- * Returns: (nullable) (transfer none): session D-Bus connection, or `NULL` if
- *   the plugin loader is not set up
- * Since: 50
- */
-GDBusConnection *
-gs_plugin_loader_get_session_bus_connection (GsPluginLoader *plugin_loader)
-{
-	g_return_val_if_fail (GS_IS_PLUGIN_LOADER (plugin_loader), NULL);
-
-	return plugin_loader->session_bus_connection;
 }
 
 /**
@@ -2861,33 +2760,6 @@ run_job_cb (GObject      *source_object,
 			gs_store_post (plugin_loader->store, gs_msg_new_result_failed (query));
 		post_need_done (plugin_loader, plugin_job, FALSE);
 		return;
-	}
-
-	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
-	    GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
-		GsAppList *apps = NULL;
-
-		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
-			apps = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
-		else
-			apps = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
-
-		/* unstage the addons of the apps the operation was done on;
-		 * an app the plugin left queued for the network keeps them */
-		for (guint i = 0; i < gs_app_list_length (apps); i++) {
-			GsApp *app = gs_app_list_index (apps, i);
-			g_autoptr(GsAppList) addons = NULL;
-
-			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL)
-				continue;
-
-			addons = gs_app_dup_addons (app);
-			for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++) {
-				GsApp *addon = gs_app_list_index (addons, j);
-				if (gs_app_get_to_be_installed (addon))
-					gs_app_set_to_be_installed (addon, FALSE);
-			}
-		}
 	}
 
 	g_task_return_boolean (task, TRUE);

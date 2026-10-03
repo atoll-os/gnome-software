@@ -274,6 +274,7 @@ gs_plugin_func (void)
 	GsAppList *list_dup;
 	GsAppList *list_remove;
 	GsApp *app;
+	g_autoptr(GPtrArray) provides = NULL;
 
 	/* add a couple of duplicate IDs */
 	app = gs_app_new ("a");
@@ -327,7 +328,7 @@ gs_plugin_func (void)
 	gs_app_set_id (app, "e");
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 2);
-	gs_app_list_filter_duplicates (list_remove, GS_APP_LIST_FILTER_FLAG_NONE);
+	gs_app_list_filter_duplicates_full (list_remove, GS_APP_LIST_FILTER_FLAG_NONE, NULL);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 1);
 	g_object_unref (list_remove);
 
@@ -344,7 +345,7 @@ gs_plugin_func (void)
 	gs_app_set_id (app, "e");
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 3);
-	gs_app_list_filter_duplicates (list_remove, GS_APP_LIST_FILTER_FLAG_NONE);
+	gs_app_list_filter_duplicates_full (list_remove, GS_APP_LIST_FILTER_FLAG_NONE, NULL);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 3);
 	g_object_unref (list_remove);
 
@@ -375,7 +376,7 @@ gs_plugin_func (void)
 	gs_app_set_priority (app, 50);
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list), ==, 3);
-	gs_app_list_filter_duplicates (list, GS_APP_LIST_FILTER_FLAG_KEY_ID);
+	gs_app_list_filter_duplicates_full (list, GS_APP_LIST_FILTER_FLAG_KEY_ID, NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==, "user/bar/*/e/*");
 	g_object_unref (list);
@@ -404,9 +405,9 @@ gs_plugin_func (void)
 	gs_app_set_priority (app, 50);
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list), ==, 3);
-	gs_app_list_filter_duplicates (list, GS_APP_LIST_FILTER_FLAG_KEY_ID |
-					     GS_APP_LIST_FILTER_FLAG_KEY_DEFAULT_SOURCE |
-					     GS_APP_LIST_FILTER_FLAG_KEY_VERSION);
+	gs_app_list_filter_duplicates_full (list, GS_APP_LIST_FILTER_FLAG_KEY_ID |
+						  GS_APP_LIST_FILTER_FLAG_KEY_DEFAULT_SOURCE |
+						  GS_APP_LIST_FILTER_FLAG_KEY_VERSION, NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==, "user/foo/repo-security/*/*");
 	g_object_unref (list);
@@ -425,9 +426,10 @@ gs_plugin_func (void)
 	gs_app_set_priority (app, 100);
 	gs_app_list_add (list, app);
 	g_object_unref (app);
-	gs_app_list_filter_duplicates (list,
-				       GS_APP_LIST_FILTER_FLAG_KEY_ID |
-				       GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED);
+	gs_app_list_filter_duplicates_full (list,
+					    GS_APP_LIST_FILTER_FLAG_KEY_ID |
+					    GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED,
+					    NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==, "user/foo/*/e/*");
 	g_object_unref (list);
@@ -440,14 +442,14 @@ gs_plugin_func (void)
 	gs_app_list_add (list, app);
 	g_object_unref (app);
 	app = gs_app_new ("org.gimp.GIMP");
-	gs_app_add_provided_item (app,
-				  AS_PROVIDED_KIND_ID,
-				  "gimp.desktop");
+	provides = g_ptr_array_new ();
+	g_ptr_array_add (provides, (gpointer) "gimp.desktop");
+	gs_app_add_provided_items (app, AS_PROVIDED_KIND_ID, provides);
 	gs_app_set_unique_id (app, "user/flathub/*/org.gimp.GIMP/*");
 	gs_app_set_priority (app, 100);
 	gs_app_list_add (list, app);
 	g_object_unref (app);
-	gs_app_list_filter_duplicates (list, GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES);
+	gs_app_list_filter_duplicates_full (list, GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES, NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==,
 			 "user/flathub/*/org.gimp.GIMP/*");
@@ -637,6 +639,8 @@ static void
 gs_app_func (void)
 {
 	g_autoptr(GsApp) app = NULL;
+	g_autofree gchar *version_ui = NULL;
+	g_autofree gchar *update_version_ui = NULL;
 
 	app = gs_app_new ("gnome-software.desktop");
 	g_assert (GS_IS_APP (app));
@@ -648,8 +652,10 @@ gs_app_func (void)
 	gs_app_set_update_version (app, "2.8.6-4.fc20");
 	g_assert_cmpstr (gs_app_get_version (app), ==, "2.8.6-3.fc20");
 	g_assert_cmpstr (gs_app_get_update_version (app), ==, "2.8.6-4.fc20");
-	g_assert_cmpstr (gs_app_get_version_ui (app), ==, "2.8.6-3");
-	g_assert_cmpstr (gs_app_get_update_version_ui (app), ==, "2.8.6-4");
+	version_ui = gs_app_dup_version_ui (app);
+	update_version_ui = gs_app_dup_update_version_ui (app);
+	g_assert_cmpstr (version_ui, ==, "2.8.6-3");
+	g_assert_cmpstr (update_version_ui, ==, "2.8.6-4");
 
 	/* check the quality stuff works */
 	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "dave");
@@ -747,8 +753,8 @@ gs_app_state_recover_func (void)
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
 	g_assert_cmpuint (gs_app_get_progress (app), ==, GS_APP_PROGRESS_UNKNOWN);
 
-	/* the "state" property saves a state too */
-	g_object_set (app, "state", GS_APP_STATE_INSTALLED, NULL);
+	/* a lasting state is saved, a transient one is not */
+	gs_app_set_state (app, GS_APP_STATE_INSTALLED);
 	gs_app_set_state (app, GS_APP_STATE_REMOVING);
 	gs_app_set_state_recover (app);
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
@@ -1010,25 +1016,6 @@ gs_app_list_pending_dedupe_func (void)
 	g_assert_cmpuint (gs_app_list_length (list), ==, 20003);
 }
 
-/* The list's progress is the one set for the whole list: the list no longer
- * watches its apps, which notify nothing (gs_app_no_notify_func()) */
-static void
-gs_app_list_func (void)
-{
-	g_autoptr(GsAppList) list = gs_app_list_new ();
-	g_autoptr(GsApp) app1 = gs_app_new ("app1");
-
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
-	gs_app_list_add (list, app1);
-	gs_app_set_progress (app1, 75);
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
-
-	gs_app_list_override_progress (list, 40);
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 40);
-	gs_app_list_override_progress (list, GS_APP_PROGRESS_UNKNOWN);
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
-}
-
 static void
 gs_app_list_performance_func (void)
 {
@@ -1058,11 +1045,13 @@ static void
 gs_app_provided_items_func (void)
 {
 	g_autoptr(GsApp) app = gs_app_new ("test.desktop");
+	g_autoptr(GPtrArray) first = g_ptr_array_new ();
 	g_autoptr(GPtrArray) items = g_ptr_array_new ();
 	AsProvided *prov;
 	GPtrArray *result;
 
-	gs_app_add_provided_item (app, AS_PROVIDED_KIND_MEDIATYPE, "text/plain");
+	g_ptr_array_add (first, (gpointer) "text/plain");
+	gs_app_add_provided_items (app, AS_PROVIDED_KIND_MEDIATYPE, first);
 
 	g_ptr_array_add (items, (gpointer) "image/png");
 	g_ptr_array_add (items, (gpointer) "text/plain");
@@ -1115,7 +1104,6 @@ gs_app_no_notify_func (void)
 	gs_app_set_progress (app, 50);
 	gs_app_add_quirk (app, GS_APP_QUIRK_PROVENANCE);
 	gs_app_set_url (app, AS_URL_KIND_HOMEPAGE, "https://example.org");
-	g_object_set (app, "name", "B", NULL);
 	g_assert_false (g_main_context_pending (NULL));
 	drain_default_context ();
 	g_assert_cmpuint (names->len, ==, 0);
@@ -1146,7 +1134,6 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app/list{pending-dedupe}", gs_app_list_pending_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{provided-items}", gs_app_provided_items_func);
 	g_test_add_data_func ("/gnome-software/lib/app{thread}", debug, gs_app_thread_func);
-	g_test_add_func ("/gnome-software/lib/app{list}", gs_app_list_func);
 	g_test_add_func ("/gnome-software/lib/app{list-wildcard-dedupe}", gs_app_list_wildcard_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{list-add-list-dedupe}", gs_app_list_add_list_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{list-performance}", gs_app_list_performance_func);

@@ -19,8 +19,6 @@ G_DECLARE_FINAL_TYPE (GsReviewDialog, gs_review_dialog, GS, REVIEW_DIALOG, AdwDi
 
 GtkWidget	*gs_review_dialog_new		(void);
 gint		 gs_review_dialog_get_rating	(GsReviewDialog	*dialog);
-void		 gs_review_dialog_set_rating	(GsReviewDialog	*dialog,
-						 gint		 rating);
 const gchar	*gs_review_dialog_get_summary	(GsReviewDialog	*dialog);
 gchar		*gs_review_dialog_get_text	(GsReviewDialog	*dialog);
 void		 gs_review_dialog_set_error_text(GsReviewDialog	*dialog,

@@ -273,23 +273,6 @@ gs_os_release_get_cpe_name (GsOsRelease *os_release)
 }
 
 /**
- * gs_os_release_get_distro_codename:
- * @os_release: A #GsOsRelease
- *
- * Gets the distro codename from the os-release parser.
- *
- * Returns: a string, or %NULL
- *
- * Since: 3.22
- **/
-const gchar *
-gs_os_release_get_distro_codename (GsOsRelease *os_release)
-{
-	g_return_val_if_fail (GS_IS_OS_RELEASE (os_release), NULL);
-	return os_release->distro_codename;
-}
-
-/**
  * gs_os_release_get_home_url:
  * @os_release: A #GsOsRelease
  *

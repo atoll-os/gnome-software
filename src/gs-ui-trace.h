@@ -25,7 +25,6 @@ G_BEGIN_DECLS
 void		 gs_ui_trace_early_init		(void);
 void		 gs_ui_trace_start		(GsShell	*shell,
 						 GsPluginLoader	*plugin_loader);
-gboolean	 gs_ui_trace_is_active		(void);
 void		 gs_ui_trace_event		(const gchar	*event,
 						 const gchar	*detail);
 gboolean	 gs_ui_trace_take_confirmation	(void);

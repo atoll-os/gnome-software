@@ -35,7 +35,7 @@
  * an operation observer (gs_app_add_operation_observer()).
  *
  * Information about other #GsApp objects can be stored in this object, for
- * instance in the gs_app_add_related() method or gs_app_get_history().
+ * instance in the gs_app_add_related() method.
  *
  * ## Sources, origins and repositories
  *
@@ -66,7 +66,6 @@
 #include "gs-app-collation.h"
 #include "gs-app-private.h"
 #include "gs-app-record.h"
-#include "gs-desktop-data.h"
 #include "gs-enums.h"
 #include "gs-icon.h"
 #include "gs-key-colors.h"
@@ -110,14 +109,12 @@ typedef struct
 	gchar			*developer_name;
 	gchar			*agreement;
 	gchar			*version;
-	gchar			*version_ui;
 	gchar			*summary;
 	GsAppQuality		 summary_quality;
 	gchar			*summary_missing;
 	GRefString		*description;  /* shared with the store's records */
 	GsAppQuality		 description_quality;
 	GPtrArray		*screenshots;
-	GPtrArray		*categories;
 	GArray			*key_colors;  /* (nullable) (element-type GdkRGBA) */
 	gboolean		 user_key_colors;
 	GHashTable		*urls;  /* (element-type AsUrlKind utf8) (owned) (nullable) */
@@ -125,13 +122,11 @@ typedef struct
 	gchar			*url_missing;
 	gchar			*license;
 	GsAppQuality		 license_quality;
-	gchar			**menu_path;
 	gchar			*origin;
 	gchar			*origin_ui;
 	gchar			*origin_appstream;
 	gchar			*origin_hostname;
 	gchar			*update_version;
-	gchar			*update_version_ui;
 	gchar			*update_details_markup;
 	gboolean		 update_details_set;
 	AsUrgencyKind		 update_urgency;
@@ -165,11 +160,9 @@ typedef struct
 	GHashTable		*metadata;
 	GsAppList		*addons;
 	GsAppList		*related;
-	GsAppList		*history;
 	guint64			 install_date;
 	guint64			 release_date;
 	guint64			 kudos;
-	gboolean		 to_be_installed;
 	GsAppQuirk		 quirk;
 	gboolean		 license_is_free;
 	GsApp			*runtime;
@@ -193,46 +186,9 @@ typedef struct
 
 typedef enum {
 	PROP_ID = 1,
-	PROP_NAME,
-	PROP_VERSION,
-	PROP_SUMMARY,
-	PROP_DESCRIPTION,
-	PROP_RATING,
-	PROP_SHOW_REVIEWS,
-	PROP_KIND,
-	PROP_SPECIAL_KIND,
-	PROP_STATE,
-	PROP_PROGRESS,
-	PROP_CAN_CANCEL_INSTALLATION,
-	PROP_INSTALL_DATE,
-	PROP_RELEASE_DATE,
-	PROP_QUIRK,
-	PROP_KEY_COLORS,
-	PROP_URLS,
-	PROP_URL_MISSING,
-	PROP_CONTENT_RATING,
-	PROP_LICENSE,
-	PROP_SIZE_CACHE_DATA_TYPE,
-	PROP_SIZE_CACHE_DATA,
-	PROP_SIZE_DOWNLOAD_TYPE,
-	PROP_SIZE_DOWNLOAD,
-	PROP_SIZE_DOWNLOAD_DEPENDENCIES_TYPE,
-	PROP_SIZE_DOWNLOAD_DEPENDENCIES,
-	PROP_SIZE_INSTALLED_TYPE,
-	PROP_SIZE_INSTALLED,
-	PROP_SIZE_INSTALLED_DEPENDENCIES_TYPE,
-	PROP_SIZE_INSTALLED_DEPENDENCIES,
-	PROP_SIZE_USER_DATA_TYPE,
-	PROP_SIZE_USER_DATA,
-	PROP_PERMISSIONS,
-	PROP_RELATIONS,
-	PROP_ORIGIN_UI,
-	PROP_HAS_TRANSLATIONS,
-	PROP_ICONS_STATE,
-	PROP_MOK_KEY_PENDING,
 } GsAppProperty;
 
-static GParamSpec *obj_props[PROP_MOK_KEY_PENDING + 1] = { NULL, };
+static GParamSpec *obj_props[PROP_ID + 1] = { NULL, };
 
 G_DEFINE_TYPE_WITH_PRIVATE (GsApp, gs_app, G_TYPE_OBJECT)
 
@@ -293,16 +249,6 @@ metadata_value_release (GVariant *value)
 		}
 	}
 	g_variant_unref (value);
-}
-
-static gboolean
-_g_set_strv (gchar ***strv_ptr, gchar **new_strv)
-{
-	if (*strv_ptr == new_strv)
-		return FALSE;
-	g_strfreev (*strv_ptr);
-	*strv_ptr = g_strdupv (new_strv);
-	return TRUE;
 }
 
 static gboolean
@@ -722,12 +668,8 @@ gs_app_to_string_append (GsApp *app, GString *str)
 		gs_app_kv_printf (str, "priority", "%u", gs_app_get_priority (app));
 	if (priv->version != NULL)
 		gs_app_kv_lpad (str, "version", priv->version);
-	if (priv->version_ui != NULL)
-		gs_app_kv_lpad (str, "version-ui", priv->version_ui);
 	if (priv->update_version != NULL)
 		gs_app_kv_lpad (str, "update-version", priv->update_version);
-	if (priv->update_version_ui != NULL)
-		gs_app_kv_lpad (str, "update-version-ui", priv->update_version_ui);
 	if (priv->update_details_markup != NULL)
 		gs_app_kv_lpad (str, "update-details-markup", priv->update_details_markup);
 	if (priv->update_urgency != AS_URGENCY_KIND_UNKNOWN) {
@@ -802,12 +744,6 @@ gs_app_to_string_append (GsApp *app, GString *str)
 		gs_app_kv_lpad (str, "management-plugin", gs_plugin_get_name (management_plugin));
 	if (priv->summary_missing != NULL)
 		gs_app_kv_lpad (str, "summary-missing", priv->summary_missing);
-	if (priv->menu_path != NULL &&
-	    priv->menu_path[0] != NULL &&
-	    priv->menu_path[0][0] != '\0') {
-		g_autofree gchar *path = g_strjoinv (" → ", priv->menu_path);
-		gs_app_kv_lpad (str, "menu-path", path);
-	}
 	if (priv->branch != NULL)
 		gs_app_kv_lpad (str, "branch", priv->branch);
 	if (priv->origin != NULL && priv->origin[0] != '\0')
@@ -860,19 +796,6 @@ gs_app_to_string_append (GsApp *app, GString *str)
 		/* For example PackageKit can create apps without id */
 		if (id != NULL)
 			gs_app_kv_lpad (str, "related", id);
-	}
-	for (i = 0; i < gs_app_list_length (priv->history); i++) {
-		GsApp *app_tmp = gs_app_list_index (priv->history, i);
-		const gchar *id = gs_app_get_unique_id (app_tmp);
-		if (id == NULL)
-			id = gs_app_get_default_source (app_tmp);
-		/* For example PackageKit can create apps without id */
-		if (id != NULL)
-			gs_app_kv_lpad (str, "history", id);
-	}
-	for (i = 0; i < priv->categories->len; i++) {
-		tmp = g_ptr_array_index (priv->categories, i);
-		gs_app_kv_lpad (str, "category", tmp);
 	}
 	if (priv->user_key_colors)
 		gs_app_kv_lpad (str, "user-key-colors", "yes");
@@ -1962,27 +1885,6 @@ gs_app_get_sources (GsApp *app)
 }
 
 /**
- * gs_app_set_sources:
- * @app: a #GsApp
- * @sources: The non-localized short names, e.g. ["gnome-calculator"]
- *
- * This name is used for the update page if the application is collected into
- * the 'OS Updates' group.
- * It is typically the package names, although this should not be relied upon.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_sources (GsApp *app, GPtrArray *sources)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	locker = g_mutex_locker_new (&priv->mutex);
-	_g_set_ptr_array (&priv->sources, sources);
-}
-
-/**
  * gs_app_get_default_source_id:
  * @app: a #GsApp
  *
@@ -2041,26 +1943,6 @@ gs_app_clear_source_ids (GsApp *app)
 	g_return_if_fail (GS_IS_APP (app));
 	locker = g_mutex_locker_new (&priv->mutex);
 	g_ptr_array_set_size (priv->source_ids, 0);
-}
-
-/**
- * gs_app_set_source_ids:
- * @app: a #GsApp
- * @source_ids: The source-id, e.g. ["gnome-calculator;0.134;fedora"]
- *		or ["/home/hughsie/.local/share/applications/0ad.desktop"]
- *
- * This ID is used internally to the controlling plugin.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_source_ids (GsApp *app, GPtrArray *source_ids)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	locker = g_mutex_locker_new (&priv->mutex);
-	_g_set_ptr_array (&priv->source_ids, source_ids);
 }
 
 /**
@@ -2703,21 +2585,14 @@ gs_app_get_ui_version (const gchar *version, guint64 flags)
 	return new;
 }
 
+/* Works out the two UI versions together: each is shortened only as far
+ * as it still differs from the other. */
 static void
-gs_app_ui_versions_invalidate (GsApp *app)
+gs_app_ui_versions (GsApp   *app,
+		    gchar  **out_version_ui,
+		    gchar  **out_update_version_ui)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_free (priv->version_ui);
-	g_free (priv->update_version_ui);
-	priv->version_ui = NULL;
-	priv->update_version_ui = NULL;
-}
-
-static void
-gs_app_ui_versions_populate (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	guint i;
 	guint64 flags[] = { GS_APP_VERSION_FIXUP_RELEASE |
 			    GS_APP_VERSION_FIXUP_DISTRO_SUFFIX |
 			    GS_APP_VERSION_FIXUP_GIT_SUFFIX,
@@ -2727,17 +2602,19 @@ gs_app_ui_versions_populate (GsApp *app)
 			    0 };
 
 	/* try each set of bitfields in order */
-	for (i = 0; flags[i] != 0; i++) {
-		priv->version_ui = gs_app_get_ui_version (priv->version, flags[i]);
-		priv->update_version_ui = gs_app_get_ui_version (priv->update_version, flags[i]);
-		if (g_strcmp0 (priv->version_ui, priv->update_version_ui) != 0)
+	for (guint i = 0; flags[i] != 0; i++) {
+		g_autofree gchar *version_ui = gs_app_get_ui_version (priv->version, flags[i]);
+		g_autofree gchar *update_version_ui = gs_app_get_ui_version (priv->update_version, flags[i]);
+		if (g_strcmp0 (version_ui, update_version_ui) != 0) {
+			*out_version_ui = g_steal_pointer (&version_ui);
+			*out_update_version_ui = g_steal_pointer (&update_version_ui);
 			return;
-		gs_app_ui_versions_invalidate (app);
+		}
 	}
 
 	/* we tried, but failed */
-	priv->version_ui = g_strdup (priv->version);
-	priv->update_version_ui = g_strdup (priv->update_version);
+	*out_version_ui = g_strdup (priv->version);
+	*out_update_version_ui = g_strdup (priv->update_version);
 }
 
 /**
@@ -2759,28 +2636,26 @@ gs_app_get_version (GsApp *app)
 }
 
 /**
- * gs_app_get_version_ui:
+ * gs_app_dup_version_ui:
  * @app: a #GsApp
  *
  * Gets a version string that can be displayed in a UI.
  *
- * Returns: a string, or %NULL for unset
- *
- * Since: 3.22
+ * Returns: (transfer full) (nullable): a string, or %NULL for unset
  **/
-const gchar *
-gs_app_get_version_ui (GsApp *app)
+gchar *
+gs_app_dup_version_ui (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	gchar *version_ui = NULL;
+	g_autofree gchar *update_version_ui = NULL;
+
 	g_return_val_if_fail (GS_IS_APP (app), NULL);
 
-	/* work out the two version numbers */
-	if (priv->version != NULL &&
-	    priv->version_ui == NULL) {
-		gs_app_ui_versions_populate (app);
-	}
-
-	return priv->version_ui;
+	if (priv->version == NULL)
+		return NULL;
+	gs_app_ui_versions (app, &version_ui, &update_version_ui);
+	return version_ui;
 }
 
 /**
@@ -2802,8 +2677,7 @@ gs_app_set_version (GsApp *app, const gchar *version)
 
 	locker = g_mutex_locker_new (&priv->mutex);
 
-	if (g_set_str (&priv->version, version))
-		gs_app_ui_versions_invalidate (app);
+	g_set_str (&priv->version, version);
 }
 
 /**
@@ -3156,97 +3030,6 @@ gs_app_set_summary_missing (GsApp *app, const gchar *summary_missing)
 	g_set_str (&priv->summary_missing, summary_missing);
 }
 
-static gboolean
-_gs_app_has_desktop_group (GsApp *app, const gchar *desktop_group)
-{
-	guint i;
-	g_auto(GStrv) split = g_strsplit (desktop_group, "::", -1);
-	for (i = 0; split[i] != NULL; i++) {
-		if (!gs_app_has_category (app, split[i]))
-			return FALSE;
-	}
-	return TRUE;
-}
-
-/**
- * gs_app_get_menu_path:
- * @app: a #GsApp
- *
- * Returns the menu path which is an array of path elements.
- * The resulting array is an internal structure and must not be
- * modified or freed.
- *
- * Returns: (array zero-terminated=1) (element-type utf8) (transfer none):
- *         a %NULL-terminated array of strings
- *
- * Since: 3.22
- **/
-gchar **
-gs_app_get_menu_path (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), NULL);
-
-	/* Lazy load. */
-	if (priv->menu_path == NULL) {
-		const gchar *strv[] = { "", NULL, NULL };
-		const GsDesktopData *msdata;
-		gboolean found = FALSE;
-
-		/* find a top level category the app has */
-		msdata = gs_desktop_get_data ();
-		for (gsize i = 0; !found && msdata[i].id != NULL; i++) {
-			const GsDesktopData *data = &msdata[i];
-			for (gsize j = 0; !found && data->mapping[j].id != NULL; j++) {
-				const GsDesktopMap *map = &data->mapping[j];
-				g_autofree gchar *msgctxt = NULL;
-
-				if (g_strcmp0 (map->id, "all") == 0)
-					continue;
-				if (g_strcmp0 (map->id, "featured") == 0)
-					continue;
-				msgctxt = g_strdup_printf ("Menu of %s", data->name);
-				for (gsize k = 0; !found && map->fdo_cats[k] != NULL; k++) {
-					const gchar *tmp = msdata[i].mapping[j].fdo_cats[k];
-					if (_gs_app_has_desktop_group (app, tmp)) {
-						strv[0] = g_dgettext (GETTEXT_PACKAGE, msdata[i].name);
-						strv[1] = g_dpgettext2 (GETTEXT_PACKAGE, msgctxt,
-							                msdata[i].mapping[j].name);
-						found = TRUE;
-						break;
-					}
-				}
-			}
-		}
-
-		/* always set something to avoid keep searching for this */
-		gs_app_set_menu_path (app, (gchar **) strv);
-	}
-
-	return priv->menu_path;
-}
-
-/**
- * gs_app_set_menu_path:
- * @app: a #GsApp
- * @menu_path: (array zero-terminated=1) (element-type utf8) (transfer none):
- *            a %NULL-terminated array of strings
- *
- * Sets the new menu path. The menu path is an array of path elements.
- * This function creates a deep copy of the path.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_menu_path (GsApp *app, gchar **menu_path)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	locker = g_mutex_locker_new (&priv->mutex);
-	_g_set_strv (&priv->menu_path, menu_path);
-}
-
 /**
  * gs_app_get_origin:
  * @app: a #GsApp
@@ -3478,36 +3261,33 @@ gs_app_get_update_version (GsApp *app)
 }
 
 /**
- * gs_app_get_update_version_ui:
+ * gs_app_dup_update_version_ui:
  * @app: a #GsApp
  *
  * Gets the update version for the UI.
  *
- * Returns: a string, or %NULL for unset
- *
- * Since: 3.22
+ * Returns: (transfer full) (nullable): a string, or %NULL for unset
  **/
-const gchar *
-gs_app_get_update_version_ui (GsApp *app)
+gchar *
+gs_app_dup_update_version_ui (GsApp *app)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_autofree gchar *version_ui = NULL;
+	gchar *update_version_ui = NULL;
+
 	g_return_val_if_fail (GS_IS_APP (app), NULL);
 
-	/* work out the two version numbers */
-	if (priv->update_version != NULL &&
-	    priv->update_version_ui == NULL) {
-		gs_app_ui_versions_populate (app);
-	}
-
-	return priv->update_version_ui;
+	if (priv->update_version == NULL)
+		return NULL;
+	gs_app_ui_versions (app, &version_ui, &update_version_ui);
+	return update_version_ui;
 }
 
 static void
 gs_app_set_update_version_internal (GsApp *app, const gchar *update_version)
 {
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	if (g_set_str (&priv->update_version, update_version))
-		gs_app_ui_versions_invalidate (app);
+	g_set_str (&priv->update_version, update_version);
 }
 
 /**
@@ -4022,36 +3802,13 @@ gs_app_get_provided_for_kind (GsApp *app, AsProvidedKind kind)
 }
 
 /**
- * gs_app_add_provided:
- * @app: a #GsApp
- * @kind: the kind of the provided item, e.g. %AS_PROVIDED_KIND_MEDIATYPE
- * @item: the item to add.
- *
- * Adds a provided items of the given kind to the application.
- *
- * Since: 40
- **/
-void
-gs_app_add_provided_item (GsApp *app, AsProvidedKind kind, const gchar *item)
-{
-	g_autoptr(GPtrArray) items = g_ptr_array_new ();
-
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (item != NULL);
-	g_return_if_fail (kind != AS_PROVIDED_KIND_UNKNOWN && kind < AS_PROVIDED_KIND_LAST);
-
-	g_ptr_array_add (items, (gpointer) item);
-	gs_app_add_provided_items (app, kind, items);
-}
-
-/**
  * gs_app_add_provided_items:
  * @app: a #GsApp
  * @kind: the kind of the provided items
  * @items: (element-type utf8): the items to add
  *
- * Like gs_app_add_provided_item(), but faster for many items, as it does not
- * look through all existing items for each of them.
+ * Adds provided items of the given kind to the application, without looking
+ * through all existing items for each of them.
  */
 void
 gs_app_add_provided_items (GsApp          *app,
@@ -4771,44 +4528,6 @@ gs_app_add_related (GsApp *app, GsApp *app2)
 }
 
 /**
- * gs_app_get_history:
- * @app: a #GsApp
- *
- * Gets the history of this application.
- *
- * Returns: (transfer none): a list
- *
- * Since: 3.22
- **/
-GsAppList *
-gs_app_get_history (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), NULL);
-	return priv->history;
-}
-
-/**
- * gs_app_add_history:
- * @app: a #GsApp
- * @app2: a #GsApp
- *
- * Adds a history item for this package.
- *
- * Since: 3.22
- **/
-void
-gs_app_add_history (GsApp *app, GsApp *app2)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (GS_IS_APP (app2));
-	locker = g_mutex_locker_new (&priv->mutex);
-	gs_app_list_add (priv->history, app2);
-}
-
-/**
  * gs_app_get_install_date:
  * @app: a #GsApp
  *
@@ -4918,128 +4637,6 @@ gs_app_is_updatable (GsApp *app)
 	if (priv->kind == AS_COMPONENT_KIND_OPERATING_SYSTEM)
 		return TRUE;
 	return gs_app_state_is_updatable (priv->state);
-}
-
-/**
- * gs_app_get_categories:
- * @app: a #GsApp
- *
- * Gets the list of categories for an application.
- *
- * Returns: (element-type utf8) (transfer none): a list
- *
- * Since: 3.22
- **/
-GPtrArray *
-gs_app_get_categories (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), NULL);
-	return priv->categories;
-}
-
-/**
- * gs_app_has_category:
- * @app: a #GsApp
- * @category: a category ID, e.g. "AudioVideo"
- *
- * Checks if the application is in a specific category.
- *
- * Returns: %TRUE for success
- *
- * Since: 3.22
- **/
-gboolean
-gs_app_has_category (GsApp *app, const gchar *category)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	const gchar *tmp;
-	guint i;
-
-	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-
-	/* find the category */
-	for (i = 0; i < priv->categories->len; i++) {
-		tmp = g_ptr_array_index (priv->categories, i);
-		if (g_strcmp0 (tmp, category) == 0)
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/**
- * gs_app_set_categories:
- * @app: a #GsApp
- * @categories: a set of categories
- *
- * Set the list of categories for an application.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_categories (GsApp *app, GPtrArray *categories)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (categories != NULL);
-	locker = g_mutex_locker_new (&priv->mutex);
-	_g_set_ptr_array (&priv->categories, categories);
-}
-
-/**
- * gs_app_add_category:
- * @app: a #GsApp
- * @category: a category ID, e.g. "AudioVideo"
- *
- * Adds a category ID to an application.
- *
- * Since: 3.22
- **/
-void
-gs_app_add_category (GsApp *app, const gchar *category)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (category != NULL);
-	locker = g_mutex_locker_new (&priv->mutex);
-	if (gs_app_has_category (app, category))
-		return;
-	g_ptr_array_add (priv->categories, g_strdup (category));
-}
-
-/**
- * gs_app_remove_category:
- * @app: a #GsApp
- * @category: a category ID, e.g. "AudioVideo"
- *
- * Removes an category ID from an application, it exists.
- *
- * Returns: %TRUE for success
- *
- * Since: 3.24
- **/
-gboolean
-gs_app_remove_category (GsApp *app, const gchar *category)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	const gchar *tmp;
-	guint i;
-	g_autoptr(GMutexLocker) locker = NULL;
-
-	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-
-	locker = g_mutex_locker_new (&priv->mutex);
-
-	for (i = 0; i < priv->categories->len; i++) {
-		tmp = g_ptr_array_index (priv->categories, i);
-		if (g_strcmp0 (tmp, category) != 0)
-			continue;
-		g_ptr_array_remove_index_fast (priv->categories, i);
-		return TRUE;
-	}
-	return FALSE;
 }
 
 static void
@@ -5199,30 +4796,6 @@ gs_app_set_key_colors (GsApp *app, GArray *key_colors)
 	locker = g_mutex_locker_new (&priv->mutex);
 	priv->user_key_colors = FALSE;
 	_g_set_array (&priv->key_colors, key_colors);
-}
-
-/**
- * gs_app_add_key_color:
- * @app: a #GsApp
- * @key_color: a #GdkRGBA
- *
- * Adds a key color used in the application icon.
- *
- * Since: 3.22
- **/
-void
-gs_app_add_key_color (GsApp *app, GdkRGBA *key_color)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (key_color != NULL);
-
-	/* Lazily create the array */
-	if (priv->key_colors == NULL)
-		priv->key_colors = g_array_new (FALSE, FALSE, sizeof (GdkRGBA));
-
-	priv->user_key_colors = FALSE;
-	g_array_append_val (priv->key_colors, *key_color);
 }
 
 /**
@@ -5416,24 +4989,6 @@ gs_app_has_kudo (GsApp *app, GsAppKudo kudo)
 }
 
 /**
- * gs_app_get_kudos:
- * @app: a #GsApp
- *
- * Gets all the kudos the application has been awarded.
- *
- * Returns: the kudos, as a bitfield
- *
- * Since: 3.22
- **/
-guint64
-gs_app_get_kudos (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), 0);
-	return priv->kudos;
-}
-
-/**
  * gs_app_get_kudos_percentage:
  * @app: a #GsApp
  *
@@ -5469,49 +5024,6 @@ gs_app_get_kudos_percentage (GsApp *app)
 		percentage += 20;
 
 	return MIN (percentage, 100);
-}
-
-/**
- * gs_app_get_to_be_installed:
- * @app: a #GsApp
- *
- * Gets if the application is queued for installation.
- *
- * This is only set for addons when the user has selected some addons to be
- * installed before installing the main application.
- * Plugins should check all the addons for this property when installing
- * main applications so that the chosen set of addons is also installed at the
- * same time. This is never set when applications do not have addons.
- *
- * Returns: %TRUE for success
- *
- * Since: 3.22
- **/
-gboolean
-gs_app_get_to_be_installed (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-
-	return priv->to_be_installed;
-}
-
-/**
- * gs_app_set_to_be_installed:
- * @app: a #GsApp
- * @to_be_installed: if the app is due to be installed
- *
- * Sets if the application is queued for installation.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_to_be_installed (GsApp *app, gboolean to_be_installed)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_if_fail (GS_IS_APP (app));
-
-	priv->to_be_installed = to_be_installed;
 }
 
 /**
@@ -5679,275 +5191,13 @@ gs_app_get_priority (GsApp *app)
 }
 
 static void
-gs_app_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
-{
-	GsApp *app = GS_APP (object);
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-
-	switch ((GsAppProperty) prop_id) {
-	case PROP_ID:
-		g_value_set_string (value, priv->id);
-		break;
-	case PROP_NAME:
-		g_value_set_string (value, priv->name);
-		break;
-	case PROP_VERSION:
-		g_value_set_string (value, priv->version);
-		break;
-	case PROP_SUMMARY:
-		g_value_set_string (value, priv->summary);
-		break;
-	case PROP_DESCRIPTION:
-		g_value_set_string (value, priv->description);
-		break;
-	case PROP_RATING:
-		g_value_set_int (value, gs_app_get_rating (app));
-		break;
-	case PROP_SHOW_REVIEWS:
-		g_value_set_boolean (value, gs_app_get_show_reviews (app));
-		break;
-	case PROP_KIND:
-		g_value_set_uint (value, priv->kind);
-		break;
-	case PROP_SPECIAL_KIND:
-		g_value_set_enum (value, priv->special_kind);
-		break;
-	case PROP_STATE:
-		g_value_set_enum (value, priv->state);
-		break;
-	case PROP_PROGRESS:
-		g_value_set_uint (value, priv->progress);
-		break;
-	case PROP_CAN_CANCEL_INSTALLATION:
-		g_value_set_boolean (value, priv->allow_cancel);
-		break;
-	case PROP_INSTALL_DATE:
-		g_value_set_uint64 (value, priv->install_date);
-		break;
-	case PROP_RELEASE_DATE:
-		g_value_set_uint64 (value, priv->release_date);
-		break;
-	case PROP_QUIRK:
-		g_value_set_flags (value, priv->quirk);
-		break;
-	case PROP_KEY_COLORS:
-		g_value_set_boxed (value, gs_app_get_key_colors (app));
-		break;
-	case PROP_URLS:
-		g_value_set_boxed (value, priv->urls);
-		break;
-	case PROP_URL_MISSING:
-		g_value_set_string (value, priv->url_missing);
-		break;
-	case PROP_CONTENT_RATING:
-		g_value_set_object (value, priv->content_rating);
-		break;
-	case PROP_LICENSE:
-		g_value_set_string (value, priv->license);
-		break;
-	case PROP_SIZE_CACHE_DATA_TYPE:
-		g_value_set_enum (value, gs_app_get_size_cache_data (app, NULL));
-		break;
-	case PROP_SIZE_CACHE_DATA: {
-		guint64 size_bytes;
-		gs_app_get_size_cache_data (app, &size_bytes);
-		g_value_set_uint64 (value, size_bytes);
-		break;
-	}
-	case PROP_SIZE_DOWNLOAD_TYPE:
-		g_value_set_enum (value, gs_app_get_size_download (app, NULL));
-		break;
-	case PROP_SIZE_DOWNLOAD: {
-		guint64 size_bytes;
-		gs_app_get_size_download (app, &size_bytes);
-		g_value_set_uint64 (value, size_bytes);
-		break;
-	}
-	case PROP_SIZE_DOWNLOAD_DEPENDENCIES_TYPE:
-		g_value_set_enum (value, gs_app_get_size_download_dependencies (app, NULL));
-		break;
-	case PROP_SIZE_DOWNLOAD_DEPENDENCIES: {
-		guint64 size_bytes;
-		gs_app_get_size_download_dependencies (app, &size_bytes);
-		g_value_set_uint64 (value, size_bytes);
-		break;
-	}
-	case PROP_SIZE_INSTALLED_TYPE:
-		g_value_set_enum (value, gs_app_get_size_installed (app, NULL));
-		break;
-	case PROP_SIZE_INSTALLED: {
-		guint64 size_bytes;
-		gs_app_get_size_installed (app, &size_bytes);
-		g_value_set_uint64 (value, size_bytes);
-		break;
-	}
-	case PROP_SIZE_INSTALLED_DEPENDENCIES_TYPE:
-		g_value_set_enum (value, gs_app_get_size_installed_dependencies (app, NULL));
-		break;
-	case PROP_SIZE_INSTALLED_DEPENDENCIES: {
-		guint64 size_bytes;
-		gs_app_get_size_installed_dependencies (app, &size_bytes);
-		g_value_set_uint64 (value, size_bytes);
-		break;
-	}
-	case PROP_SIZE_USER_DATA_TYPE:
-		g_value_set_enum (value, gs_app_get_size_user_data (app, NULL));
-		break;
-	case PROP_SIZE_USER_DATA: {
-		guint64 size_bytes;
-		gs_app_get_size_user_data (app, &size_bytes);
-		g_value_set_uint64 (value, size_bytes);
-		break;
-	}
-	case PROP_PERMISSIONS:
-		g_value_take_object (value, gs_app_dup_permissions (app));
-		break;
-	case PROP_RELATIONS:
-		g_value_take_boxed (value, gs_app_get_relations (app));
-		break;
-	case PROP_ORIGIN_UI:
-		g_value_take_string (value, gs_app_dup_origin_ui (app, TRUE));
-		break;
-	case PROP_HAS_TRANSLATIONS:
-		g_value_set_boolean (value, gs_app_get_has_translations (app));
-		break;
-	case PROP_ICONS_STATE:
-		g_value_set_enum (value, priv->icons_state);
-		break;
-	case PROP_MOK_KEY_PENDING:
-		g_value_set_boolean (value, gs_app_get_mok_key_pending (app));
-		break;
-	default:
-		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
-		break;
-	}
-}
-
-static void
 gs_app_set_property (GObject *object, guint prop_id, const GValue *value, GParamSpec *pspec)
 {
 	GsApp *app = GS_APP (object);
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
 
 	switch ((GsAppProperty) prop_id) {
 	case PROP_ID:
 		gs_app_set_id (app, g_value_get_string (value));
-		break;
-	case PROP_NAME:
-		gs_app_set_name (app,
-				 GS_APP_QUALITY_UNKNOWN,
-				 g_value_get_string (value));
-		break;
-	case PROP_VERSION:
-		gs_app_set_version (app, g_value_get_string (value));
-		break;
-	case PROP_SUMMARY:
-		gs_app_set_summary (app,
-				    GS_APP_QUALITY_UNKNOWN,
-				    g_value_get_string (value));
-		break;
-	case PROP_DESCRIPTION:
-		gs_app_set_description (app,
-					GS_APP_QUALITY_UNKNOWN,
-					g_value_get_string (value));
-		break;
-	case PROP_RATING:
-	case PROP_SHOW_REVIEWS:
-		/* Read only. */
-		g_assert_not_reached ();
-		break;
-	case PROP_KIND:
-		gs_app_set_kind (app, g_value_get_uint (value));
-		break;
-	case PROP_SPECIAL_KIND:
-		gs_app_set_special_kind (app, g_value_get_enum (value));
-		break;
-	case PROP_STATE:
-		g_mutex_lock (&priv->mutex);
-		gs_app_set_state_internal (app, g_value_get_enum (value));
-		g_mutex_unlock (&priv->mutex);
-		break;
-	case PROP_PROGRESS:
-		gs_app_set_progress (app, g_value_get_uint (value));
-		break;
-	case PROP_CAN_CANCEL_INSTALLATION:
-		priv->allow_cancel = g_value_get_boolean (value);
-		break;
-	case PROP_INSTALL_DATE:
-		gs_app_set_install_date (app, g_value_get_uint64 (value));
-		break;
-	case PROP_RELEASE_DATE:
-		gs_app_set_release_date (app, g_value_get_uint64 (value));
-		break;
-	case PROP_QUIRK:
-		priv->quirk = g_value_get_flags (value);
-		break;
-	case PROP_KEY_COLORS:
-		gs_app_set_key_colors (app, g_value_get_boxed (value));
-		break;
-	case PROP_URLS:
-		/* Read only */
-		g_assert_not_reached ();
-		break;
-	case PROP_URL_MISSING:
-		gs_app_set_url_missing (app, g_value_get_string (value));
-		break;
-	case PROP_CONTENT_RATING:
-		gs_app_set_content_rating (app, g_value_get_object (value));
-		break;
-	case PROP_LICENSE:
-		/* Read-only */
-		g_assert_not_reached ();
-	case PROP_SIZE_CACHE_DATA_TYPE:
-		gs_app_set_size_cache_data (app, g_value_get_enum (value), priv->size_cache_data);
-		break;
-	case PROP_SIZE_CACHE_DATA:
-		gs_app_set_size_cache_data (app, priv->size_cache_data_type, g_value_get_uint64 (value));
-		break;
-	case PROP_SIZE_DOWNLOAD_TYPE:
-		gs_app_set_size_download (app, g_value_get_enum (value), priv->size_download);
-		break;
-	case PROP_SIZE_DOWNLOAD:
-		gs_app_set_size_download (app, priv->size_download_type, g_value_get_uint64 (value));
-		break;
-	case PROP_SIZE_DOWNLOAD_DEPENDENCIES_TYPE:
-	case PROP_SIZE_DOWNLOAD_DEPENDENCIES:
-		/* Read-only */
-		g_assert_not_reached ();
-	case PROP_SIZE_INSTALLED_TYPE:
-		gs_app_set_size_installed (app, g_value_get_enum (value), priv->size_installed);
-		break;
-	case PROP_SIZE_INSTALLED:
-		gs_app_set_size_installed (app, priv->size_installed_type, g_value_get_uint64 (value));
-		break;
-	case PROP_SIZE_INSTALLED_DEPENDENCIES_TYPE:
-	case PROP_SIZE_INSTALLED_DEPENDENCIES:
-		/* Read-only */
-		g_assert_not_reached ();
-	case PROP_SIZE_USER_DATA_TYPE:
-		gs_app_set_size_user_data (app, g_value_get_enum (value), priv->size_user_data);
-		break;
-	case PROP_SIZE_USER_DATA:
-		gs_app_set_size_user_data (app, priv->size_user_data_type, g_value_get_uint64 (value));
-		break;
-	case PROP_PERMISSIONS:
-		gs_app_set_permissions (app, g_value_get_object (value));
-		break;
-	case PROP_RELATIONS:
-		gs_app_set_relations (app, g_value_get_boxed (value));
-		break;
-	case PROP_ORIGIN_UI:
-		gs_app_set_origin_ui (app, g_value_get_string (value));
-		break;
-	case PROP_HAS_TRANSLATIONS:
-		gs_app_set_has_translations (app, g_value_get_boolean (value));
-		break;
-	case PROP_ICONS_STATE:
-		/* Read-only */
-		g_assert_not_reached ();
-		break;
-	case PROP_MOK_KEY_PENDING:
-		gs_app_set_mok_key_pending (app, g_value_get_boolean (value));
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -5969,7 +5219,6 @@ gs_app_dispose (GObject *object)
 	}
 
 	g_clear_pointer (&priv->addons, g_object_unref);
-	g_clear_pointer (&priv->history, g_object_unref);
 	g_clear_pointer (&priv->related, g_object_unref);
 	g_clear_pointer (&priv->screenshots, g_ptr_array_unref);
 	g_clear_pointer (&priv->reviews, g_ptr_array_unref);
@@ -5999,7 +5248,6 @@ gs_app_finalize (GObject *object)
 	g_clear_pointer (&priv->urls, g_hash_table_unref);
 	g_hash_table_unref (priv->launchables);
 	g_free (priv->license);
-	g_strfreev (priv->menu_path);
 	g_free (priv->origin);
 	g_free (priv->origin_ui);
 	g_free (priv->origin_appstream);
@@ -6010,15 +5258,12 @@ gs_app_finalize (GObject *object)
 	g_free (priv->developer_name);
 	g_free (priv->agreement);
 	g_free (priv->version);
-	g_free (priv->version_ui);
 	g_free (priv->summary);
 	g_free (priv->summary_missing);
 	g_clear_pointer (&priv->description, g_ref_string_release);
 	g_free (priv->update_version);
-	g_free (priv->update_version_ui);
 	g_free (priv->update_details_markup);
 	g_hash_table_unref (priv->metadata);
-	g_ptr_array_unref (priv->categories);
 	g_clear_pointer (&priv->key_colors, g_array_unref);
 	g_clear_object (&priv->local_file);
 	g_clear_object (&priv->content_rating);
@@ -6035,7 +5280,6 @@ gs_app_class_init (GsAppClass *klass)
 	GObjectClass *object_class = G_OBJECT_CLASS (klass);
 	object_class->dispose = gs_app_dispose;
 	object_class->finalize = gs_app_finalize;
-	object_class->get_property = gs_app_get_property;
 	object_class->set_property = gs_app_set_property;
 
 	/**
@@ -6043,465 +5287,7 @@ gs_app_class_init (GsAppClass *klass)
 	 */
 	obj_props[PROP_ID] = g_param_spec_string ("id", NULL, NULL,
 				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:name:
-	 */
-	obj_props[PROP_NAME] = g_param_spec_string ("name", NULL, NULL,
-				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:version:
-	 */
-	obj_props[PROP_VERSION] = g_param_spec_string ("version", NULL, NULL,
-				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:summary:
-	 */
-	obj_props[PROP_SUMMARY] = g_param_spec_string ("summary", NULL, NULL,
-				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:description:
-	 */
-	obj_props[PROP_DESCRIPTION] = g_param_spec_string ("description", NULL, NULL,
-				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:rating:
-	 */
-	obj_props[PROP_RATING] = g_param_spec_int ("rating", NULL, NULL,
-				  -1, 100, -1,
-				  G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:show-reviews:
-	 *
-	 * Whether the ratings and reviews should be shown for the app.
-	 *
-	 * Since: 50
-	 */
-	obj_props[PROP_SHOW_REVIEWS] =
-		g_param_spec_boolean ("show-reviews", NULL, NULL,
-				      FALSE,
-				      G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:kind:
-	 */
-	/* FIXME: Should use AS_TYPE_APP_KIND when it’s available */
-	obj_props[PROP_KIND] = g_param_spec_uint ("kind", NULL, NULL,
-				   AS_COMPONENT_KIND_UNKNOWN,
-				   AS_COMPONENT_KIND_LAST,
-				   AS_COMPONENT_KIND_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:special-kind:
-	 *
-	 * GNOME Software specific occupation of the #GsApp entity
-	 * that does not reflect a software type defined by AppStream.
-	 *
-	 * Since: 40
-	 */
-	obj_props[PROP_SPECIAL_KIND] = g_param_spec_enum ("special-kind", NULL, NULL,
-					GS_TYPE_APP_SPECIAL_KIND,
-					GS_APP_SPECIAL_KIND_NONE,
-					G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:state:
-	 */
-	obj_props[PROP_STATE] = g_param_spec_enum ("state", NULL, NULL,
-				   GS_TYPE_APP_STATE,
-				   GS_APP_STATE_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:progress:
-	 *
-	 * A percentage (0–100, inclusive) indicating the progress through the
-	 * current task on this app. The value may otherwise be
-	 * %GS_APP_PROGRESS_UNKNOWN if the progress is unknown or has a wide
-	 * confidence interval.
-	 */
-	obj_props[PROP_PROGRESS] = g_param_spec_uint ("progress", NULL, NULL,
-				   0, GS_APP_PROGRESS_UNKNOWN, GS_APP_PROGRESS_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:allow-cancel:
-	 */
-	obj_props[PROP_CAN_CANCEL_INSTALLATION] =
-		g_param_spec_boolean ("allow-cancel", NULL, NULL, TRUE,
-				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:install-date:
-	 */
-	obj_props[PROP_INSTALL_DATE] = g_param_spec_uint64 ("install-date", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:release-date:
-	 *
-	 * Set to the release date of the application on the server. Can be 0,
-	 * which means the release date is unknown.
-	 *
-	 * Since: 3.40
-	 */
-	obj_props[PROP_RELEASE_DATE] = g_param_spec_uint64 ("release-date", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:quirk:
-	 */
-	obj_props[PROP_QUIRK] = g_param_spec_flags ("quirk", NULL, NULL,
-				     GS_TYPE_APP_QUIRK, GS_APP_QUIRK_NONE,
-				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:key-colors:
-	 */
-	obj_props[PROP_KEY_COLORS] = g_param_spec_boxed ("key-colors", NULL, NULL,
-				    G_TYPE_ARRAY, G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:urls: (nullable) (element-type AsUrlKind utf8)
-	 *
-	 * The URLs associated with the app.
-	 *
-	 * This is %NULL if no URLs are available. If provided, it is a mapping
-	 * from #AsUrlKind to the URLs.
-	 *
-	 * This property is read-only: use gs_app_set_url() to set URLs.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_URLS] =
-		g_param_spec_boxed ("urls", NULL, NULL,
-				    G_TYPE_HASH_TABLE,
-				    G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:url-missing:
-	 *
-	 * A web URL pointing to explanations why this app
-	 * does not have an installation candidate.
-	 *
-	 * Since: 40
-	 */
-	obj_props[PROP_URL_MISSING] = g_param_spec_string ("url-missing", NULL, NULL,
-					NULL,
-					G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:content-rating: (nullable)
-	 *
-	 * The content rating for the app, which gives information on how
-	 * suitable it is for different age ranges of user.
-	 *
-	 * This is %NULL if no content rating information is available.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_CONTENT_RATING] =
-		g_param_spec_object ("content-rating", NULL, NULL,
-				     /* FIXME: Use the get_type() function directly here to work
-				      * around https://github.com/ximion/appstream/pull/318 */
-				     as_content_rating_get_type (),
-				     G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:license: (nullable)
-	 *
-	 * The license for the app, which is typically its source code license.
-	 *
-	 * Use gs_app_set_license() to set this.
-	 *
-	 * This is %NULL if no licensing information is available.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_LICENSE] =
-		g_param_spec_string ("license", NULL, NULL,
-				     NULL,
-				     G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-cache-data-type
-	 *
-	 * The type of #GsApp:size-cache-data.
-	 *
-	 * Since: 43
-	 */
-	obj_props[PROP_SIZE_CACHE_DATA_TYPE] =
-		g_param_spec_enum ("size-cache-data-type", NULL, NULL,
-				   GS_TYPE_SIZE_TYPE, GS_SIZE_TYPE_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-cache-data
-	 *
-	 * The size on the disk for the cache data of the application.
-	 *
-	 * This is undefined if #GsApp:size-cache-data-type is not
-	 * %GS_SIZE_TYPE_VALID.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_SIZE_CACHE_DATA] =
-		g_param_spec_uint64 ("size-cache-data", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-download-type
-	 *
-	 * The type of #GsApp:size-download.
-	 *
-	 * Since: 43
-	 */
-	obj_props[PROP_SIZE_DOWNLOAD_TYPE] =
-		g_param_spec_enum ("size-download-type", NULL, NULL,
-				   GS_TYPE_SIZE_TYPE, GS_SIZE_TYPE_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-download
-	 *
-	 * The size of the total download needed to either install or update
-	 * this application, in bytes. If the app is partially downloaded, this
-	 * is the number of bytes remaining to download.
-	 *
-	 * This is undefined if #GsApp:size-download-type is not
-	 * %GS_SIZE_TYPE_VALID.
-	 *
-	 * To get the runtime or other dependencies download size,
-	 * use #GsApp:size-download-dependencies.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_SIZE_DOWNLOAD] =
-		g_param_spec_uint64 ("size-download", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-download-dependencies-type
-	 *
-	 * The type of #GsApp:size-download-dependencies.
-	 *
-	 * Since: 43
-	 */
-	obj_props[PROP_SIZE_DOWNLOAD_DEPENDENCIES_TYPE] =
-		g_param_spec_enum ("size-download-dependencies-type", NULL, NULL,
-				   GS_TYPE_SIZE_TYPE, GS_SIZE_TYPE_UNKNOWN,
-				   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-download-dependencies
-	 *
-	 * The size of the total download needed to either install or update
-	 * this application's dependencies, in bytes. If the dependencies are partially
-	 * downloaded, this is the number of bytes remaining to download.
-	 *
-	 * This is undefined if #GsApp:size-download-dependencies-type is not
-	 * %GS_SIZE_TYPE_VALID.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_SIZE_DOWNLOAD_DEPENDENCIES] =
-		g_param_spec_uint64 ("size-download-dependencies", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-installed-type
-	 *
-	 * The type of #GsApp:size-installed.
-	 *
-	 * Since: 43
-	 */
-	obj_props[PROP_SIZE_INSTALLED_TYPE] =
-		g_param_spec_enum ("size-installed-type", NULL, NULL,
-				   GS_TYPE_SIZE_TYPE, GS_SIZE_TYPE_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-installed
-	 *
-	 * The size of the application on disk, in bytes. If the application is
-	 * not yet installed, this is the size it would need, once installed.
-	 *
-	 * This is undefined if #GsApp:size-installed-type is not
-	 * %GS_SIZE_TYPE_VALID.
-	 *
-	 * To get the application runtime or extensions installed sizes,
-	 * use #GsApp:size-installed-dependencies.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_SIZE_INSTALLED] =
-		g_param_spec_uint64 ("size-installed", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-installed-dependencies-type
-	 *
-	 * The type of #GsApp:size-installed-dependencies.
-	 *
-	 * Since: 43
-	 */
-	obj_props[PROP_SIZE_INSTALLED_DEPENDENCIES_TYPE] =
-		g_param_spec_enum ("size-installed-dependencies-type", NULL, NULL,
-				   GS_TYPE_SIZE_TYPE, GS_SIZE_TYPE_UNKNOWN,
-				   G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-installed-dependencies
-	 *
-	 * The size of the application's dependencies on disk, in bytes. If the dependencies are
-	 * not yet installed, this is the size it would need, once installed.
-	 *
-	 * This is undefined if #GsApp:size-installed-dependencies-type is not
-	 * %GS_SIZE_TYPE_VALID.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_SIZE_INSTALLED_DEPENDENCIES] =
-		g_param_spec_uint64 ("size-installed-dependencies", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-user-data-type
-	 *
-	 * The type of #GsApp:size-user-data.
-	 *
-	 * Since: 43
-	 */
-	obj_props[PROP_SIZE_USER_DATA_TYPE] =
-		g_param_spec_enum ("size-user-data-type", NULL, NULL,
-				   GS_TYPE_SIZE_TYPE, GS_SIZE_TYPE_UNKNOWN,
-				   G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:size-user-data
-	 *
-	 * The size on the disk for the user data of the application.
-	 *
-	 * This is undefined if #GsApp:size-user-data-type is not
-	 * %GS_SIZE_TYPE_VALID.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_SIZE_USER_DATA] =
-		g_param_spec_uint64 ("size-user-data", NULL, NULL,
-				     0, G_MAXUINT64, 0,
-				     G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:permissions
-	 *
-	 * The permissions the app requires to run, as a #GsAppPermissions object.
-	 *
-	 * This is %NULL, if the permissions are unknown.
-	 *
-	 * Since: 43
-	 */
-	obj_props[PROP_PERMISSIONS] =
-		g_param_spec_object ("permissions", NULL, NULL,
-				     GS_TYPE_APP_PERMISSIONS,
-				     G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:relations: (nullable) (element-type AsRelation)
-	 *
-	 * Relations between this app and other things. For example,
-	 * requirements or recommendations that the computer have certain input
-	 * devices to use the app (the app requires a touchscreen or gamepad),
-	 * or that the screen is a certain size.
-	 *
-	 * %NULL is equivalent to an empty array. Relations of kind
-	 * %AS_RELATION_KIND_REQUIRES are conjunctive, so each additional
-	 * relation further restricts the set of computers which can run the
-	 * app. Relations of kind %AS_RELATION_KIND_RECOMMENDS and
-	 * %AS_RELATION_KIND_SUPPORTS are disjunctive.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_RELATIONS] =
-		g_param_spec_boxed ("relations", NULL, NULL,
-				    G_TYPE_PTR_ARRAY,
-				    G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:origin-ui: (not nullable)
-	 *
-	 * The package origin, in a human readable format suitable for use in
-	 * the UI. For example ‘Local file (RPM)’ or ‘Flathub (Flatpak)’.
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_ORIGIN_UI] =
-		g_param_spec_string ("origin-ui", NULL, NULL,
-				     NULL,
-				     G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:has-translations
-	 *
-	 * Whether the app has any information about provided translations. If
-	 * this is %TRUE, the app provides information about the translations
-	 * it ships. If %FALSE, the app does not provide any information (but
-	 * might ship translations which aren’t mentioned).
-	 *
-	 * Since: 41
-	 */
-	obj_props[PROP_HAS_TRANSLATIONS] =
-		g_param_spec_boolean ("has-translations", NULL, NULL,
-				      FALSE,
-				      G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:icons-state:
-	 *
-	 * The state of the icons of this app. Notice that it is valid
-	 * for the icon state to be %GS_APP_ICONS_STATE_AVAILABLE, and
-	 * for there to be no icon for the app. This can happen, for
-	 * example, if it downloads an icon, but the icon download has
-	 * failed.
-	 *
-	 * Since: 44
-	 */
-	obj_props[PROP_ICONS_STATE] = g_param_spec_enum ("icons-state", NULL, NULL,
-					GS_TYPE_APP_ICONS_STATE,
-					GS_APP_ICONS_STATE_UNKNOWN,
-					G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
-
-	/**
-	 * GsApp:mok-key-pending
-	 *
-	 * Set to %TRUE, when the app requires restart to enroll a Machine
-	 * Owner Key (MOK). The property is always %FALSE when the project is
-	 * not built with enabled DKMS support.
-	 *
-	 * Since: 47
-	 */
-	obj_props[PROP_MOK_KEY_PENDING] =
-		g_param_spec_boolean ("mok-key-pending", NULL, NULL,
-				      FALSE,
-				      G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_WRITABLE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 }
@@ -6512,9 +5298,7 @@ gs_app_init (GsApp *app)
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 	priv->sources = g_ptr_array_new_with_free_func (g_free);
 	priv->source_ids = g_ptr_array_new_with_free_func (g_free);
-	priv->categories = g_ptr_array_new_with_free_func (g_free);
 	priv->related = gs_app_list_new ();
-	priv->history = gs_app_list_new ();
 	priv->screenshots = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	priv->reviews = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	priv->provided = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
@@ -6528,6 +5312,7 @@ gs_app_init (GsApp *app)
 	                                           NULL,
 	                                           g_free);
 	priv->allow_cancel = TRUE;
+	priv->progress = GS_APP_PROGRESS_UNKNOWN;
 	priv->size_download_type = GS_SIZE_TYPE_UNKNOWN;
 	priv->size_installed_type = GS_SIZE_TYPE_UNKNOWN;
 	priv->size_cache_data_type = GS_SIZE_TYPE_UNKNOWN;
@@ -6605,31 +5390,6 @@ gs_app_set_from_unique_id (GsApp *app, const gchar *unique_id, AsComponentKind k
 		gs_app_set_id (app, split[3]);
 	if (g_strcmp0 (split[4], "*") != 0)
 		gs_app_set_branch (app, split[4]);
-}
-
-/**
- * gs_app_new_from_unique_id:
- * @unique_id: an application unique ID, e.g.
- *	`system/flatpak/gnome/desktop/org.gnome.Software.desktop/master`
- *
- * Creates a new application object.
- *
- * The unique ID will be parsed to set some information in the application such
- * as the scope, bundle kind, id, etc. Unlike gs_app_new(), it cannot take a
- * %NULL argument.
- *
- * Returns: a new #GsApp
- *
- * Since: 3.22
- **/
-GsApp *
-gs_app_new_from_unique_id (const gchar *unique_id)
-{
-	GsApp *app;
-	g_return_val_if_fail (unique_id != NULL, NULL);
-	app = gs_app_new (NULL);
-	gs_app_set_from_unique_id (app, unique_id, AS_COMPONENT_KIND_UNKNOWN);
-	return app;
 }
 
 /**
@@ -7074,33 +5834,6 @@ gs_app_get_relations (GsApp *app)
 }
 
 /**
- * gs_app_add_relation:
- * @app: a #GsApp
- * @relation: (transfer none) (not nullable): a new #AsRelation to add to the app
- *
- * Adds @relation to #GsApp:relations. @relation must have all its properties
- * set already.
- *
- * Since: 41
- */
-void
-gs_app_add_relation (GsApp      *app,
-                     AsRelation *relation)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (AS_IS_RELATION (relation));
-
-	locker = g_mutex_locker_new (&priv->mutex);
-
-	if (priv->relations == NULL)
-		priv->relations = g_ptr_array_new_with_free_func (g_object_unref);
-	g_ptr_array_add (priv->relations, g_object_ref (relation));
-}
-
-/**
  * gs_app_set_relations:
  * @app: a #GsApp
  * @relations: (element-type AsRelation) (nullable) (transfer none): a new set
@@ -7254,26 +5987,6 @@ gs_app_set_icons_state (GsApp           *app,
 		return;
 
 	priv->icons_state = icons_state;
-}
-
-/**
- * gs_app_is_application:
- * @app: a #GsApp
- *
- * Returns whether the @app is an application, not a "generic" software.
- *
- * Returns: whether the @app is an application, not a "generic" software
- *
- * Since: 45
- **/
-gboolean
-gs_app_is_application (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-	return priv->kind == AS_COMPONENT_KIND_DESKTOP_APP ||
-	       priv->kind == AS_COMPONENT_KIND_CONSOLE_APP ||
-	       priv->kind == AS_COMPONENT_KIND_WEB_APP;
 }
 
 /**

@@ -33,7 +33,6 @@ typedef enum {
 	GS_UPDATES_PAGE_FLAG_NONE		= 0,
 	GS_UPDATES_PAGE_FLAG_HAS_UPDATES	= 1 << 0,
 	GS_UPDATES_PAGE_FLAG_HAS_UPGRADES	= 1 << 1,
-	GS_UPDATES_PAGE_FLAG_LAST
 } GsUpdatesPageFlags;
 
 typedef enum {
@@ -74,7 +73,6 @@ struct _GsUpdatesPage
 	GtkWidget		*header_spinner_start;
 	GtkWidget		*header_start_box;
 	gboolean		 has_agreed_to_mobile_data;
-	gboolean		 ampm_available;
 	guint			 updates_counter;
 	gboolean		 is_narrow;
 
@@ -88,7 +86,6 @@ struct _GsUpdatesPage
 	GtkWidget		*stack_updates;
 	GtkWidget		*upgrade_banner;
 	GtkWidget		*banner_end_of_life;
-	GtkWidget		*label_end_of_life;
 	GtkWidget		*up_to_date_image;
 
 	GtkSizeGroup		*sizegroup_name;
@@ -100,13 +97,6 @@ struct _GsUpdatesPage
 	GsSortKeys		*sort_keys;		/* (owned), of the keys of @sections_by_key */
 
 	guint			 refresh_last_checked_id;
-};
-
-enum {
-	COLUMN_UPDATE_APP,
-	COLUMN_UPDATE_NAME,
-	COLUMN_UPDATE_VERSION,
-	COLUMN_UPDATE_LAST
 };
 
 G_DEFINE_TYPE (GsUpdatesPage, gs_updates_page, GS_TYPE_PAGE)
@@ -1679,12 +1669,6 @@ gs_updates_page_set_is_narrow (GsUpdatesPage *self, gboolean is_narrow)
 	else
 		gtk_image_set_pixel_size (GTK_IMAGE (self->up_to_date_image), 300);
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_IS_NARROW]);
-}
-
-GsUpdatesPage *
-gs_updates_page_new (void)
-{
-	return GS_UPDATES_PAGE (g_object_new (GS_TYPE_UPDATES_PAGE, NULL));
 }
 
 #ifdef ENABLE_UI_TRACE

@@ -34,13 +34,11 @@ void     gs_app_notify_unavailable  	(GsApp          *app,
                                   	 GCallback       callback,
                                   	 gpointer        user_data);
 
-gboolean	 gs_utils_is_current_desktop	(const gchar	*name);
 gchar		*gs_utils_set_key_colors_in_css	(const gchar	*css,
 						 GsApp		*app);
 void		 gs_utils_widget_set_css	(GtkWidget	*widget,
 						 GtkCssProvider	**provider,
 						 const gchar	*css);
-const gchar	*gs_utils_get_error_value	(const GError	*error);
 void		 gs_utils_show_error_dialog	(GtkWidget	*parent,
 						 const gchar	*title,
 						 const gchar	*msg,
@@ -54,28 +52,8 @@ gboolean	 gs_utils_ask_user_accepts	(GtkWidget	*parent,
 						 const gchar	*msg,
 						 const gchar	*details,
 						 const gchar	*accept_label);
-gchar		*gs_utils_build_unique_id_kind	(AsComponentKind kind,
-						 const gchar	*id);
 gboolean	 gs_utils_list_has_component_fuzzy	(GsAppList	*list,
 						 GsApp		*app);
-
-/**
- * GsAppFuzzyIndex:
- *
- * An index built once from a #GsAppList which can answer, in O(1) amortised
- * time, the same question as gs_utils_list_has_component_fuzzy() for any app
- * in that list. Building the index is O(n); use this instead of calling
- * gs_utils_list_has_component_fuzzy() once per app in a loop over the same
- * list, which is O(n²).
- */
-typedef struct _GsAppFuzzyIndex GsAppFuzzyIndex;
-
-GsAppFuzzyIndex	*gs_app_fuzzy_index_new		(GsAppList	*list);
-gboolean	 gs_app_fuzzy_index_has_match	(GsAppFuzzyIndex *index,
-						 GsApp		*app);
-void		 gs_app_fuzzy_index_free	(GsAppFuzzyIndex *index);
-
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (GsAppFuzzyIndex, gs_app_fuzzy_index_free)
 
 void		 gs_utils_reboot_notify		(GsAppList	*list,
 						 gboolean	 is_install);

@@ -432,7 +432,6 @@ void		 gs_plugin_set_enabled			(GsPlugin	*plugin,
 							 gboolean	 enabled);
 guint		 gs_plugin_get_scale			(GsPlugin	*plugin);
 int		 gs_plugin_get_cpu_priority		(GsPlugin	*plugin);
-const gchar	*gs_plugin_get_language			(GsPlugin	*plugin);
 void		 gs_plugin_add_rule			(GsPlugin	*plugin,
 							 GsPluginRule	 rule,
 							 const gchar	*name);
@@ -463,7 +462,6 @@ void		 gs_plugin_cache_add			(GsPlugin	*plugin,
 void		 gs_plugin_cache_remove			(GsPlugin	*plugin,
 							 const gchar	*key);
 void		 gs_plugin_cache_invalidate		(GsPlugin	*plugin);
-GsAppList	*gs_plugin_list_cached			(GsPlugin	*plugin);
 void		 gs_plugin_app_launch_async		(GsPlugin	*plugin,
 							 GsApp		*app,
 							 GsPluginLaunchFlags flags,

@@ -297,23 +297,6 @@ gs_context_dialog_row_get_content (GsContextDialogRow *self)
 }
 
 /**
- * gs_context_dialog_row_get_content_is_markup:
- * @self: a #GsContextDialogRow
- *
- * Get whether the #GsContextDialogRow:content is markup.
- *
- * Returns: %TRUE when then content text is markup
- * Since: 43
- */
-gboolean
-gs_context_dialog_row_get_content_is_markup (GsContextDialogRow *self)
-{
-	g_return_val_if_fail (GS_IS_CONTEXT_DIALOG_ROW (self), FALSE);
-
-	return gs_lozenge_get_use_markup (self->lozenge);
-}
-
-/**
  * gs_context_dialog_row_set_content_markup:
  * @self: a #GsContextDialogRow
  * @markup: markup to set

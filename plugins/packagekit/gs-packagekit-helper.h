@@ -25,8 +25,6 @@ void		 gs_packagekit_helper_add_app		(GsPackagekitHelper	*self,
 							 GsApp			*app);
 void		 gs_packagekit_helper_set_progress_app	(GsPackagekitHelper	*self,
 							 GsApp			*progress_app);
-void		 gs_packagekit_helper_set_progress_list	(GsPackagekitHelper	*self,
-							 GsAppList		*progress_list);
 void		 gs_packagekit_helper_set_allow_emit_updates_changed
 							(GsPackagekitHelper	*self,
 							 gboolean		 allow_emit_updates_changed);

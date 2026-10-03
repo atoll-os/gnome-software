@@ -245,28 +245,6 @@ gs_plugins_dummy_store_list_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpuint (gs_state_get_n_records (gs_store_get_state (store)), >=, n_records);
 }
 
-static void
-count_signal_cb (GObject  *object,
-		 gpointer  user_data)
-{
-	guint *count = user_data;
-
-	(*count)++;
-}
-
-static gboolean
-list_has_key (GsAppList  *list,
-	      GRefString *key)
-{
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		g_autoptr(GRefString) app_key = gs_app_key_for_app (gs_app_list_index (list, i));
-
-		if (app_key == key)
-			return TRUE;
-	}
-	return FALSE;
-}
-
 /* An install asked for while offline waits in the store's job table, is
  * pending and persisted; once the network is back it runs (ARCHITECTURE.md,
  * 8.5). */
@@ -276,7 +254,6 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 	GsStore *store = gs_plugin_loader_get_store (plugin_loader);
 	g_autoptr(GsApp) app = gs_app_new ("chiron.desktop");
 	g_autoptr(GsAppList) app_list = gs_app_list_new ();
-	g_autoptr(GsAppList) pending = NULL;
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *queue_path = NULL;
@@ -284,9 +261,7 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 	StoreRunData data = { NULL, 0, 0, 0, FALSE };
 	const GsJobRecord *job;
 	GPtrArray *keys;
-	gulong committed_id, pending_id;
-	guint n_pending_changed = 0;
-	guint n_queued_changed;
+	gulong committed_id;
 
 	gs_app_set_management_plugin (app, gs_plugin_loader_find_plugin (plugin_loader, "dummy"));
 	gs_app_set_state (app, GS_APP_STATE_AVAILABLE);
@@ -300,8 +275,6 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 	data.key = gs_app_key_for_app (app);
 
 	committed_id = g_signal_connect (store, "committed", G_CALLBACK (store_run_committed_cb), &data);
-	pending_id = g_signal_connect (plugin_loader, "pending-apps-changed",
-				       G_CALLBACK (count_signal_cb), &n_pending_changed);
 
 	/* offline, the install waits */
 	gs_store_post (store, gs_msg_new_environment (FALSE, FALSE));
@@ -313,11 +286,6 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 	job = gs_state_lookup_job_for_key (gs_store_get_state (store), data.key, NULL);
 	g_assert_nonnull (job);
 	g_assert_cmpint (job->status, ==, GS_JOB_QUEUED_OFFLINE);
-	g_assert_cmpuint (n_pending_changed, >=, 1);
-	n_queued_changed = n_pending_changed;
-	pending = gs_plugin_loader_get_pending (plugin_loader);
-	g_assert_true (list_has_key (pending, data.key));
-	g_clear_object (&pending);
 
 	queue_path = g_build_filename (g_get_user_cache_dir (), "gnome-software", "install-queue-keys", NULL);
 	g_assert_true (g_file_get_contents (queue_path, &queue, NULL, &error));
@@ -330,9 +298,7 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 	store_run_until_finished (store, &data, 1);
 
 	g_assert_cmpuint (data.n_finished, ==, 1);
-	g_assert_cmpuint (n_pending_changed, >, n_queued_changed);
-	pending = gs_plugin_loader_get_pending (plugin_loader);
-	g_assert_false (list_has_key (pending, data.key));
+	g_assert_null (gs_state_lookup_job_for_key (gs_store_get_state (store), data.key, NULL));
 	g_assert_true (g_file_get_contents (queue_path, &queue, NULL, &error));
 	g_assert_no_error (error);
 	g_assert_cmpstr (queue, ==, "");
@@ -343,7 +309,6 @@ gs_plugins_dummy_install_queue_func (GsPluginLoader *plugin_loader)
 	gs_store_post (store, gs_msg_new_intent (GS_INTENT_UNINSTALL, keys, 0));
 	store_run_until_finished (store, &data, 2);
 
-	g_signal_handler_disconnect (plugin_loader, pending_id);
 	g_signal_handler_disconnect (store, committed_id);
 	g_ref_string_release (data.key);
 }
@@ -799,7 +764,6 @@ gs_plugins_dummy_installed_func (GsPluginLoader *plugin_loader)
 	GsApp *app;
 	GsApp *addon;
 	g_autoptr(GsAppList) addons = NULL;
-	g_autofree gchar *menu_path = NULL;
 	g_autoptr(GError) error = NULL;
 	GsAppList *list;
 	g_autoptr(GsAppQuery) query = NULL;
@@ -848,14 +812,6 @@ gs_plugins_dummy_installed_func (GsPluginLoader *plugin_loader)
 
 	/* check kudos */
 	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_MY_LANGUAGE));
-
-	/* check categories */
-	g_assert (gs_app_has_category (app, "Player"));
-	g_assert (gs_app_has_category (app, "AudioVideo"));
-	g_assert (!gs_app_has_category (app, "ImageProcessing"));
-	g_assert (gs_app_get_menu_path (app) != NULL);
-	menu_path = g_strjoinv ("->", gs_app_get_menu_path (app));
-	g_assert_cmpstr (menu_path, ==, "Create->Music Players");
 
 	/* check addon */
 	addons = gs_app_dup_addons (app);

@@ -50,9 +50,6 @@
 #include "gs-dkms-dialog.h"
 #endif
 
-/* the number of reviews to show before clicking the 'More Reviews' button */
-#define SHOW_NR_REVIEWS_INITIAL		4
-
 /* How many other developer apps can be shown; should be divisible by 3 and 2,
    to catch full width and smaller width without bottom gap */
 #define N_DEVELOPER_APPS 18
@@ -124,7 +121,6 @@ struct _GsDetailsPage
 	GsApp			*app;
 	GsApp			*app_local_file;
 	GsShell			*shell;
-	gboolean		 show_all_reviews;
 	GSettings		*settings;
 	GsOdrsProvider		*odrs_provider;  /* (nullable) (owned), NULL if reviews are disabled */
 	GAppInfoMonitor		*app_info_monitor; /* (owned) */
@@ -1786,7 +1782,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	/* set version history */
 	version_history = gs_app_get_version_history (self->app);
 	if (version_history == NULL || version_history->len == 0) {
-		const gchar *version = gs_app_get_version_ui (self->app);
+		g_autofree gchar *version = gs_app_dup_version_ui (self->app);
 		if (version == NULL || *version == '\0')
 			gtk_widget_set_visible (self->list_box_version_history, FALSE);
 		else {
@@ -1796,7 +1792,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 		}
 	} else {
 		AsRelease *latest_version = g_ptr_array_index (version_history, 0);
-		const gchar *version = gs_app_get_version_ui (self->app);
+		g_autofree gchar *version = gs_app_dup_version_ui (self->app);
 		if (version == NULL || *version == '\0') {
 			gs_app_version_history_row_set_info (GS_APP_VERSION_HISTORY_ROW (self->row_latest_version),
 							     as_release_get_version (latest_version),
@@ -2191,9 +2187,6 @@ _set_app (GsDetailsPage *self, GsApp *app)
 {
 	if (self->app == app)
 		return;
-
-	/* do not show all the reviews by default */
-	self->show_all_reviews = FALSE;
 
 	/* save app; the developer's apps are shown without it */
 	g_set_object (&self->app, app);
@@ -3529,12 +3522,6 @@ gs_details_page_init (GsDetailsPage *self)
 	adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (self->scrolledwindow_details));
 	g_signal_connect_object (adjustment, "value-changed",
 				 G_CALLBACK (scrolledwindow_details_value_changed_cb), self, 0);
-}
-
-GsDetailsPage *
-gs_details_page_new (void)
-{
-	return GS_DETAILS_PAGE (g_object_new (GS_TYPE_DETAILS_PAGE, NULL));
 }
 
 /**

@@ -29,8 +29,6 @@ typedef enum {
 guint		 gs_app_list_get_size_peak	(GsAppList	*list);
 void		 gs_app_list_set_size_peak	(GsAppList	*list,
 						 guint		 size_peak);
-void		 gs_app_list_filter_duplicates	(GsAppList	*list,
-						 GsAppListFilterFlags flags);
 void		 gs_app_list_filter_duplicates_full (GsAppList	*list,
 						 GsAppListFilterFlags flags,
 						 GHashTable	*groups);
@@ -39,8 +37,5 @@ void		 gs_app_list_truncate		(GsAppList	*list,
 						 guint		 length);
 gboolean	 gs_app_list_has_flag		(GsAppList	*list,
 						 GsAppListFlags	 flag);
-void		 gs_app_list_add_flag		(GsAppList	*list,
-						 GsAppListFlags	 flag);
-guint		 gs_app_list_get_progress	(GsAppList	*list);
 
 G_END_DECLS

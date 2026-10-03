@@ -25,6 +25,30 @@ const gchar * const allowlist[] = {
 	NULL
 };
 
+static void
+async_result_cb (GObject      *source_object,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+	GAsyncResult **result_out = user_data;
+
+	*result_out = g_object_ref (result);
+}
+
+/* Creates the app with @unique_id, waiting for the loader */
+static GsApp *
+app_create (GsPluginLoader  *plugin_loader,
+            const gchar     *unique_id,
+            GError         **error)
+{
+	g_autoptr(GAsyncResult) result = NULL;
+
+	gs_plugin_loader_app_create_async (plugin_loader, unique_id, NULL, async_result_cb, &result);
+	while (result == NULL)
+		g_main_context_iteration (NULL, TRUE);
+	return gs_plugin_loader_app_create_finish (plugin_loader, result, error);
+}
+
 /* Returns the path of a file or directory of the test data, which meson
  * extracts into the build directory. A missing one means the build is
  * broken, so the test fails instead of passing without testing anything. */
@@ -432,12 +456,11 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_id (app), ==, "org.test.Chiron");
 	g_assert_cmpint (gs_app_get_kind (app), ==, AS_COMPONENT_KIND_DESKTOP_APP);
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
-	g_assert_cmpint ((gint64) gs_app_get_kudos (app), ==,
-			 GS_APP_KUDO_MY_LANGUAGE |
-			 GS_APP_KUDO_HAS_KEYWORDS |
-			 GS_APP_KUDO_HI_DPI_ICON |
-			 GS_APP_KUDO_SANDBOXED_SECURE |
-			 GS_APP_KUDO_SANDBOXED);
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_MY_LANGUAGE));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_HAS_KEYWORDS));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_HI_DPI_ICON));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_SANDBOXED_SECURE));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_SANDBOXED));
 	g_assert_cmpstr (gs_app_get_origin_hostname (app), ==, "localhost");
 	g_assert_cmpstr (gs_app_get_version (app), ==, "1.2.3");
 	g_assert_cmpstr (gs_app_get_update_version (app), ==, NULL);
@@ -1450,8 +1473,6 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 	UpdateObserved observed = { FALSE, 0 };
 	gboolean ret;
 	guint observer_id;
-	guint pending_app_changed_cnt = 0;
-	guint pending_apps_changed_id;
 	guint updates_changed_cnt = 0;
 	guint updates_changed_id;
 	g_autofree gchar *repodir1_fn = NULL;
@@ -1611,10 +1632,6 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_update_version (app), ==, "1.2.4");
 
 	/* care about signals */
-	pending_apps_changed_id =
-		g_signal_connect (plugin_loader, "pending-apps-changed",
-				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
-				  &pending_app_changed_cnt);
 	updates_changed_id =
 		g_signal_connect (plugin, "updates-changed",
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
@@ -1639,7 +1656,6 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 		       gs_app_get_progress (app) == 100);
 	g_assert_true (g_atomic_int_get (&observed.got_progress_installing));
 	//g_assert_cmpint (g_atomic_int_get (&observed.progress_cnt), >, 20); //FIXME: bug in OSTree
-	g_assert_cmpint (pending_app_changed_cnt, ==, 0);
 	g_assert_cmpint (updates_changed_cnt, ==, 1);
 
 	/* check that the app's runtime has changed */
@@ -1651,7 +1667,6 @@ gs_plugins_flatpak_app_update_func (GsPluginLoader *plugin_loader)
 	g_assert_true (gs_app_get_state (runtime) == GS_APP_STATE_INSTALLED);
 
 	/* no longer care */
-	g_signal_handler_disconnect (plugin_loader, pending_apps_changed_id);
 	g_signal_handler_disconnect (plugin, updates_changed_id);
 	gs_app_remove_operation_observer (app, observer_id);
 
@@ -1702,8 +1717,6 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	UpdateObserved observed = { FALSE, 0 };
 	gboolean ret;
 	guint observer_id;
-	guint pending_app_changed_cnt = 0;
-	guint pending_apps_changed_id;
 	guint updates_changed_cnt = 0;
 	guint updates_changed_id;
 	g_autofree gchar *repodir1_fn = NULL;
@@ -1808,9 +1821,9 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_version (app), ==, "1.2.3");
 
 	/* check if the extension was installed */
-	extension = gs_plugin_loader_app_create (plugin_loader,
-			"user/flatpak/*/org.test.Chiron.Extension/master",
-			NULL, &error);
+	extension = app_create (plugin_loader,
+				"user/flatpak/*/org.test.Chiron.Extension/master",
+				&error);
 	gs_test_flush_main_context ();
 	g_assert_no_error (error);
 	g_assert_nonnull (extension);
@@ -1856,10 +1869,6 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_UPDATABLE_LIVE);
 
 	/* care about signals */
-	pending_apps_changed_id =
-		g_signal_connect (plugin_loader, "pending-apps-changed",
-				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
-				  &pending_app_changed_cnt);
 	updates_changed_id =
 		g_signal_connect (plugin, "updates-changed",
 				  G_CALLBACK (gs_plugins_flatpak_count_signal_cb),
@@ -1880,13 +1889,12 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
 	g_assert_cmpstr (gs_app_get_version (app), ==, "1.2.3");
 	g_assert_true (g_atomic_int_get (&observed.got_progress_installing));
-	g_assert_cmpint (pending_app_changed_cnt, ==, 0);
 
 	/* The install refreshes GsApp-s cache, thus re-get the extension */
 	g_clear_object (&extension);
-	extension = gs_plugin_loader_app_create (plugin_loader,
-			"user/flatpak/*/org.test.Chiron.Extension/master",
-			NULL, &error);
+	extension = app_create (plugin_loader,
+				"user/flatpak/*/org.test.Chiron.Extension/master",
+				&error);
 	gs_test_flush_main_context ();
 	g_assert_no_error (error);
 	g_assert_nonnull (extension);
@@ -1895,7 +1903,6 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpint (gs_app_get_state (extension), ==, GS_APP_STATE_INSTALLED);
 
 	/* no longer care */
-	g_signal_handler_disconnect (plugin_loader, pending_apps_changed_id);
 	g_signal_handler_disconnect (plugin, updates_changed_id);
 	gs_app_remove_operation_observer (app, observer_id);
 

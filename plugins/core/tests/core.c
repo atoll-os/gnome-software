@@ -24,6 +24,30 @@ const gchar * const allowlist[] = {
 };
 
 static void
+async_result_cb (GObject      *source_object,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+	GAsyncResult **result_out = user_data;
+
+	*result_out = g_object_ref (result);
+}
+
+/* Creates the app with @unique_id, waiting for the loader */
+static GsApp *
+app_create (GsPluginLoader  *plugin_loader,
+            const gchar     *unique_id,
+            GError         **error)
+{
+	g_autoptr(GAsyncResult) result = NULL;
+
+	gs_plugin_loader_app_create_async (plugin_loader, unique_id, NULL, async_result_cb, &result);
+	while (result == NULL)
+		g_main_context_iteration (NULL, TRUE);
+	return gs_plugin_loader_app_create_finish (plugin_loader, result, error);
+}
+
+static void
 gs_plugins_core_search_repo_name_func (GsPluginLoader *plugin_loader)
 {
 	GsApp *app;
@@ -39,7 +63,7 @@ gs_plugins_core_search_repo_name_func (GsPluginLoader *plugin_loader)
 	gs_test_reinitialise_plugin_loader (plugin_loader, allowlist, NULL);
 
 	/* force this app to be installed */
-	app_tmp = gs_plugin_loader_app_create (plugin_loader, "*/*/yellow/arachne.desktop/*", NULL, &error);
+	app_tmp = app_create (plugin_loader, "*/*/yellow/arachne.desktop/*", &error);
 	g_assert_no_error (error);
 	g_assert_nonnull (app_tmp);
 	gs_app_set_state (app_tmp, GS_APP_STATE_INSTALLED);
@@ -80,7 +104,7 @@ gs_plugins_core_os_release_func (GsPluginLoader *plugin_loader)
 	gs_test_reinitialise_plugin_loader (plugin_loader, allowlist, NULL);
 
 	/* refine system application */
-	app = gs_plugin_loader_get_system_app (plugin_loader, NULL, &error);
+	app = app_create (plugin_loader, "*/*/*/system/*", &error);
 	g_assert_no_error (error);
 	g_assert_nonnull (app);
 	plugin_job = gs_plugin_job_refine_new_for_app (app,
@@ -107,7 +131,7 @@ gs_plugins_core_os_release_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_summary (app), ==, "Fedora Workstation");
 
 	/* check we can get this by the old name too */
-	app3 = gs_plugin_loader_get_system_app (plugin_loader, NULL, &error);
+	app3 = app_create (plugin_loader, "*/*/*/system/*", &error);
 	g_assert_no_error (error);
 	g_assert_nonnull (app3);
 	g_assert_true (app3 == app);

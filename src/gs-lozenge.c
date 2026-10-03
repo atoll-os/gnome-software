@@ -256,19 +256,6 @@ gs_lozenge_init (GsLozenge *self)
 	self->pixel_size = 16;
 }
 
-/**
- * gs_lozenge_new:
- *
- * Returns: (transfer full): a new #GsLozenge
- *
- * Since: 43
- **/
-GtkWidget *
-gs_lozenge_new (void)
-{
-	return g_object_new (GS_TYPE_LOZENGE, NULL);
-}
-
 const gchar *
 gs_lozenge_get_icon_name (GsLozenge *self)
 {

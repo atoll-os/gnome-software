@@ -47,7 +47,6 @@ gs_plugins_fwupd_func (GsPluginLoader *plugin_loader)
 	app = gs_app_list_index (list, 0);
 	g_assert_cmpint (gs_app_get_kind (app), ==, AS_COMPONENT_KIND_FIRMWARE);
 	g_assert_nonnull (gs_app_get_license (app));
-	g_assert_true (gs_app_has_category (app, "System"));
 	g_assert_cmpstr (gs_app_get_id (app), ==, "com.test.chiron.firmware");
 	g_assert_cmpstr (gs_app_get_url (app, AS_URL_KIND_HOMEPAGE), ==, "http://127.0.0.1/");
 	g_assert_cmpstr (gs_app_get_name (app), ==, "Chiron");

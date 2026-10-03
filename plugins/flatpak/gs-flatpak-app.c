@@ -24,12 +24,6 @@ gs_flatpak_app_get_ref_arch (GsApp *app)
 	return gs_app_get_metadata_item (app, "flatpak::RefArch");
 }
 
-const gchar *
-gs_flatpak_app_get_commit (GsApp *app)
-{
-	return gs_app_get_metadata_item (app, "flatpak::Commit");
-}
-
 GsFlatpakAppFileKind
 gs_flatpak_app_get_file_kind (GsApp *app)
 {

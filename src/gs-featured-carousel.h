@@ -23,7 +23,6 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsFeaturedCarousel, gs_featured_carousel, GS, FEATURED_CAROUSEL, GtkBox)
 
-GtkWidget	*gs_featured_carousel_new	(GsAppList		*apps);
 
 GsAppList	*gs_featured_carousel_get_apps	(GsFeaturedCarousel	*self);
 void		 gs_featured_carousel_set_apps	(GsFeaturedCarousel	*self,

@@ -19,8 +19,6 @@
 #include "gs-external-appstream-utils.h"
 #include "gs-appstream.h"
 
-#define	GS_APPSTREAM_MAX_SCREENSHOTS	5
-
 static gboolean gs_appstream_origin_valid (const gchar *origin);
 static void node_set_to_next (XbNode **node);
 
@@ -1190,8 +1188,6 @@ gs_appstream_refine_app (GsPlugin *plugin,
 					if (g_strcmp0 (xb_node_get_element (cat_child), "category") == 0) {
 						tmp = xb_node_get_text (cat_child);
 						if (tmp != NULL) {
-							gs_app_add_category (app, tmp);
-
 							/* Special case: We used to use the `Blacklisted`
 							 * category to hide apps from their .desktop
 							 * file or appdata. We now use a quirk for that.

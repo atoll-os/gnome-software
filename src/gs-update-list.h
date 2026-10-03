@@ -24,7 +24,6 @@ struct _GsUpdateListClass
 	GtkWidgetClass		 parent_class;
 };
 
-GtkWidget	*gs_update_list_new			(void);
 void		 gs_update_list_remove_all		(GsUpdateList	*update_list);
 void		 gs_update_list_add_app			(GsUpdateList	*update_list,
 							 GsApp		*app);

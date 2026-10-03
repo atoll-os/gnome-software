@@ -401,7 +401,6 @@ gs_plugin_fwupd_new_app_from_device (GsPlugin *plugin,
 	gs_app_add_quirk (app, GS_APP_QUIRK_NOT_LAUNCHABLE);
 	gs_app_add_quirk (app, GS_APP_QUIRK_DO_NOT_AUTO_UPDATE);
 	gs_app_set_management_plugin (app, plugin);
-	gs_app_add_category (app, "System");
 	gs_fwupd_app_set_device_id (app, fwupd_device_get_id (dev));
 
 	/* create icon */

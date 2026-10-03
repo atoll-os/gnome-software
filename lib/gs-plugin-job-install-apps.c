@@ -84,9 +84,6 @@ struct _GsPluginJobInstallApps
 	/* In-progress data. */
 	GError *saved_error;  /* (owned) (nullable) */
 	guint n_pending_ops;
-	GHashTable *plugins_progress;  /* (element-type GsPlugin guint) (owned) (nullable) */
-	GSource *progress_source;  /* (owned) (nullable) */
-	guint last_reported_progress;
 	gboolean error_reported;
 
 #ifdef HAVE_SYSPROF
@@ -103,13 +100,6 @@ typedef enum {
 
 static GParamSpec *props[PROP_FLAGS + 1] = { NULL, };
 
-typedef enum {
-	SIGNAL_APP_NEEDS_USER_ACTION,
-	SIGNAL_PROGRESS,
-} GsPluginJobInstallAppsSignal;
-
-static guint signals[SIGNAL_PROGRESS + 1] = { 0, };
-
 static void
 gs_plugin_job_install_apps_dispose (GObject *object)
 {
@@ -118,13 +108,6 @@ gs_plugin_job_install_apps_dispose (GObject *object)
 	g_assert (self->saved_error == NULL);
 	g_assert (self->n_pending_ops == 0);
 
-	/* Progress reporting should have been stopped by now. */
-	if (self->progress_source != NULL) {
-		g_assert (g_source_is_destroyed (self->progress_source));
-		g_clear_pointer (&self->progress_source, g_source_unref);
-	}
-
-	g_clear_pointer (&self->plugins_progress, g_hash_table_unref);
 	g_clear_object (&self->apps);
 
 	G_OBJECT_CLASS (gs_plugin_job_install_apps_parent_class)->dispose (object);
@@ -193,23 +176,19 @@ gs_plugin_job_install_apps_get_interactive (GsPluginJob *job)
 	return (self->flags & GS_PLUGIN_INSTALL_APPS_FLAGS_INTERACTIVE) != 0;
 }
 
+/* Nothing waits for the user action an install or uninstall needs; only the
+ * update job forwards it (gs_page_update_app()). */
 static void
 app_needs_user_action_cb (GsPlugin     *plugin,
                           GsApp        *app,
                           AsScreenshot *action_screenshot,
                           gpointer      user_data)
 {
-	GTask *task = G_TASK (user_data);
-	GsPluginJobInstallApps *self = g_task_get_source_object (task);
-
-	g_assert (g_main_context_is_owner (g_task_get_context (task)));
-	g_signal_emit (self, signals[SIGNAL_APP_NEEDS_USER_ACTION], 0, app, action_screenshot);
 }
 
 static void plugin_progress_cb (GsPlugin *plugin,
                                 guint     progress,
                                 gpointer  user_data);
-static gboolean progress_cb (gpointer user_data);
 static void plugin_event_cb (GsPlugin      *plugin,
                              GsPluginEvent *event,
                              void          *user_data);
@@ -232,23 +211,9 @@ gs_plugin_job_install_apps_run_async (GsPluginJob         *job,
 	gboolean any_plugins_ran = FALSE;
 	g_autoptr(GError) local_error = NULL;
 
-	/* Chosen to allow a few UI updates per second without updating the
-	 * progress label so often it’s unreadable. */
-	const guint progress_update_period_ms = 300;
-
 	task = g_task_new (job, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_job_install_apps_run_async);
 	g_task_set_task_data (task, g_object_ref (plugin_loader), (GDestroyNotify) g_object_unref);
-
-	/* Set up the progress timeout. This periodically sums up the progress
-	 * tuples in `self->plugins_progress` and reports them to the calling
-	 * function via the #GsPluginJobInstallApps::progress signal, giving
-	 * an overall progress for all the parallel operations. */
-	self->plugins_progress = g_hash_table_new (g_direct_hash, g_direct_equal);
-	self->last_reported_progress = GS_APP_PROGRESS_UNKNOWN;
-	self->progress_source = g_timeout_source_new (progress_update_period_ms);
-	g_source_set_callback (self->progress_source, progress_cb, self, NULL);
-	g_source_attach (self->progress_source, g_main_context_get_thread_default ());
 
 	/* run each plugin, keeping a counter of pending operations which is
 	 * initialised to 1 until all the operations are started */
@@ -282,9 +247,6 @@ gs_plugin_job_install_apps_run_async (GsPluginJob         *job,
 		if (g_cancellable_set_error_if_cancelled (cancellable, &local_error))
 			break;
 
-		/* Set up progress reporting for this plugin. */
-		g_hash_table_insert (self->plugins_progress, plugin, GUINT_TO_POINTER (0));
-
 		/* run the plugin */
 		self->n_pending_ops++;
 		plugin_class->install_apps_async (plugin,
@@ -312,63 +274,13 @@ gs_plugin_job_install_apps_run_async (GsPluginJob         *job,
 	finish_op (task, g_steal_pointer (&local_error));
 }
 
-/* Called in the same thread as gs_plugin_job_install_apps_run_async(), to
- * report the progress for the given plugin. */
+/* Plugins report the progress of an operation on its apps, which the
+ * store reads; the job has none of its own. */
 static void
 plugin_progress_cb (GsPlugin *plugin,
                     guint     progress,
                     gpointer  user_data)
 {
-	GTask *task = G_TASK (user_data);
-	GsPluginJobInstallApps *self = g_task_get_source_object (task);
-
-	g_assert (g_main_context_is_owner (g_task_get_context (task)));
-	g_hash_table_replace (self->plugins_progress, plugin, GUINT_TO_POINTER (progress));
-}
-
-static gboolean
-progress_cb (gpointer user_data)
-{
-	GsPluginJobInstallApps *self = GS_PLUGIN_JOB_INSTALL_APPS (user_data);
-	gdouble progress;
-	guint n_portions;
-	GHashTableIter iter;
-	gpointer plugin_progress_ptr;
-	gboolean all_unknown = TRUE;
-
-	/* Sum up the progress for all parallel operations.
-	 *
-	 * Allocate each operation an equal portion of 100 percentage points. In
-	 * this context, an operation is a call to a plugin’s
-	 * install_apps_async() vfunc. */
-	n_portions = g_hash_table_size (self->plugins_progress);
-	progress = 0.0;
-	g_hash_table_iter_init (&iter, self->plugins_progress);
-
-	while (g_hash_table_iter_next (&iter, NULL, &plugin_progress_ptr)) {
-		guint plugin_progress = GPOINTER_TO_UINT (plugin_progress_ptr);
-
-		if (plugin_progress == GS_APP_PROGRESS_UNKNOWN)
-			continue;
-		else
-			all_unknown = FALSE;
-
-		progress += (100.0 / n_portions) * ((gdouble) plugin_progress / 100.0);
-	}
-
-	if (all_unknown)
-		progress = GS_APP_PROGRESS_UNKNOWN;
-
-	if ((guint) progress != self->last_reported_progress) {
-		/* Report progress via signal emission. */
-		/* FIXME: In future we could add explicit signals to notify that a
-		 * download operation is blocked on waiting for metered data permission
-		 * to download, so the UI can represent that better. */
-		g_signal_emit (self, signals[SIGNAL_PROGRESS], 0, (guint) progress);
-		self->last_reported_progress = progress;
-	}
-
-	return G_SOURCE_CONTINUE;
 }
 
 static void
@@ -418,9 +330,6 @@ plugin_install_apps_cb (GObject      *source_object,
 						    gs_plugin_get_name (plugin)),
 				   NULL);
 
-	/* Update progress reporting. */
-	g_hash_table_replace (self->plugins_progress, plugin, GUINT_TO_POINTER (100));
-
 	finish_op (task, g_steal_pointer (&local_error));
 }
 
@@ -464,13 +373,6 @@ finish_op (GTask  *task,
 
 	if (self->n_pending_ops > 0)
 		return;
-
-	/* Emit one final progress update, then stop any further ones.
-	 * Ensure the emission is in the right #GMainContext. */
-	g_assert (g_main_context_is_owner (g_task_get_context (task)));
-	progress_cb (self);
-	g_source_destroy (self->progress_source);
-	g_clear_pointer (&self->plugins_progress, g_hash_table_unref);
 
 	/* Get the results of the parallel ops. */
 	if (self->saved_error != NULL) {
@@ -565,52 +467,6 @@ gs_plugin_job_install_apps_class_init (GsPluginJobInstallAppsClass *klass)
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (props), props);
-
-	/**
-	 * GsPluginJobInstallApps::app-needs-user-action:
-	 * @app: (not nullable): the app which needs user action
-	 * @action_screenshot: (not nullable): an image and caption explaining what action is needed
-	 *
-	 * Emitted during #GsPluginJob.run_async() if an app needs user action
-	 * to upgrade.
-	 *
-	 * This is typically used for firmware upgrades where a piece of
-	 * hardware needs user interaction to accept a firmware upgrade, such as
-	 * being turned on and off, or having a button pressed.
-	 *
-	 * The image in @action_screenshot should explain to the user what to do
-	 * to the device.
-	 *
-	 * It’s emitted in the thread which is running the #GMainContext which
-	 * was the thread-default context when #GsPluginJob.run_async() was
-	 * called.
-	 *
-	 * Since: 47
-	 */
-	signals[SIGNAL_APP_NEEDS_USER_ACTION] =
-		g_signal_new ("app-needs-user-action",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_generic,
-			      G_TYPE_NONE, 2, GS_TYPE_APP, AS_TYPE_SCREENSHOT);
-
-	/**
-	 * GsPluginJobInstallApps::progress:
-	 * @progress_percent: percentage completion of the job, [0, 100], or
-	 *   %G_MAXUINT to indicate that progress is unknown
-	 *
-	 * Emitted during #GsPluginJob.run_async() when progress is made.
-	 *
-	 * It’s emitted in the thread which is running the #GMainContext which
-	 * was the thread-default context when #GsPluginJob.run_async() was
-	 * called.
-	 *
-	 * Since: 47
-	 */
-	signals[SIGNAL_PROGRESS] =
-		g_signal_new ("progress",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__UINT,
-			      G_TYPE_NONE, 1, G_TYPE_UINT);
 }
 
 static void
@@ -656,21 +512,4 @@ gs_plugin_job_install_apps_get_apps (GsPluginJobInstallApps *self)
 	g_return_val_if_fail (GS_IS_PLUGIN_JOB_INSTALL_APPS (self), NULL);
 
 	return self->apps;
-}
-
-/**
- * gs_plugin_job_install_apps_get_flags:
- * @self: a #GsPluginJobInstallApps
- *
- * Get the flags affecting the behaviour of this #GsPluginJobInstallApps.
- *
- * Returns: flags for the job
- * Since: 47
- */
-GsPluginInstallAppsFlags
-gs_plugin_job_install_apps_get_flags (GsPluginJobInstallApps *self)
-{
-	g_return_val_if_fail (GS_IS_PLUGIN_JOB_INSTALL_APPS (self), GS_PLUGIN_INSTALL_APPS_FLAGS_NONE);
-
-	return self->flags;
 }

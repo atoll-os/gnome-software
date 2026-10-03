@@ -54,12 +54,6 @@ gs_review_dialog_get_rating (GsReviewDialog *dialog)
 	return gs_star_widget_get_rating (GS_STAR_WIDGET (dialog->star));
 }
 
-void
-gs_review_dialog_set_rating (GsReviewDialog *dialog, gint rating)
-{
-	gs_star_widget_set_rating (GS_STAR_WIDGET (dialog->star), rating);
-}
-
 const gchar *
 gs_review_dialog_get_summary (GsReviewDialog *dialog)
 {

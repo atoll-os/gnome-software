@@ -600,25 +600,6 @@ gs_state_load_is_running (const GsState *state,
 }
 
 /**
- * gs_state_get_result_status:
- * @state: the state
- * @query: (nullable): a query's key
- *
- * Returns: what a view of @query's result set shows; a query without
- *   one is still to be loaded
- */
-GsResultStatus
-gs_state_get_result_status (const GsState *state,
-			    const gchar   *query)
-{
-	const GsResultSet *result = query != NULL ? gs_state_lookup_result (state, query) : NULL;
-
-	if (result == NULL)
-		return GS_RESULT_STATUS_LOADING;
-	return gs_result_set_get_status (result);
-}
-
-/**
  * gs_state_sum_gens:
  * @state: the state
  * @out_sum: (out caller-allocates): the sums
@@ -1178,31 +1159,6 @@ gs_patch_free (GsPatch *patch)
 	g_hash_table_unref (patch->icons_seen);
 	g_ptr_array_unref (patch->commands);
 	g_free (patch);
-}
-
-gboolean
-gs_patch_is_empty (const GsPatch *patch)
-{
-	return g_hash_table_size (patch->records) == 0 &&
-	       g_hash_table_size (patch->forget) == 0 &&
-	       g_hash_table_size (patch->gens) == 0 &&
-	       g_hash_table_size (patch->jobs) == 0 &&
-	       g_hash_table_size (patch->requests[GS_REQUEST_QUERY]) == 0 &&
-	       g_hash_table_size (patch->requests[GS_REQUEST_NEED]) == 0 &&
-	       g_hash_table_size (patch->requests[GS_REQUEST_LOAD]) == 0 &&
-	       g_hash_table_size (patch->op_ends) == 0 &&
-	       g_hash_table_size (patch->upgrades) == 0 &&
-	       patch->next_job_id == 0 &&
-	       patch->next_use == 0 &&
-	       patch->next_need_serial == 0 &&
-	       patch->online < 0 &&
-	       patch->metered < 0 &&
-	       patch->shown < 0 &&
-	       !patch->prune &&
-	       patch->icons->len == 0 &&
-	       patch->ended == NULL &&
-	       patch->refused == NULL &&
-	       patch->commands->len == 0;
 }
 
 const GsAppRecord *

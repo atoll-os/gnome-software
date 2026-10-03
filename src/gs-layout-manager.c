@@ -93,18 +93,3 @@ static void
 gs_layout_manager_init (GsLayoutManager *self)
 {
 }
-
-/**
- * gs_layout_manager_new:
- *
- * Create a new #GsLayoutManager.
- *
- * Returns: (transfer full): a new #GsLayoutManager
- *
- * Since: 43
- **/
-GtkLayoutManager *
-gs_layout_manager_new (void)
-{
-	return g_object_new (GS_TYPE_LAYOUT_MANAGER, NULL);
-}

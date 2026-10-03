@@ -249,8 +249,6 @@ const GsAppRecord	*gs_state_lookup_record	(const GsState		*state,
 						 GRefString		*key);
 const GsResultSet	*gs_state_lookup_result	(const GsState		*state,
 						 const gchar		*query);
-GsResultStatus		 gs_state_get_result_status	(const GsState		*state,
-							 const gchar		*query);
 const GsNeedEntry	*gs_state_lookup_need	(const GsState		*state,
 						 GRefString		*key);
 const GsLoad		*gs_state_lookup_load	(const GsState		*state,
@@ -290,7 +288,6 @@ GsChangeset		*gs_state_apply		(GsState		*state,
 
 GsPatch			*gs_patch_new		(void);
 void			 gs_patch_free		(GsPatch		*patch);
-gboolean		 gs_patch_is_empty	(const GsPatch		*patch);
 const GsAppRecord	*gs_patch_lookup_record	(const GsPatch		*patch,
 						 const GsState		*state,
 						 GRefString		*key);

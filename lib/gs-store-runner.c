@@ -883,32 +883,19 @@ persist_offline_queue (GsStoreRunner *runner)
 
 /**
  * gs_store_runner_parse_offline_queue:
- * @contents: the contents of a queue file
- * @legacy: whether it is the plugin loader's old file, whose lines are
- *   `unique-id<TAB>kind`, rather than one key per line
+ * @contents: the contents of a queue file, one key per line
  *
  * Returns: (transfer full): the unique IDs in @contents, in order
  */
 gchar **
-gs_store_runner_parse_offline_queue (const gchar *contents,
-				     gboolean     legacy)
+gs_store_runner_parse_offline_queue (const gchar *contents)
 {
 	g_autoptr(GStrvBuilder) builder = g_strv_builder_new ();
 	g_auto(GStrv) lines = g_strsplit (contents, "\n", -1);
 
 	for (guint i = 0; lines[i] != NULL; i++) {
-		g_autofree gchar *id = NULL;
+		g_autofree gchar *id = g_strdup (lines[i]);
 
-		if (legacy) {
-			const gchar *tab = strchr (lines[i], '\t');
-
-			/* the loader skipped a line without a kind */
-			if (tab == NULL)
-				continue;
-			id = g_strndup (lines[i], tab - lines[i]);
-		} else {
-			id = g_strdup (lines[i]);
-		}
 		g_strstrip (id);
 		if (*id != '\0')
 			g_strv_builder_add (builder, id);
@@ -920,7 +907,6 @@ gs_store_runner_parse_offline_queue (const gchar *contents,
  * missing directory, is an empty queue. */
 static void
 read_offline_queue (const gchar *path,
-		    gboolean     legacy,
 		    GPtrArray   *keys)
 {
 	g_autofree gchar *contents = NULL;
@@ -933,7 +919,7 @@ read_offline_queue (const gchar *path,
 			g_warning ("failed to read the offline install queue: %s", local_error->message);
 		return;
 	}
-	ids = gs_store_runner_parse_offline_queue (contents, legacy);
+	ids = gs_store_runner_parse_offline_queue (contents);
 	for (guint i = 0; ids[i] != NULL; i++) {
 		GRefString *key = g_ref_string_new_intern (ids[i]);
 
@@ -1043,26 +1029,20 @@ load_offline_queue_refined_cb (GObject      *source_object,
  * @runner: a #GsStoreRunner
  *
  * Asks again for the installs which waited for the network when the last
- * run ended (ARCHITECTURE.md, 8.5): the keys the runner persisted, and the
- * plugin loader's old install queue, which is removed once read. Call it
+ * run ended (ARCHITECTURE.md, 8.5): the keys the runner persisted. Call it
  * once the plugins are set up.
  */
 void
 gs_store_runner_load_offline_queue (GsStoreRunner *runner)
 {
 	g_autofree gchar *path = offline_queue_path ();
-	g_autofree gchar *legacy_path = g_build_filename (g_get_user_data_dir (), "gnome-software",
-							  "install-queue", NULL);
 	g_autoptr(QueueLoad) load = g_new0 (QueueLoad, 1);
 	g_autoptr(GsAppList) list = gs_app_list_new ();
 	g_autoptr(GsPluginJob) plugin_job = NULL;
 
 	load->store = g_object_ref (runner->store);
 	load->keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
-	read_offline_queue (path, FALSE, load->keys);
-	read_offline_queue (legacy_path, TRUE, load->keys);
-	if (g_unlink (legacy_path) != 0 && errno != ENOENT && errno != ENOTDIR)
-		g_warning ("failed to remove the old install queue: %s", g_strerror (errno));
+	read_offline_queue (path, load->keys);
 
 	if (load->keys->len == 0)
 		return;

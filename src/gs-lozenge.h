@@ -17,7 +17,6 @@ G_BEGIN_DECLS
 #define GS_TYPE_LOZENGE (gs_lozenge_get_type ())
 G_DECLARE_FINAL_TYPE (GsLozenge, gs_lozenge, GS, LOZENGE, GtkBox)
 
-GtkWidget *	gs_lozenge_new			(void);
 gboolean	gs_lozenge_get_circular		(GsLozenge *self);
 void		gs_lozenge_set_circular		(GsLozenge *self,
 						 gboolean value);

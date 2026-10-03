@@ -389,8 +389,6 @@ gs_app_permissions_diff (GsAppPermissions *self,
  * @flags: a #GsAppPermissionsFlags to set
  *
  * Set the permission flags, overwriting any previously set flags.
- * Compare to gs_app_permissions_add_flag() and
- * gs_app_permissions_remove_flag().
  *
  * Since: 43
  */
@@ -420,58 +418,6 @@ gs_app_permissions_get_flags (GsAppPermissions *self)
 	g_return_val_if_fail (GS_IS_APP_PERMISSIONS (self), GS_APP_PERMISSIONS_FLAGS_NONE);
 
 	return self->flags;
-}
-
-/**
- * gs_app_permissions_add_flag:
- * @self: a #GsAppPermissions
- * @flags: a #GsAppPermissionsFlags to add
- *
- * Add the @flags into the already set flags. The @flags cannot be
- * #GS_APP_PERMISSIONS_FLAGS_NONE.
- * To set that use gs_app_permissions_set_flags() instead.
- *
- * In case the current flags contain #GS_APP_PERMISSIONS_FLAGS_NONE, it's
- * automatically unset.
- *
- * Since: 43
- */
-void
-gs_app_permissions_add_flag (GsAppPermissions *self,
-			     GsAppPermissionsFlags flags)
-{
-	g_return_if_fail (GS_IS_APP_PERMISSIONS (self));
-	g_return_if_fail (flags != GS_APP_PERMISSIONS_FLAGS_NONE);
-
-	g_assert (!self->is_sealed);
-
-	self->flags = self->flags | flags;
-}
-
-/**
- * gs_app_permissions_remove_flag:
- * @self: a #GsAppPermissions
- * @flags: a #GsAppPermissionsFlags to remove
- *
- * Remove the @flags from the already set flags. The @flags cannot be
- * #GS_APP_PERMISSIONS_FLAGS_NONE.
- * To set this use gs_app_permissions_set_flags() instead.
- *
- * In case the result of the removal would lead to no flag set the #GS_APP_PERMISSIONS_FLAGS_NONE
- * is set automatically.
- *
- * Since: 43
- */
-void
-gs_app_permissions_remove_flag (GsAppPermissions *self,
-				GsAppPermissionsFlags flags)
-{
-	g_return_if_fail (GS_IS_APP_PERMISSIONS (self));
-	g_return_if_fail (flags != GS_APP_PERMISSIONS_FLAGS_NONE);
-
-	g_assert (!self->is_sealed);
-
-	self->flags = (self->flags & (~flags));
 }
 
 static guint

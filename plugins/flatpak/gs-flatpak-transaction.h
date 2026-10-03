@@ -26,8 +26,6 @@ FlatpakTransaction	*gs_flatpak_transaction_new		(FlatpakInstallation	*installati
 								 GsFlatpakErrorMode		 error_mode,
 								 GCancellable		*cancellable,
 								 GError			**error);
-GsApp			*gs_flatpak_transaction_get_app_by_ref	(FlatpakTransaction	*transaction,
-								 const gchar		*ref);
 void			 gs_flatpak_transaction_add_app		(FlatpakTransaction	*transaction,
 								 GsApp			*app);
 gboolean		 gs_flatpak_transaction_run		(FlatpakTransaction	*transaction,

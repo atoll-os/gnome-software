@@ -665,7 +665,6 @@ finish_install_apps_enable_repo_op (GTask  *task,
 		case GS_APP_STATE_UPDATABLE:
 		case GS_APP_STATE_QUEUED_FOR_INSTALL: {
 			GPtrArray *source_ids;
-			g_autoptr(GsAppList) addons = NULL;
 			g_autoptr(GPtrArray) array_package_ids = NULL;
 
 			source_ids = gs_app_get_source_ids (app);
@@ -690,10 +689,7 @@ finish_install_apps_enable_repo_op (GTask  *task,
 				continue;
 			}
 
-			addons = gs_app_dup_addons (app);
-			array_package_ids = app_list_get_package_ids (addons,
-								      gs_app_get_to_be_installed,
-								      TRUE);
+			array_package_ids = g_ptr_array_new_with_free_func (NULL);
 
 			for (guint j = 0; j < source_ids->len; j++) {
 				const gchar *package_id = g_ptr_array_index (source_ids, j);
@@ -727,11 +723,6 @@ finish_install_apps_enable_repo_op (GTask  *task,
 			g_ptr_array_extend_and_steal (overall_remote_package_ids,
 						      g_steal_pointer (&array_package_ids));
 
-			for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++) {
-				GsApp *addon = gs_app_list_index (addons, j);
-				if (gs_app_get_to_be_installed (addon))
-					gs_app_list_add (data->remote_apps_to_install, addon);
-			}
 			gs_app_list_add (data->remote_apps_to_install, app);
 
 			break;
@@ -3159,30 +3150,17 @@ refine_all_history_cb (GObject      *source_object,
 static void
 gs_plugin_packagekit_refine_add_history (GsApp *app, GVariant *dict)
 {
-	const gchar *version;
 	gboolean ret;
 	guint64 timestamp;
 	PkInfoEnum info_enum;
-	g_autoptr(GsApp) history = NULL;
 
-	/* create new history item with same ID as parent */
-	history = gs_app_new (gs_app_get_id (app));
-	gs_app_set_kind (history, AS_COMPONENT_KIND_GENERIC);
-	gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_PACKAGE);
-	gs_app_set_name (history, GS_APP_QUALITY_NORMAL, gs_app_get_name (app));
-
-	/* get the installed state */
+	/* only installs, removals and updates date the package */
 	ret = g_variant_lookup (dict, "info", "u", &info_enum);
 	g_assert (ret);
 	switch (info_enum) {
 	case PK_INFO_ENUM_INSTALLING:
-		gs_app_set_state (history, GS_APP_STATE_INSTALLED);
-		break;
 	case PK_INFO_ENUM_REMOVING:
-		gs_app_set_state (history, GS_APP_STATE_AVAILABLE);
-		break;
 	case PK_INFO_ENUM_UPDATING:
-		gs_app_set_state (history, GS_APP_STATE_UPDATABLE);
 		break;
 	default:
 		g_debug ("ignoring history kind: %s",
@@ -3190,20 +3168,9 @@ gs_plugin_packagekit_refine_add_history (GsApp *app, GVariant *dict)
 		return;
 	}
 
-	/* set the history time and date */
+	/* use the last event as approximation of the package timestamp */
 	ret = g_variant_lookup (dict, "timestamp", "t", &timestamp);
 	g_assert (ret);
-	gs_app_set_install_date (history, timestamp);
-
-	/* set the history version number */
-	ret = g_variant_lookup (dict, "version", "&s", &version);
-	g_assert (ret);
-	gs_app_set_version (history, version);
-
-	/* add the package to the main application */
-	gs_app_add_history (app, history);
-
-	/* use the last event as approximation of the package timestamp */
 	gs_app_set_install_date (app, timestamp);
 }
 
@@ -3674,20 +3641,8 @@ refine_history_cb (GObject      *source_object,
 					"@aa{sv}",
 					&entries);
 		if (!ret) {
-			/* make up a fake entry as we know this package was at
-			 * least installed at some point in time */
-			if (gs_app_get_state (app) == GS_APP_STATE_INSTALLED) {
-				g_autoptr(GsApp) app_dummy = NULL;
-				app_dummy = gs_app_new (gs_app_get_id (app));
+			if (gs_app_get_state (app) == GS_APP_STATE_INSTALLED)
 				gs_plugin_packagekit_set_packaging_format (plugin, app);
-				gs_app_set_metadata (app_dummy, "GnomeSoftware::Creator",
-						     gs_plugin_get_name (plugin));
-				gs_app_set_install_date (app_dummy, GS_APP_INSTALL_DATE_UNKNOWN);
-				gs_app_set_kind (app_dummy, AS_COMPONENT_KIND_GENERIC);
-				gs_app_set_state (app_dummy, GS_APP_STATE_INSTALLED);
-				gs_app_set_version (app_dummy, gs_app_get_version (app));
-				gs_app_add_history (app, app_dummy);
-			}
 			gs_app_set_install_date (app, GS_APP_INSTALL_DATE_UNKNOWN);
 			continue;
 		}
@@ -4770,11 +4725,8 @@ gs_plugin_packagekit_disable_repository_finish (GsPlugin      *plugin,
 typedef struct {
 	gpointer schedule_entry_handle;  /* (nullable) (owned) */
 
-	/* List of apps to download, and list of apps to notify of download
-	 * progress on. @download_list is a superset of @progress_list, and
-	 * may include extra dependencies. */
+	/* List of apps to download, which may include extra dependencies */
 	GsAppList *download_list;  /* (owned) */
-	GsAppList *progress_list;  /* (owned) */
 
 	/* The state of each of @download_list before it was set downloading,
 	 * or %NULL before the download started or if @set_downloading is
@@ -4796,7 +4748,6 @@ download_data_free (DownloadData *data)
 	g_assert (data->schedule_entry_handle == NULL);
 
 	g_clear_object (&data->download_list);
-	g_clear_object (&data->progress_list);
 	g_clear_pointer (&data->prior_states, g_array_unref);
 	g_clear_object (&data->helper);
 
@@ -4842,7 +4793,6 @@ gs_plugin_packagekit_download_async (GsPluginPackagekit    *self,
 
 	data = data_owned = g_new0 (DownloadData, 1);
 	data->download_list = gs_app_list_new ();
-	data->progress_list = g_object_ref (list);
 	data->interactive = interactive;
 	data->set_downloading = set_downloading;
 	data->event_callback = event_callback;
@@ -5005,7 +4955,6 @@ download_get_updates_cb (GObject      *source_object,
 		g_array_append_val (data->prior_states, state);
 		gs_app_set_state (app, GS_APP_STATE_DOWNLOADING);
 	}
-	gs_packagekit_helper_set_progress_list (data->helper, data->progress_list);
 
 	/* make 'download' operation always low priority, so other interactive
 	   operations get to run when a download is in progress */
@@ -5036,7 +4985,6 @@ download_update_packages_cb (GObject      *source_object,
 
 	results = pk_task_generic_finish (task_update, result, &local_error);
 
-	gs_app_list_override_progress (data->progress_list, GS_APP_PROGRESS_UNKNOWN);
 	if (results == NULL) {
 		if (local_error->domain == PK_CLIENT_ERROR) {
 			g_autoptr(GsPluginEvent) event = NULL;

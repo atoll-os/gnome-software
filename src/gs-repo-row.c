@@ -511,24 +511,6 @@ gs_repo_row_unmark_busy (GsRepoRow *row)
 }
 
 /**
- * gs_repo_row_get_is_busy:
- * @row: a #GsRepoRow
- *
- * Returns: %TRUE, when there is any pending operation for the @row
- *
- * Since: 41
- **/
-gboolean
-gs_repo_row_get_is_busy (GsRepoRow *row)
-{
-	GsRepoRowPrivate *priv = gs_repo_row_get_instance_private (row);
-
-	g_return_val_if_fail (GS_IS_REPO_ROW (row), FALSE);
-
-	return priv->busy_counter > 0;
-}
-
-/**
  * gs_repo_row_emit_switch_clicked:
  * @self: a #GsRepoRow
  *

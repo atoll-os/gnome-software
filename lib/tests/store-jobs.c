@@ -1187,13 +1187,11 @@ test_offline_queue (Fixture *fx, gconstpointer data)
 	g_assert_cmpuint (n_commands (fx, GS_COMMAND_RUN_JOB), ==, 0);
 }
 
-/* The runner's file has a key per line, the plugin loader's old one a
- * unique ID and a kind per line; both can end without a newline. */
+/* The runner's file has a key per line, and can end without a newline */
 static void
 test_parse_offline_queue (void)
 {
 	g_auto(GStrv) keys = NULL;
-	g_auto(GStrv) legacy = NULL;
 	const gchar * const expected[] = {
 		"system/flatpak/flathub/org.example.App1/stable",
 		"user/flatpak/flathub/org.example.App2/stable",
@@ -1202,16 +1200,11 @@ test_parse_offline_queue (void)
 
 	keys = gs_store_runner_parse_offline_queue ("system/flatpak/flathub/org.example.App1/stable\n"
 						    "\n"
-						    "user/flatpak/flathub/org.example.App2/stable", FALSE);
+						    "user/flatpak/flathub/org.example.App2/stable");
 	g_assert_cmpstrv (keys, expected);
 
-	legacy = gs_store_runner_parse_offline_queue ("system/flatpak/flathub/org.example.App1/stable\tdesktop-app\n"
-						      "no-kind\n"
-						      "user/flatpak/flathub/org.example.App2/stable\taddon\n", TRUE);
-	g_assert_cmpstrv (legacy, expected);
-
 	g_clear_pointer (&keys, g_strfreev);
-	keys = gs_store_runner_parse_offline_queue ("", FALSE);
+	keys = gs_store_runner_parse_offline_queue ("");
 	g_assert_cmpuint (g_strv_length (keys), ==, 0);
 }
 

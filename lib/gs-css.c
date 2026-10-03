@@ -10,7 +10,7 @@
  * SECTION:gs-css
  * @title: GsCss
  * @stability: Unstable
- * @short_description: Parse, validate and rewrite CSS resources
+ * @short_description: Parse CSS resources
  */
 
 #include "config.h"
@@ -25,8 +25,6 @@ struct _GsCss
 {
 	GObject			 parent_instance;
 	GHashTable		*ids;
-	GsCssRewriteFunc	 rewrite_func;
-	gpointer		 rewrite_func_data;
 };
 
 G_DEFINE_TYPE (GsCss, gs_css, G_TYPE_OBJECT)
@@ -154,124 +152,6 @@ gs_css_get_markup_for_id (GsCss *self, const gchar *id)
 	if (id == NULL)
 		id = "tile";
 	return g_hash_table_lookup (self->ids, id);
-}
-
-static void
-_css_parsing_error_cb (GtkCssProvider *provider,
-		       GtkCssSection *section,
-		       GError *error,
-		       gpointer user_data)
-{
-	GError **error_parse = (GError **) user_data;
-	if (*error_parse != NULL) {
-		const GtkCssLocation *start_location;
-
-		start_location = gtk_css_section_get_start_location (section);
-		g_warning ("ignoring parse error %" G_GSIZE_FORMAT ":%" G_GSIZE_FORMAT ": %s",
-			   start_location->lines + 1,
-			   start_location->line_chars,
-			   error->message);
-		return;
-	}
-	*error_parse = g_error_copy (error);
-}
-
-static gboolean
-gs_css_validate_part (GsCss *self, const gchar *markup, GError **error)
-{
-	g_autofree gchar *markup_new = NULL;
-	g_autoptr(GError) error_parse = NULL;
-	g_autoptr(GString) str = NULL;
-	g_autoptr(GtkCssProvider) provider = NULL;
-
-	/* nothing set */
-	if (markup == NULL)
-		return TRUE;
-
-	/* remove custom class if NULL */
-	str = g_string_new (NULL);
-	g_string_append (str, ".themed-widget {");
-	if (self->rewrite_func != NULL) {
-		markup_new = self->rewrite_func (self->rewrite_func_data,
-						 markup,
-						 error);
-		if (markup_new == NULL)
-			return FALSE;
-	} else {
-		markup_new = g_strdup (markup);
-	}
-	g_string_append (str, markup_new);
-	g_string_append (str, "}");
-
-	/* set up custom provider */
-	provider = gtk_css_provider_new ();
-	g_signal_connect (provider, "parsing-error",
-			  G_CALLBACK (_css_parsing_error_cb), &error_parse);
-	gtk_style_context_add_provider_for_display (gdk_display_get_default (),
-						    GTK_STYLE_PROVIDER (provider),
-						    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-	gtk_css_provider_load_from_string (provider, str->str);
-	if (error_parse != NULL) {
-		if (error != NULL)
-			*error = g_error_copy (error_parse);
-		return FALSE;
-	}
-	return TRUE;
-}
-
-/**
- * gs_css_validate:
- * @self: a #GsCss
- * @error: a #GError or %NULL
- *
- * Validates each part of the CSS markup.
- *
- * Returns: %TRUE for success
- */
-gboolean
-gs_css_validate (GsCss *self, GError **error)
-{
-	g_autoptr(GList) keys = NULL;
-
-	/* check each CSS ID */
-	keys = g_hash_table_get_keys (self->ids);
-	for (GList *l = keys; l != NULL; l = l->next) {
-		const gchar *tmp;
-		const gchar *id = l->data;
-		if (g_strcmp0 (id, "tile") != 0 &&
-		    g_strcmp0 (id, "name") != 0 &&
-		    g_strcmp0 (id, "summary") != 0) {
-			g_set_error (error,
-				     G_IO_ERROR,
-				     G_IO_ERROR_INVALID_DATA,
-				     "Invalid CSS ID '%s'",
-				     id);
-			return FALSE;
-		}
-		tmp = g_hash_table_lookup (self->ids, id);
-		if (!gs_css_validate_part (self, tmp, error))
-			return FALSE;
-	}
-
-	/* success */
-	return TRUE;
-}
-
-/**
- * gs_css_set_rewrite_func:
- * @self: a #GsCss
- * @func: a #GsCssRewriteFunc or %NULL
- * @user_data: user data to pass to @func
- *
- * Sets a function to be used when rewriting CSS before it is parsed.
- *
- * Returns: %TRUE for success
- */
-void
-gs_css_set_rewrite_func (GsCss *self, GsCssRewriteFunc func, gpointer user_data)
-{
-	self->rewrite_func = func;
-	self->rewrite_func_data = user_data;
 }
 
 static void
