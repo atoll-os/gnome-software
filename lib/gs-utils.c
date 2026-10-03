@@ -28,6 +28,13 @@
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 
+#if defined(__linux__)
+#include <sys/sysinfo.h>
+#elif defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
+
 #ifdef HAVE_POLKIT
 #include <polkit/polkit.h>
 #endif
@@ -37,6 +44,8 @@
 #include "gs-app-private.h"
 #include "gs-utils.h"
 #include "gs-plugin.h"
+
+#define MB_IN_BYTES (1024 * 1024)
 
 /**
  * gs_mkdir_parent:
@@ -552,6 +561,56 @@ gs_utils_get_desktop_app_info (const gchar *id)
 	return app_info;
 }
 
+/**
+ * gs_utils_symlink:
+ * @target: the full path of the symlink to create
+ * @linkpath: where the symlink should point to
+ * @error: A #GError, or %NULL
+ *
+ * Creates a symlink that can cross filesystem boundaries.
+ * Any parent directories needed for target to exist are also created.
+ *
+ * Returns: %TRUE for success
+ **/
+gboolean
+gs_utils_symlink (const gchar *target, const gchar *linkpath, GError **error)
+{
+	if (!gs_mkdir_parent (target, error))
+		return FALSE;
+	if (symlink (target, linkpath) != 0) {
+		g_set_error (error,
+			     GS_PLUGIN_ERROR,
+			     GS_PLUGIN_ERROR_WRITE_FAILED,
+			     "failed to create symlink from %s to %s",
+			     linkpath, target);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/**
+ * gs_utils_unlink:
+ * @filename: A full pathname to delete
+ * @error: A #GError, or %NULL
+ *
+ * Deletes a file from disk.
+ *
+ * Returns: %TRUE for success
+ **/
+gboolean
+gs_utils_unlink (const gchar *filename, GError **error)
+{
+	if (g_unlink (filename) != 0) {
+		gint err = errno;
+		g_set_error (error,
+			     GS_PLUGIN_ERROR,
+			     GS_PLUGIN_ERROR_DELETE_FAILED,
+			     _("Failed to delete file “%s”: %s"), filename, g_strerror (err));
+		return FALSE;
+	}
+	return TRUE;
+}
+
 static gboolean
 gs_utils_rmtree_real (const gchar *directory, GError **error)
 {
@@ -1054,6 +1113,112 @@ gs_utils_error_convert_gresolver (GError **perror)
 }
 
 /**
+ * gs_utils_error_convert_gdk_pixbuf:
+ * @perror: a pointer to a #GError, or %NULL
+ *
+ * Converts the #GdkPixbufError to an error with a GsPluginError domain.
+ *
+ * Returns: %TRUE if the error was converted, or already correct
+ **/
+gboolean
+gs_utils_error_convert_gdk_pixbuf (GError **perror)
+{
+	GError *error = perror != NULL ? *perror : NULL;
+
+	/* not set */
+	if (error == NULL)
+		return FALSE;
+	if (error->domain == GS_PLUGIN_ERROR)
+		return TRUE;
+	if (error->domain != GDK_PIXBUF_ERROR)
+		return FALSE;
+	switch (error->code) {
+	case GDK_PIXBUF_ERROR_UNSUPPORTED_OPERATION:
+	case GDK_PIXBUF_ERROR_UNKNOWN_TYPE:
+		error->code = GS_PLUGIN_ERROR_NOT_SUPPORTED;
+		break;
+	case GDK_PIXBUF_ERROR_FAILED:
+		error->code = GS_PLUGIN_ERROR_FAILED;
+		break;
+	case GDK_PIXBUF_ERROR_CORRUPT_IMAGE:
+		error->code = GS_PLUGIN_ERROR_INVALID_FORMAT;
+		break;
+	default:
+		g_warning ("can't reliably fixup error code %i in domain %s: %s",
+			   error->code, g_quark_to_string (error->domain),
+			   error->message);
+		error->code = GS_PLUGIN_ERROR_FAILED;
+		break;
+	}
+	error->domain = GS_PLUGIN_ERROR;
+	return TRUE;
+}
+
+/**
+ * gs_utils_error_convert_appstream:
+ * @perror: a pointer to a #GError, or %NULL
+ *
+ * Converts the various AppStream error types to an error with a GsPluginError
+ * domain.
+ *
+ * Returns: %TRUE if the error was converted, or already correct
+ **/
+gboolean
+gs_utils_error_convert_appstream (GError **perror)
+{
+	GError *error = perror != NULL ? *perror : NULL;
+
+	/* not set */
+	if (error == NULL)
+		return FALSE;
+	if (error->domain == GS_PLUGIN_ERROR)
+		return TRUE;
+
+	/* custom to this plugin */
+	if (error->domain == AS_METADATA_ERROR) {
+		switch (error->code) {
+		case AS_METADATA_ERROR_PARSE:
+		case AS_METADATA_ERROR_FORMAT_UNEXPECTED:
+		case AS_METADATA_ERROR_NO_COMPONENT:
+			error->code = GS_PLUGIN_ERROR_INVALID_FORMAT;
+			break;
+		case AS_METADATA_ERROR_FAILED:
+		default:
+			error->code = GS_PLUGIN_ERROR_FAILED;
+			break;
+		}
+	} else if (error->domain == AS_POOL_ERROR) {
+		switch (error->code) {
+		case AS_POOL_ERROR_FAILED:
+		default:
+			error->code = GS_PLUGIN_ERROR_FAILED;
+			break;
+		}
+	} else if (error->domain == G_FILE_ERROR) {
+		switch (error->code) {
+		case G_FILE_ERROR_EXIST:
+		case G_FILE_ERROR_ACCES:
+		case G_FILE_ERROR_PERM:
+			error->code = GS_PLUGIN_ERROR_NO_SECURITY;
+			break;
+		case G_FILE_ERROR_NOSPC:
+			error->code = GS_PLUGIN_ERROR_NO_SPACE;
+			break;
+		default:
+			error->code = GS_PLUGIN_ERROR_FAILED;
+			break;
+		}
+	} else {
+		g_warning ("can't reliably fixup error code %i in domain %s: %s",
+			   error->code, g_quark_to_string (error->domain),
+			   error->message);
+		error->code = GS_PLUGIN_ERROR_FAILED;
+	}
+	error->domain = GS_PLUGIN_ERROR;
+	return TRUE;
+}
+
+/**
  * gs_utils_get_url_scheme:
  * @url: A URL, e.g. "appstream://gimp.desktop"
  *
@@ -1157,6 +1322,24 @@ gs_utils_append_key_value (GString *str, gsize align_len,
 	g_string_append (str, "\n");
 }
 
+guint
+gs_utils_get_memory_total (void)
+{
+#if defined(__linux__)
+	struct sysinfo si = { 0 };
+	sysinfo (&si);
+	if (si.mem_unit > 0)
+		return si.totalram / MB_IN_BYTES / si.mem_unit;
+	return 0;
+#elif defined(__FreeBSD__)
+	unsigned long physmem;
+	sysctl ((int[]){ CTL_HW, HW_PHYSMEM }, 2, &physmem, &(size_t){ sizeof (physmem) }, NULL, 0);
+	return physmem / MB_IN_BYTES;
+#else
+#error "Please implement gs_utils_get_memory_total for your system."
+#endif
+}
+
 /**
  * gs_utils_unique_id_compat_convert:
  * @data_id: (nullable): A string that may be a unique component ID
@@ -1238,6 +1421,146 @@ gs_utils_build_unique_id (AsComponentScope scope,
 				_fix_data_id_part (origin),
 				_fix_data_id_part (cid),
 				_fix_data_id_part (branch));
+}
+
+static void
+gs_pixbuf_blur_private (GdkPixbuf *src, GdkPixbuf *dest, guint radius, guint8 *div_kernel_size)
+{
+	gint width, height, src_rowstride, dest_rowstride, n_channels;
+	guchar *p_src, *p_dest, *c1, *c2;
+	gint x, y, i, i1, i2, width_minus_1, height_minus_1, radius_plus_1;
+	gint r, g, b;
+	guchar *p_dest_row, *p_dest_col;
+
+	width = gdk_pixbuf_get_width (src);
+	height = gdk_pixbuf_get_height (src);
+	n_channels = gdk_pixbuf_get_n_channels (src);
+	radius_plus_1 = radius + 1;
+
+	/* horizontal blur */
+	p_src = gdk_pixbuf_get_pixels (src);
+	p_dest = gdk_pixbuf_get_pixels (dest);
+	src_rowstride = gdk_pixbuf_get_rowstride (src);
+	dest_rowstride = gdk_pixbuf_get_rowstride (dest);
+	width_minus_1 = width - 1;
+	for (y = 0; y < height; y++) {
+
+		/* calc the initial sums of the kernel */
+		r = g = b = 0;
+		for (i = -radius; i <= (gint) radius; i++) {
+			c1 = p_src + (CLAMP (i, 0, width_minus_1) * n_channels);
+			r += c1[0];
+			g += c1[1];
+			b += c1[2];
+		}
+
+		p_dest_row = p_dest;
+		for (x = 0; x < width; x++) {
+			/* set as the mean of the kernel */
+			p_dest_row[0] = div_kernel_size[r];
+			p_dest_row[1] = div_kernel_size[g];
+			p_dest_row[2] = div_kernel_size[b];
+			p_dest_row += n_channels;
+
+			/* the pixel to add to the kernel */
+			i1 = x + radius_plus_1;
+			if (i1 > width_minus_1)
+				i1 = width_minus_1;
+			c1 = p_src + (i1 * n_channels);
+
+			/* the pixel to remove from the kernel */
+			i2 = x - radius;
+			if (i2 < 0)
+				i2 = 0;
+			c2 = p_src + (i2 * n_channels);
+
+			/* calc the new sums of the kernel */
+			r += c1[0] - c2[0];
+			g += c1[1] - c2[1];
+			b += c1[2] - c2[2];
+		}
+
+		p_src += src_rowstride;
+		p_dest += dest_rowstride;
+	}
+
+	/* vertical blur */
+	p_src = gdk_pixbuf_get_pixels (dest);
+	p_dest = gdk_pixbuf_get_pixels (src);
+	src_rowstride = gdk_pixbuf_get_rowstride (dest);
+	dest_rowstride = gdk_pixbuf_get_rowstride (src);
+	height_minus_1 = height - 1;
+	for (x = 0; x < width; x++) {
+
+		/* calc the initial sums of the kernel */
+		r = g = b = 0;
+		for (i = -radius; i <= (gint) radius; i++) {
+			c1 = p_src + (CLAMP (i, 0, height_minus_1) * src_rowstride);
+			r += c1[0];
+			g += c1[1];
+			b += c1[2];
+		}
+
+		p_dest_col = p_dest;
+		for (y = 0; y < height; y++) {
+			/* set as the mean of the kernel */
+
+			p_dest_col[0] = div_kernel_size[r];
+			p_dest_col[1] = div_kernel_size[g];
+			p_dest_col[2] = div_kernel_size[b];
+			p_dest_col += dest_rowstride;
+
+			/* the pixel to add to the kernel */
+			i1 = y + radius_plus_1;
+			if (i1 > height_minus_1)
+				i1 = height_minus_1;
+			c1 = p_src + (i1 * src_rowstride);
+
+			/* the pixel to remove from the kernel */
+			i2 = y - radius;
+			if (i2 < 0)
+				i2 = 0;
+			c2 = p_src + (i2 * src_rowstride);
+
+			/* calc the new sums of the kernel */
+			r += c1[0] - c2[0];
+			g += c1[1] - c2[1];
+			b += c1[2] - c2[2];
+		}
+
+		p_src += n_channels;
+		p_dest += n_channels;
+	}
+}
+
+/**
+ * gs_utils_pixbuf_blur:
+ * @src: the GdkPixbuf.
+ * @radius: the pixel radius for the gaussian blur, typical values are 1..3
+ * @iterations: Amount to blur the image, typical values are 1..5
+ *
+ * Blurs an image. Warning, this method is s..l..o..w... for large images.
+ **/
+void
+gs_utils_pixbuf_blur (GdkPixbuf *src, guint radius, guint iterations)
+{
+	gint kernel_size;
+	gint i;
+	g_autofree guchar *div_kernel_size = NULL;
+	g_autoptr(GdkPixbuf) tmp = NULL;
+
+	tmp = gdk_pixbuf_new (gdk_pixbuf_get_colorspace (src),
+			      gdk_pixbuf_get_has_alpha (src),
+			      gdk_pixbuf_get_bits_per_sample (src),
+			      gdk_pixbuf_get_width (src),
+			      gdk_pixbuf_get_height (src));
+	kernel_size = 2 * radius + 1;
+	div_kernel_size = g_new (guchar, 256 * kernel_size);
+	for (i = 0; i < 256 * kernel_size; i++)
+		div_kernel_size[i] = (guchar) (i / kernel_size);
+
+	while (iterations-- > 0)
+		gs_pixbuf_blur_private (src, tmp, radius, div_kernel_size);
 }
 
 /**

@@ -49,6 +49,11 @@ void		 gs_utils_get_content_type_async(GFile		*file,
 gchar *		gs_utils_get_content_type_finish(GFile		*file,
 						 GAsyncResult	*result,
 						 GError		**error);
+gboolean	 gs_utils_symlink		(const gchar	*target,
+						 const gchar	*linkpath,
+						 GError		**error);
+gboolean	 gs_utils_unlink		(const gchar	*filename,
+						 GError		**error);
 gboolean	 gs_mkdir_parent		(const gchar	*path,
 						 GError		**error);
 gchar		*gs_utils_get_cache_filename	(const gchar	*kind,
@@ -87,6 +92,8 @@ gboolean	 gs_utils_error_is_cancelled	(const GError	*error);
 gboolean	 gs_utils_error_convert_gio	(GError		**perror);
 gboolean	 gs_utils_error_convert_gresolver (GError	**perror);
 gboolean	 gs_utils_error_convert_gdbus	(GError		**perror);
+gboolean	 gs_utils_error_convert_gdk_pixbuf(GError	**perror);
+gboolean	 gs_utils_error_convert_appstream (GError	**perror);
 
 gchar		*gs_utils_get_url_scheme	(const gchar	*url);
 gchar		*gs_utils_get_url_path		(const gchar	*url);
@@ -95,6 +102,7 @@ void		 gs_utils_append_key_value	(GString	*str,
 						 gsize		 align_len,
 						 const gchar	*key,
 						 const gchar	*value);
+guint		 gs_utils_get_memory_total	(void);
 gboolean	 gs_utils_parse_evr		(const gchar	 *evr,
 						 gchar		**out_epoch,
 						 gchar		**out_version,
@@ -108,6 +116,9 @@ gchar		*gs_utils_build_unique_id	(AsComponentScope scope,
 						 const gchar *cid,
 						 const gchar *branch);
 
+void		 gs_utils_pixbuf_blur		(GdkPixbuf	*src,
+						 guint		radius,
+						 guint		iterations);
 
 /**
  * GsFileSizeIncludeFunc:
