@@ -332,6 +332,48 @@ gs_msg_new_environment (gboolean online,
 	return msg;
 }
 
+/**
+ * gs_msg_new_shown:
+ * @shown: whether the window is shown
+ *
+ * The window was shown or hidden. While it is hidden, the state keeps no
+ * result set no view watches, so that what was browsed is freed once the
+ * window is closed and the app goes on in the background.
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_shown (gboolean shown)
+{
+	GsMsg *msg = msg_new (GS_MSG_SHOWN, 0, NULL);
+
+	msg->shown.shown = shown;
+	return msg;
+}
+
+/**
+ * gs_msg_new_forget:
+ * @keys: (transfer full) (element-type GRefString): keys whose records no
+ *   handle shows
+ *
+ * The store found no handle, result set, job or need naming @keys while no
+ * window is shown: the reducer drops their records, unless something in
+ * the state names them by then (ARCHITECTURE.md, 11.1).
+ *
+ * Returns: (transfer full): a new message
+ */
+GsMsg *
+gs_msg_new_forget (GPtrArray *keys)
+{
+	GsMsg *msg;
+
+	g_return_val_if_fail (keys != NULL, NULL);
+
+	msg = msg_new (GS_MSG_FORGET, 0, NULL);
+	msg->forget.keys = keys;
+	return msg;
+}
+
 static GsMsg *
 msg_new_need (GsNeedOp                    op,
 	      GRefString                 *key,
@@ -536,9 +578,13 @@ gs_msg_unref (GsMsg *msg)
 	case GS_MSG_ICON_READY:
 		g_clear_pointer (&msg->icon.key, g_ref_string_release);
 		break;
+	case GS_MSG_FORGET:
+		g_clear_pointer (&msg->forget.keys, g_ptr_array_unref);
+		break;
 	case GS_MSG_SOURCE_CHANGED:
 	case GS_MSG_REFRESH_STARTED:
 	case GS_MSG_ENVIRONMENT:
+	case GS_MSG_SHOWN:
 	default:
 		break;
 	}

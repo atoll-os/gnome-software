@@ -319,6 +319,74 @@ test_objects_pruned (void)
 	assert_object (store, shown_key);
 }
 
+/* Posts the facts of @app, with its metadata, as a list does */
+static void
+post_app_facts (GsStore *store, GsSourceId source, GsApp *app)
+{
+	GPtrArray *facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+	GsGens gens = { 0, 0 };
+	GsAppFacts *f = gs_app_snapshot_facts (app, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON_METADATA,
+					       &gens, GS_PROVENANCE_CARRIED, TRUE);
+
+	f->source = source;
+	gs_store_note_facts (store, app, f);
+	g_ptr_array_add (facts, f);
+	gs_store_post (store, gs_msg_new_facts (source, &gens, facts));
+}
+
+/* While no window is shown, the store keeps no result set no view watches,
+ * and forgets the records nothing names any more: what a handle shows
+ * stays. Shown again, it keeps unwatched result sets again. */
+static void
+test_hidden_forgets (void)
+{
+	g_autoptr(GsStore) store = gs_store_new ();
+	GsSourceId source = gs_store_register_source (store, "test");
+	g_autoptr(GsApp) app = gs_app_new ("org.example.App0");
+	g_autoptr(GsApp) shown = gs_app_new ("org.example.App1");
+	g_autoptr(GRefString) key = NULL;
+	g_autoptr(GRefString) shown_key = NULL;
+	g_autoptr(GsAppHandle) handle = NULL;
+	const GsState *state = gs_store_get_state (store);
+
+	set_up_flathub_app (app);
+	set_up_flathub_app (shown);
+	key = gs_app_key_for_app (app);
+	shown_key = gs_app_key_for_app (shown);
+	post_app_facts (store, source, app);
+	post_app_facts (store, source, shown);
+	commit_result (store, "keywords=first", key, shown_key);
+	handle = gs_store_get_handle (store, shown_key);
+	g_assert_nonnull (gs_state_lookup_record (state, key));
+	g_assert_nonnull (gs_state_lookup_record (state, shown_key));
+	g_assert_true (gs_state_get_shown (state));
+
+	/* hidden: the unwatched result set goes, then the record no handle
+	 * shows; the next flush reduces what the commit of the first posted */
+	gs_store_post (store, gs_msg_new_shown (FALSE));
+	gs_store_flush (store);
+	gs_store_flush (store);
+	g_assert_false (gs_state_get_shown (state));
+	g_assert_null (gs_state_lookup_result (state, "keywords=first"));
+	g_assert_null (gs_state_lookup_record (state, key));
+	g_assert_nonnull (gs_state_lookup_record (state, shown_key));
+	g_assert_false (gs_store_has_meta_from (store, key, app, 0, 0));
+
+	/* a list made while hidden makes the record again, with its metadata */
+	g_assert_false (gs_store_has_meta_from (store, key, app, 0, GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON_METADATA));
+	post_app_facts (store, source, app);
+	gs_store_flush (store);
+	g_assert_nonnull (gs_state_lookup_record (state, key));
+	g_assert_nonnull (gs_state_lookup_record (state, key)->meta);
+
+	/* shown again, an unwatched result set is kept */
+	gs_store_post (store, gs_msg_new_shown (TRUE));
+	gs_store_flush (store);
+	commit_result (store, "keywords=again", key, NULL);
+	g_assert_nonnull (gs_state_lookup_result (state, "keywords=again"));
+	g_assert_nonnull (gs_state_lookup_record (state, key));
+}
+
 static void
 count_notify_cb (GObject    *object,
 		 GParamSpec *pspec,
@@ -496,6 +564,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/store/reduced-in-order", test_reduced_in_order);
 	g_test_add_func ("/store/meta-sent-once", test_meta_sent_once);
 	g_test_add_func ("/store/objects-pruned", test_objects_pruned);
+	g_test_add_func ("/store/hidden-forgets", test_hidden_forgets);
 	g_test_add_func ("/store/key-stable", test_key_stable);
 	g_test_add_func ("/store/post-intent-for-apps", test_post_intent_for_apps);
 	g_test_add_func ("/store/watch-need-notes-object", test_watch_need_notes_object);

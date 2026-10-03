@@ -855,8 +855,9 @@ What every kind shares is reduced once:
   the union of the fields).
 - **Pruning.** What no view watches and nothing runs for may be dropped,
   by kind: up to `GS_STATE_MAX_UNWATCHED_RESULTS` result sets stay, the
-  least recently used dropped first; a need entry goes once what it read
-  is stale; a load only when its view removes it.
+  least recently used dropped first, and none while no window is shown
+  (`SHOWN`); a need entry goes once what it read is stale; a load only
+  when its view removes it.
 
 Only what a kind answers is its own: a result set's keys, duplicate
 groups and truncation; a need's fields read, its refines and its
@@ -1433,9 +1434,18 @@ These are estimates; the merge gate measures the real ones.
 - **Freeing.** Records are kept for keys in a result set, with a handle or
   in an active job; others are pruned by an LRU bound, with their plugin
   objects. Today the plugin cache grows until the next invalidation.
-  Pruning records is not built: the requests are pruned (6.7) and the
-  store drops its objects of keys nothing names (`prune_objects()`), but
-  a record stays. What is built instead keeps records from being made at
+  Records are pruned only while no window is shown, as the app goes on
+  in the background after its window is closed: the store keeps no
+  unwatched result set then (6.7), drops the objects of the keys they
+  named (`prune_objects()`) and asks the reducer to forget the records
+  no handle, result set, job or need names (`FORGET`); the application
+  drops the plugins' caches too, unless an operation runs. What the
+  closed window showed keeps its handles and so its records. The
+  categories are prefetched again when the window is shown. Measured
+  with the README's test case and a close: 104 MB of private memory
+  15 s after the close before, 83 to 85 MB after (upstream main: 80 MB,
+  which has not loaded the TLS trust store in that test, 14 MB here).
+  While the window is shown a record stays. What is built instead keeps records from being made at
   all: a job marked with `gs_plugin_job_set_store_posts_nothing()` posts
   neither facts nor a result. The refine a list runs before its end is marked
   (the list posts the same apps, filtered, with its result), and so are
@@ -2024,3 +2034,5 @@ refine still visibly waits. About +800 lines, 5 days.
 | `REFRESH_STARTED` | loader, adding a check for updates | no change reported from then on is an operation's (5.3) |
 | `ICON_READY (key)` | icon downloader | nothing of the state; the changeset lists the key, and its handle notifies `icons` |
 | `ENVIRONMENT (change)` | network monitor, GSettings, app info monitor | environment; derived values recompute |
+| `SHOWN (shown)` | application, when the window is shown or hidden | while hidden no unwatched result set is kept (6.7) |
+| `FORGET (keys[])` | store, after a commit while hidden that removed result sets | drops the records of keys no request, job or upgrade names by then (11.1) |

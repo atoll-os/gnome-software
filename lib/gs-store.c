@@ -604,6 +604,69 @@ prune_objects (GsStore *self)
 	g_mutex_unlock (&self->mutex);
 }
 
+typedef struct {
+	GsStore		*store;
+	const GsState	*state;
+	GHashTable	*job_keys;
+	GPtrArray	*keys;
+} ForgetData;
+
+static void
+add_unnamed_record_cb (gpointer key,
+		       gpointer value,
+		       gpointer user_data)
+{
+	ForgetData *data = user_data;
+
+	if (g_hash_table_contains (data->store->handles, key) ||
+	    g_hash_table_contains (data->store->result_refs, key) ||
+	    g_hash_table_contains (data->job_keys, key) ||
+	    gs_state_lookup_need (data->state, key) != NULL)
+		return;
+	g_ptr_array_add (data->keys, g_ref_string_acquire (key));
+}
+
+/* While no window is shown, asks the reducer to drop the records nothing
+ * names: no handle, result set, job or need (ARCHITECTURE.md, 11.1). What
+ * the window showed keeps its handles, so it is kept; the catalogue a
+ * prefetch or a page left behind is not. Its objects were dropped already
+ * (prune_objects()); an object the store still notes for such a key posts
+ * its metadata again with the next list. Runs when a commit removed or
+ * replaced result sets, which is when keys stop being named. */
+static void
+forget_unnamed_records (GsStore     *self,
+			GsChangeset *changes)
+{
+	g_autoptr(GHashTable) job_keys = NULL;
+	ForgetData data;
+
+	if (gs_state_get_shown (self->state) ||
+	    changes->requests[GS_REQUEST_QUERY]->len == 0)
+		return;
+
+	job_keys = g_hash_table_new (g_direct_hash, g_direct_equal);
+	gs_state_foreach_job (self->state, add_job_keys_cb, job_keys);
+	data.store = self;
+	data.state = self->state;
+	data.job_keys = job_keys;
+	data.keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+	gs_state_foreach_record (self->state, add_unnamed_record_cb, &data);
+	if (data.keys->len == 0) {
+		g_ptr_array_unref (data.keys);
+		return;
+	}
+
+	g_mutex_lock (&self->mutex);
+	for (guint i = 0; i < data.keys->len; i++) {
+		ObjectEntry *entry = g_hash_table_lookup (self->objects, g_ptr_array_index (data.keys, i));
+
+		if (entry != NULL)
+			entry->has_meta = FALSE;
+	}
+	g_mutex_unlock (&self->mutex);
+	post (self, gs_msg_new_forget (data.keys));
+}
+
 /* Starts the loads of views' watched loads @commands ask for; a load whose
  * view is gone ends at once. */
 static void
@@ -685,6 +748,7 @@ gs_store_flush (GsStore *self)
 
 	drop_unwatched_specs (self);
 	prune_objects (self);
+	forget_unnamed_records (self, changes);
 }
 
 /**

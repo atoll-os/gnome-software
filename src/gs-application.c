@@ -337,6 +337,19 @@ gs_application_shell_notify_visible_cb (GObject    *object,
                                         void       *user_data)
 {
 	GsApplication *self = GS_APPLICATION (user_data);
+	GsStore *store = gs_plugin_loader_get_store (self->plugin_loader);
+
+	/* a hidden window frees what only it would show; the commit puts off
+	 * the idle trim (gs_application_store_committed_cb()), which returns
+	 * it to the system */
+	gs_store_post (store, gs_msg_new_shown (gtk_widget_get_visible (GTK_WIDGET (object))));
+
+	/* and the plugins' objects of every app they listed, which the store
+	 * keeps of the apps it still names; not while an operation runs on
+	 * one of them */
+	if (!gtk_widget_get_visible (GTK_WIDGET (object)) &&
+	    gs_state_get_n_jobs (gs_store_get_state (store)) == 0)
+		gs_plugin_loader_clear_caches (self->plugin_loader);
 
 	gs_application_update_priority (self);
 }

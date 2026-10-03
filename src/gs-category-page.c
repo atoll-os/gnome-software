@@ -1090,8 +1090,9 @@ prefetch_query (GsCategoryPage *self,
  * @self: a #GsCategoryPage
  *
  * Load the apps of all categories in the background, so that they can be shown
- * without waiting for them. The store loads them one after another, and keeps
- * only their keys, not a record of every app (ARCHITECTURE.md, 11.1).
+ * without waiting for them. The store loads them one after another, and
+ * drops them while the window is closed (ARCHITECTURE.md, 11.1); the shell
+ * prefetches them again when it is shown.
  */
 void
 gs_category_page_prefetch (GsCategoryPage *self)
