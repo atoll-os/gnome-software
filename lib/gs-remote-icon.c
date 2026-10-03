@@ -590,12 +590,12 @@ gs_remote_icon_ensure_cached_async (GsRemoteIcon        *self,
 	msg = data->msg;
 	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) ensure_cached_data_free);
 
-	soup_session_send_and_read_async (soup_session,
-					  msg,
-					  G_PRIORITY_DEFAULT,
-					  cancellable,
-					  ensure_cached_download_cb,
-					  g_steal_pointer (&task));
+	gs_download_session_send_and_read_async (soup_session,
+						 msg,
+						 G_PRIORITY_DEFAULT,
+						 cancellable,
+						 ensure_cached_download_cb,
+						 g_steal_pointer (&task));
 }
 
 static void

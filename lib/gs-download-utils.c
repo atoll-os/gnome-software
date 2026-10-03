@@ -56,36 +56,223 @@ gs_build_soup_session (void)
 					      NULL);
 }
 
-static gpointer
-preload_tls_database_thread_cb (gpointer data)
+/* The default TLS database, the system's trusted certificates, is loaded on
+ * the first download, in a thread. GLib loads it for the first TLS
+ * connection otherwise, and libsoup completes its connections in the main
+ * context, where loading the trust store (through p11-kit) blocks for
+ * hundreds of milliseconds. It is not loaded at startup either: it takes
+ * about 14 MB, which a session without downloads does not need. */
+static GMutex tls_mutex;
+static GThread *tls_thread = NULL;  /* (owned) (nullable) (locked-by tls_mutex) */
+static gboolean tls_loaded = FALSE;  /* (locked-by tls_mutex) */
+static GTlsDatabase *tls_database = NULL;  /* (owned) (nullable) (locked-by tls_mutex) */
+static GSList *tls_waiting = NULL;  /* (element-type PendingSend) (owned) (locked-by tls_mutex) */
+
+typedef struct {
+	SoupSession *session;  /* (owned) */
+	SoupMessage *message;  /* (owned) */
+	int io_priority;
+	GCancellable *cancellable;  /* (owned) (nullable) */
+	GAsyncReadyCallback callback;
+	gpointer user_data;
+	gboolean read;
+	GMainContext *context;  /* (owned) */
+} PendingSend;
+
+static void
+pending_send_free (PendingSend *pending)
 {
-	/* the backend keeps it for the rest of the process */
+	g_object_unref (pending->session);
+	g_object_unref (pending->message);
+	g_clear_object (&pending->cancellable);
+	g_main_context_unref (pending->context);
+	g_free (pending);
+}
+
+static void
+send_now (SoupSession         *session,
+          SoupMessage         *message,
+          int                  io_priority,
+          GCancellable        *cancellable,
+          GAsyncReadyCallback  callback,
+          gpointer             user_data,
+          gboolean             read,
+          GTlsDatabase        *database)
+{
+	/* without a database, libsoup falls back to the default one */
+	if (database != NULL)
+		soup_session_set_tls_database (session, database);
+
+	if (read)
+		soup_session_send_and_read_async (session, message, io_priority, cancellable, callback, user_data);
+	else
+		soup_session_send_async (session, message, io_priority, cancellable, callback, user_data);
+}
+
+static gboolean
+pending_send_cb (gpointer data)
+{
+	PendingSend *pending = data;
+	g_autoptr(GTlsDatabase) database = NULL;
+
+	g_mutex_lock (&tls_mutex);
+	g_set_object (&database, tls_database);
+	g_mutex_unlock (&tls_mutex);
+
+	send_now (pending->session, pending->message, pending->io_priority, pending->cancellable,
+		  pending->callback, pending->user_data, pending->read, database);
+
+	return G_SOURCE_REMOVE;
+}
+
+static gpointer
+load_tls_database_thread_cb (gpointer data)
+{
 	g_autoptr(GTlsDatabase) database = g_tls_backend_get_default_database (g_tls_backend_get_default ());
+	GSList *waiting;
+
+	if (database == NULL)
+		g_debug ("Failed to load the TLS database, using the default");
+
+	g_mutex_lock (&tls_mutex);
+	tls_database = g_steal_pointer (&database);
+	tls_loaded = TRUE;
+	waiting = g_steal_pointer (&tls_waiting);
+	g_mutex_unlock (&tls_mutex);
+
+	/* in the order the requests came */
+	waiting = g_slist_reverse (waiting);
+	for (GSList *l = waiting; l != NULL; l = l->next) {
+		PendingSend *pending = l->data;
+
+		g_main_context_invoke_full (pending->context, pending->io_priority,
+					    pending_send_cb, pending, (GDestroyNotify) pending_send_free);
+	}
+	g_slist_free (waiting);
 
 	return NULL;
 }
 
+static void
+send_when_tls_ready (SoupSession         *session,
+                     SoupMessage         *message,
+                     int                  io_priority,
+                     GCancellable        *cancellable,
+                     GAsyncReadyCallback  callback,
+                     gpointer             user_data,
+                     gboolean             read)
+{
+	g_autoptr(GTlsDatabase) database = NULL;
+	PendingSend *pending;
+
+	g_mutex_lock (&tls_mutex);
+
+	if (tls_loaded) {
+		g_set_object (&database, tls_database);
+		g_mutex_unlock (&tls_mutex);
+		send_now (session, message, io_priority, cancellable, callback, user_data, read, database);
+		return;
+	}
+
+	pending = g_new0 (PendingSend, 1);
+	pending->session = g_object_ref (session);
+	pending->message = g_object_ref (message);
+	pending->io_priority = io_priority;
+	pending->cancellable = (cancellable != NULL) ? g_object_ref (cancellable) : NULL;
+	pending->callback = callback;
+	pending->user_data = user_data;
+	pending->read = read;
+	pending->context = g_main_context_ref_thread_default ();
+	tls_waiting = g_slist_prepend (tls_waiting, pending);
+
+	if (tls_thread == NULL)
+		tls_thread = g_thread_new ("gs-tls-load", load_tls_database_thread_cb, NULL);
+
+	g_mutex_unlock (&tls_mutex);
+}
+
 /**
- * gs_download_preload_tls_database:
+ * gs_download_session_send_async:
+ * @session: a #SoupSession
+ * @message: the #SoupMessage to send
+ * @io_priority: I/O priority of the request
+ * @cancellable: (nullable): a #GCancellable, or %NULL
+ * @callback: callback to call once the request is sent
+ * @user_data: (closure callback): data to pass to @callback
  *
- * Loads the default TLS database, the system's trusted certificates, in a
- * thread. The first TLS connection of the process loads it otherwise, and
- * libsoup completes its connections in the main context, where loading the
- * trust store (through p11-kit) blocks for hundreds of milliseconds: the
- * first screenshot or icon download then freezes the window.
- *
- * Call it once, early; the database is kept for the rest of the process.
- * Join the thread before the process exits: p11-kit aborts if it is torn
- * down while the thread still uses it.
- *
- * Returns: (transfer full): the thread loading the database
+ * Like soup_session_send_async(), and finished with
+ * soup_session_send_finish(), but the first request of the process loads the
+ * TLS database in a thread first, and the requests made meanwhile wait for
+ * it. The request is then sent from the thread-default main context of the
+ * caller, with the loaded database set on @session, so that libsoup never
+ * loads it in that context.
  *
  * Since: 51
  */
-GThread *
-gs_download_preload_tls_database (void)
+void
+gs_download_session_send_async (SoupSession         *session,
+                                SoupMessage         *message,
+                                int                  io_priority,
+                                GCancellable        *cancellable,
+                                GAsyncReadyCallback  callback,
+                                gpointer             user_data)
 {
-	return g_thread_new ("gs-tls-preload", preload_tls_database_thread_cb, NULL);
+	g_return_if_fail (SOUP_IS_SESSION (session));
+	g_return_if_fail (SOUP_IS_MESSAGE (message));
+
+	send_when_tls_ready (session, message, io_priority, cancellable, callback, user_data, FALSE);
+}
+
+/**
+ * gs_download_session_send_and_read_async:
+ * @session: a #SoupSession
+ * @message: the #SoupMessage to send
+ * @io_priority: I/O priority of the request
+ * @cancellable: (nullable): a #GCancellable, or %NULL
+ * @callback: callback to call once the response is read
+ * @user_data: (closure callback): data to pass to @callback
+ *
+ * Like soup_session_send_and_read_async(), and finished with
+ * soup_session_send_and_read_finish(); see gs_download_session_send_async().
+ *
+ * Since: 51
+ */
+void
+gs_download_session_send_and_read_async (SoupSession         *session,
+                                         SoupMessage         *message,
+                                         int                  io_priority,
+                                         GCancellable        *cancellable,
+                                         GAsyncReadyCallback  callback,
+                                         gpointer             user_data)
+{
+	g_return_if_fail (SOUP_IS_SESSION (session));
+	g_return_if_fail (SOUP_IS_MESSAGE (message));
+
+	send_when_tls_ready (session, message, io_priority, cancellable, callback, user_data, TRUE);
+}
+
+/**
+ * gs_download_join_tls_database_thread:
+ *
+ * Waits for the thread loading the TLS database, if one was started. Call it
+ * before the process exits: p11-kit aborts if it is torn down while the
+ * thread still uses it.
+ *
+ * Since: 51
+ */
+void
+gs_download_join_tls_database_thread (void)
+{
+	GThread *thread;
+
+	g_mutex_lock (&tls_mutex);
+	thread = g_steal_pointer (&tls_thread);
+	g_mutex_unlock (&tls_mutex);
+
+	if (thread == NULL)
+		return;
+
+	g_thread_join (thread);
 }
 
 /* See https://httpwg.org/specs/rfc7231.html#http.date
@@ -305,7 +492,7 @@ gs_download_stream_async (SoupSession                *soup_session,
 		soup_message_headers_append (soup_message_get_request_headers (msg), "If-Modified-Since", last_modified_date_str);
 	}
 
-	soup_session_send_async (soup_session, msg, data->io_priority, cancellable, open_input_stream_cb, g_steal_pointer (&task));
+	gs_download_session_send_async (soup_session, msg, data->io_priority, cancellable, open_input_stream_cb, g_steal_pointer (&task));
 }
 
 static void
