@@ -456,9 +456,7 @@ add_repo (GsReposDialog *dialog,
 	}
 
 	if (third_party_repos && is_third_party_repo (dialog, repo)) {
-		/* do not let user remove these repos */
-		gs_app_add_quirk (repo, GS_APP_QUIRK_PROVENANCE);
-
+		/* their section offers no removal */
 		*third_party_repos = g_slist_prepend (*third_party_repos, repo);
 		return;
 	}
@@ -473,7 +471,7 @@ add_repo (GsReposDialog *dialog,
 
 	section = g_hash_table_lookup (dialog->sections, origin_ui);
 	if (section == NULL) {
-		section = gs_repos_section_new (FALSE);
+		section = gs_repos_section_new (FALSE, TRUE);
 		adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (section),
 						 origin_ui);
 		g_signal_connect_object (section, "remove-clicked",
@@ -731,7 +729,9 @@ get_sources_cb (GsPluginLoader *plugin_loader,
 		section_id = g_strdup_printf ("fedora-third-party::1::%p", widget);
 		g_hash_table_insert (dialog->sections, g_steal_pointer (&section_id), widget);
 
-		section = GS_REPOS_SECTION (gs_repos_section_new (TRUE));
+		/* the third party repositories are turned on and off as a
+		 * set, and are never removed one by one */
+		section = GS_REPOS_SECTION (gs_repos_section_new (TRUE, FALSE));
 		gs_repos_section_set_sort_key (section, "900");
 		gs_repos_section_set_related_loaded (section, FALSE);
 		g_signal_connect_object (section, "switch-clicked",

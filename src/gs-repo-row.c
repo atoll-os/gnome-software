@@ -26,6 +26,7 @@ typedef struct
 	gboolean	 supports_remove;
 	gboolean	 supports_enable_disable;
 	gboolean	 always_allow_enable_disable;
+	gboolean	 allow_remove;
 	gboolean	 related_loaded;
 	GCancellable	*cancellable;  /* (nullable) (owned) */
 } GsRepoRowPrivate;
@@ -100,7 +101,7 @@ refresh_ui (GsRepoRow *row)
 
 	/* Disable for the system repos, if installed */
 	gtk_widget_set_sensitive (priv->disable_switch, priv->supports_enable_disable && (state_sensitive || !is_compulsory || priv->always_allow_enable_disable));
-	gtk_widget_set_visible (priv->remove_button, priv->supports_remove && !is_provenance && !is_compulsory);
+	gtk_widget_set_visible (priv->remove_button, priv->allow_remove && priv->supports_remove && !is_provenance && !is_compulsory);
 
 	/* Set only the 'state' to visually indicate the state is not saved yet */
 	if (busy)
@@ -431,20 +432,27 @@ gs_repo_row_class_init (GsRepoRowClass *klass)
  * gs_repo_row_new:
  * @repo: a #GsApp to represent the repo in the new row
  * @always_allow_enable_disable: always allow enabled/disable of the @repo
+ * @allow_remove: whether the @repo may be removed at all
  *
  * The @always_allow_enable_disable, when %TRUE, means that the @repo in this row
  * can be always enabled/disabled by the user, if supported by the related plugin,
  * regardless of the other heuristics, which can avoid the repo enable/disable.
  *
+ * With @allow_remove %FALSE the row offers no removal, whatever the plugin
+ * supports, as for the Fedora third party repositories, which the user
+ * turns on and off as a set.
+ *
  * Returns: (transfer full): a newly created #GsRepoRow
  */
 GtkWidget *
 gs_repo_row_new (GsApp *repo,
-		 gboolean always_allow_enable_disable)
+		 gboolean always_allow_enable_disable,
+		 gboolean allow_remove)
 {
 	GsRepoRow *row = g_object_new (GS_TYPE_REPO_ROW, NULL);
 	GsRepoRowPrivate *priv = gs_repo_row_get_instance_private (row);
 	priv->always_allow_enable_disable = always_allow_enable_disable;
+	priv->allow_remove = allow_remove;
 	gs_repo_row_set_repo (row, repo);
 	return GTK_WIDGET (row);
 }
