@@ -68,6 +68,24 @@ typedef enum {
 static GParamSpec *obj_props[PROP_URI + 1] = { NULL, };
 
 static void
+gs_remote_icon_get_property (GObject    *object,
+                             guint       prop_id,
+                             GValue     *value,
+                             GParamSpec *pspec)
+{
+	GsRemoteIcon *self = GS_REMOTE_ICON (object);
+
+	switch ((GsRemoteIconProperty) prop_id) {
+	case PROP_URI:
+		g_value_set_string (value, gs_remote_icon_get_uri (self));
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+		break;
+	}
+}
+
+static void
 gs_remote_icon_set_property (GObject      *object,
                              guint         prop_id,
                              const GValue *value,
@@ -104,6 +122,7 @@ gs_remote_icon_class_init (GsRemoteIconClass *klass)
 {
 	GObjectClass *object_class = G_OBJECT_CLASS (klass);
 
+	object_class->get_property = gs_remote_icon_get_property;
 	object_class->set_property = gs_remote_icon_set_property;
 	object_class->finalize = gs_remote_icon_finalize;
 
@@ -118,7 +137,7 @@ gs_remote_icon_class_init (GsRemoteIconClass *klass)
 	obj_props[PROP_URI] =
 		g_param_spec_string ("uri", NULL, NULL,
 				     NULL,
-				     G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 }

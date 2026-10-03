@@ -87,6 +87,29 @@ gs_icon_downloader_finalize (GObject *object)
 }
 
 static void
+gs_icon_downloader_get_property (GObject    *object,
+                                 guint       prop_id,
+                                 GValue     *value,
+                                 GParamSpec *pspec)
+{
+	GsIconDownloader *self = GS_ICON_DOWNLOADER (object);
+
+	switch ((GsIconDownloaderProperty) prop_id) {
+	case PROP_MAXIMUM_SIZE:
+		g_value_set_uint (value, self->maximum_size_px);
+		break;
+	case PROP_SCALE:
+		g_value_set_uint (value, self->scale);
+		break;
+	case PROP_SOUP_SESSION:
+		g_value_set_object (value, self->soup_session);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+	}
+}
+
+static void
 gs_icon_downloader_set_property (GObject      *object,
                                  guint         prop_id,
                                  const GValue *value,
@@ -119,6 +142,7 @@ gs_icon_downloader_class_init (GsIconDownloaderClass *klass)
 	GObjectClass *object_class = G_OBJECT_CLASS (klass);
 
 	object_class->finalize = gs_icon_downloader_finalize;
+	object_class->get_property = gs_icon_downloader_get_property;
 	object_class->set_property = gs_icon_downloader_set_property;
 
 	/**
@@ -155,7 +179,7 @@ gs_icon_downloader_class_init (GsIconDownloaderClass *klass)
 	properties[PROP_SCALE] =
 		g_param_spec_uint ("scale", NULL, NULL,
 				   1, G_MAXUINT, 1,
-				   G_PARAM_WRITABLE | G_PARAM_STATIC_STRINGS);
+				   G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (properties), properties);
 }
