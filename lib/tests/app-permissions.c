@@ -21,7 +21,7 @@ test_is_empty (void)
 	permissions = gs_app_permissions_new ();
 	g_assert_true (gs_app_permissions_is_empty (permissions));
 
-	gs_app_permissions_add_flag (permissions, GS_APP_PERMISSIONS_FLAGS_X11);
+	gs_app_permissions_set_flags (permissions, GS_APP_PERMISSIONS_FLAGS_X11);
 	g_assert_false (gs_app_permissions_is_empty (permissions));
 	gs_app_permissions_set_flags (permissions, GS_APP_PERMISSIONS_FLAGS_NONE);
 	g_assert_true (gs_app_permissions_is_empty (permissions));

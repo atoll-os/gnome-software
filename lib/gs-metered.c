@@ -462,27 +462,6 @@ remove_cb (GObject      *source_object,
 #endif
 
 /**
- * gs_metered_remove_from_download_scheduler_finish:
- * @schedule_entry_handle: (transfer full) (nullable): schedule entry handle as
- *    returned by gs_metered_block_on_download_scheduler()
- * result: result of the async operation
- * @error: return location for a #GError, or %NULL
- *
- * Finish an asynchronous remove operation started with
- * gs_metered_remove_from_download_scheduler_async().
- *
- * Returns: %TRUE on success, %FALSE otherwise
- * Since: 44
- */
-gboolean
-gs_metered_remove_from_download_scheduler_finish (gpointer       schedule_entry_handle,
-                                                  GAsyncResult  *result,
-                                                  GError       **error)
-{
-	return g_task_propagate_boolean (G_TASK (result), error);
-}
-
-/**
  * gs_metered_build_scheduler_parameters_for_app:
  * @app: a #GsApp to get the scheduler parameters from
  *

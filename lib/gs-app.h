@@ -254,8 +254,6 @@ typedef enum {
 const gchar 	*gs_app_state_to_string (GsAppState state);
 
 GsApp		*gs_app_new			(const gchar	*id);
-G_DEPRECATED_FOR(gs_app_set_from_unique_id)
-GsApp		*gs_app_new_from_unique_id	(const gchar	*unique_id);
 void		 gs_app_set_from_unique_id	(GsApp		*app,
 						 const gchar	*unique_id,
 						 AsComponentKind kind);
@@ -307,14 +305,10 @@ const gchar	*gs_app_get_default_source	(GsApp		*app);
 void		 gs_app_add_source		(GsApp		*app,
 						 const gchar	*source);
 GPtrArray	*gs_app_get_sources		(GsApp		*app);
-void		 gs_app_set_sources		(GsApp		*app,
-						 GPtrArray	*sources);
 const gchar	*gs_app_get_default_source_id	(GsApp		*app);
 void		 gs_app_add_source_id		(GsApp		*app,
 						 const gchar	*source_id);
 GPtrArray	*gs_app_get_source_ids		(GsApp		*app);
-void		 gs_app_set_source_ids		(GsApp		*app,
-						 GPtrArray	*source_ids);
 void		 gs_app_clear_source_ids	(GsApp		*app);
 const gchar	*gs_app_get_project_group	(GsApp		*app);
 void		 gs_app_set_project_group	(GsApp		*app,
@@ -475,8 +469,6 @@ void		 gs_app_set_release_date	(GsApp		*app,
 GArray		*gs_app_get_key_colors		(GsApp		*app);
 void		 gs_app_set_key_colors		(GsApp		*app,
 						 GArray		*key_colors);
-void		 gs_app_add_key_color		(GsApp		*app,
-						 GdkRGBA	*key_color);
 gboolean	 gs_app_get_user_key_colors	(GsApp		*app);
 void		 gs_app_set_key_color_for_color_scheme
 						(GsApp		*app,
@@ -540,7 +532,6 @@ void		 gs_app_set_has_translations	(GsApp		*app,
 gboolean	 gs_app_is_downloaded		(GsApp		*app);
 
 GsAppIconsState	 gs_app_get_icons_state		(GsApp		*app);
-gboolean	 gs_app_is_application		(GsApp		*app);
 void		 gs_app_set_mok_key_pending	(GsApp          *app,
 						 gboolean        mok_key_pending);
 gboolean	 gs_app_get_mok_key_pending	(GsApp          *app);
