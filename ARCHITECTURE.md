@@ -4,8 +4,9 @@
 > before it was streamlined on 2026-09-25. That history is kept under the tag
 > `archive/wip-next-pre-streamline`, so the links still work.
 
-Status: implemented on `wip/next` up to stage 6 (section 13 says what each
-stage left), and kept to match the code. First written as a design against
+Status: implemented on `wip/next` up to stage 6, which is closed with a
+narrower goal than planned (section 13 says what each stage left), and
+kept to match the code. First written as a design against
 `wip/next` at 438252a59, before the point fixes for the Installed page
 flicker (B4) and the double spinner on the Updates page (B5); section 3
 says what those changed.
@@ -1713,7 +1714,9 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
 ### Stage 6: delete the legacy paths
 
 - **Do:** remove what existed only because the UI shared `GsApp` with
-  workers. After this stage `src/` does not include `gs-app.h`.
+  workers. The plan's goal was that after this stage `src/` does not
+  include `gs-app.h`; the stage closed with a narrower goal instead
+  (**Closed**, at the end of this stage).
 - **Proof:** everything above; `nm` shows none of the deleted symbols.
 - **Size:** about +100 / −2,000 lines, 5 days.
 - **Deletes:** `gs_app_queue_notify()` and its idles where nothing
@@ -1813,21 +1816,47 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   app. Two planned deletions stay, as the plan decided:
   `gs_plugin_cache_lookup_by_state()` (Epiphany's own installed set) and
   `GsAppList`'s mutex (lists are still filled on workers).
-- **Not reached:** `src/` still includes `gs-app.h`, directly in 16
-  files and through `gs-store.h`, `gs-app-handle.h` and
-  `gnome-software.h` in all others. What this stage meets is the
-  narrower goal: views pass keys, no page or widget writes a shared
-  object, and the actions take objects at the call. The details page
-  and its children (context bar and dialogs, license tile, translation
-  dialog) still fall back to the page's object, because the metainfo
-  preview never enters the store and the record lacks some of what they
-  read (end of life, the runtime's name and version, size types,
-  metadata items); the app rows, summary tiles and feature tiles read
-  objects for fields the record lacks (icons readiness, key colors,
-  update details) and for page-local objects (extras placeholders,
-  historical updates). Finishing it needs those objects in the store
-  under keys of their own, about 45 small record fields, and widget
-  headers which name a handle without `gs-app.h`.
+- **Closed** (2026-10-03, the owner's decision), with the narrower goal
+  it meets:
+  - no code in `src/` writes to a shared `GsApp`;
+  - `GsApp` notifies nothing;
+  - operations are store jobs;
+  - items 6.1 to 6.11 are done or deliberately kept. Three things stay
+    on purpose: `gs_plugin_cache_lookup_by_state()`, for Epiphany's own
+    installed set; `GsAppList`'s mutex, as lists are still filled on
+    workers and merged across plugins; and `gs_app_set_state_recover()`,
+    as plugins still write transient states, which the operation
+    observer reads.
+
+  The stage 5 and 6 plan already recommended this goal (its question
+  7.1, option b).
+- **Not pursued: `src/` without `gs-app.h`.** 16 files in `src/` include
+  it directly. All the others get it anyway, through `gnome-software.h`
+  and through the store's own headers (`gs-store.h`, `gs-app-handle.h`,
+  `gs-app-record.h`). The direct includes, by reason:
+  - the details page's children fall back to the page's object, because
+    the metainfo preview never enters the store and the record lacks
+    some of what they read (end of life, the runtime's name and version,
+    size types, metadata items): the context bar and the safety,
+    storage, hardware support and age rating dialogs (`.c` and `.h`
+    each), the translation dialog (`.c` and `.h`) and the license tile
+    (`.h`);
+  - the feature tile (`.h`): the featured carousel also shows apps the
+    store does not know (the metainfo preview), and the tile reads key
+    colors and branding colors, which the record does not hold;
+  - the repositories section (`.h`): repositories are not in the store,
+    and the repository jobs take the objects;
+  - the progress button (`.c`): only for `GS_APP_PROGRESS_UNKNOWN`.
+
+  The app rows, summary tiles and pages get `gs-app.h` through the
+  headers above and read objects for fields the record lacks (icons
+  readiness, update details) and for page-local objects (extras
+  placeholders, historical updates). Reaching the literal goal would
+  need about 45 record fields copying `GsApp` data, those page-local
+  objects in the store under keys of their own, and store headers
+  split so that a widget header can name a handle without `gs-app.h`:
+  about +2,500 / −1,500 lines. That works against the aim of less code
+  and less memory, so it is not done.
 
 ### Stage 7: names and documentation
 
@@ -1846,9 +1875,13 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
 | 3 | operations, details page | +2,500 / −3,000 | 15 | F1 to F6, F2b, F3b, new R6 and Cancel flows | R6 and the unfixed Cancel closed; B1 to B3 by construction; details page without reloads and flicker |
 | 4 | Installed, Updates | +700 / −1,000 | 6 | F7 to F9 | fewer structural changes; point fixes deleted |
 | 5 | search, category, overview, one change path | +1,300 / −2,500 | 10 | F10, F11, full gate | scroll kept on search and category; far fewer jobs after an operation |
-| 6 | delete legacy | +100 / −2,000 | 5 | all | none |
+| 6 | delete legacy (closed with a narrower goal) | +100 / −2,000 | 5 | all | none |
 | 7 | names, docs | small | 2 | | none |
 | | **total** | about +10,700 / −8,500 | about 60 | | |
+
+The sizes and days in this table are the plan's estimates. As built,
+stages 0 to 6 are done; stage 6 is closed with a narrower goal than
+planned (its **Closed** item).
 
 About three months of one developer's time, of which about a third is
 tests. Stage 1 is independent. Stage 2 precedes everything after it;
