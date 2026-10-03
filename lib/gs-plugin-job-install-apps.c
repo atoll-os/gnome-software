@@ -657,3 +657,20 @@ gs_plugin_job_install_apps_get_apps (GsPluginJobInstallApps *self)
 
 	return self->apps;
 }
+
+/**
+ * gs_plugin_job_install_apps_get_flags:
+ * @self: a #GsPluginJobInstallApps
+ *
+ * Get the flags affecting the behaviour of this #GsPluginJobInstallApps.
+ *
+ * Returns: flags for the job
+ * Since: 47
+ */
+GsPluginInstallAppsFlags
+gs_plugin_job_install_apps_get_flags (GsPluginJobInstallApps *self)
+{
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB_INSTALL_APPS (self), GS_PLUGIN_INSTALL_APPS_FLAGS_NONE);
+
+	return self->flags;
+}

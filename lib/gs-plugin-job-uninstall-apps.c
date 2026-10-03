@@ -625,3 +625,20 @@ gs_plugin_job_uninstall_apps_get_apps (GsPluginJobUninstallApps *self)
 
 	return self->apps;
 }
+
+/**
+ * gs_plugin_job_uninstall_apps_get_flags:
+ * @self: a #GsPluginJobUninstallApps
+ *
+ * Get the flags affecting the behaviour of this #GsPluginJobUninstallApps.
+ *
+ * Returns: flags for the job
+ * Since: 47
+ */
+GsPluginUninstallAppsFlags
+gs_plugin_job_uninstall_apps_get_flags (GsPluginJobUninstallApps *self)
+{
+	g_return_val_if_fail (GS_IS_PLUGIN_JOB_UNINSTALL_APPS (self), GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE);
+
+	return self->flags;
+}

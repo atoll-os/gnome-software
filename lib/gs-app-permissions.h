@@ -139,6 +139,10 @@ GsAppPermissions	*gs_app_permissions_diff	(GsAppPermissions	*self,
 void			 gs_app_permissions_set_flags	(GsAppPermissions	*self,
 							 GsAppPermissionsFlags	 flags);
 GsAppPermissionsFlags	 gs_app_permissions_get_flags	(GsAppPermissions	*self);
+void			 gs_app_permissions_add_flag	(GsAppPermissions	*self,
+							 GsAppPermissionsFlags	 flags);
+void			 gs_app_permissions_remove_flag	(GsAppPermissions	*self,
+							 GsAppPermissionsFlags	 flags);
 void			 gs_app_permissions_add_filesystem_read
 							(GsAppPermissions	*self,
 							 const gchar		*filename);

@@ -1922,6 +1922,27 @@ gs_app_get_sources (GsApp *app)
 }
 
 /**
+ * gs_app_set_sources:
+ * @app: a #GsApp
+ * @sources: The non-localized short names, e.g. ["gnome-calculator"]
+ *
+ * This name is used for the update page if the application is collected into
+ * the 'OS Updates' group.
+ * It is typically the package names, although this should not be relied upon.
+ *
+ * Since: 3.22
+ **/
+void
+gs_app_set_sources (GsApp *app, GPtrArray *sources)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_autoptr(GMutexLocker) locker = NULL;
+	g_return_if_fail (GS_IS_APP (app));
+	locker = g_mutex_locker_new (&priv->mutex);
+	_g_set_ptr_array (&priv->sources, sources);
+}
+
+/**
  * gs_app_get_default_source_id:
  * @app: a #GsApp
  *
@@ -1980,6 +2001,26 @@ gs_app_clear_source_ids (GsApp *app)
 	g_return_if_fail (GS_IS_APP (app));
 	locker = g_mutex_locker_new (&priv->mutex);
 	g_ptr_array_set_size (priv->source_ids, 0);
+}
+
+/**
+ * gs_app_set_source_ids:
+ * @app: a #GsApp
+ * @source_ids: The source-id, e.g. ["gnome-calculator;0.134;fedora"]
+ *		or ["/home/hughsie/.local/share/applications/0ad.desktop"]
+ *
+ * This ID is used internally to the controlling plugin.
+ *
+ * Since: 3.22
+ **/
+void
+gs_app_set_source_ids (GsApp *app, GPtrArray *source_ids)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_autoptr(GMutexLocker) locker = NULL;
+	g_return_if_fail (GS_IS_APP (app));
+	locker = g_mutex_locker_new (&priv->mutex);
+	_g_set_ptr_array (&priv->source_ids, source_ids);
 }
 
 /**
@@ -4836,6 +4877,30 @@ gs_app_set_key_colors (GsApp *app, GArray *key_colors)
 }
 
 /**
+ * gs_app_add_key_color:
+ * @app: a #GsApp
+ * @key_color: a #GdkRGBA
+ *
+ * Adds a key color used in the application icon.
+ *
+ * Since: 3.22
+ **/
+void
+gs_app_add_key_color (GsApp *app, GdkRGBA *key_color)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_return_if_fail (GS_IS_APP (app));
+	g_return_if_fail (key_color != NULL);
+
+	/* Lazily create the array */
+	if (priv->key_colors == NULL)
+		priv->key_colors = g_array_new (FALSE, FALSE, sizeof (GdkRGBA));
+
+	priv->user_key_colors = FALSE;
+	g_array_append_val (priv->key_colors, *key_color);
+}
+
+/**
  * gs_app_get_user_key_colors:
  * @app: a #GsApp
  *
@@ -6150,6 +6215,31 @@ gs_app_set_from_unique_id (GsApp *app, const gchar *unique_id, AsComponentKind k
 }
 
 /**
+ * gs_app_new_from_unique_id:
+ * @unique_id: an application unique ID, e.g.
+ *	`system/flatpak/gnome/desktop/org.gnome.Software.desktop/master`
+ *
+ * Creates a new application object.
+ *
+ * The unique ID will be parsed to set some information in the application such
+ * as the scope, bundle kind, id, etc. Unlike gs_app_new(), it cannot take a
+ * %NULL argument.
+ *
+ * Returns: a new #GsApp
+ *
+ * Since: 3.22
+ **/
+GsApp *
+gs_app_new_from_unique_id (const gchar *unique_id)
+{
+	GsApp *app;
+	g_return_val_if_fail (unique_id != NULL, NULL);
+	app = gs_app_new (NULL);
+	gs_app_set_from_unique_id (app, unique_id, AS_COMPONENT_KIND_UNKNOWN);
+	return app;
+}
+
+/**
  * gs_app_dup_origin_ui:
  * @app: a #GsApp
  * @with_packaging_format: %TRUE, to include also packaging format
@@ -6744,6 +6834,26 @@ gs_app_set_icons_state (GsApp           *app,
 		return;
 
 	priv->icons_state = icons_state;
+}
+
+/**
+ * gs_app_is_application:
+ * @app: a #GsApp
+ *
+ * Returns whether the @app is an application, not a "generic" software.
+ *
+ * Returns: whether the @app is an application, not a "generic" software
+ *
+ * Since: 45
+ **/
+gboolean
+gs_app_is_application (GsApp *app)
+{
+	GsAppPrivate *priv = gs_app_get_instance_private (app);
+	g_return_val_if_fail (GS_IS_APP (app), FALSE);
+	return priv->kind == AS_COMPONENT_KIND_DESKTOP_APP ||
+	       priv->kind == AS_COMPONENT_KIND_CONSOLE_APP ||
+	       priv->kind == AS_COMPONENT_KIND_WEB_APP;
 }
 
 /**

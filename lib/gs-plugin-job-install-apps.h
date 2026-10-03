@@ -26,5 +26,6 @@ GsPluginJob		*gs_plugin_job_install_apps_new		(GsAppList                *apps,
 								 GsPluginInstallAppsFlags  flags);
 
 GsAppList		*gs_plugin_job_install_apps_get_apps	(GsPluginJobInstallApps	*self);
+GsPluginInstallAppsFlags	 gs_plugin_job_install_apps_get_flags	(GsPluginJobInstallApps	*self);
 
 G_END_DECLS

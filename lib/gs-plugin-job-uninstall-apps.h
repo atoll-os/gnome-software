@@ -26,5 +26,6 @@ GsPluginJob			*gs_plugin_job_uninstall_apps_new	(GsAppList                *apps,
 									 GsPluginUninstallAppsFlags  flags);
 
 GsAppList			*gs_plugin_job_uninstall_apps_get_apps	(GsPluginJobUninstallApps	*self);
+GsPluginUninstallAppsFlags	 gs_plugin_job_uninstall_apps_get_flags	(GsPluginJobUninstallApps	*self);
 
 G_END_DECLS
