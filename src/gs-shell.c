@@ -1240,6 +1240,12 @@ gs_shell_main_window_mapped_cb (GtkWidget *widget, GsShell *shell)
 	gs_plugin_loader_set_scale (shell->plugin_loader,
 				    (guint) gtk_widget_get_scale_factor (widget));
 
+	/* the store dropped the prefetched categories when the window was
+	 * closed (GS_MSG_SHOWN); the first map prefetches from
+	 * change_mode_idle() instead, once the categories are loaded */
+	if (gs_shell_get_mode (shell) != GS_SHELL_MODE_LOADING)
+		gs_category_page_prefetch (GS_CATEGORY_PAGE (shell->pages[GS_SHELL_MODE_CATEGORY]));
+
 	/* Set up the updates bar. Do this here rather than in gs_shell_setup()
 	 * since we only want to hold the scheduler open while the gnome-software
 	 * main window is visible, and not while we’re running in the background. */
