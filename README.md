@@ -87,18 +87,16 @@ sudo curl -fLo /etc/yum.repos.d/gnome-software-next.repo \
   https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/raw/wip/core/contrib/gnome-software-next.repo
 sudo rpm-ostree override replace --experimental --from repo=gnome-software-next \
   gnome-software gnome-software-rpm-ostree
-systemctl reboot
 ```
 
 The first command adds the COPR as a repository
 ([contrib/gnome-software-next.repo](contrib/gnome-software-next.repo)), so new
 builds come with your normal updates; the second replaces Software with the
-COPR's. To go back:
+COPR's. The change takes effect the next time you restart. To go back:
 
 ```
 sudo rpm-ostree override reset gnome-software gnome-software-rpm-ostree
 sudo rm /etc/yum.repos.d/gnome-software-next.repo
-systemctl reboot
 ```
 
 ### Debian testing
