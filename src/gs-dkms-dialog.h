@@ -9,7 +9,8 @@
 #pragma once
 
 #include <adwaita.h>
-#include "gs-app.h"
+
+#include "gs-dkms-private.h"
 
 G_BEGIN_DECLS
 
@@ -18,6 +19,6 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (GsDkmsDialog, gs_dkms_dialog, GS, DKMS_DIALOG, AdwDialog)
 
 void		gs_dkms_dialog_run	(GtkWidget *parent,
-					 GsApp *app);
+					 GsDkmsKeyKind key_kind);
 
 G_END_DECLS

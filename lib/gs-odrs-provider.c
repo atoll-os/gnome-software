@@ -709,7 +709,7 @@ g_odrs_provider_set_message_request_body (SoupMessage *message,
 }
 
 typedef struct {
-	GsApp *app;  /* (nullable) (owned) */
+	GsApp *app;  /* (nullable) (owned); for an action, the app a removed review is removed from */
 	AsReview *review;  /* (not nullable) (owned) */
 	gboolean is_review_action; // is one of the actions in 'GsReviewAction'
 } JsonPostReviewData;
@@ -1320,8 +1320,12 @@ gs_odrs_provider_invalidate_cache (AsReview *review, GError **error)
 	return g_file_delete (cachefn_file, NULL, error);
 }
 
+/* Posts an action on @review to @uri; @remove_from is the app to remove
+ * @review from once the server accepted it, for a removal, and %NULL for
+ * the other actions */
 static void
 gs_odrs_provider_vote_async (GsOdrsProvider      *self,
+                             GsApp               *remove_from,
                              AsReview            *review,
                              const gchar         *uri,
                              GCancellable        *cancellable,
@@ -1340,6 +1344,7 @@ gs_odrs_provider_vote_async (GsOdrsProvider      *self,
 	task = g_task_new (self, cancellable, callback, user_data);
 
 	task_data = g_new0 (JsonPostReviewData, 1);
+	task_data->app = (remove_from != NULL) ? g_object_ref (remove_from) : NULL;
 	task_data->review = g_object_ref (review);
 	task_data->is_review_action = TRUE;
 
@@ -1429,6 +1434,9 @@ json_post_cb (GObject *source_object,
 	if (data->is_review_action) {
 		/* mark as voted */
 		as_review_add_flags (data->review, AS_REVIEW_FLAG_VOTED);
+		/* a removed review leaves the app, as a submitted one joins it */
+		if (data->app != NULL)
+			gs_app_remove_review (data->app, data->review);
 	} else {
 		/* modify the local app */
 		gs_app_add_review (data->app, data->review);
@@ -2229,7 +2237,7 @@ gs_odrs_provider_upvote_review_async (GsOdrsProvider      *self,
 {
 	g_autofree gchar *uri = NULL;
 	uri = g_strdup_printf ("%s/upvote", self->review_server);
-	gs_odrs_provider_vote_async (self, review, uri, cancellable, callback, user_data);
+	gs_odrs_provider_vote_async (self, NULL, review, uri, cancellable, callback, user_data);
 }
 
 /**
@@ -2276,7 +2284,7 @@ gs_odrs_provider_downvote_review_async (GsOdrsProvider      *self,
 {
 	g_autofree gchar *uri = NULL;
 	uri = g_strdup_printf ("%s/downvote", self->review_server);
-	gs_odrs_provider_vote_async (self, review, uri, cancellable, callback, user_data);
+	gs_odrs_provider_vote_async (self, NULL, review, uri, cancellable, callback, user_data);
 }
 
 /**
@@ -2324,7 +2332,7 @@ gs_odrs_provider_report_review_async (GsOdrsProvider      *self,
 {
 	g_autofree gchar *uri = NULL;
 	uri = g_strdup_printf ("%s/report", self->review_server);
-	gs_odrs_provider_vote_async (self, review, uri, cancellable, callback, user_data);
+	gs_odrs_provider_vote_async (self, NULL, review, uri, cancellable, callback, user_data);
 }
 
 /**
@@ -2357,7 +2365,9 @@ gs_odrs_provider_report_review_finish (GsOdrsProvider  *self,
  * @callback: function to call when the asynchronous operation is complete
  * @user_data: data to pass to @callback
  *
- * Remove a @review written by the user, from @app asynchronously.
+ * Remove a @review written by the user, from @app asynchronously. Once
+ * the server accepted the removal, @review is removed from @app as well,
+ * as gs_odrs_provider_submit_review_async() adds a submitted review.
  *
  * Since: 48
  */
@@ -2371,7 +2381,7 @@ gs_odrs_provider_remove_review_async (GsOdrsProvider      *self,
 {
 	g_autofree gchar *uri = NULL;
 	uri = g_strdup_printf ("%s/remove", self->review_server);
-	gs_odrs_provider_vote_async (self, review, uri, cancellable, callback, user_data);
+	gs_odrs_provider_vote_async (self, app, review, uri, cancellable, callback, user_data);
 }
 
 /**

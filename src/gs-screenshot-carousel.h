@@ -8,8 +8,8 @@
 
 #pragma once
 
+#include <appstream.h>
 #include <gtk/gtk.h>
-#include "gs-app.h"
 
 G_BEGIN_DECLS
 
@@ -19,7 +19,8 @@ G_DECLARE_FINAL_TYPE (GsScreenshotCarousel, gs_screenshot_carousel, GS, SCREENSH
 
 GsScreenshotCarousel	*gs_screenshot_carousel_new	(void);
 void			 gs_screenshot_carousel_load_screenshots	(GsScreenshotCarousel *self,
-									 GsApp                *app,
+									 GPtrArray            *screenshots,
+									 AsComponentKind       kind,
 									 gboolean              is_online,
 									 GCancellable         *cancellable);
 gboolean		 gs_screenshot_carousel_get_has_screenshots	(GsScreenshotCarousel *self);

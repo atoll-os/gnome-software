@@ -12,10 +12,10 @@
 
 /**
  * SECTION:gs-screenshot-carousel
- * @short_description: A carousel presenting the screenshots of a #GsApp
+ * @short_description: A carousel presenting the screenshots of an app
  *
- * #GsScreenshotCarousel loads screenshots from a #GsApp and present them to the
- * users.
+ * #GsScreenshotCarousel loads the screenshots of an app and present them to
+ * the users.
  *
  * If the carousel doesn't have any screenshot to display, an empty state
  * fallback will be presented, and it will be considered to have screenshots as
@@ -188,11 +188,12 @@ get_screenshots_key (GPtrArray *screenshots,
 /**
  * gs_screenshot_carousel_load_screenshots:
  * @self: a #GsScreenshotCarousel
- * @app: app to load the screenshots for
+ * @screenshots: (element-type AsScreenshot): the screenshots of the app
+ * @kind: the kind of the app, which decides whether the fallback is shown
  * @is_online: %TRUE if the network is expected to work to load screenshots, %FALSE otherwise
  *
- * Clear the existing set of screenshot images, and load the
- * screenshots for @app instead. Display them, or display a
+ * Clear the existing set of screenshot images, and load
+ * @screenshots instead. Display them, or display a
  * fallback if no screenshots could be loaded (and the fallback
  * is enabled). If the same screenshots are shown already, they
  * are kept.
@@ -204,9 +205,12 @@ get_screenshots_key (GPtrArray *screenshots,
  * Since: 41
  */
 void
-gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self, GsApp *app, gboolean is_online, GCancellable *cancellable)
+gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self,
+					 GPtrArray            *screenshots,
+					 AsComponentKind       kind,
+					 gboolean              is_online,
+					 GCancellable         *cancellable)
 {
-	GPtrArray *screenshots;
 	g_autoptr(GPtrArray) screenshots_sorted = NULL;
 	gboolean allow_fallback;
 	guint num_screenshots_loaded = 0;
@@ -214,11 +218,10 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self, GsApp *app,
 	g_autofree gchar *key = NULL;
 
 	g_return_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self));
-	g_return_if_fail (GS_IS_APP (app));
+	g_return_if_fail (screenshots != NULL);
 
 	/* fallback warning */
-	screenshots = gs_app_get_screenshots (app);
-	switch (gs_app_get_kind (app)) {
+	switch (kind) {
 	case AS_COMPONENT_KIND_GENERIC:
 	case AS_COMPONENT_KIND_CODEC:
 	case AS_COMPONENT_KIND_ADDON:

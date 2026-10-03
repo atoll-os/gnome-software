@@ -20,6 +20,7 @@ struct _GsReposSection
 	GtkListBox		*list;
 	gchar			*sort_key;
 	gboolean		 always_allow_enable_disable;
+	gboolean		 allow_remove;
 	gboolean		 related_loaded;
 };
 
@@ -189,9 +190,10 @@ gs_repos_section_init (GsReposSection *self)
 /*
  * gs_repos_section_new:
  * @always_allow_enable_disable: always allow enable/disable of the repos in this section
+ * @allow_remove: whether the repos in this section may be removed at all
  *
- * Creates a new #GsReposSection. @always_allow_enable_disable is passed to each
- * #GsRepoRow.
+ * Creates a new #GsReposSection. @always_allow_enable_disable and @allow_remove
+ * are passed to each #GsRepoRow.
  *
  * The @always_allow_enable_disable, when %TRUE, means that every repo in this section
  * can be enabled/disabled by the user, if supported by the related plugin, regardless
@@ -200,13 +202,15 @@ gs_repos_section_init (GsReposSection *self)
  * Returns: (transfer full): a newly created #GsReposSection
  */
 GtkWidget *
-gs_repos_section_new (gboolean always_allow_enable_disable)
+gs_repos_section_new (gboolean always_allow_enable_disable,
+		      gboolean allow_remove)
 {
 	GsReposSection *self;
 
 	self = g_object_new (GS_TYPE_REPOS_SECTION, NULL);
 
 	self->always_allow_enable_disable = always_allow_enable_disable;
+	self->allow_remove = allow_remove;
 
 	return GTK_WIDGET (self);
 }
@@ -226,7 +230,7 @@ gs_repos_section_add_repo (GsReposSection *self,
 	if (!self->sort_key)
 		self->sort_key = g_strdup (gs_app_get_metadata_item (repo, "GnomeSoftware::SortKey"));
 
-	row = gs_repo_row_new (repo, self->always_allow_enable_disable);
+	row = gs_repo_row_new (repo, self->always_allow_enable_disable, self->allow_remove);
 	g_object_bind_property (self, "related-loaded",
 				row, "related-loaded",
 				G_BINDING_SYNC_CREATE);

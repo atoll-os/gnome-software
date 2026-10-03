@@ -111,11 +111,9 @@ review_action_completed_cb (GObject      *source_object,
 		break;
 	case GS_REVIEW_ACTION_REMOVE:
 		success = gs_odrs_provider_remove_review_finish (odrs_provider, result, &local_error);
-		/* update the local app */
-		if (success) {
-			gs_app_remove_review (data->dialog->app, gs_review_row_get_review (data->row));
+		/* the provider removed the review from the app */
+		if (success)
 			refresh_reviews (data->dialog);
-		}
 		break;
 	default:
 		g_assert_not_reached ();

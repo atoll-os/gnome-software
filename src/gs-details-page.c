@@ -1032,7 +1032,10 @@ gs_details_page_refresh_screenshots (GsDetailsPage *self)
 		gboolean is_online = gs_plugin_loader_get_network_available (self->plugin_loader);
 		gboolean has_screenshots;
 
-		gs_screenshot_carousel_load_screenshots (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel), self->app, is_online, NULL);
+		gs_screenshot_carousel_load_screenshots (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel),
+							 gs_app_get_screenshots (self->app),
+							 gs_app_get_kind (self->app),
+							 is_online, NULL);
 		has_screenshots = gs_screenshot_carousel_get_has_screenshots (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel));
 		gtk_widget_set_visible (self->screenshot_carousel, has_screenshots);
 	} else {
@@ -2851,11 +2854,15 @@ gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 	case GS_APP_STATE_PENDING_INSTALL:
 		#ifdef ENABLE_DKMS
 		if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NEEDS_REBOOT) &&
-		    (g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-akmods-key"), "True") == 0 ||
-		     g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-dkms-key"), "True") == 0) &&
 		    !gs_app_get_mok_key_pending (self->app)) {
-			gs_dkms_dialog_run (GTK_WIDGET (self), self->app);
-			return;
+			if (g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-dkms-key"), "True") == 0) {
+				gs_dkms_dialog_run (GTK_WIDGET (self), GS_DKMS_KEY_KIND_DKMS);
+				return;
+			}
+			if (g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-akmods-key"), "True") == 0) {
+				gs_dkms_dialog_run (GTK_WIDGET (self), GS_DKMS_KEY_KIND_AKMODS);
+				return;
+			}
 		}
 		#endif
 	/* falls through */
