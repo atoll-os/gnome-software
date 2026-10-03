@@ -3524,12 +3524,6 @@ gs_details_page_init (GsDetailsPage *self)
 				 G_CALLBACK (scrolledwindow_details_value_changed_cb), self, 0);
 }
 
-GsDetailsPage *
-gs_details_page_new (void)
-{
-	return GS_DETAILS_PAGE (g_object_new (GS_TYPE_DETAILS_PAGE, NULL));
-}
-
 /**
  * gs_details_page_get_odrs_provider:
  * @self: a #GsDetailsPage

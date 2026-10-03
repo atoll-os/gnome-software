@@ -21,7 +21,6 @@ struct _GsReviewHistogramClass
 	GtkWidgetClass	 parent_class;
 };
 
-GtkWidget	*gs_review_histogram_new			(void);
 
 void		 gs_review_histogram_set_ratings		(GsReviewHistogram *histogram,
 								 gint rating_percent,

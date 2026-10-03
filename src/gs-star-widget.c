@@ -382,11 +382,3 @@ gs_star_widget_class_init (GsStarWidgetClass *klass)
 	gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 	gtk_widget_class_bind_template_child_private (widget_class, GsStarWidget, box1);
 }
-
-GtkWidget *
-gs_star_widget_new (void)
-{
-	GsStarWidget *star;
-	star = g_object_new (GS_TYPE_STAR_WIDGET, NULL);
-	return GTK_WIDGET (star);
-}

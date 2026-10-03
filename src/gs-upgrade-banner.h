@@ -32,7 +32,6 @@ struct _GsUpgradeBannerClass
 	void		(*cancel_clicked)	(GsUpgradeBanner	*self);
 };
 
-GtkWidget	*gs_upgrade_banner_new			(void);
 void		 gs_upgrade_banner_set_app		(GsUpgradeBanner	*self,
 							 GsApp			*app);
 GsApp		*gs_upgrade_banner_get_app		(GsUpgradeBanner	*self);

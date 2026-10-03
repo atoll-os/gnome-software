@@ -17,7 +17,6 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsScreenshotCarousel, gs_screenshot_carousel, GS, SCREENSHOT_CAROUSEL, GtkWidget)
 
-GsScreenshotCarousel	*gs_screenshot_carousel_new	(void);
 void			 gs_screenshot_carousel_load_screenshots	(GsScreenshotCarousel *self,
 									 GPtrArray            *screenshots,
 									 AsComponentKind       kind,

@@ -17,7 +17,6 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsSearchPage, gs_search_page, GS, SEARCH_PAGE, GsPage)
 
-GsSearchPage	*gs_search_page_new			(void);
 void		 gs_search_page_set_appid_to_show	(GsSearchPage		*self,
 							 const gchar		*appid);
 const gchar	*gs_search_page_get_text		(GsSearchPage		*self);

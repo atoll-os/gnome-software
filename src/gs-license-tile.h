@@ -23,7 +23,6 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsLicenseTile, gs_license_tile, GS, LICENSE_TILE, GtkWidget)
 
-GtkWidget	*gs_license_tile_new		(GsApp *app);
 
 GsApp		*gs_license_tile_get_app	(GsLicenseTile *self);
 void		 gs_license_tile_set_app	(GsLicenseTile *self,

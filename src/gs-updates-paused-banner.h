@@ -38,7 +38,6 @@ typedef enum {
 
 G_DECLARE_FINAL_TYPE (GsUpdatesPausedBanner, gs_updates_paused_banner, GS, UPDATES_PAUSED_BANNER, AdwBin)
 
-GtkWidget		*gs_updates_paused_banner_new			(void);
 
 void			 gs_updates_paused_banner_set_flags		(GsUpdatesPausedBanner      *self,
 									 GsUpdatesPausedBannerFlags  flags);

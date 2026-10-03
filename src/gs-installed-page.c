@@ -835,14 +835,6 @@ gs_installed_page_set_is_narrow (GsInstalledPage *self, gboolean is_narrow)
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_IS_NARROW]);
 }
 
-GsInstalledPage *
-gs_installed_page_new (void)
-{
-	GsInstalledPage *self;
-	self = g_object_new (GS_TYPE_INSTALLED_PAGE, NULL);
-	return GS_INSTALLED_PAGE (self);
-}
-
 #ifdef ENABLE_UI_TRACE
 static void
 gs_installed_page_describe_section_ui (JsonBuilder *builder,

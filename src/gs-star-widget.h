@@ -26,7 +26,6 @@ struct _GsStarWidgetClass
 	void			(*rating_changed)		(GsStarWidget	*star);
 };
 
-GtkWidget	*gs_star_widget_new			(void);
 gint		 gs_star_widget_get_rating		(GsStarWidget	*star);
 void		 gs_star_widget_set_rating		(GsStarWidget	*star,
 							 gint		 rating);
