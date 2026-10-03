@@ -46,7 +46,6 @@ struct _GsApplication {
 	AdwApplication	 parent;
 	GCancellable	*cancellable;
 	GsPluginLoader	*plugin_loader;
-	gint		 pending_apps;
 	GtkWindow	*main_window;
 	GsShell		*shell;
 	GsUpdateMonitor *update_monitor;

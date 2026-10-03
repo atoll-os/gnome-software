@@ -32,7 +32,6 @@ typedef enum {
 GsUpdatesSection	*gs_updates_section_new			(GsUpdatesSectionKind	 kind,
 								 GsPluginLoader		*plugin_loader,
 								 GsPage			*page);
-GsAppList		*gs_updates_section_get_list		(GsUpdatesSection	*self);
 void			 gs_updates_section_set_keys		(GsUpdatesSection	*self,
 								 GRefString		**keys,
 								 GsApp			**apps,

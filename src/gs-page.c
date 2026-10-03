@@ -855,30 +855,6 @@ gs_page_is_active_and_focused (GsPage *self)
 }
 
 /**
- * gs_page_get_title:
- * @page: a #GsPage
- *
- * Get the value of #GsPage:title.
- *
- * Returns: (nullable): human readable title for the page, or %NULL if one isn’t set
- *
- * Since: 40
- */
-const gchar *
-gs_page_get_title (GsPage *page)
-{
-	g_auto(GValue) value = G_VALUE_INIT;
-
-	g_return_val_if_fail (GS_IS_PAGE (page), NULL);
-
-	/* The property is typically overridden by subclasses; the
-	 * implementation in #GsPage itself is just a placeholder. */
-	g_object_get_property (G_OBJECT (page), "title", &value);
-
-	return g_value_get_string (&value);
-}
-
-/**
  * gs_page_get_counter:
  * @page: a #GsPage
  *

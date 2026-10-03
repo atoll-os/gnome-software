@@ -68,7 +68,6 @@ gboolean	 gs_page_setup				(GsPage		*page,
 gboolean	 gs_page_is_active			(GsPage		*page);
 gboolean	 gs_page_is_active_and_focused		(GsPage		*self);
 
-const gchar	*gs_page_get_title			(GsPage		*page);
 guint		 gs_page_get_counter			(GsPage		*page);
 GtkAdjustment	*gs_page_get_vadjustment		(GsPage		*page);
 GsAppQueryLicenseType gs_page_get_query_license_type	(GsPage		*self);

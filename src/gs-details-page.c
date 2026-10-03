@@ -50,9 +50,6 @@
 #include "gs-dkms-dialog.h"
 #endif
 
-/* the number of reviews to show before clicking the 'More Reviews' button */
-#define SHOW_NR_REVIEWS_INITIAL		4
-
 /* How many other developer apps can be shown; should be divisible by 3 and 2,
    to catch full width and smaller width without bottom gap */
 #define N_DEVELOPER_APPS 18
@@ -124,7 +121,6 @@ struct _GsDetailsPage
 	GsApp			*app;
 	GsApp			*app_local_file;
 	GsShell			*shell;
-	gboolean		 show_all_reviews;
 	GSettings		*settings;
 	GsOdrsProvider		*odrs_provider;  /* (nullable) (owned), NULL if reviews are disabled */
 	GAppInfoMonitor		*app_info_monitor; /* (owned) */
@@ -2191,9 +2187,6 @@ _set_app (GsDetailsPage *self, GsApp *app)
 {
 	if (self->app == app)
 		return;
-
-	/* do not show all the reviews by default */
-	self->show_all_reviews = FALSE;
 
 	/* save app; the developer's apps are shown without it */
 	g_set_object (&self->app, app);

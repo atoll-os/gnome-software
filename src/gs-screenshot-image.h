@@ -28,7 +28,6 @@ G_DECLARE_FINAL_TYPE (GsScreenshotImage, gs_screenshot_image, GS, SCREENSHOT_IMA
 
 GtkWidget	*gs_screenshot_image_new		(SoupSession		*session);
 
-AsScreenshot	*gs_screenshot_image_get_screenshot	(GsScreenshotImage	*ssimg);
 void		 gs_screenshot_image_set_screenshot	(GsScreenshotImage	*ssimg,
 							 AsScreenshot		*screenshot);
 void		 gs_screenshot_image_set_size		(GsScreenshotImage	*ssimg,

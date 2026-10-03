@@ -89,12 +89,6 @@ typedef enum {
 
 static GParamSpec *obj_props[PROP_COUNTER + 1] = { NULL, };
 
-GsAppList *
-gs_updates_section_get_list (GsUpdatesSection *self)
-{
-	return self->list;
-}
-
 static gboolean
 _listbox_keynav_failed_cb (GsUpdatesSection *self, GtkDirectionType direction, GtkListBox *listbox)
 {

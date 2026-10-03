@@ -286,12 +286,6 @@ line_end (JsonBuilder *builder)
 	g_object_unref (builder);
 }
 
-gboolean
-gs_ui_trace_is_active (void)
-{
-	return trace != NULL;
-}
-
 void
 gs_ui_trace_event (const gchar *event,
                    const gchar *detail)

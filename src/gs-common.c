@@ -350,18 +350,6 @@ gs_app_notify_unavailable (GsApp     *app,
 	adw_dialog_present (dialog, parent);
 }
 
-gboolean
-gs_utils_is_current_desktop (const gchar *name)
-{
-	const gchar *tmp;
-	g_auto(GStrv) names = NULL;
-	tmp = g_getenv ("XDG_CURRENT_DESKTOP");
-	if (tmp == NULL)
-		return FALSE;
-	names = g_strsplit (tmp, ":", -1);
-	return g_strv_contains ((const gchar * const *) names, name);
-}
-
 static void
 gs_utils_widget_css_parsing_error_cb (GtkCssProvider *provider,
 				      GtkCssSection *section,
@@ -746,50 +734,6 @@ gs_utils_ask_user_accepts (GtkWidget *parent,
 }
 
 /**
- * gs_utils_get_error_value:
- * @error: A GError
- *
- * Gets the machine-readable value stored in the error message.
- * The machine readable string is after the first "@", e.g.
- * message = "Requires authentication with @aaa"
- *
- * Returns: a string, or %NULL
- */
-const gchar *
-gs_utils_get_error_value (const GError *error)
-{
-	gchar *str;
-	if (error == NULL)
-		return NULL;
-	str = g_strstr_len (error->message, -1, "@");
-	if (str == NULL)
-		return NULL;
-	return (const gchar *) str + 1;
-}
-
-/**
- * gs_utils_build_unique_id_kind:
- * @kind: A #AsComponentKind
- * @id: An application ID
- *
- * Converts the ID valid into a wildcard unique ID of a specific kind.
- * If @id is already a unique ID, then it is returned unchanged.
- *
- * Returns: (transfer full): a unique ID, or %NULL
- */
-gchar *
-gs_utils_build_unique_id_kind (AsComponentKind kind, const gchar *id)
-{
-	if (as_utils_data_id_valid (id))
-		return g_strdup (id);
-	return gs_utils_build_unique_id (AS_COMPONENT_SCOPE_UNKNOWN,
-					 AS_BUNDLE_KIND_UNKNOWN,
-					 NULL,
-					 id,
-					 NULL);
-}
-
-/**
  * gs_utils_list_has_component_fuzzy:
  * @list: A #GsAppList
  * @app: A #GsApp
@@ -835,133 +779,6 @@ gs_utils_list_has_component_fuzzy (GsAppList *list, GsApp *app)
 		}
 	}
 	return FALSE;
-}
-
-/* A group of apps which all share the same @id or @name (whichever the
- * group belongs to). Only the fact of whether the group’s apps’ origin
- * hostnames vary is kept, not the hostnames themselves: if there are 2 or
- * more distinct hostnames anywhere in the group, then for *every* app in
- * the group there exists some other app in the group with a different
- * hostname (pigeonhole), which is exactly the condition
- * gs_utils_list_has_component_fuzzy() looks for. This lets a whole group
- * be resolved to a single boolean while it’s built, in one pass. */
-typedef struct {
-	const gchar	*first_hostname;  /* (nullable) (not owned) */
-	gboolean	 initialized;
-	gboolean	 has_variation;
-} GsAppFuzzyGroup;
-
-struct _GsAppFuzzyIndex {
-	GHashTable	*id_groups;    /* (owned) gchar* (not owned) -> GsAppFuzzyGroup* (owned) */
-	GHashTable	*name_groups;  /* (owned) gchar* (not owned) -> GsAppFuzzyGroup* (owned) */
-	GsAppFuzzyGroup	 null_id_group;
-	GsAppFuzzyGroup	 null_name_group;
-};
-
-static GsAppFuzzyGroup *
-gs_app_fuzzy_index_get_group (GHashTable *groups, GsAppFuzzyGroup *null_group, const gchar *key)
-{
-	GsAppFuzzyGroup *group;
-
-	if (key == NULL)
-		return null_group;
-
-	group = g_hash_table_lookup (groups, key);
-	if (group == NULL) {
-		group = g_new0 (GsAppFuzzyGroup, 1);
-		g_hash_table_insert (groups, (gpointer) key, group);
-	}
-	return group;
-}
-
-static void
-gs_app_fuzzy_group_add (GsAppFuzzyGroup *group, const gchar *hostname)
-{
-	if (!group->initialized) {
-		group->first_hostname = hostname;
-		group->initialized = TRUE;
-		return;
-	}
-
-	if (group->has_variation)
-		return;
-
-	if (g_strcmp0 (group->first_hostname, hostname) != 0)
-		group->has_variation = TRUE;
-}
-
-/**
- * gs_app_fuzzy_index_new:
- * @list: A #GsAppList
- *
- * Builds an index over @list which can answer the same question as
- * gs_utils_list_has_component_fuzzy() for any app in @list, in O(1)
- * amortised time per app once built. Building the index is O(n).
- *
- * @list must outlive the returned index, and must not be modified while the
- * index is in use.
- *
- * Returns: (transfer full): a new #GsAppFuzzyIndex
- */
-GsAppFuzzyIndex *
-gs_app_fuzzy_index_new (GsAppList *list)
-{
-	GsAppFuzzyIndex *index = g_new0 (GsAppFuzzyIndex, 1);
-
-	index->id_groups = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, g_free);
-	index->name_groups = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, g_free);
-
-	for (guint i = 0; i < gs_app_list_length (list); i++) {
-		GsApp *app = gs_app_list_index (list, i);
-		const gchar *id = gs_app_get_id (app);
-		const gchar *name = gs_app_get_name (app);
-		const gchar *hostname = gs_app_get_origin_hostname (app);
-		GsAppFuzzyGroup *id_group = gs_app_fuzzy_index_get_group (index->id_groups, &index->null_id_group, id);
-		GsAppFuzzyGroup *name_group = gs_app_fuzzy_index_get_group (index->name_groups, &index->null_name_group, name);
-
-		gs_app_fuzzy_group_add (id_group, hostname);
-		gs_app_fuzzy_group_add (name_group, hostname);
-	}
-
-	return index;
-}
-
-/**
- * gs_app_fuzzy_index_has_match:
- * @index: A #GsAppFuzzyIndex built from a #GsAppList containing @app
- * @app: A #GsApp
- *
- * Equivalent to gs_utils_list_has_component_fuzzy() called with @app and the
- * list @index was built from, but O(1) amortised instead of O(n).
- *
- * Returns: %TRUE if the app is visually the “same” as another app in the
- *   list @index was built from
- */
-gboolean
-gs_app_fuzzy_index_has_match (GsAppFuzzyIndex *index, GsApp *app)
-{
-	const gchar *id = gs_app_get_id (app);
-	const gchar *name = gs_app_get_name (app);
-	GsAppFuzzyGroup *id_group = gs_app_fuzzy_index_get_group (index->id_groups, &index->null_id_group, id);
-	GsAppFuzzyGroup *name_group = gs_app_fuzzy_index_get_group (index->name_groups, &index->null_name_group, name);
-
-	return id_group->has_variation || name_group->has_variation;
-}
-
-/**
- * gs_app_fuzzy_index_free:
- * @index: (transfer full) (nullable): A #GsAppFuzzyIndex
- *
- * Frees @index.
- */
-void
-gs_app_fuzzy_index_free (GsAppFuzzyIndex *index)
-{
-	if (index == NULL)
-		return;
-	g_hash_table_unref (index->id_groups);
-	g_hash_table_unref (index->name_groups);
-	g_free (index);
 }
 
 /**

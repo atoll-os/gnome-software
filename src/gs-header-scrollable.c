@@ -529,23 +529,6 @@ gs_header_scrollable_new (void)
 }
 
 /**
- * gs_header_scrollable_get_header:
- * @self: a #GsHeaderScrollable
- *
- * Get the value of #GsHeaderScrollable:header.
- *
- * Returns: (nullable) (transfer none): the header
- * Since: 51
- */
-GtkWidget *
-gs_header_scrollable_get_header (GsHeaderScrollable *self)
-{
-	g_return_val_if_fail (GS_IS_HEADER_SCROLLABLE (self), NULL);
-
-	return self->header;
-}
-
-/**
  * gs_header_scrollable_set_header:
  * @self: a #GsHeaderScrollable
  * @header: (nullable) (transfer none): the new header
@@ -572,23 +555,6 @@ gs_header_scrollable_set_header (GsHeaderScrollable *self,
 	}
 
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_HEADER]);
-}
-
-/**
- * gs_header_scrollable_get_child:
- * @self: a #GsHeaderScrollable
- *
- * Get the value of #GsHeaderScrollable:child.
- *
- * Returns: (nullable) (transfer none): the child
- * Since: 51
- */
-GtkWidget *
-gs_header_scrollable_get_child (GsHeaderScrollable *self)
-{
-	g_return_val_if_fail (GS_IS_HEADER_SCROLLABLE (self), NULL);
-
-	return self->child;
 }
 
 /**
