@@ -165,7 +165,6 @@ typedef struct
 	guint64			 install_date;
 	guint64			 release_date;
 	guint64			 kudos;
-	gboolean		 to_be_installed;
 	GsAppQuirk		 quirk;
 	gboolean		 license_is_free;
 	GsApp			*runtime;
@@ -5144,49 +5143,6 @@ gs_app_get_kudos_percentage (GsApp *app)
 		percentage += 20;
 
 	return MIN (percentage, 100);
-}
-
-/**
- * gs_app_get_to_be_installed:
- * @app: a #GsApp
- *
- * Gets if the application is queued for installation.
- *
- * This is only set for addons when the user has selected some addons to be
- * installed before installing the main application.
- * Plugins should check all the addons for this property when installing
- * main applications so that the chosen set of addons is also installed at the
- * same time. This is never set when applications do not have addons.
- *
- * Returns: %TRUE for success
- *
- * Since: 3.22
- **/
-gboolean
-gs_app_get_to_be_installed (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-
-	return priv->to_be_installed;
-}
-
-/**
- * gs_app_set_to_be_installed:
- * @app: a #GsApp
- * @to_be_installed: if the app is due to be installed
- *
- * Sets if the application is queued for installation.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_to_be_installed (GsApp *app, gboolean to_be_installed)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_if_fail (GS_IS_APP (app));
-
-	priv->to_be_installed = to_be_installed;
 }
 
 /**

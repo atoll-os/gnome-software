@@ -1519,14 +1519,13 @@ gs_plugin_flatpak_update_apps_finish (GsPlugin      *plugin,
 }
 
 static void
-gs_flatpak_cover_addons_in_transaction (GsPluginFlatpak       *plugin,
-                                        FlatpakTransaction    *transaction,
-                                        GsApp                 *parent_app,
-                                        GsAppState             state,
-                                        gboolean               interactive,
-                                        GMainContext          *callback_context,
-                                        GsPluginEventCallback  event_callback,
-                                        void                  *event_user_data)
+gs_flatpak_uninstall_addons_in_transaction (GsPluginFlatpak       *plugin,
+                                            FlatpakTransaction    *transaction,
+                                            GsApp                 *parent_app,
+                                            gboolean               interactive,
+                                            GMainContext          *callback_context,
+                                            GsPluginEventCallback  event_callback,
+                                            void                  *event_user_data)
 {
 	g_autoptr(GsAppList) addons = NULL;
 	g_autoptr(GString) errors = NULL;
@@ -1542,26 +1541,12 @@ gs_flatpak_cover_addons_in_transaction (GsPluginFlatpak       *plugin,
 		GsApp *addon = gs_app_list_index (addons, ii);
 		g_autoptr(GError) local_error = NULL;
 
-		if (state == GS_APP_STATE_INSTALLING && gs_app_get_to_be_installed (addon)) {
-			g_autofree gchar *ref = NULL;
-
-			ref = gs_flatpak_app_get_ref_display (addon);
-			if (flatpak_transaction_add_install (transaction, gs_app_get_origin (addon), ref, NULL, &local_error)) {
-				gs_app_set_state (addon, state);
-			} else {
-				if (errors)
-					g_string_append_c (errors, '\n');
-				else
-					errors = g_string_new (NULL);
-				g_string_append_printf (errors, _("Failed to add to install for addon ‘%s’: %s"),
-					gs_app_get_name (addon), local_error->message);
-			}
-		} else if (state == GS_APP_STATE_REMOVING && gs_app_get_state (addon) == GS_APP_STATE_INSTALLED) {
+		if (gs_app_get_state (addon) == GS_APP_STATE_INSTALLED) {
 			g_autofree gchar *ref = NULL;
 
 			ref = gs_flatpak_app_get_ref_display (addon);
 			if (flatpak_transaction_add_uninstall (transaction, ref, &local_error)) {
-				gs_app_set_state (addon, state);
+				gs_app_set_state (addon, GS_APP_STATE_REMOVING);
 			} else {
 				if (errors)
 					g_string_append_c (errors, '\n');
@@ -1776,10 +1761,10 @@ uninstall_apps_thread_cb (GTask        *task,
 				continue;
 			}
 
-			gs_flatpak_cover_addons_in_transaction (self, transaction, app, GS_APP_STATE_REMOVING, interactive,
-								g_task_get_context (task),
-								data->event_callback,
-								data->event_user_data);
+			gs_flatpak_uninstall_addons_in_transaction (self, transaction, app, interactive,
+								    g_task_get_context (task),
+								    data->event_callback,
+								    data->event_user_data);
 		}
 
 		/* run transaction */
@@ -2167,11 +2152,6 @@ install_apps_thread_cb (GTask        *task,
 
 				continue;
 			}
-
-			gs_flatpak_cover_addons_in_transaction (self, transaction, app, GS_APP_STATE_INSTALLING, interactive,
-								g_task_get_context (task),
-								data->event_callback,
-								data->event_user_data);
 		}
 
 		/* run transaction */

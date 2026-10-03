@@ -2863,33 +2863,6 @@ run_job_cb (GObject      *source_object,
 		return;
 	}
 
-	if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job) ||
-	    GS_IS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job)) {
-		GsAppList *apps = NULL;
-
-		if (GS_IS_PLUGIN_JOB_INSTALL_APPS (plugin_job))
-			apps = gs_plugin_job_install_apps_get_apps (GS_PLUGIN_JOB_INSTALL_APPS (plugin_job));
-		else
-			apps = gs_plugin_job_uninstall_apps_get_apps (GS_PLUGIN_JOB_UNINSTALL_APPS (plugin_job));
-
-		/* unstage the addons of the apps the operation was done on;
-		 * an app the plugin left queued for the network keeps them */
-		for (guint i = 0; i < gs_app_list_length (apps); i++) {
-			GsApp *app = gs_app_list_index (apps, i);
-			g_autoptr(GsAppList) addons = NULL;
-
-			if (gs_app_get_state (app) == GS_APP_STATE_QUEUED_FOR_INSTALL)
-				continue;
-
-			addons = gs_app_dup_addons (app);
-			for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++) {
-				GsApp *addon = gs_app_list_index (addons, j);
-				if (gs_app_get_to_be_installed (addon))
-					gs_app_set_to_be_installed (addon, FALSE);
-			}
-		}
-	}
-
 	g_task_return_boolean (task, TRUE);
 
 	/* after the caller has its result, which it should not wait for this */

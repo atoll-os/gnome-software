@@ -665,7 +665,6 @@ finish_install_apps_enable_repo_op (GTask  *task,
 		case GS_APP_STATE_UPDATABLE:
 		case GS_APP_STATE_QUEUED_FOR_INSTALL: {
 			GPtrArray *source_ids;
-			g_autoptr(GsAppList) addons = NULL;
 			g_autoptr(GPtrArray) array_package_ids = NULL;
 
 			source_ids = gs_app_get_source_ids (app);
@@ -690,10 +689,7 @@ finish_install_apps_enable_repo_op (GTask  *task,
 				continue;
 			}
 
-			addons = gs_app_dup_addons (app);
-			array_package_ids = app_list_get_package_ids (addons,
-								      gs_app_get_to_be_installed,
-								      TRUE);
+			array_package_ids = g_ptr_array_new_with_free_func (NULL);
 
 			for (guint j = 0; j < source_ids->len; j++) {
 				const gchar *package_id = g_ptr_array_index (source_ids, j);
@@ -727,11 +723,6 @@ finish_install_apps_enable_repo_op (GTask  *task,
 			g_ptr_array_extend_and_steal (overall_remote_package_ids,
 						      g_steal_pointer (&array_package_ids));
 
-			for (guint j = 0; addons != NULL && j < gs_app_list_length (addons); j++) {
-				GsApp *addon = gs_app_list_index (addons, j);
-				if (gs_app_get_to_be_installed (addon))
-					gs_app_list_add (data->remote_apps_to_install, addon);
-			}
 			gs_app_list_add (data->remote_apps_to_install, app);
 
 			break;

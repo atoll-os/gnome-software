@@ -493,9 +493,6 @@ void		 gs_app_remove_kudo		(GsApp		*app,
 gboolean	 gs_app_has_kudo		(GsApp		*app,
 						 GsAppKudo	 kudo);
 guint		 gs_app_get_kudos_percentage	(GsApp		*app);
-gboolean	 gs_app_get_to_be_installed	(GsApp		*app);
-void		 gs_app_set_to_be_installed	(GsApp		*app,
-						 gboolean	 to_be_installed);
 void		 gs_app_set_match_value		(GsApp		*app,
 						 guint		 match_value);
 guint		 gs_app_get_match_value		(GsApp		*app);
