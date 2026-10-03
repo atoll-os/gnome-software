@@ -941,7 +941,7 @@ and `main`) ends the gesture on a stop event without adding its delta, and
 doesn't read `gdk_scroll_event_get_history()`. The swipe ends at about 8 %
 and snaps back.
 
-### The first scroll event is handled twice by the swipe tracker
+### Slow touchpad back swipe goes back when it should snap back: the first scroll event is handled twice
 
 Found: measured on the bench with an instrumented libadwaita 1.10.0. Fork
 issue: [#63](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/work_items/63).
