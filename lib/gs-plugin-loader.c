@@ -9,7 +9,6 @@
 
 #include "config.h"
 
-#include <locale.h>
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
 #include <appstream.h>
@@ -48,7 +47,6 @@ struct _GsPluginLoader
 
 	GPtrArray		*plugins;
 	GPtrArray		*locations;
-	gchar			*language;
 	gboolean		 plugin_dir_dirty;
 	GPtrArray		*file_monitors;
 
@@ -969,7 +967,6 @@ gs_plugin_loader_open_plugin (GsPluginLoader *plugin_loader,
 	g_signal_connect (plugin, "ask-untrusted",
 			  G_CALLBACK (gs_plugin_loader_ask_untrusted_cb),
 			  plugin_loader);
-	gs_plugin_set_language (plugin, plugin_loader->language);
 	gs_plugin_set_scale (plugin, gs_plugin_loader_get_scale (plugin_loader));
 	gs_plugin_set_network_monitor (plugin, plugin_loader->network_monitor);
 
@@ -1885,7 +1882,6 @@ gs_plugin_loader_finalize (GObject *object)
 
 	g_strfreev (plugin_loader->compatible_projects);
 	g_ptr_array_unref (plugin_loader->locations);
-	g_free (plugin_loader->language);
 	g_ptr_array_unref (plugin_loader->file_monitors);
 	g_hash_table_unref (plugin_loader->events_by_id);
 	g_hash_table_unref (plugin_loader->disallow_updates);
@@ -2075,7 +2071,6 @@ static void
 gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 {
 	const gchar *tmp;
-	gchar *match;
 	gchar **projects;
 	guint i;
 	g_autofree gchar *review_server = NULL;
@@ -2083,7 +2078,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	g_autoptr(GError) local_error = NULL;
 	const guint64 odrs_review_max_cache_age_secs = 237000;  /* 1 week */
 	const guint odrs_review_n_results_max = 50;
-	const gchar *locale;
 
 	plugin_loader->setup_complete_cancellable = g_cancellable_new ();
 	plugin_loader->scale = 1;
@@ -2154,16 +2148,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	plugin_loader->disallow_updates = g_hash_table_new (g_direct_hash, g_direct_equal);
 	plugin_loader->set_up_plugins = g_hash_table_new (g_direct_hash, g_direct_equal);
 	gs_plugin_loader_allow_updates_recheck (plugin_loader);
-
-	/* get the language from the locale (i.e. strip the territory, codeset
-	 * and modifier) */
-	locale = setlocale (LC_MESSAGES, NULL);
-	plugin_loader->language = g_strdup (locale);
-	match = strpbrk (plugin_loader->language, "._@");
-	if (match != NULL)
-		*match = '\0';
-
-	g_debug ("Using locale = %s, language = %s", locale, plugin_loader->language);
 
 	g_mutex_init (&plugin_loader->events_by_id_mutex);
 

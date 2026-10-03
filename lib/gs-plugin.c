@@ -54,7 +54,6 @@ typedef struct
 	GHashTable		*vfuncs;		/* string:pointer */
 	GMutex			 vfuncs_mutex;
 	gboolean		 enabled;
-	gchar			*language;		/* allow-none */
 	gchar			*name;
 	guint			 scale;
 	int			 cpu_priority;  /* a G_PRIORITY_* value */
@@ -219,7 +218,6 @@ gs_plugin_finalize (GObject *object)
 	if (priv->timer_id > 0)
 		g_source_remove (priv->timer_id);
 	g_free (priv->name);
-	g_free (priv->language);
 	if (priv->network_monitor != NULL)
 		g_object_unref (priv->network_monitor);
 	g_hash_table_unref (priv->cache);
@@ -432,44 +430,6 @@ gs_plugin_set_priority (GsPlugin *plugin, guint priority)
 {
 	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
 	priv->priority = priority;
-}
-
-/**
- * gs_plugin_get_language:
- * @plugin: a #GsPlugin
- *
- * Gets the user language from the locale. This is the first component of the
- * locale.
- *
- * Typically you should use the full locale rather than the language, as the
- * same language can be used quite differently in different territories.
- *
- * Returns: the language string, e.g. `fr`
- *
- * Since: 3.22
- **/
-const gchar *
-gs_plugin_get_language (GsPlugin *plugin)
-{
-	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
-	return priv->language;
-}
-
-/**
- * gs_plugin_set_language:
- * @plugin: a #GsPlugin
- * @language: a language string, e.g. "fr"
- *
- * Sets the plugin language.
- *
- * Since: 3.22
- **/
-void
-gs_plugin_set_language (GsPlugin *plugin, const gchar *language)
-{
-	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
-	g_free (priv->language);
-	priv->language = g_strdup (language);
 }
 
 /**
@@ -1495,39 +1455,6 @@ gs_plugin_cache_invalidate (GsPlugin *plugin)
 }
 
 /**
- * gs_plugin_list_cached:
- * @plugin: a #GsPlugin
- *
- * Lists all apps cached by the @plugin.
- *
- * Returns: (transfer full): a #GsAppList with all currently cached apps
- *
- * Since: 46
- **/
-GsAppList *
-gs_plugin_list_cached (GsPlugin *plugin)
-{
-	GsPluginPrivate *priv = gs_plugin_get_instance_private (plugin);
-	GsAppList *list = NULL;
-	GHashTableIter iter;
-	gpointer value = NULL;
-	g_autoptr(GMutexLocker) locker = NULL;
-
-	g_return_val_if_fail (GS_IS_PLUGIN (plugin), NULL);
-
-	locker = g_mutex_locker_new (&priv->cache_mutex);
-	list = gs_app_list_new ();
-
-	g_hash_table_iter_init (&iter, priv->cache);
-	while (g_hash_table_iter_next (&iter, NULL, &value)) {
-		GsApp *app = value;
-		gs_app_list_add (list, app);
-	}
-
-	return list;
-}
-
-/**
  * gs_plugin_report_event:
  * @plugin: a #GsPlugin
  * @event: a #GsPluginEvent
@@ -1613,106 +1540,6 @@ gs_plugin_error_to_string (GsPluginError error)
 	if (error == GS_PLUGIN_ERROR_TIMED_OUT)
 		return "timed-out";
 	return NULL;
-}
-
-/**
- * gs_plugin_refine_flags_to_string:
- * @refine_flags: some #GsPluginRefineFlags, e.g. %GS_PLUGIN_REFINE_FLAGS_INTERACTIVE
- *
- * Converts the refine flags to a string.
- *
- * Returns: a string
- * Since: 49
- */
-gchar *
-gs_plugin_refine_flags_to_string (GsPluginRefineFlags refine_flags)
-{
-	g_autoptr(GPtrArray) cstrs = g_ptr_array_new ();
-	if ((refine_flags & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0)
-		g_ptr_array_add (cstrs, (gpointer) "interactive");
-	if ((refine_flags & GS_PLUGIN_REFINE_FLAGS_ALLOW_PACKAGES) != 0)
-		g_ptr_array_add (cstrs, (gpointer) "allow-packages");
-	if ((refine_flags & GS_PLUGIN_REFINE_FLAGS_DISABLE_FILTERING) != 0)
-		g_ptr_array_add (cstrs, (gpointer) "disable-filtering");
-	if (cstrs->len == 0)
-		return g_strdup ("none");
-	g_ptr_array_add (cstrs, NULL);
-	return g_strjoinv (",", (gchar**) cstrs->pdata);
-}
-
-/**
- * gs_plugin_refine_require_flags_to_string:
- * @require_flags: some #GsPluginRefineRequireFlags, e.g. %GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE
- *
- * Converts the flags to a string.
- *
- * Returns: a string
- * Since: 49
- **/
-gchar *
-gs_plugin_refine_require_flags_to_string (GsPluginRefineRequireFlags require_flags)
-{
-	g_autoptr(GPtrArray) cstrs = g_ptr_array_new ();
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ID)
-		g_ptr_array_add (cstrs, (gpointer) "require-id");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_LICENSE)
-		g_ptr_array_add (cstrs, (gpointer) "require-license");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_URL)
-		g_ptr_array_add (cstrs, (gpointer) "require-url");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_DESCRIPTION)
-		g_ptr_array_add (cstrs, (gpointer) "require-description");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE)
-		g_ptr_array_add (cstrs, (gpointer) "require-size");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_RATING)
-		g_ptr_array_add (cstrs, (gpointer) "require-rating");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_VERSION)
-		g_ptr_array_add (cstrs, (gpointer) "require-version");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_HISTORY)
-		g_ptr_array_add (cstrs, (gpointer) "require-history");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION)
-		g_ptr_array_add (cstrs, (gpointer) "require-setup-action");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_DETAILS)
-		g_ptr_array_add (cstrs, (gpointer) "require-update-details");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN)
-		g_ptr_array_add (cstrs, (gpointer) "require-origin");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_RELATED)
-		g_ptr_array_add (cstrs, (gpointer) "require-related");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS)
-		g_ptr_array_add (cstrs, (gpointer) "require-addons");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPDATE_SEVERITY)
-		g_ptr_array_add (cstrs, (gpointer) "require-update-severity");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_UPGRADE_REMOVED)
-		g_ptr_array_add (cstrs, (gpointer) "require-upgrade-removed");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_PROVENANCE)
-		g_ptr_array_add (cstrs, (gpointer) "require-provenance");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS)
-		g_ptr_array_add (cstrs, (gpointer) "require-reviews");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEW_RATINGS)
-		g_ptr_array_add (cstrs, (gpointer) "require-review-ratings");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON)
-		g_ptr_array_add (cstrs, (gpointer) "require-icon");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_PERMISSIONS)
-		g_ptr_array_add (cstrs, (gpointer) "require-permissions");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_HOSTNAME)
-		g_ptr_array_add (cstrs, (gpointer) "require-origin-hostname");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN_UI)
-		g_ptr_array_add (cstrs, (gpointer) "require-origin-ui");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_RUNTIME)
-		g_ptr_array_add (cstrs, (gpointer) "require-runtime");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_SCREENSHOTS)
-		g_ptr_array_add (cstrs, (gpointer) "require-screenshots");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_CATEGORIES)
-		g_ptr_array_add (cstrs, (gpointer) "require-categories");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_PROJECT_GROUP)
-		g_ptr_array_add (cstrs, (gpointer) "require-project-group");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_DEVELOPER_NAME)
-		g_ptr_array_add (cstrs, (gpointer) "require-developer-name");
-	if (require_flags & GS_PLUGIN_REFINE_REQUIRE_FLAGS_KUDOS)
-		g_ptr_array_add (cstrs, (gpointer) "require-kudos");
-	if (cstrs->len == 0)
-		return g_strdup ("none");
-	g_ptr_array_add (cstrs, NULL);
-	return g_strjoinv (",", (gchar**) cstrs->pdata);
 }
 
 static void

@@ -33,12 +33,8 @@ void		 gs_plugin_set_order			(GsPlugin	*plugin,
 guint		 gs_plugin_get_priority			(GsPlugin	*plugin);
 void		 gs_plugin_set_priority			(GsPlugin	*plugin,
 							 guint		 priority);
-void		 gs_plugin_set_language			(GsPlugin	*plugin,
-							 const gchar	*language);
 GPtrArray	*gs_plugin_get_rules			(GsPlugin	*plugin,
 							 GsPluginRule	 rule);
-gchar		*gs_plugin_refine_flags_to_string	(GsPluginRefineFlags refine_flags);
-gchar		*gs_plugin_refine_require_flags_to_string	(GsPluginRefineRequireFlags require_flags);
 void		 gs_plugin_set_network_monitor		(GsPlugin		*plugin,
 							 GNetworkMonitor	*monitor);
 guint		 gs_plugin_get_change_serial		(void);
