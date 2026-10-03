@@ -2854,11 +2854,15 @@ gs_details_page_app_install_button_cb (GtkWidget *widget, GsDetailsPage *self)
 	case GS_APP_STATE_PENDING_INSTALL:
 		#ifdef ENABLE_DKMS
 		if (gs_app_has_quirk (self->app, GS_APP_QUIRK_NEEDS_REBOOT) &&
-		    (g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-akmods-key"), "True") == 0 ||
-		     g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-dkms-key"), "True") == 0) &&
 		    !gs_app_get_mok_key_pending (self->app)) {
-			gs_dkms_dialog_run (GTK_WIDGET (self), self->app);
-			return;
+			if (g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-dkms-key"), "True") == 0) {
+				gs_dkms_dialog_run (GTK_WIDGET (self), GS_DKMS_KEY_KIND_DKMS);
+				return;
+			}
+			if (g_strcmp0 (gs_app_get_metadata_item (self->app, "GnomeSoftware::requires-akmods-key"), "True") == 0) {
+				gs_dkms_dialog_run (GTK_WIDGET (self), GS_DKMS_KEY_KIND_AKMODS);
+				return;
+			}
 		}
 		#endif
 	/* falls through */
