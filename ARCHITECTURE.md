@@ -10,7 +10,8 @@ narrower goal than planned (section 13 says what each stage left), and
 kept to match the code. First written as a design against
 `wip/next` at 438252a59, before the point fixes for the Installed page
 flicker (B4) and the double spinner on the Updates page (B5); section 3
-says what those changed.
+says what those changed. [doc/store-views.md](doc/store-views.md) is a
+short guide for writing a page against the store.
 
 The design moves app state out of shared, mutable `GsApp` objects into one
 store owned by the main thread. Workers report what they found as messages;
@@ -1910,7 +1911,8 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   and when a plain `GListStore`).
 - **Size:** 2 days.
 - **Status:** the owner decided the open questions of 15.3: no rename,
-  no refreshing state, and the COPR builds carry the new core.
+  no refreshing state, and the COPR builds carry the new core. The guide
+  is [doc/store-views.md](doc/store-views.md).
 
 ### Summary
 
