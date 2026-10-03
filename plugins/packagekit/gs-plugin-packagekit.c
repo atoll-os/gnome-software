@@ -4725,11 +4725,8 @@ gs_plugin_packagekit_disable_repository_finish (GsPlugin      *plugin,
 typedef struct {
 	gpointer schedule_entry_handle;  /* (nullable) (owned) */
 
-	/* List of apps to download, and list of apps to notify of download
-	 * progress on. @download_list is a superset of @progress_list, and
-	 * may include extra dependencies. */
+	/* List of apps to download, which may include extra dependencies */
 	GsAppList *download_list;  /* (owned) */
-	GsAppList *progress_list;  /* (owned) */
 
 	/* The state of each of @download_list before it was set downloading,
 	 * or %NULL before the download started or if @set_downloading is
@@ -4751,7 +4748,6 @@ download_data_free (DownloadData *data)
 	g_assert (data->schedule_entry_handle == NULL);
 
 	g_clear_object (&data->download_list);
-	g_clear_object (&data->progress_list);
 	g_clear_pointer (&data->prior_states, g_array_unref);
 	g_clear_object (&data->helper);
 
@@ -4797,7 +4793,6 @@ gs_plugin_packagekit_download_async (GsPluginPackagekit    *self,
 
 	data = data_owned = g_new0 (DownloadData, 1);
 	data->download_list = gs_app_list_new ();
-	data->progress_list = g_object_ref (list);
 	data->interactive = interactive;
 	data->set_downloading = set_downloading;
 	data->event_callback = event_callback;
@@ -4960,7 +4955,6 @@ download_get_updates_cb (GObject      *source_object,
 		g_array_append_val (data->prior_states, state);
 		gs_app_set_state (app, GS_APP_STATE_DOWNLOADING);
 	}
-	gs_packagekit_helper_set_progress_list (data->helper, data->progress_list);
 
 	/* make 'download' operation always low priority, so other interactive
 	   operations get to run when a download is in progress */
@@ -4991,7 +4985,6 @@ download_update_packages_cb (GObject      *source_object,
 
 	results = pk_task_generic_finish (task_update, result, &local_error);
 
-	gs_app_list_override_progress (data->progress_list, GS_APP_PROGRESS_UNKNOWN);
 	if (results == NULL) {
 		if (local_error->domain == PK_CLIENT_ERROR) {
 			g_autoptr(GsPluginEvent) event = NULL;

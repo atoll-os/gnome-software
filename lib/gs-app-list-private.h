@@ -37,6 +37,5 @@ void		 gs_app_list_truncate		(GsAppList	*list,
 						 guint		 length);
 gboolean	 gs_app_list_has_flag		(GsAppList	*list,
 						 GsAppListFlags	 flag);
-guint		 gs_app_list_get_progress	(GsAppList	*list);
 
 G_END_DECLS

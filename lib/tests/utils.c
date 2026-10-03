@@ -1016,25 +1016,6 @@ gs_app_list_pending_dedupe_func (void)
 	g_assert_cmpuint (gs_app_list_length (list), ==, 20003);
 }
 
-/* The list's progress is the one set for the whole list: the list no longer
- * watches its apps, which notify nothing (gs_app_no_notify_func()) */
-static void
-gs_app_list_func (void)
-{
-	g_autoptr(GsAppList) list = gs_app_list_new ();
-	g_autoptr(GsApp) app1 = gs_app_new ("app1");
-
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
-	gs_app_list_add (list, app1);
-	gs_app_set_progress (app1, 75);
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
-
-	gs_app_list_override_progress (list, 40);
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, 40);
-	gs_app_list_override_progress (list, GS_APP_PROGRESS_UNKNOWN);
-	g_assert_cmpint (gs_app_list_get_progress (list), ==, GS_APP_PROGRESS_UNKNOWN);
-}
-
 static void
 gs_app_list_performance_func (void)
 {
@@ -1154,7 +1135,6 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/app/list{pending-dedupe}", gs_app_list_pending_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{provided-items}", gs_app_provided_items_func);
 	g_test_add_data_func ("/gnome-software/lib/app{thread}", debug, gs_app_thread_func);
-	g_test_add_func ("/gnome-software/lib/app{list}", gs_app_list_func);
 	g_test_add_func ("/gnome-software/lib/app{list-wildcard-dedupe}", gs_app_list_wildcard_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{list-add-list-dedupe}", gs_app_list_add_list_dedupe_func);
 	g_test_add_func ("/gnome-software/lib/app{list-performance}", gs_app_list_performance_func);

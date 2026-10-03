@@ -21,7 +21,6 @@ struct _GsPackagekitHelper {
 	GHashTable		*apps;  /* (not nullable) (owned) (element-type utf8 GsApp) */
 
 	GsApp			*progress_app;  /* (owned) (nullable) */
-	GsAppList		*progress_list;  /* (owned) (nullable) */
 	GsPlugin		*plugin;  /* (owned) (not nullable) */
 	gboolean		 allow_emit_updates_changed;
 };
@@ -80,8 +79,6 @@ gs_packagekit_helper_cb (PkProgress *progress, PkProgressType type, gpointer use
 		gint percentage = pk_progress_get_percentage (progress);
 		if (app != NULL && percentage >= 0 && percentage <= 100)
 			gs_app_set_progress (app, (guint) percentage);
-		if (self->progress_list != NULL && percentage >= 0 && percentage <= 100)
-			gs_app_list_override_progress (self->progress_list, (guint) percentage);
 	}
 
 	/* Only go from TRUE to FALSE - it doesn't make sense for a package
@@ -113,15 +110,6 @@ gs_packagekit_helper_set_progress_app (GsPackagekitHelper *self, GsApp *progress
 	g_return_if_fail (progress_app == NULL || GS_IS_APP (progress_app));
 
 	g_set_object (&self->progress_app, progress_app);
-}
-
-void
-gs_packagekit_helper_set_progress_list (GsPackagekitHelper *self, GsAppList *progress_list)
-{
-	g_return_if_fail (GS_IS_PACKAGEKIT_HELPER (self));
-	g_return_if_fail (progress_list == NULL || GS_IS_APP_LIST (progress_list));
-
-	g_set_object (&self->progress_list, progress_list);
 }
 
 /*
@@ -170,7 +158,6 @@ gs_packagekit_helper_finalize (GObject *object)
 
 	g_object_unref (self->plugin);
 	g_clear_object (&self->progress_app);
-	g_clear_object (&self->progress_list);
 	g_hash_table_unref (self->apps);
 
 	G_OBJECT_CLASS (gs_packagekit_helper_parent_class)->finalize (object);
