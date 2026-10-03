@@ -423,7 +423,12 @@ gs_query_view_get_result (GsQueryView *self)
 GsResultStatus
 gs_query_view_get_status (GsQueryView *self)
 {
+	const GsResultSet *result;
+
 	g_return_val_if_fail (GS_IS_QUERY_VIEW (self), GS_RESULT_STATUS_LOADING);
 
-	return gs_state_get_result_status (gs_store_get_state (self->store), self->key);
+	result = self->key != NULL ? gs_state_lookup_result (gs_store_get_state (self->store), self->key) : NULL;
+	if (result == NULL)
+		return GS_RESULT_STATUS_LOADING;
+	return gs_result_set_get_status (result);
 }

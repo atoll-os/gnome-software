@@ -600,25 +600,6 @@ gs_state_load_is_running (const GsState *state,
 }
 
 /**
- * gs_state_get_result_status:
- * @state: the state
- * @query: (nullable): a query's key
- *
- * Returns: what a view of @query's result set shows; a query without
- *   one is still to be loaded
- */
-GsResultStatus
-gs_state_get_result_status (const GsState *state,
-			    const gchar   *query)
-{
-	const GsResultSet *result = query != NULL ? gs_state_lookup_result (state, query) : NULL;
-
-	if (result == NULL)
-		return GS_RESULT_STATUS_LOADING;
-	return gs_result_set_get_status (result);
-}
-
-/**
  * gs_state_sum_gens:
  * @state: the state
  * @out_sum: (out caller-allocates): the sums
