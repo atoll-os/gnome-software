@@ -274,6 +274,7 @@ gs_plugin_func (void)
 	GsAppList *list_dup;
 	GsAppList *list_remove;
 	GsApp *app;
+	g_autoptr(GPtrArray) provides = NULL;
 
 	/* add a couple of duplicate IDs */
 	app = gs_app_new ("a");
@@ -327,7 +328,7 @@ gs_plugin_func (void)
 	gs_app_set_id (app, "e");
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 2);
-	gs_app_list_filter_duplicates (list_remove, GS_APP_LIST_FILTER_FLAG_NONE);
+	gs_app_list_filter_duplicates_full (list_remove, GS_APP_LIST_FILTER_FLAG_NONE, NULL);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 1);
 	g_object_unref (list_remove);
 
@@ -344,7 +345,7 @@ gs_plugin_func (void)
 	gs_app_set_id (app, "e");
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 3);
-	gs_app_list_filter_duplicates (list_remove, GS_APP_LIST_FILTER_FLAG_NONE);
+	gs_app_list_filter_duplicates_full (list_remove, GS_APP_LIST_FILTER_FLAG_NONE, NULL);
 	g_assert_cmpint (gs_app_list_length (list_remove), ==, 3);
 	g_object_unref (list_remove);
 
@@ -375,7 +376,7 @@ gs_plugin_func (void)
 	gs_app_set_priority (app, 50);
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list), ==, 3);
-	gs_app_list_filter_duplicates (list, GS_APP_LIST_FILTER_FLAG_KEY_ID);
+	gs_app_list_filter_duplicates_full (list, GS_APP_LIST_FILTER_FLAG_KEY_ID, NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==, "user/bar/*/e/*");
 	g_object_unref (list);
@@ -404,9 +405,9 @@ gs_plugin_func (void)
 	gs_app_set_priority (app, 50);
 	g_object_unref (app);
 	g_assert_cmpint (gs_app_list_length (list), ==, 3);
-	gs_app_list_filter_duplicates (list, GS_APP_LIST_FILTER_FLAG_KEY_ID |
-					     GS_APP_LIST_FILTER_FLAG_KEY_DEFAULT_SOURCE |
-					     GS_APP_LIST_FILTER_FLAG_KEY_VERSION);
+	gs_app_list_filter_duplicates_full (list, GS_APP_LIST_FILTER_FLAG_KEY_ID |
+						  GS_APP_LIST_FILTER_FLAG_KEY_DEFAULT_SOURCE |
+						  GS_APP_LIST_FILTER_FLAG_KEY_VERSION, NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==, "user/foo/repo-security/*/*");
 	g_object_unref (list);
@@ -425,9 +426,10 @@ gs_plugin_func (void)
 	gs_app_set_priority (app, 100);
 	gs_app_list_add (list, app);
 	g_object_unref (app);
-	gs_app_list_filter_duplicates (list,
-				       GS_APP_LIST_FILTER_FLAG_KEY_ID |
-				       GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED);
+	gs_app_list_filter_duplicates_full (list,
+					    GS_APP_LIST_FILTER_FLAG_KEY_ID |
+					    GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED,
+					    NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==, "user/foo/*/e/*");
 	g_object_unref (list);
@@ -440,14 +442,14 @@ gs_plugin_func (void)
 	gs_app_list_add (list, app);
 	g_object_unref (app);
 	app = gs_app_new ("org.gimp.GIMP");
-	gs_app_add_provided_item (app,
-				  AS_PROVIDED_KIND_ID,
-				  "gimp.desktop");
+	provides = g_ptr_array_new ();
+	g_ptr_array_add (provides, (gpointer) "gimp.desktop");
+	gs_app_add_provided_items (app, AS_PROVIDED_KIND_ID, provides);
 	gs_app_set_unique_id (app, "user/flathub/*/org.gimp.GIMP/*");
 	gs_app_set_priority (app, 100);
 	gs_app_list_add (list, app);
 	g_object_unref (app);
-	gs_app_list_filter_duplicates (list, GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES);
+	gs_app_list_filter_duplicates_full (list, GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES, NULL);
 	g_assert_cmpint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_unique_id (gs_app_list_index (list, 0)), ==,
 			 "user/flathub/*/org.gimp.GIMP/*");
@@ -1058,11 +1060,13 @@ static void
 gs_app_provided_items_func (void)
 {
 	g_autoptr(GsApp) app = gs_app_new ("test.desktop");
+	g_autoptr(GPtrArray) first = g_ptr_array_new ();
 	g_autoptr(GPtrArray) items = g_ptr_array_new ();
 	AsProvided *prov;
 	GPtrArray *result;
 
-	gs_app_add_provided_item (app, AS_PROVIDED_KIND_MEDIATYPE, "text/plain");
+	g_ptr_array_add (first, (gpointer) "text/plain");
+	gs_app_add_provided_items (app, AS_PROVIDED_KIND_MEDIATYPE, first);
 
 	g_ptr_array_add (items, (gpointer) "image/png");
 	g_ptr_array_add (items, (gpointer) "text/plain");

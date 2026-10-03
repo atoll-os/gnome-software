@@ -432,12 +432,11 @@ gs_plugins_flatpak_app_with_runtime_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_id (app), ==, "org.test.Chiron");
 	g_assert_cmpint (gs_app_get_kind (app), ==, AS_COMPONENT_KIND_DESKTOP_APP);
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
-	g_assert_cmpint ((gint64) gs_app_get_kudos (app), ==,
-			 GS_APP_KUDO_MY_LANGUAGE |
-			 GS_APP_KUDO_HAS_KEYWORDS |
-			 GS_APP_KUDO_HI_DPI_ICON |
-			 GS_APP_KUDO_SANDBOXED_SECURE |
-			 GS_APP_KUDO_SANDBOXED);
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_MY_LANGUAGE));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_HAS_KEYWORDS));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_HI_DPI_ICON));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_SANDBOXED_SECURE));
+	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_SANDBOXED));
 	g_assert_cmpstr (gs_app_get_origin_hostname (app), ==, "localhost");
 	g_assert_cmpstr (gs_app_get_version (app), ==, "1.2.3");
 	g_assert_cmpstr (gs_app_get_update_version (app), ==, NULL);

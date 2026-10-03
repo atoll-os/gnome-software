@@ -518,7 +518,7 @@ gs_app_list_merge_pending (GsAppList *list)
  *
  * Applications that have the application ID lazy-loaded will always be added
  * to the list, and to clean these up the plugin loader will also call the
- * gs_app_list_filter_duplicates() method when all plugins have run.
+ * gs_app_list_filter_duplicates_full() method when all plugins have run.
  *
  * Since: 3.22
  **/
@@ -910,29 +910,14 @@ dedupe_group_merge (GHashTable *groups,
 }
 
 /**
- * gs_app_list_filter_duplicates:
- * @list: A #GsAppList
- * @flags: a #GsAppListFilterFlags, e.g. GS_APP_LIST_FILTER_KEY_ID
- *
- * Filter any duplicate applications from the list.
- *
- * Since: 3.22
- **/
-void
-gs_app_list_filter_duplicates (GsAppList *list, GsAppListFilterFlags flags)
-{
-	gs_app_list_filter_duplicates_full (list, flags, NULL);
-}
-
-/**
  * gs_app_list_filter_duplicates_full:
  * @list: A #GsAppList
  * @flags: a #GsAppListFilterFlags, e.g. GS_APP_LIST_FILTER_KEY_ID
  * @groups: (nullable) (element-type GsApp GPtrArray): the duplicates
  *   of each kept app, updated
  *
- * Like gs_app_list_filter_duplicates(), and notes in @groups, for each
- * app kept, every app it was kept over and itself, in the order they
+ * Filters any duplicate applications from the list, and notes in
+ * @groups, if not %NULL, for each app kept, every app it was kept over and itself, in the order they
  * were met, in no particular order: an app kept → a #GPtrArray of
  * #GsApp. Filtering again with the same @groups, as after adding more
  * apps, merges the groups of the duplicates it removes into those of the

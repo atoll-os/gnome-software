@@ -439,9 +439,6 @@ void		 gs_app_remove_review		(GsApp		*app,
 GPtrArray	*gs_app_get_provided		(GsApp		*app);
 AsProvided	*gs_app_get_provided_for_kind	(GsApp		*app,
 						 AsProvidedKind kind);
-void		 gs_app_add_provided_item	(GsApp		*app,
-						 AsProvidedKind kind,
-						 const gchar	*item);
 GsSizeType	 gs_app_get_size_installed	(GsApp		*app,
 						 guint64	*size_bytes_out);
 void		 gs_app_set_size_installed	(GsApp		*app,
@@ -509,7 +506,6 @@ void		 gs_app_remove_kudo		(GsApp		*app,
 						 GsAppKudo	 kudo);
 gboolean	 gs_app_has_kudo		(GsApp		*app,
 						 GsAppKudo	 kudo);
-guint64		 gs_app_get_kudos		(GsApp		*app);
 guint		 gs_app_get_kudos_percentage	(GsApp		*app);
 gboolean	 gs_app_get_to_be_installed	(GsApp		*app);
 void		 gs_app_set_to_be_installed	(GsApp		*app,
@@ -552,8 +548,6 @@ void		gs_app_ensure_icons_downloaded	(GsApp		*app,
 						 GCancellable	*cancellable);
 
 GPtrArray	*gs_app_get_relations		(GsApp		*app);
-void		 gs_app_add_relation		(GsApp		*app,
-						 AsRelation	*relation);
 void		 gs_app_set_relations		(GsApp		*app,
 						 GPtrArray	*relations);
 

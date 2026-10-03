@@ -4022,36 +4022,13 @@ gs_app_get_provided_for_kind (GsApp *app, AsProvidedKind kind)
 }
 
 /**
- * gs_app_add_provided:
- * @app: a #GsApp
- * @kind: the kind of the provided item, e.g. %AS_PROVIDED_KIND_MEDIATYPE
- * @item: the item to add.
- *
- * Adds a provided items of the given kind to the application.
- *
- * Since: 40
- **/
-void
-gs_app_add_provided_item (GsApp *app, AsProvidedKind kind, const gchar *item)
-{
-	g_autoptr(GPtrArray) items = g_ptr_array_new ();
-
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (item != NULL);
-	g_return_if_fail (kind != AS_PROVIDED_KIND_UNKNOWN && kind < AS_PROVIDED_KIND_LAST);
-
-	g_ptr_array_add (items, (gpointer) item);
-	gs_app_add_provided_items (app, kind, items);
-}
-
-/**
  * gs_app_add_provided_items:
  * @app: a #GsApp
  * @kind: the kind of the provided items
  * @items: (element-type utf8): the items to add
  *
- * Like gs_app_add_provided_item(), but faster for many items, as it does not
- * look through all existing items for each of them.
+ * Adds provided items of the given kind to the application, without looking
+ * through all existing items for each of them.
  */
 void
 gs_app_add_provided_items (GsApp          *app,
@@ -5413,24 +5390,6 @@ gs_app_has_kudo (GsApp *app, GsAppKudo kudo)
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 	g_return_val_if_fail (GS_IS_APP (app), FALSE);
 	return (priv->kudos & kudo) > 0;
-}
-
-/**
- * gs_app_get_kudos:
- * @app: a #GsApp
- *
- * Gets all the kudos the application has been awarded.
- *
- * Returns: the kudos, as a bitfield
- *
- * Since: 3.22
- **/
-guint64
-gs_app_get_kudos (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), 0);
-	return priv->kudos;
 }
 
 /**
@@ -7071,33 +7030,6 @@ gs_app_get_relations (GsApp *app)
 
 	locker = g_mutex_locker_new (&priv->mutex);
 	return (priv->relations != NULL) ? g_ptr_array_ref (priv->relations) : NULL;
-}
-
-/**
- * gs_app_add_relation:
- * @app: a #GsApp
- * @relation: (transfer none) (not nullable): a new #AsRelation to add to the app
- *
- * Adds @relation to #GsApp:relations. @relation must have all its properties
- * set already.
- *
- * Since: 41
- */
-void
-gs_app_add_relation (GsApp      *app,
-                     AsRelation *relation)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (AS_IS_RELATION (relation));
-
-	locker = g_mutex_locker_new (&priv->mutex);
-
-	if (priv->relations == NULL)
-		priv->relations = g_ptr_array_new_with_free_func (g_object_unref);
-	g_ptr_array_add (priv->relations, g_object_ref (relation));
 }
 
 /**
