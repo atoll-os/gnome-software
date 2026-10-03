@@ -66,7 +66,6 @@
 #include "gs-app-collation.h"
 #include "gs-app-private.h"
 #include "gs-app-record.h"
-#include "gs-desktop-data.h"
 #include "gs-enums.h"
 #include "gs-icon.h"
 #include "gs-key-colors.h"
@@ -117,7 +116,6 @@ typedef struct
 	GRefString		*description;  /* shared with the store's records */
 	GsAppQuality		 description_quality;
 	GPtrArray		*screenshots;
-	GPtrArray		*categories;
 	GArray			*key_colors;  /* (nullable) (element-type GdkRGBA) */
 	gboolean		 user_key_colors;
 	GHashTable		*urls;  /* (element-type AsUrlKind utf8) (owned) (nullable) */
@@ -125,7 +123,6 @@ typedef struct
 	gchar			*url_missing;
 	gchar			*license;
 	GsAppQuality		 license_quality;
-	gchar			**menu_path;
 	gchar			*origin;
 	gchar			*origin_ui;
 	gchar			*origin_appstream;
@@ -292,16 +289,6 @@ metadata_value_release (GVariant *value)
 		}
 	}
 	g_variant_unref (value);
-}
-
-static gboolean
-_g_set_strv (gchar ***strv_ptr, gchar **new_strv)
-{
-	if (*strv_ptr == new_strv)
-		return FALSE;
-	g_strfreev (*strv_ptr);
-	*strv_ptr = g_strdupv (new_strv);
-	return TRUE;
 }
 
 static gboolean
@@ -801,12 +788,6 @@ gs_app_to_string_append (GsApp *app, GString *str)
 		gs_app_kv_lpad (str, "management-plugin", gs_plugin_get_name (management_plugin));
 	if (priv->summary_missing != NULL)
 		gs_app_kv_lpad (str, "summary-missing", priv->summary_missing);
-	if (priv->menu_path != NULL &&
-	    priv->menu_path[0] != NULL &&
-	    priv->menu_path[0][0] != '\0') {
-		g_autofree gchar *path = g_strjoinv (" → ", priv->menu_path);
-		gs_app_kv_lpad (str, "menu-path", path);
-	}
 	if (priv->branch != NULL)
 		gs_app_kv_lpad (str, "branch", priv->branch);
 	if (priv->origin != NULL && priv->origin[0] != '\0')
@@ -859,10 +840,6 @@ gs_app_to_string_append (GsApp *app, GString *str)
 		/* For example PackageKit can create apps without id */
 		if (id != NULL)
 			gs_app_kv_lpad (str, "related", id);
-	}
-	for (i = 0; i < priv->categories->len; i++) {
-		tmp = g_ptr_array_index (priv->categories, i);
-		gs_app_kv_lpad (str, "category", tmp);
 	}
 	if (priv->user_key_colors)
 		gs_app_kv_lpad (str, "user-key-colors", "yes");
@@ -3146,97 +3123,6 @@ gs_app_set_summary_missing (GsApp *app, const gchar *summary_missing)
 	g_set_str (&priv->summary_missing, summary_missing);
 }
 
-static gboolean
-_gs_app_has_desktop_group (GsApp *app, const gchar *desktop_group)
-{
-	guint i;
-	g_auto(GStrv) split = g_strsplit (desktop_group, "::", -1);
-	for (i = 0; split[i] != NULL; i++) {
-		if (!gs_app_has_category (app, split[i]))
-			return FALSE;
-	}
-	return TRUE;
-}
-
-/**
- * gs_app_get_menu_path:
- * @app: a #GsApp
- *
- * Returns the menu path which is an array of path elements.
- * The resulting array is an internal structure and must not be
- * modified or freed.
- *
- * Returns: (array zero-terminated=1) (element-type utf8) (transfer none):
- *         a %NULL-terminated array of strings
- *
- * Since: 3.22
- **/
-gchar **
-gs_app_get_menu_path (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), NULL);
-
-	/* Lazy load. */
-	if (priv->menu_path == NULL) {
-		const gchar *strv[] = { "", NULL, NULL };
-		const GsDesktopData *msdata;
-		gboolean found = FALSE;
-
-		/* find a top level category the app has */
-		msdata = gs_desktop_get_data ();
-		for (gsize i = 0; !found && msdata[i].id != NULL; i++) {
-			const GsDesktopData *data = &msdata[i];
-			for (gsize j = 0; !found && data->mapping[j].id != NULL; j++) {
-				const GsDesktopMap *map = &data->mapping[j];
-				g_autofree gchar *msgctxt = NULL;
-
-				if (g_strcmp0 (map->id, "all") == 0)
-					continue;
-				if (g_strcmp0 (map->id, "featured") == 0)
-					continue;
-				msgctxt = g_strdup_printf ("Menu of %s", data->name);
-				for (gsize k = 0; !found && map->fdo_cats[k] != NULL; k++) {
-					const gchar *tmp = msdata[i].mapping[j].fdo_cats[k];
-					if (_gs_app_has_desktop_group (app, tmp)) {
-						strv[0] = g_dgettext (GETTEXT_PACKAGE, msdata[i].name);
-						strv[1] = g_dpgettext2 (GETTEXT_PACKAGE, msgctxt,
-							                msdata[i].mapping[j].name);
-						found = TRUE;
-						break;
-					}
-				}
-			}
-		}
-
-		/* always set something to avoid keep searching for this */
-		gs_app_set_menu_path (app, (gchar **) strv);
-	}
-
-	return priv->menu_path;
-}
-
-/**
- * gs_app_set_menu_path:
- * @app: a #GsApp
- * @menu_path: (array zero-terminated=1) (element-type utf8) (transfer none):
- *            a %NULL-terminated array of strings
- *
- * Sets the new menu path. The menu path is an array of path elements.
- * This function creates a deep copy of the path.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_menu_path (GsApp *app, gchar **menu_path)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	locker = g_mutex_locker_new (&priv->mutex);
-	_g_set_strv (&priv->menu_path, menu_path);
-}
-
 /**
  * gs_app_get_origin:
  * @app: a #GsApp
@@ -4849,128 +4735,6 @@ gs_app_is_updatable (GsApp *app)
 	return gs_app_state_is_updatable (priv->state);
 }
 
-/**
- * gs_app_get_categories:
- * @app: a #GsApp
- *
- * Gets the list of categories for an application.
- *
- * Returns: (element-type utf8) (transfer none): a list
- *
- * Since: 3.22
- **/
-GPtrArray *
-gs_app_get_categories (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), NULL);
-	return priv->categories;
-}
-
-/**
- * gs_app_has_category:
- * @app: a #GsApp
- * @category: a category ID, e.g. "AudioVideo"
- *
- * Checks if the application is in a specific category.
- *
- * Returns: %TRUE for success
- *
- * Since: 3.22
- **/
-gboolean
-gs_app_has_category (GsApp *app, const gchar *category)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	const gchar *tmp;
-	guint i;
-
-	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-
-	/* find the category */
-	for (i = 0; i < priv->categories->len; i++) {
-		tmp = g_ptr_array_index (priv->categories, i);
-		if (g_strcmp0 (tmp, category) == 0)
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/**
- * gs_app_set_categories:
- * @app: a #GsApp
- * @categories: a set of categories
- *
- * Set the list of categories for an application.
- *
- * Since: 3.22
- **/
-void
-gs_app_set_categories (GsApp *app, GPtrArray *categories)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (categories != NULL);
-	locker = g_mutex_locker_new (&priv->mutex);
-	_g_set_ptr_array (&priv->categories, categories);
-}
-
-/**
- * gs_app_add_category:
- * @app: a #GsApp
- * @category: a category ID, e.g. "AudioVideo"
- *
- * Adds a category ID to an application.
- *
- * Since: 3.22
- **/
-void
-gs_app_add_category (GsApp *app, const gchar *category)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (category != NULL);
-	locker = g_mutex_locker_new (&priv->mutex);
-	if (gs_app_has_category (app, category))
-		return;
-	g_ptr_array_add (priv->categories, g_strdup (category));
-}
-
-/**
- * gs_app_remove_category:
- * @app: a #GsApp
- * @category: a category ID, e.g. "AudioVideo"
- *
- * Removes an category ID from an application, it exists.
- *
- * Returns: %TRUE for success
- *
- * Since: 3.24
- **/
-gboolean
-gs_app_remove_category (GsApp *app, const gchar *category)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	const gchar *tmp;
-	guint i;
-	g_autoptr(GMutexLocker) locker = NULL;
-
-	g_return_val_if_fail (GS_IS_APP (app), FALSE);
-
-	locker = g_mutex_locker_new (&priv->mutex);
-
-	for (i = 0; i < priv->categories->len; i++) {
-		tmp = g_ptr_array_index (priv->categories, i);
-		if (g_strcmp0 (tmp, category) != 0)
-			continue;
-		g_ptr_array_remove_index_fast (priv->categories, i);
-		return TRUE;
-	}
-	return FALSE;
-}
-
 static void
 calculate_key_colors (GsApp *app)
 {
@@ -5909,7 +5673,6 @@ gs_app_finalize (GObject *object)
 	g_clear_pointer (&priv->urls, g_hash_table_unref);
 	g_hash_table_unref (priv->launchables);
 	g_free (priv->license);
-	g_strfreev (priv->menu_path);
 	g_free (priv->origin);
 	g_free (priv->origin_ui);
 	g_free (priv->origin_appstream);
@@ -5928,7 +5691,6 @@ gs_app_finalize (GObject *object)
 	g_free (priv->update_version_ui);
 	g_free (priv->update_details_markup);
 	g_hash_table_unref (priv->metadata);
-	g_ptr_array_unref (priv->categories);
 	g_clear_pointer (&priv->key_colors, g_array_unref);
 	g_clear_object (&priv->local_file);
 	g_clear_object (&priv->content_rating);
@@ -6422,7 +6184,6 @@ gs_app_init (GsApp *app)
 	GsAppPrivate *priv = gs_app_get_instance_private (app);
 	priv->sources = g_ptr_array_new_with_free_func (g_free);
 	priv->source_ids = g_ptr_array_new_with_free_func (g_free);
-	priv->categories = g_ptr_array_new_with_free_func (g_free);
 	priv->related = gs_app_list_new ();
 	priv->screenshots = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	priv->reviews = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);

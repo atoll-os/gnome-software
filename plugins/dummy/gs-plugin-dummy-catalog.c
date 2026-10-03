@@ -491,8 +491,6 @@ get_app (GsPluginDummyCatalog *self,
 		g_autofree gchar *desktop_id = g_strconcat (entry->id, ".desktop", NULL);
 		gs_app_set_launchable (app, AS_LAUNCHABLE_KIND_DESKTOP_ID, desktop_id);
 	}
-	for (guint i = 0; entry->categories != NULL && entry->categories[i] != NULL; i++)
-		gs_app_add_category (app, entry->categories[i]);
 	icon = g_themed_icon_new ("application-x-executable");
 	/* the carousel of the overview shows only apps with a large icon */
 	if (entry->featured)

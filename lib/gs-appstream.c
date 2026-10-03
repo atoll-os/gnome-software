@@ -1188,8 +1188,6 @@ gs_appstream_refine_app (GsPlugin *plugin,
 					if (g_strcmp0 (xb_node_get_element (cat_child), "category") == 0) {
 						tmp = xb_node_get_text (cat_child);
 						if (tmp != NULL) {
-							gs_app_add_category (app, tmp);
-
 							/* Special case: We used to use the `Blacklisted`
 							 * category to hide apps from their .desktop
 							 * file or appdata. We now use a quirk for that.

@@ -799,7 +799,6 @@ gs_plugins_dummy_installed_func (GsPluginLoader *plugin_loader)
 	GsApp *app;
 	GsApp *addon;
 	g_autoptr(GsAppList) addons = NULL;
-	g_autofree gchar *menu_path = NULL;
 	g_autoptr(GError) error = NULL;
 	GsAppList *list;
 	g_autoptr(GsAppQuery) query = NULL;
@@ -848,14 +847,6 @@ gs_plugins_dummy_installed_func (GsPluginLoader *plugin_loader)
 
 	/* check kudos */
 	g_assert_true (gs_app_has_kudo (app, GS_APP_KUDO_MY_LANGUAGE));
-
-	/* check categories */
-	g_assert (gs_app_has_category (app, "Player"));
-	g_assert (gs_app_has_category (app, "AudioVideo"));
-	g_assert (!gs_app_has_category (app, "ImageProcessing"));
-	g_assert (gs_app_get_menu_path (app) != NULL);
-	menu_path = g_strjoinv ("->", gs_app_get_menu_path (app));
-	g_assert_cmpstr (menu_path, ==, "Create->Music Players");
 
 	/* check addon */
 	addons = gs_app_dup_addons (app);

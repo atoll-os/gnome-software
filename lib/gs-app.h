@@ -358,9 +358,6 @@ gboolean	 gs_app_get_license_is_free	(GsApp		*app);
 void		 gs_app_set_license		(GsApp		*app,
 						 GsAppQuality	 quality,
 						 const gchar	*license);
-gchar		**gs_app_get_menu_path		(GsApp		*app);
-void		 gs_app_set_menu_path		(GsApp		*app,
-						 gchar		**menu_path);
 const gchar	*gs_app_get_origin		(GsApp		*app);
 void		 gs_app_set_origin		(GsApp		*app,
 						 const gchar	*origin);
@@ -475,9 +472,6 @@ void		 gs_app_set_install_date	(GsApp		*app,
 guint64		 gs_app_get_release_date	(GsApp		*app);
 void		 gs_app_set_release_date	(GsApp		*app,
 						 guint64	 release_date);
-GPtrArray	*gs_app_get_categories		(GsApp		*app);
-void		 gs_app_set_categories		(GsApp		*app,
-						 GPtrArray	*categories);
 GArray		*gs_app_get_key_colors		(GsApp		*app);
 void		 gs_app_set_key_colors		(GsApp		*app,
 						 GArray		*key_colors);
@@ -492,12 +486,6 @@ gboolean	 gs_app_get_key_color_for_color_scheme
 						(GsApp		*app,
 						 GsColorScheme	 for_color_scheme,
 						 GdkRGBA	*out_rgba);
-gboolean	 gs_app_has_category		(GsApp		*app,
-						 const gchar	*category);
-void		 gs_app_add_category		(GsApp		*app,
-						 const gchar	*category);
-gboolean	 gs_app_remove_category		(GsApp		*app,
-						 const gchar	*category);
 void		 gs_app_add_kudo		(GsApp		*app,
 						 GsAppKudo	 kudo);
 void		 gs_app_remove_kudo		(GsApp		*app,
