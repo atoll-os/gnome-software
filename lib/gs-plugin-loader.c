@@ -76,7 +76,6 @@ struct _GsPluginLoader
 	gboolean		 shutting_down;  /* main thread only */
 	GPtrArray		*idle_tasks;  /* (owned) (not nullable) (element-type GTask); pending gs_plugin_loader_wait_until_idle_async() calls */
 	GsStore			*store;  /* (owned) (not nullable) */
-	gulong			 store_committed_id;
 	GsStoreRunner		*store_runner;  /* (owned) (not nullable) */
 	GsCategoryManager	*category_manager;
 	GsOdrsProvider		*odrs_provider;  /* (owned) (nullable) */
@@ -96,7 +95,6 @@ static void gs_plugin_loader_monitor_network (GsPluginLoader *plugin_loader);
 G_DEFINE_TYPE (GsPluginLoader, gs_plugin_loader, G_TYPE_OBJECT)
 
 enum {
-	SIGNAL_PENDING_APPS_CHANGED,
 	SIGNAL_BASIC_AUTH_START,
 	SIGNAL_ASK_UNTRUSTED,
 	SIGNAL_OPERATION_FINISHED,
@@ -646,45 +644,6 @@ gs_plugin_loader_get_allow_updates (GsPluginLoader *plugin_loader)
 		g_debug ("managed updates inhibited by %s", reason);
 	}
 	return FALSE;
-}
-
-static void
-add_pending_objects_cb (gpointer key,
-			gpointer value,
-			gpointer user_data)
-{
-	const GsJobRecord *job = value;
-	GsPluginLoader *plugin_loader = ((gpointer *) user_data)[0];
-	GsAppList *list = ((gpointer *) user_data)[1];
-
-	if (job->kind != GS_JOB_KIND_INSTALL && job->kind != GS_JOB_KIND_UNINSTALL)
-		return;
-	for (guint i = 0; i < job->keys->len; i++) {
-		g_autoptr(GsApp) app = gs_store_dup_object (plugin_loader->store,
-							    g_ptr_array_index (job->keys, i));
-
-		if (app != NULL)
-			gs_app_list_add (list, app);
-	}
-}
-
-/**
- * gs_plugin_loader_get_pending:
- * @plugin_loader: a #GsPluginLoader
- *
- * Get the apps with an install or uninstall job in the store, whether it
- * runs, waits or is queued for the network. Main thread only.
- *
- * Returns: (transfer full): the apps, possibly empty
- */
-GsAppList *
-gs_plugin_loader_get_pending (GsPluginLoader *plugin_loader)
-{
-	GsAppList *list = gs_app_list_new ();
-	gpointer data[] = { plugin_loader, list };
-
-	gs_state_foreach_job (gs_store_get_state (plugin_loader->store), add_pending_objects_cb, data);
-	return list;
 }
 
 gboolean
@@ -1899,7 +1858,6 @@ gs_plugin_loader_dispose (GObject *object)
 	g_clear_pointer (&plugin_loader->idle_tasks, g_ptr_array_unref);
 	g_clear_pointer (&plugin_loader->store_runner, gs_store_runner_free);
 	if (plugin_loader->store != NULL)
-		g_clear_signal_handler (&plugin_loader->store_committed_id, plugin_loader->store);
 	g_clear_object (&plugin_loader->store);
 	g_clear_object (&plugin_loader->category_manager);
 	g_clear_object (&plugin_loader->odrs_provider);
@@ -2075,11 +2033,6 @@ gs_plugin_loader_class_init (GsPluginLoaderClass *klass)
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
 			      0, NULL, NULL, NULL,
 			      G_TYPE_NONE, 1, GS_TYPE_PLUGIN_JOB);
-	signals [SIGNAL_PENDING_APPS_CHANGED] =
-		g_signal_new ("pending-apps-changed",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_VOID__VOID,
-			      G_TYPE_NONE, 0);
 	signals [SIGNAL_BASIC_AUTH_START] =
 		g_signal_new ("basic-auth-start",
 			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
@@ -2118,20 +2071,6 @@ gs_plugin_loader_settings_changed_cb (GSettings *settings,
 		gs_plugin_loader_allow_updates_recheck (plugin_loader);
 }
 
-/* The pending apps are those of the install and uninstall jobs, so they
- * change when such a job is added or removed; commits are on the main
- * thread. */
-static void
-store_committed_cb (GsStore  *store,
-		    GsCommit *commit,
-		    gpointer  user_data)
-{
-	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (user_data);
-
-	if (commit->changes->job_kinds & ((1u << GS_JOB_KIND_INSTALL) | (1u << GS_JOB_KIND_UNINSTALL)))
-		g_signal_emit (plugin_loader, signals[SIGNAL_PENDING_APPS_CHANGED], 0);
-}
-
 static void
 gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 {
@@ -2168,8 +2107,6 @@ gs_plugin_loader_init (GsPluginLoader *plugin_loader)
 	plugin_loader->idle_tasks = g_ptr_array_new_with_free_func (g_object_unref);
 	plugin_loader->store = gs_store_new ();
 	plugin_loader->store_runner = gs_store_runner_new (plugin_loader, plugin_loader->store);
-	plugin_loader->store_committed_id = g_signal_connect (plugin_loader->store, "committed",
-							      G_CALLBACK (store_committed_cb), plugin_loader);
 
 	/* get the category manager */
 	plugin_loader->category_manager = gs_category_manager_new ();

@@ -16,9 +16,8 @@
  *    window, whenever it differs from the previous frame; so every state in
  *    the trace was on screen for at least one frame;
  *  - "event": jobs added to and removed from the job manager, the reload
- *    and updates-changed signals of the plugins, the pending-apps-changed
- *    signal of the plugin loader, and what the pages report through
- *    GS_UI_TRACE_EVENT();
+ *    and updates-changed signals of the plugins, and what the pages report
+ *    through GS_UI_TRACE_EVENT();
  *  - "step", "checkpoint" and "end": the progress of the flow script;
  *  - "gap": a frame which came more than GAP_MS after the previous one,
  *    which means the main loop was blocked, or took long to lay out and
@@ -974,13 +973,6 @@ store_committed_cb (GsStore  *store,
 }
 
 static void
-plugin_loader_signal_cb (GsPluginLoader *plugin_loader,
-                         gpointer        user_data)
-{
-	gs_ui_trace_event (user_data, "plugin-loader");
-}
-
-static void
 plugin_signal_cb (GsPlugin *plugin,
                   gpointer  user_data)
 {
@@ -1743,8 +1735,6 @@ gs_ui_trace_start (GsShell        *shell,
 		g_signal_connect (plugin, "updates-changed",
 				  G_CALLBACK (plugin_signal_cb), (gpointer) "updates-changed");
 	}
-	g_signal_connect (plugin_loader, "pending-apps-changed",
-			  G_CALLBACK (plugin_loader_signal_cb), (gpointer) "pending-apps-changed");
 	if (!trace->bench)
 		g_signal_connect (gs_plugin_loader_get_store (plugin_loader), "committed",
 				  G_CALLBACK (store_committed_cb), NULL);
