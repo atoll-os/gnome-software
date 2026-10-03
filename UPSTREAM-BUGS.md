@@ -563,8 +563,9 @@ Steps to reproduce:
 3. Swipe back with two fingers, with the pointer where the carousel of the
    category page is.
 
-What happens: the carousel goes back to the first app and the swipe doesn't
-complete.
+What happens: the carousel takes the swipe first and goes back to the first
+app, and only then does the details page follow the fingers again and the
+swipe completes.
 
 What I expected: the details page slides away, and the carousel stays.
 
@@ -576,8 +577,8 @@ moves the carousel.
 During the swipe the details page lies over the category page, and the
 category page's widgets come under the pointer. Once that is the featured
 carousel and it can move back, its swipe tracker gets the scroll events first
-and takes the rest of the gesture, so the leaflet stops tracking the
-fingers. In `main` the `details_leaflet` holds the `main_leaflet` and the
+and takes the gesture until it reaches its first app; only then do the
+events reach the leaflet again. In `main` the `details_leaflet` holds the `main_leaflet` and the
 details page (`src/gs-shell.ui:113-124`, 343), the category page is on the
 `main_leaflet`'s "sub" page (277, 315) and has a `GsFeaturedCarousel`
 (`src/gs-category-page.ui:29`), and nothing sets the carousels' `interactive`
