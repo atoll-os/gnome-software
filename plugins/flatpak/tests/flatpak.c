@@ -25,6 +25,30 @@ const gchar * const allowlist[] = {
 	NULL
 };
 
+static void
+async_result_cb (GObject      *source_object,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+	GAsyncResult **result_out = user_data;
+
+	*result_out = g_object_ref (result);
+}
+
+/* Creates the app with @unique_id, waiting for the loader */
+static GsApp *
+app_create (GsPluginLoader  *plugin_loader,
+            const gchar     *unique_id,
+            GError         **error)
+{
+	g_autoptr(GAsyncResult) result = NULL;
+
+	gs_plugin_loader_app_create_async (plugin_loader, unique_id, NULL, async_result_cb, &result);
+	while (result == NULL)
+		g_main_context_iteration (NULL, TRUE);
+	return gs_plugin_loader_app_create_finish (plugin_loader, result, error);
+}
+
 /* Returns the path of a file or directory of the test data, which meson
  * extracts into the build directory. A missing one means the build is
  * broken, so the test fails instead of passing without testing anything. */
@@ -1807,9 +1831,9 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpstr (gs_app_get_version (app), ==, "1.2.3");
 
 	/* check if the extension was installed */
-	extension = gs_plugin_loader_app_create (plugin_loader,
-			"user/flatpak/*/org.test.Chiron.Extension/master",
-			NULL, &error);
+	extension = app_create (plugin_loader,
+				"user/flatpak/*/org.test.Chiron.Extension/master",
+				&error);
 	gs_test_flush_main_context ();
 	g_assert_no_error (error);
 	g_assert_nonnull (extension);
@@ -1883,9 +1907,9 @@ gs_plugins_flatpak_runtime_extension_func (GsPluginLoader *plugin_loader)
 
 	/* The install refreshes GsApp-s cache, thus re-get the extension */
 	g_clear_object (&extension);
-	extension = gs_plugin_loader_app_create (plugin_loader,
-			"user/flatpak/*/org.test.Chiron.Extension/master",
-			NULL, &error);
+	extension = app_create (plugin_loader,
+				"user/flatpak/*/org.test.Chiron.Extension/master",
+				&error);
 	gs_test_flush_main_context ();
 	g_assert_no_error (error);
 	g_assert_nonnull (extension);
