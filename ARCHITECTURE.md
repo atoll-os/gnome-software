@@ -1912,7 +1912,8 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
 - **Size:** 2 days.
 - **Status:** the owner decided the open questions of 15.3: no rename,
   no refreshing state, and the COPR builds carry the new core. The guide
-  is [doc/store-views.md](doc/store-views.md).
+  is [doc/store-views.md](doc/store-views.md), and `README.md` describes
+  the store, the flow tests and the performance gate.
 
 ### Summary
 

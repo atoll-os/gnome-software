@@ -12,8 +12,38 @@
 > with the proposed fix, in case someone wants to check them and take them
 > upstream themselves.
 >
-> The current state of the fork and the plan for it are in
-> [FORK-AUDIT.md](./FORK-AUDIT.md).
+> The design of the fork's new core, and how it was built, is in
+> [ARCHITECTURE.md](./ARCHITECTURE.md). The audit of 2026-09-25 which led
+> to it is [FORK-AUDIT.md](./FORK-AUDIT.md).
+
+## How this fork differs
+
+The fork has a new core. Upstream shares mutable `GsApp` objects between
+the plugins' threads and the pages, and each page reloads its lists when
+something changes. In this fork, app state lives in one store, written
+only on the main thread, once per frame. Plugins still work on their own
+`GsApp` objects; at the end of each job, what they found goes to the store
+as a message. Pages are views of the store: lists follow it by keyed
+diffs and keep their rows, and an install, update or removal is a job in
+the store, so every page shows the same state and progress.
+[ARCHITECTURE.md](./ARCHITECTURE.md) describes the design, and
+[doc/store-views.md](./doc/store-views.md) is a short guide for writing a
+page against the store.
+
+Besides the core, the fork carries the speedups listed under
+[Performance in this fork](#performance-in-this-fork) and fixes for the
+upstream bugs in [UPSTREAM-BUGS.md](./UPSTREAM-BUGS.md).
+
+Two kinds of test check every change:
+
+- 45 flow tests ([tests/flows](./tests/flows/README.md)) drive the real
+  application through short scenarios, such as installing an app while
+  its details page loads, record what every frame shows, and check it.
+  CI runs five of them on each push; the others run locally.
+- A performance gate, in the fork's tooling, measures the start, opening
+  a category, the details page, search, scrolling and swipes against a
+  baseline before each COPR build. A change that makes one of them slower
+  is not merged.
 
 ## How to use this fork
 
@@ -34,9 +64,9 @@ and offline updates have not been tried. The installing itself is done by
 dnf5daemon; if Software misbehaves, use `dnf`.
 
 The COPR [user2f81ca72f/gnome-software-next](https://copr.fedorainfracloud.org/coprs/user2f81ca72f/gnome-software-next/)
-has Fedora's gnome-software 51.0 with the changes of this fork on top. It shows
-up as 51.0-next in the About window, and new builds come with your normal
-updates.
+has Fedora's gnome-software 51.0 with the changes of this fork on top,
+including the new core from 51.0-31.next on. It shows up as 51.0-next in the
+About window, and new builds come with your normal updates.
 
 ```
 sudo dnf copr enable user2f81ca72f/gnome-software-next
@@ -251,6 +281,9 @@ and this fork at 9a7f8ffa8 (in the history kept under the tag
 desktop interface, counting the swipes that ended on the Games page.
 
 ## Memory in this fork
+
+The numbers in this section are from 2026-09-30, and are being measured
+again after the core changes of 2026-10-02.
 
 Much of the memory Software holds while its window is open is heap it has
 already freed. glibc keeps freed heap for reuse instead of returning it to
