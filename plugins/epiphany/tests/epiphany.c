@@ -9,6 +9,8 @@
 
 #include "config.h"
 
+#include <glib/gstdio.h>
+
 #include "gnome-software-private.h"
 
 #include "gs-test.h"
@@ -188,7 +190,7 @@ gs_plugins_epiphany_installed_func (GsPluginLoader *plugin_loader)
 	g_assert_nonnull (icon);
 	g_clear_object (&icon);
 
-	gs_utils_unlink (desktop_path, NULL);
+	g_unlink (desktop_path);
 }
 
 int
