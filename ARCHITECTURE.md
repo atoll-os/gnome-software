@@ -1864,6 +1864,8 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   `UPSTREAM-BUGS.md`, a short guide in `doc/` (when to use a result model
   and when a plain `GListStore`).
 - **Size:** 2 days.
+- **Status:** the owner decided the open questions of 15.3: no rename,
+  no refreshing state, and the COPR builds carry the new core.
 
 ### Summary
 
@@ -1960,8 +1962,8 @@ refine still visibly waits. About +800 lines, 5 days.
 - **Upstream.** After stage 3, upstream changes to the details page no
   longer apply and are ported by hand; after stage 5 the same holds for
   every page. Plugin changes still apply, because plugin code is kept, and
-  the Flatpak transaction is no longer touched at all. The COPR series on
-  51.0 cannot carry this design.
+  the Flatpak transaction is no longer touched at all. The COPR builds
+  on 51.0 carry the new core from 51.0-31.next on (15.3).
 - **Merge rules.** Moving GsApp's quality and "first wins" rules into one
   pure function can change which value wins in rare cases. The table tests
   pin today's behaviour first.
@@ -2003,17 +2005,26 @@ refine still visibly waits. About +800 lines, 5 days.
   with derived state. The owner reported that the buttons work well with
   them, so they are not part of stage 0's drop set.
 
-### 15.3 Open questions for the owner
+### 15.3 Questions for the owner, decided
+
+These were open while the core was built. The owner decided them in
+stage 7.
 
 1. **Names.** Keep `GsApp` for the plugins' working object and call the UI
    type `GsAppHandle`, or rename in stage 7 (`GsApp` for the handle,
    `GsAppBuilder` for the plugin side)? The rename is mechanical but
    touches every plugin.
+   **Decided:** no rename. `GsApp` stays the plugins' working object and
+   `GsAppHandle` the type widgets see.
 2. **Stale while revalidate.** After a metadata refresh, old descriptions
    and screenshots stay on screen until the new ones arrive. Acceptable, or
    should the details page show a subtle refreshing state?
+   **Decided:** the old content stays until the new content arrives, with
+   no refreshing state.
 3. **COPR.** Keep shipping the 51.0 series on the old core while the new
    core matures, or switch the COPR build once stage 5 is in?
+   **Decided:** switched. The COPR builds carry the new core from
+   51.0-31.next on.
 
 ### 15.4 Cut from the first version of this design
 
