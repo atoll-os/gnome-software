@@ -17,20 +17,11 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE (GsCss, gs_css, GS, CSS, GObject)
 
-typedef gchar	*(*GsCssRewriteFunc)		(gpointer	 user_data,
-						 const gchar	*markup,
-						 GError		**error);
-
 GsCss		*gs_css_new			(void);
 const gchar	*gs_css_get_markup_for_id	(GsCss		*self,
 						 const gchar	*id);
 gboolean	 gs_css_parse			(GsCss		*self,
 						 const gchar	*markup,
 						 GError		**error);
-gboolean	 gs_css_validate		(GsCss		*self,
-						 GError		**error);
-void		 gs_css_set_rewrite_func	(GsCss		*self,
-						 GsCssRewriteFunc func,
-						 gpointer	 user_data);
 
 G_END_DECLS

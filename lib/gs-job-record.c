@@ -103,13 +103,6 @@ gs_job_record_set_op (GsJobRecord     *job,
 	g_hash_table_replace (job->ops, key, g_memdup2 (op, sizeof (GsOpState)));
 }
 
-gboolean
-gs_job_record_has_key (const GsJobRecord *job,
-		       GRefString        *key)
-{
-	return g_hash_table_contains (job->ops, key);
-}
-
 /**
  * gs_job_record_op_shows:
  * @job: a job

@@ -244,23 +244,6 @@ gs_app_list_has_flag (GsAppList *list, GsAppListFlags flag)
 	return (list->flags & flag) > 0;
 }
 
-/**
- * gs_app_list_add_flag:
- * @list: A #GsAppList
- * @flag: A flag to test, e.g. %GS_APP_LIST_FLAG_IS_TRUNCATED
- *
- * Gets if a specific flag is set.
- *
- * Returns: %TRUE if the flag is set
- *
- * Since: 3.30
- **/
-void
-gs_app_list_add_flag (GsAppList *list, GsAppListFlags flag)
-{
-	list->flags |= flag;
-}
-
 /* Finds the ID part of a unique ID, setting @out_len to its length, or
  * returns %NULL if the unique ID may be equal to unique IDs with a different
  * ID part, as it does not have the usual five parts, or its ID part is empty

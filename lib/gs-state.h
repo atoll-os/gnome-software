@@ -290,7 +290,6 @@ GsChangeset		*gs_state_apply		(GsState		*state,
 
 GsPatch			*gs_patch_new		(void);
 void			 gs_patch_free		(GsPatch		*patch);
-gboolean		 gs_patch_is_empty	(const GsPatch		*patch);
 const GsAppRecord	*gs_patch_lookup_record	(const GsPatch		*patch,
 						 const GsState		*state,
 						 GRefString		*key);

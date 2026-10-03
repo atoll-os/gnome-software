@@ -1180,31 +1180,6 @@ gs_patch_free (GsPatch *patch)
 	g_free (patch);
 }
 
-gboolean
-gs_patch_is_empty (const GsPatch *patch)
-{
-	return g_hash_table_size (patch->records) == 0 &&
-	       g_hash_table_size (patch->forget) == 0 &&
-	       g_hash_table_size (patch->gens) == 0 &&
-	       g_hash_table_size (patch->jobs) == 0 &&
-	       g_hash_table_size (patch->requests[GS_REQUEST_QUERY]) == 0 &&
-	       g_hash_table_size (patch->requests[GS_REQUEST_NEED]) == 0 &&
-	       g_hash_table_size (patch->requests[GS_REQUEST_LOAD]) == 0 &&
-	       g_hash_table_size (patch->op_ends) == 0 &&
-	       g_hash_table_size (patch->upgrades) == 0 &&
-	       patch->next_job_id == 0 &&
-	       patch->next_use == 0 &&
-	       patch->next_need_serial == 0 &&
-	       patch->online < 0 &&
-	       patch->metered < 0 &&
-	       patch->shown < 0 &&
-	       !patch->prune &&
-	       patch->icons->len == 0 &&
-	       patch->ended == NULL &&
-	       patch->refused == NULL &&
-	       patch->commands->len == 0;
-}
-
 const GsAppRecord *
 gs_patch_lookup_record (const GsPatch *patch,
 			const GsState *state,

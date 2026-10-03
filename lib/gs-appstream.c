@@ -19,8 +19,6 @@
 #include "gs-external-appstream-utils.h"
 #include "gs-appstream.h"
 
-#define	GS_APPSTREAM_MAX_SCREENSHOTS	5
-
 static gboolean gs_appstream_origin_valid (const gchar *origin);
 static void node_set_to_next (XbNode **node);
 

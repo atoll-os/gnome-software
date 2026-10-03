@@ -50,54 +50,6 @@ typedef enum {
 static GParamSpec *obj_props[PROP_SIZE + 1] = { NULL, };
 
 /**
- * gs_category_to_string:
- * @category: a #GsCategory
- *
- * Returns a string representation of the category
- *
- * Returns: a string
- *
- * Since: 3.22
- **/
-gchar *
-gs_category_to_string (GsCategory *category)
-{
-	guint i;
-	GString *str = g_string_new (NULL);
-	g_string_append_printf (str, "GsCategory[%p]:\n", category);
-	g_string_append_printf (str, "  id: %s\n",
-				gs_category_get_id (category));
-	if (gs_category_get_name (category) != NULL) {
-		g_string_append_printf (str, "  name: %s\n",
-					gs_category_get_name (category));
-	}
-	if (gs_category_get_icon_name (category) != NULL) {
-		g_string_append_printf (str, "  icon-name: %s\n",
-					gs_category_get_icon_name (category));
-	}
-	g_string_append_printf (str, "  size: %u\n",
-				gs_category_get_size (category));
-	g_string_append_printf (str, "  desktop-groups: %u\n",
-				(category->desktop_groups != NULL) ? category->desktop_groups->len : 0);
-	if (category->parent != NULL) {
-		g_string_append_printf (str, "  parent: %s\n",
-					gs_category_get_id (category->parent));
-	}
-	g_string_append_printf (str, "  score: %i\n", gs_category_get_score (category));
-	if (category->children == NULL || category->children->len == 0) {
-		g_string_append_printf (str, "  children: %u\n", 0u);
-	} else {
-		g_string_append_printf (str, "  children: %u\n", category->children->len);
-		for (i = 0; i < category->children->len; i++) {
-			GsCategory *child = g_ptr_array_index (category->children, i);
-			g_string_append_printf (str, "  - %s\n",
-						gs_category_get_id (child));
-		}
-	}
-	return g_string_free (str, FALSE);
-}
-
-/**
  * gs_category_get_size:
  * @category: a #GsCategory
  *

@@ -270,20 +270,6 @@ gs_query_view_set_query (GsQueryView           *self,
 }
 
 /**
- * gs_query_view_get_query:
- * @self: a #GsQueryView
- *
- * Returns: (transfer none) (nullable): the view's query
- */
-GsAppQuery *
-gs_query_view_get_query (GsQueryView *self)
-{
-	g_return_val_if_fail (GS_IS_QUERY_VIEW (self), NULL);
-
-	return self->query;
-}
-
-/**
  * gs_query_view_get_key:
  * @self: a #GsQueryView
  *
