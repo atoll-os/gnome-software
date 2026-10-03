@@ -57,7 +57,6 @@ struct _GsInstalledPage
 	GsPluginLoader		*plugin_loader;
 	GsStore			*store;
 	gulong			 committed_id;
-	GCancellable		*cancellable;
 	GsQueryView		*view;		/* (owned) (nullable) until setup, the installed
 						 * apps: watched at BACKGROUND since setup, and at
 						 * FOCUS while the page is shown (ARCHITECTURE.md,
@@ -212,7 +211,7 @@ gs_installed_page_app_remove_cb (GsAppRow *app_row,
 	GsApp *app;
 
 	app = gs_app_row_get_app (app_row);
-	gs_page_remove_app (GS_PAGE (self), app, self->cancellable);
+	gs_page_remove_app (GS_PAGE (self), app, NULL);
 }
 
 static gboolean
@@ -623,7 +622,6 @@ gs_installed_page_setup (GsPage *page,
 	self->shell = shell;
 	self->plugin_loader = g_object_ref (plugin_loader);
 	self->store = g_object_ref (gs_plugin_loader_get_store (plugin_loader));
-	self->cancellable = g_object_ref (cancellable);
 
 	/* one model per section, over the keys of the installed apps */
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
@@ -722,7 +720,6 @@ gs_installed_page_dispose (GObject *object)
 		g_clear_object (&self->models[i]);
 
 	g_clear_object (&self->plugin_loader);
-	g_clear_object (&self->cancellable);
 	g_clear_object (&self->settings);
 
 	G_OBJECT_CLASS (gs_installed_page_parent_class)->dispose (object);
