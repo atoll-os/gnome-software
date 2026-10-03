@@ -84,12 +84,6 @@ typedef enum {
 
 static GParamSpec *props[PROP_FLAGS + 1] = { NULL, };
 
-typedef enum {
-	SIGNAL_APP_NEEDS_USER_ACTION,
-} GsPluginJobUninstallAppsSignal;
-
-static guint signals[SIGNAL_APP_NEEDS_USER_ACTION + 1] = { 0, };
-
 static void
 gs_plugin_job_uninstall_apps_dispose (GObject *object)
 {
@@ -159,17 +153,14 @@ gs_plugin_job_uninstall_apps_get_interactive (GsPluginJob *job)
 	return (self->flags & GS_PLUGIN_UNINSTALL_APPS_FLAGS_INTERACTIVE) != 0;
 }
 
+/* Nothing waits for the user action an install or uninstall needs; only the
+ * update job forwards it (gs_page_update_app()). */
 static void
 app_needs_user_action_cb (GsPlugin     *plugin,
                           GsApp        *app,
                           AsScreenshot *action_screenshot,
                           gpointer      user_data)
 {
-	GTask *task = G_TASK (user_data);
-	GsPluginJobUninstallApps *self = g_task_get_source_object (task);
-
-	g_assert (g_main_context_is_owner (g_task_get_context (task)));
-	g_signal_emit (self, signals[SIGNAL_APP_NEEDS_USER_ACTION], 0, app, action_screenshot);
 }
 
 static void plugin_progress_cb (GsPlugin *plugin,
@@ -448,33 +439,6 @@ gs_plugin_job_uninstall_apps_class_init (GsPluginJobUninstallAppsClass *klass)
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (props), props);
-
-	/**
-	 * GsPluginJobUninstallApps::app-needs-user-action:
-	 * @app: (not nullable): the app which needs user action
-	 * @action_screenshot: (not nullable): an image and caption explaining what action is needed
-	 *
-	 * Emitted during #GsPluginJob.run_async() if an app needs user action
-	 * to uninstall.
-	 *
-	 * This is typically used for firmware where a piece of
-	 * hardware needs user interaction to accept a firmware change, such as
-	 * being turned on and off, or having a button pressed.
-	 *
-	 * The image in @action_screenshot should explain to the user what to do
-	 * to the device.
-	 *
-	 * It’s emitted in the thread which is running the #GMainContext which
-	 * was the thread-default context when #GsPluginJob.run_async() was
-	 * called.
-	 *
-	 * Since: 47
-	 */
-	signals[SIGNAL_APP_NEEDS_USER_ACTION] =
-		g_signal_new ("app-needs-user-action",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
-			      0, NULL, NULL, g_cclosure_marshal_generic,
-			      G_TYPE_NONE, 2, GS_TYPE_APP, AS_TYPE_SCREENSHOT);
 }
 
 static void
