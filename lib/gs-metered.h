@@ -35,9 +35,6 @@ void gs_metered_remove_from_download_scheduler_async (gpointer             sched
                                                       GCancellable        *cancellable,
                                                       GAsyncReadyCallback  callback,
                                                       gpointer             user_data);
-gboolean gs_metered_remove_from_download_scheduler_finish (gpointer       schedule_entry_handle,
-                                                           GAsyncResult  *result,
-                                                           GError       **error);
 
 GVariant *gs_metered_build_scheduler_parameters_for_app (GsApp *app);
 
