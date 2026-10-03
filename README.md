@@ -284,9 +284,6 @@ desktop interface, counting the swipes that ended on the Games page.
 
 ## Memory in this fork
 
-The numbers in this section are from 2026-09-30, and are being measured
-again after the core changes of 2026-10-02.
-
 Much of the memory Software holds while its window is open is heap it has
 already freed. glibc keeps freed heap for reuse instead of returning it to
 the system, and upstream only trims the heap after it built an AppStream
@@ -307,6 +304,17 @@ the second change, start, search and the details page were as fast as
 before; the Games category, opened right at the start, showed its tiles and
 icons 10 to 30 ms later.
 
+Two more things keep what Software holds small:
+
+- When its window is closed, Software keeps running for the update checks
+  and notifications. It then forgets the lists, apps and records that only
+  the closed window showed, and the plugins drop their caches. The
+  Installed and Updates lists stay, for the update checks. When the window
+  opens again, the categories are loaded again in the background.
+- The system's TLS certificates, about 15 MB, are loaded when the first
+  download is asked for, in a thread, instead of at the start, so a session
+  that downloads nothing doesn't hold them.
+
 The test case, run by a script with warm caches:
 
 1. Start Software and leave the overview alone for a minute. *Idle*
@@ -318,38 +326,42 @@ The test case, run by a script with warm caches:
    results of the one before are shown, 2 seconds apart; wait 10 seconds.
    *After five searches*
 4. Go back to the overview and wait 15 seconds. *Back on the overview*
+5. Close the window and wait 15 seconds. *After closing the window*
 
-Private memory of the app at the end of each step, median and range:
+Private memory of the app at the end of each step, median and range of
+three runs of each build, in turns:
 
-| | Upstream main (e134276e1) | Fork before (7387aa868) | Fork (3a278f2a8) |
+| | Upstream main (e134276e1) | Fork on 2026-10-02 (e58795ac5) | Fork (acdf6da56) |
 |---|---|---|---|
-| Idle | 80 MB (79–82) | 81 MB (81) | 80 MB (80–81) |
-| After eight details pages | 102 MB (99–102) | 119 MB (116–121) | 91 MB (91) |
-| After five searches | 115 MB (112–115) | 125 MB (124–128) | 98 MB (98) |
-| Back on the overview | 115 MB (112–115) | 125 MB (124–128) | 98 MB (98) |
-| Highest while starting | 115 MB (112–115) | 141 MB (137–145) | 105 MB (101–112) |
+| Idle | 65 MB (65–66) | 85 MB (85) | 66 MB (66) |
+| After eight details pages | 74 MB (74) | 100 MB (99–100) | 82 MB (81–82) |
+| After five searches | 83 MB (82–83) | 106 MB (105–106) | 88 MB (87–88) |
+| Back on the overview | 83 MB (83–84) | 106 MB (105–106) | 88 MB (86–88) |
+| After closing the window | 80 MB (80) | 106 MB (105–106) | 67 MB (66–67) |
+| Highest | 83 MB (82–83) | 106 MB (105–107) | 88 MB (87–88) |
 
-Five runs of each build, in turns. In three runs of the fork before and two
-of the fork, the screenshots of LibreOffice did not download within a
-minute and the run stopped after step 1, so steps 2 to 4 have three and two
-runs for those builds. Going back to the overview returns nothing in any of
-the builds: the pages visited stay built.
+While the window is open the fork holds 1 to 8 MB more than upstream, the
+cost of its store; once the window is closed it holds 13 MB less. Going back
+to the overview returns nothing in any of the builds: the pages visited stay
+built until the window is closed.
 
 When the catalogue has changed, about once a day, Software rebuilds its
-caches at start and briefly holds about 340 MB. The same test case right
-after such a change ends at 137 MB for upstream, 130 MB for the fork before
-and 99 MB for the fork after the searches, and at 104, 94 and 83 MB when
-idle.
+caches at start and briefly holds about 340 MB. In the measurement of
+2026-09-30, the same test case right after such a change ended at 137 MB for
+upstream and 99 MB for the fork after the searches, and at 104 and 83 MB
+when idle.
 
 How it was measured: the private (anonymous) memory in
-`/proc/PID/smaps_rollup`, read twice a second, on a laptop with a Core
-i5-10310U and Intel UHD Graphics, in a Fedora 45 toolbox with GTK 4.24,
-libadwaita 1.10, GLib 2.90 and glibc 2.44, with the Flatpak and AppStream
-plugins (no rpm-ostree or firmware plugins) and the real Flathub and Fedora
-data, the window in a headless session. On a desktop with the rpm-ostree
-and firmware plugins the fork holds more: about 136 MB after browsing a
-while, measured once on the author's system. Measured on 2026-09-30.
-Details are in [#43](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/work_items/43).
+`/proc/PID/smaps_rollup`, read twice a second, in a Fedora 45 container
+with GTK 4.24, libadwaita 1.10, GLib 2.90 and glibc 2.44, the window in a
+headless session on an NVIDIA GPU, with the Flatpak and AppStream plugins
+(no rpm-ostree or firmware plugins) and the real Flathub data. Measured on
+2026-10-03. The first measurement, on 2026-09-30 on a laptop with Intel
+graphics, has the same order: the fork then held 80 to 98 MB and upstream
+80 to 115 MB in steps 1 to 4. On a desktop with the rpm-ostree and firmware
+plugins the fork holds more, because those plugins keep the system's
+packages too. Details are in
+[#43](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/work_items/43).
 
 # Software
 
