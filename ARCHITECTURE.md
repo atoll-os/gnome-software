@@ -1793,6 +1793,41 @@ closed, B6 has its structural fix, and the riskiest fork chain is gone.
   external `dnf` (dnf5) transaction reaches PackageKit not at all, so no
   version of the application sees it. rpm-ostree and Epiphany are not
   checked against the real services.
+- **Status (6.4 to 6.11, wip/stage6-finish):** Flatpak corrects no other
+  object after an operation (6.4) and leaves running installs out of the
+  updates list (6.5); `gs_app_set_state_recover()` recovers under the
+  app's lock (6.6, kept, as plugins still write transient states); the
+  per-app cancellable (6.10) and `GsJobManager` (6.11) are gone. Every
+  `app-clicked` signal carries a key and `gs_shell_show_key()` takes the
+  object from the store at the call (6.8); the callers of
+  `gs_shell_show_app()` left hold an object no view has a key for: the
+  command line and D-Bus, the search page's app to show, the metainfo
+  preview, the extras page's placeholders and the UI trace. No `src/`
+  code writes a shared `GsApp` any more: the ODRS provider removes a
+  removed review from the app as it adds a submitted one, the update
+  details page no longer marks an app's details as read (an app without
+  a description is refined again when its details are shown again), and
+  the Fedora third party section offers no removal instead of adding
+  the provenance quirk to the plugins' repository objects. The
+  screenshot carousel and the DKMS dialog take values instead of an
+  app. Two planned deletions stay, as the plan decided:
+  `gs_plugin_cache_lookup_by_state()` (Epiphany's own installed set) and
+  `GsAppList`'s mutex (lists are still filled on workers).
+- **Not reached:** `src/` still includes `gs-app.h`, directly in 16
+  files and through `gs-store.h`, `gs-app-handle.h` and
+  `gnome-software.h` in all others. What this stage meets is the
+  narrower goal: views pass keys, no page or widget writes a shared
+  object, and the actions take objects at the call. The details page
+  and its children (context bar and dialogs, license tile, translation
+  dialog) still fall back to the page's object, because the metainfo
+  preview never enters the store and the record lacks some of what they
+  read (end of life, the runtime's name and version, size types,
+  metadata items); the app rows, summary tiles and feature tiles read
+  objects for fields the record lacks (icons readiness, key colors,
+  update details) and for page-local objects (extras placeholders,
+  historical updates). Finishing it needs those objects in the store
+  under keys of their own, about 45 small record fields, and widget
+  headers which name a handle without `gs-app.h`.
 
 ### Stage 7: names and documentation
 
