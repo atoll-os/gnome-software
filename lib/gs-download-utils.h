@@ -18,7 +18,19 @@
 G_BEGIN_DECLS
 
 SoupSession *gs_build_soup_session (void);
-GThread *gs_download_preload_tls_database (void);
+void gs_download_session_send_async (SoupSession         *session,
+                                     SoupMessage         *message,
+                                     int                  io_priority,
+                                     GCancellable        *cancellable,
+                                     GAsyncReadyCallback  callback,
+                                     gpointer             user_data);
+void gs_download_session_send_and_read_async (SoupSession         *session,
+                                              SoupMessage         *message,
+                                              int                  io_priority,
+                                              GCancellable        *cancellable,
+                                              GAsyncReadyCallback  callback,
+                                              gpointer             user_data);
+void gs_download_join_tls_database_thread (void);
 
 /**
  * GsDownloadProgressCallback:

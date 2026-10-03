@@ -748,8 +748,8 @@ gs_odrs_provider_json_post_async (SoupSession         *session,
 
 	g_odrs_provider_set_message_request_body (msg, "application/json; charset=utf-8",
 						  data, strlen (data));
-	soup_session_send_and_read_async (session, msg, G_PRIORITY_DEFAULT,
-					  cancellable, soup_send_and_read_cb, g_object_ref (task));
+	gs_download_session_send_and_read_async (session, msg, G_PRIORITY_DEFAULT,
+						 cancellable, soup_send_and_read_cb, g_object_ref (task));
 }
 
 static gboolean
@@ -1101,8 +1101,8 @@ gs_odrs_provider_fetch_reviews_for_app_async (GsOdrsProvider      *self,
 
 	g_odrs_provider_set_message_request_body (msg, "application/json; charset=utf-8",
 						  request_body, strlen (request_body));
-	soup_session_send_async (self->session, msg, G_PRIORITY_DEFAULT,
-				 cancellable, open_input_stream_cb, g_steal_pointer (&task));
+	gs_download_session_send_async (self->session, msg, G_PRIORITY_DEFAULT,
+					cancellable, open_input_stream_cb, g_steal_pointer (&task));
 }
 
 static void

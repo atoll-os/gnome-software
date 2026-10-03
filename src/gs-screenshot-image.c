@@ -819,8 +819,8 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 
 	/* send async */
 	ssimg->cancellable = g_cancellable_new ();
-	soup_session_send_and_read_async (ssimg->session, ssimg->message, G_PRIORITY_DEFAULT, ssimg->cancellable,
-					  gs_screenshot_image_complete_cb, g_object_ref (ssimg));
+	gs_download_session_send_and_read_async (ssimg->session, ssimg->message, G_PRIORITY_DEFAULT, ssimg->cancellable,
+						 gs_screenshot_image_complete_cb, g_object_ref (ssimg));
 }
 
 /**
