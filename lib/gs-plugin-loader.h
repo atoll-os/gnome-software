@@ -62,6 +62,7 @@ void		 gs_plugin_loader_add_location		(GsPluginLoader	*plugin_loader,
 guint		 gs_plugin_loader_get_scale		(GsPluginLoader	*plugin_loader);
 void		 gs_plugin_loader_set_scale		(GsPluginLoader	*plugin_loader,
 							 guint		 scale);
+GsAppList	*gs_plugin_loader_get_pending		(GsPluginLoader	*plugin_loader);
 gboolean	 gs_plugin_loader_get_allow_updates	(GsPluginLoader	*plugin_loader);
 gboolean	 gs_plugin_loader_get_network_available	(GsPluginLoader *plugin_loader);
 gboolean	 gs_plugin_loader_get_network_metered	(GsPluginLoader *plugin_loader);
