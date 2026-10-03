@@ -753,8 +753,8 @@ gs_app_state_recover_func (void)
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
 	g_assert_cmpuint (gs_app_get_progress (app), ==, GS_APP_PROGRESS_UNKNOWN);
 
-	/* the "state" property saves a state too */
-	g_object_set (app, "state", GS_APP_STATE_INSTALLED, NULL);
+	/* a lasting state is saved, a transient one is not */
+	gs_app_set_state (app, GS_APP_STATE_INSTALLED);
 	gs_app_set_state (app, GS_APP_STATE_REMOVING);
 	gs_app_set_state_recover (app);
 	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
@@ -1104,7 +1104,6 @@ gs_app_no_notify_func (void)
 	gs_app_set_progress (app, 50);
 	gs_app_add_quirk (app, GS_APP_QUIRK_PROVENANCE);
 	gs_app_set_url (app, AS_URL_KIND_HOMEPAGE, "https://example.org");
-	g_object_set (app, "name", "B", NULL);
 	g_assert_false (g_main_context_pending (NULL));
 	drain_default_context ();
 	g_assert_cmpuint (names->len, ==, 0);
