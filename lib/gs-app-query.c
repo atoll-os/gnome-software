@@ -234,6 +234,105 @@ gs_app_query_constructed (GObject *object)
 }
 
 static void
+gs_app_query_get_property (GObject    *object,
+                           guint       prop_id,
+                           GValue     *value,
+                           GParamSpec *pspec)
+{
+	GsAppQuery *self = GS_APP_QUERY (object);
+
+	switch ((GsAppQueryProperty) prop_id) {
+	case PROP_REFINE_FLAGS:
+		g_value_set_flags (value, self->refine_flags);
+		break;
+	case PROP_REFINE_REQUIRE_FLAGS:
+		g_value_set_flags (value, self->refine_require_flags);
+		break;
+	case PROP_MAX_RESULTS:
+		g_value_set_uint (value, self->max_results);
+		break;
+	case PROP_DEDUPE_FLAGS:
+		g_value_set_flags (value, self->dedupe_flags);
+		break;
+	case PROP_SORT_FUNC:
+		g_value_set_pointer (value, self->sort_func);
+		break;
+	case PROP_SORT_USER_DATA:
+		g_value_set_pointer (value, self->sort_user_data);
+		break;
+	case PROP_SORT_USER_DATA_NOTIFY:
+		g_value_set_pointer (value, self->sort_user_data_notify);
+		break;
+	case PROP_FILTER_FUNC:
+		g_value_set_pointer (value, self->filter_func);
+		break;
+	case PROP_FILTER_USER_DATA:
+		g_value_set_pointer (value, self->filter_user_data);
+		break;
+	case PROP_FILTER_USER_DATA_NOTIFY:
+		g_value_set_pointer (value, self->filter_user_data_notify);
+		break;
+	case PROP_DEPLOYMENT_FEATURED:
+		g_value_set_boxed (value, self->deployment_featured);
+		break;
+	case PROP_DEVELOPERS:
+		g_value_set_boxed (value, self->developers);
+		break;
+	case PROP_PROVIDES_FILES:
+		g_value_set_boxed (value, self->provides_files);
+		break;
+	case PROP_RELEASED_SINCE:
+		g_value_set_boxed (value, self->released_since);
+		break;
+	case PROP_IS_CURATED:
+		g_value_set_enum (value, self->is_curated);
+		break;
+	case PROP_IS_FEATURED:
+		g_value_set_enum (value, self->is_featured);
+		break;
+	case PROP_CATEGORY:
+		g_value_set_object (value, self->category);
+		break;
+	case PROP_IS_INSTALLED:
+		g_value_set_enum (value, self->is_installed);
+		break;
+	case PROP_KEYWORDS:
+		g_value_set_boxed (value, self->keywords);
+		break;
+	case PROP_ALTERNATE_OF:
+		g_value_set_object (value, self->alternate_of);
+		break;
+	case PROP_PROVIDES_TAG:
+		g_value_set_string (value, self->provides_tag);
+		break;
+	case PROP_PROVIDES_TYPE:
+		g_value_set_enum (value, self->provides_type);
+		break;
+	case PROP_LICENSE_TYPE:
+		g_value_set_enum (value, self->license_type);
+		break;
+	case PROP_DEVELOPER_VERIFIED_TYPE:
+		g_value_set_enum (value, self->developer_verified_type);
+		break;
+	case PROP_IS_FOR_UPDATE:
+		g_value_set_enum (value, self->is_for_update);
+		break;
+	case PROP_IS_HISTORICAL_UPDATE:
+		g_value_set_enum (value, self->is_historical_update);
+		break;
+	case PROP_COMPONENT_KINDS:
+		g_value_set_boxed (value, self->component_kinds);
+		break;
+	case PROP_IS_LANGPACK_FOR_LOCALE:
+		g_value_set_string (value, self->is_langpack_for_locale);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+		break;
+	}
+}
+
+static void
 gs_app_query_set_property (GObject      *object,
                            guint         prop_id,
                            const GValue *value,
@@ -451,6 +550,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 	GObjectClass *object_class = G_OBJECT_CLASS (klass);
 
 	object_class->constructed = gs_app_query_constructed;
+	object_class->get_property = gs_app_query_get_property;
 	object_class->set_property = gs_app_query_set_property;
 	object_class->dispose = gs_app_query_dispose;
 	object_class->finalize = gs_app_query_finalize;
@@ -466,7 +566,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_flags ("refine-flags", "Refine Flags",
 				    "Flags to specify how the refine job should behave, if at all.",
 				    GS_TYPE_PLUGIN_REFINE_FLAGS, GS_PLUGIN_REFINE_FLAGS_NONE,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -480,7 +580,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_flags ("refine-require-flags", "Refine Require Flags",
 				    "Flags to specify what data should be refined on the returned apps, if at all.",
 				    GS_TYPE_PLUGIN_REFINE_REQUIRE_FLAGS, GS_PLUGIN_REFINE_REQUIRE_FLAGS_NONE,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -494,7 +594,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_uint ("max-results", "Max Results",
 				   "Maximum number of results to return, or 0 for no limit.",
 				   0, G_MAXUINT, 0,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -508,7 +608,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_flags ("dedupe-flags", "Dedupe Flags",
 				    "Flags to specify how to deduplicate the returned apps, if at all.",
 				    GS_TYPE_APP_LIST_FILTER_FLAGS, GS_APP_LIST_FILTER_FLAG_NONE,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -523,7 +623,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 	props[PROP_SORT_FUNC] =
 		g_param_spec_pointer ("sort-func", "Sort Function",
 				      "A sort function to sort the returned apps.",
-				      G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				      G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -536,7 +636,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 	props[PROP_SORT_USER_DATA] =
 		g_param_spec_pointer ("sort-user-data", "Sort User Data",
 				      "User data to pass to #GsAppQuery:sort-func.",
-				      G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				      G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -555,7 +655,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 	props[PROP_SORT_USER_DATA_NOTIFY] =
 		g_param_spec_pointer ("sort-user-data-notify", "Sort User Data Notify",
 				      "A function to free #GsAppQuery:sort-user-data once it is no longer needed.",
-				      G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				      G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -570,7 +670,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 	props[PROP_FILTER_FUNC] =
 		g_param_spec_pointer ("filter-func", "Filter Function",
 				      "A filter function to filter the returned apps.",
-				      G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				      G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -583,7 +683,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 	props[PROP_FILTER_USER_DATA] =
 		g_param_spec_pointer ("filter-user-data", "Filter User Data",
 				      "User data to pass to #GsAppQuery:filter-func.",
-				      G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				      G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -602,7 +702,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 	props[PROP_FILTER_USER_DATA_NOTIFY] =
 		g_param_spec_pointer ("filter-user-data-notify", "Filter User Data Notify",
 				      "A function to free #GsAppQuery:filter-user-data once it is no longer needed.",
-				      G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				      G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				      G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -625,7 +725,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_boxed ("deployment-featured", "Deployment Featured",
 				    "A list of `GnomeSoftware::DeploymentFeatured` app keys.",
 				    G_TYPE_STRV,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -644,7 +744,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_boxed ("developers", "Developers",
 				    "A list of developers who provide the apps.",
 				    G_TYPE_STRV,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -664,7 +764,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_boxed ("provides-files", "Provides Files",
 				    "A list of file paths which the apps must provide.",
 				    G_TYPE_STRV,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -682,7 +782,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_boxed ("released-since", "Released Since",
 				    "A date/time which apps must have been released since (exclusive).",
 				    G_TYPE_DATE_TIME,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -705,7 +805,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 				   "Whether apps must be curated, or not curated.",
 				   GS_TYPE_APP_QUERY_TRISTATE,
 				   GS_APP_QUERY_TRISTATE_UNSET,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -728,7 +828,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 				   "Whether apps must be featured, or not featured.",
 				   GS_TYPE_APP_QUERY_TRISTATE,
 				   GS_APP_QUERY_TRISTATE_UNSET,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -744,7 +844,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_object ("category", "Category",
 				     "A category which apps must be in.",
 				     GS_TYPE_CATEGORY,
-				     G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				     G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -763,7 +863,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 				   "Whether apps must be installed, or not installed.",
 				   GS_TYPE_APP_QUERY_TRISTATE,
 				   GS_APP_QUERY_TRISTATE_UNSET,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -785,7 +885,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_boxed ("keywords", "Keywords",
 				    "A set of search keywords which apps must match.",
 				    G_TYPE_STRV,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -806,7 +906,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_object ("alternate-of", "Alternate Of",
 				     "An app which apps must be related to.",
 				     GS_TYPE_APP,
-				     G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				     G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -828,7 +928,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_string ("provides-tag", "Provides Tag",
 				     "A tag which apps must provide.",
 				     NULL,
-				     G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				     G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -845,7 +945,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_enum ("provides-type", "Provides Type",
 				   "The type of #GsAppQuery:provides-tag.",
 				   GS_TYPE_APP_QUERY_PROVIDES_TYPE, GS_APP_QUERY_PROVIDES_UNKNOWN,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -862,7 +962,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_enum ("license-type", "License Type",
 				   "The type of license the app must be under.",
 				   GS_TYPE_APP_QUERY_LICENSE_TYPE, GS_APP_QUERY_LICENSE_ANY,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -880,7 +980,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 				   "The type of developer verified state filter.",
 				   GS_TYPE_APP_QUERY_DEVELOPER_VERIFIED_TYPE,
 				   GS_APP_QUERY_DEVELOPER_VERIFIED_ANY,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -898,7 +998,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 				   "Whether to include only apps which can be updated.",
 				   GS_TYPE_APP_QUERY_TRISTATE,
 				   GS_APP_QUERY_TRISTATE_UNSET,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -916,7 +1016,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 				   "Whether to include only apps which had been recently updated.",
 				   GS_TYPE_APP_QUERY_TRISTATE,
 				   GS_APP_QUERY_TRISTATE_UNSET,
-				   G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				   G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				   G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -938,7 +1038,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_boxed ("component-kinds", "Component Kinds",
 				    "Kinds of component to include.",
 				    GS_TYPE_COMPONENT_KIND_ARRAY,
-				    G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	/**
@@ -967,7 +1067,7 @@ gs_app_query_class_init (GsAppQueryClass *klass)
 		g_param_spec_string ("is-langpack-for-locale", "Is Langpack for Locale",
 				     "A locale to match against",
 				     NULL,
-				     G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY |
+				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 				     G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (props), props);
