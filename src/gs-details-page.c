@@ -1032,7 +1032,10 @@ gs_details_page_refresh_screenshots (GsDetailsPage *self)
 		gboolean is_online = gs_plugin_loader_get_network_available (self->plugin_loader);
 		gboolean has_screenshots;
 
-		gs_screenshot_carousel_load_screenshots (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel), self->app, is_online, NULL);
+		gs_screenshot_carousel_load_screenshots (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel),
+							 gs_app_get_screenshots (self->app),
+							 gs_app_get_kind (self->app),
+							 is_online, NULL);
 		has_screenshots = gs_screenshot_carousel_get_has_screenshots (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel));
 		gtk_widget_set_visible (self->screenshot_carousel, has_screenshots);
 	} else {
