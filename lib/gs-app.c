@@ -35,7 +35,7 @@
  * an operation observer (gs_app_add_operation_observer()).
  *
  * Information about other #GsApp objects can be stored in this object, for
- * instance in the gs_app_add_related() method or gs_app_get_history().
+ * instance in the gs_app_add_related() method.
  *
  * ## Sources, origins and repositories
  *
@@ -165,7 +165,6 @@ typedef struct
 	GHashTable		*metadata;
 	GsAppList		*addons;
 	GsAppList		*related;
-	GsAppList		*history;
 	guint64			 install_date;
 	guint64			 release_date;
 	guint64			 kudos;
@@ -860,15 +859,6 @@ gs_app_to_string_append (GsApp *app, GString *str)
 		/* For example PackageKit can create apps without id */
 		if (id != NULL)
 			gs_app_kv_lpad (str, "related", id);
-	}
-	for (i = 0; i < gs_app_list_length (priv->history); i++) {
-		GsApp *app_tmp = gs_app_list_index (priv->history, i);
-		const gchar *id = gs_app_get_unique_id (app_tmp);
-		if (id == NULL)
-			id = gs_app_get_default_source (app_tmp);
-		/* For example PackageKit can create apps without id */
-		if (id != NULL)
-			gs_app_kv_lpad (str, "history", id);
 	}
 	for (i = 0; i < priv->categories->len; i++) {
 		tmp = g_ptr_array_index (priv->categories, i);
@@ -4748,44 +4738,6 @@ gs_app_add_related (GsApp *app, GsApp *app2)
 }
 
 /**
- * gs_app_get_history:
- * @app: a #GsApp
- *
- * Gets the history of this application.
- *
- * Returns: (transfer none): a list
- *
- * Since: 3.22
- **/
-GsAppList *
-gs_app_get_history (GsApp *app)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_return_val_if_fail (GS_IS_APP (app), NULL);
-	return priv->history;
-}
-
-/**
- * gs_app_add_history:
- * @app: a #GsApp
- * @app2: a #GsApp
- *
- * Adds a history item for this package.
- *
- * Since: 3.22
- **/
-void
-gs_app_add_history (GsApp *app, GsApp *app2)
-{
-	GsAppPrivate *priv = gs_app_get_instance_private (app);
-	g_autoptr(GMutexLocker) locker = NULL;
-	g_return_if_fail (GS_IS_APP (app));
-	g_return_if_fail (GS_IS_APP (app2));
-	locker = g_mutex_locker_new (&priv->mutex);
-	gs_app_list_add (priv->history, app2);
-}
-
-/**
  * gs_app_get_install_date:
  * @app: a #GsApp
  *
@@ -5928,7 +5880,6 @@ gs_app_dispose (GObject *object)
 	}
 
 	g_clear_pointer (&priv->addons, g_object_unref);
-	g_clear_pointer (&priv->history, g_object_unref);
 	g_clear_pointer (&priv->related, g_object_unref);
 	g_clear_pointer (&priv->screenshots, g_ptr_array_unref);
 	g_clear_pointer (&priv->reviews, g_ptr_array_unref);
@@ -6473,7 +6424,6 @@ gs_app_init (GsApp *app)
 	priv->source_ids = g_ptr_array_new_with_free_func (g_free);
 	priv->categories = g_ptr_array_new_with_free_func (g_free);
 	priv->related = gs_app_list_new ();
-	priv->history = gs_app_list_new ();
 	priv->screenshots = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	priv->reviews = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);
 	priv->provided = g_ptr_array_new_with_free_func ((GDestroyNotify) g_object_unref);

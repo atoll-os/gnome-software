@@ -3159,30 +3159,17 @@ refine_all_history_cb (GObject      *source_object,
 static void
 gs_plugin_packagekit_refine_add_history (GsApp *app, GVariant *dict)
 {
-	const gchar *version;
 	gboolean ret;
 	guint64 timestamp;
 	PkInfoEnum info_enum;
-	g_autoptr(GsApp) history = NULL;
 
-	/* create new history item with same ID as parent */
-	history = gs_app_new (gs_app_get_id (app));
-	gs_app_set_kind (history, AS_COMPONENT_KIND_GENERIC);
-	gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_PACKAGE);
-	gs_app_set_name (history, GS_APP_QUALITY_NORMAL, gs_app_get_name (app));
-
-	/* get the installed state */
+	/* only installs, removals and updates date the package */
 	ret = g_variant_lookup (dict, "info", "u", &info_enum);
 	g_assert (ret);
 	switch (info_enum) {
 	case PK_INFO_ENUM_INSTALLING:
-		gs_app_set_state (history, GS_APP_STATE_INSTALLED);
-		break;
 	case PK_INFO_ENUM_REMOVING:
-		gs_app_set_state (history, GS_APP_STATE_AVAILABLE);
-		break;
 	case PK_INFO_ENUM_UPDATING:
-		gs_app_set_state (history, GS_APP_STATE_UPDATABLE);
 		break;
 	default:
 		g_debug ("ignoring history kind: %s",
@@ -3190,20 +3177,9 @@ gs_plugin_packagekit_refine_add_history (GsApp *app, GVariant *dict)
 		return;
 	}
 
-	/* set the history time and date */
+	/* use the last event as approximation of the package timestamp */
 	ret = g_variant_lookup (dict, "timestamp", "t", &timestamp);
 	g_assert (ret);
-	gs_app_set_install_date (history, timestamp);
-
-	/* set the history version number */
-	ret = g_variant_lookup (dict, "version", "&s", &version);
-	g_assert (ret);
-	gs_app_set_version (history, version);
-
-	/* add the package to the main application */
-	gs_app_add_history (app, history);
-
-	/* use the last event as approximation of the package timestamp */
 	gs_app_set_install_date (app, timestamp);
 }
 
@@ -3674,20 +3650,8 @@ refine_history_cb (GObject      *source_object,
 					"@aa{sv}",
 					&entries);
 		if (!ret) {
-			/* make up a fake entry as we know this package was at
-			 * least installed at some point in time */
-			if (gs_app_get_state (app) == GS_APP_STATE_INSTALLED) {
-				g_autoptr(GsApp) app_dummy = NULL;
-				app_dummy = gs_app_new (gs_app_get_id (app));
+			if (gs_app_get_state (app) == GS_APP_STATE_INSTALLED)
 				gs_plugin_packagekit_set_packaging_format (plugin, app);
-				gs_app_set_metadata (app_dummy, "GnomeSoftware::Creator",
-						     gs_plugin_get_name (plugin));
-				gs_app_set_install_date (app_dummy, GS_APP_INSTALL_DATE_UNKNOWN);
-				gs_app_set_kind (app_dummy, AS_COMPONENT_KIND_GENERIC);
-				gs_app_set_state (app_dummy, GS_APP_STATE_INSTALLED);
-				gs_app_set_version (app_dummy, gs_app_get_version (app));
-				gs_app_add_history (app, app_dummy);
-			}
 			gs_app_set_install_date (app, GS_APP_INSTALL_DATE_UNKNOWN);
 			continue;
 		}
