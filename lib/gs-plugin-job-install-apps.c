@@ -305,7 +305,9 @@ plugin_install_apps_cb (GObject      *source_object,
 	GsPlugin *plugin = GS_PLUGIN (source_object);
 	GsPluginClass *plugin_class = GS_PLUGIN_GET_CLASS (plugin);
 	g_autoptr(GTask) task = G_TASK (user_data);
+#ifdef HAVE_SYSPROF
 	GsPluginJobInstallApps *self = g_task_get_source_object (task);
+#endif
 	g_autoptr(GError) local_error = NULL;
 
 	/* Forward cancellation errors, but ignore all other errors so
