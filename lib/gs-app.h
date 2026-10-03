@@ -326,7 +326,7 @@ const gchar	*gs_app_get_agreement		(GsApp		*app);
 void		 gs_app_set_agreement		(GsApp		*app,
 						 const gchar	*agreement);
 const gchar	*gs_app_get_version		(GsApp		*app);
-const gchar	*gs_app_get_version_ui		(GsApp		*app);
+gchar		*gs_app_dup_version_ui		(GsApp		*app);
 void		 gs_app_set_version		(GsApp		*app,
 						 const gchar	*version);
 const gchar	*gs_app_get_summary		(GsApp		*app);
@@ -374,7 +374,7 @@ AsScreenshot	*gs_app_get_action_screenshot	(GsApp		*app);
 void		 gs_app_set_action_screenshot	(GsApp		*app,
 						 AsScreenshot	*screenshot);
 const gchar	*gs_app_get_update_version	(GsApp		*app);
-const gchar	*gs_app_get_update_version_ui	(GsApp		*app);
+gchar		*gs_app_dup_update_version_ui	(GsApp		*app);
 void		 gs_app_set_update_version	(GsApp		*app,
 						 const gchar	*update_version);
 const gchar	*gs_app_get_update_details_markup

@@ -29,7 +29,7 @@ populate_version_history (GsAppVersionHistoryDialog *dialog,
 			  GsApp			    *app)
 {
 	g_autoptr(GPtrArray) version_history = NULL;
-	const gchar *app_version;
+	g_autofree gchar *app_version = NULL;
 	GtkWidget *installed_row = NULL;
 	gboolean can_check_whether_the_version_is_installed;
 	gboolean have_installed;
@@ -49,7 +49,7 @@ populate_version_history (GsAppVersionHistoryDialog *dialog,
 		return;
 	}
 
-	app_version = gs_app_get_version_ui (app);
+	app_version = gs_app_dup_version_ui (app);
 	can_check_whether_the_version_is_installed = app_version != NULL && version_history->len > 1 && gs_app_is_installed (app);
 	have_installed = !can_check_whether_the_version_is_installed;
 
