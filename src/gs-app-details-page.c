@@ -199,8 +199,9 @@ set_update_description (GsAppDetailsPage *self,
 	    can_call_refine && !gs_app_get_update_details_set (self->app)) {
 		g_autoptr(GsPluginJob) plugin_job = NULL;
 
-		/* to not refine the app again, when there is no description */
-		gs_app_set_update_details_text (self->app, NULL);
+		/* The app belongs to the plugins, so the page does not mark it
+		 * as refined when no plugin has a description: it refines it
+		 * again when it shows it again. */
 
 		/* Keep the label visible, to have allocated proper height for the row,
 		   thus the row does not resize when the details are on-line text only.
