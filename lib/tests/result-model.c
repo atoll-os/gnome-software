@@ -210,6 +210,30 @@ test_model_destroy_notify (void)
 	g_assert_cmpuint (n_freed, ==, 1);
 }
 
+/* A key given twice is shown once, at its first place, and reported:
+ * the model never makes two rows of one key */
+static void
+test_model_duplicate_keys (void)
+{
+	Provider provider = { 0, NULL };
+	g_autoptr(GPtrArray) asked = g_ptr_array_new ();
+	g_autoptr(GsResultModel) model = NULL;
+
+	provider.asked = asked;
+	model = gs_result_model_new (G_TYPE_OBJECT, make_item, &provider, NULL);
+
+	set_keys (model, "abc");
+	g_test_expect_message ("Gs", G_LOG_LEVEL_CRITICAL, "*key b given twice*");
+	set_keys (model, "abcbab");
+	g_test_assert_expected_messages ();
+	assert_keys (model, "abc");
+
+	g_test_expect_message ("Gs", G_LOG_LEVEL_CRITICAL, "*key a given twice*");
+	set_keys (model, "daa");
+	g_test_assert_expected_messages ();
+	assert_keys (model, "da");
+}
+
 int
 main (int argc, char **argv)
 {
@@ -218,6 +242,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/result-model/items-changed", test_model_items_changed);
 	g_test_add_func ("/gnome-software/lib/result-model/get-item", test_model_get_item);
 	g_test_add_func ("/gnome-software/lib/result-model/destroy-notify", test_model_destroy_notify);
+	g_test_add_func ("/gnome-software/lib/result-model/duplicate-keys", test_model_duplicate_keys);
 
 	return g_test_run ();
 }

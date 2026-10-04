@@ -61,6 +61,10 @@
  * the Updates page lists it under Requires Restart, and a download of its
  * update (update_ms) leaves it downloaded, with nothing more to download.
  *
+ * An updatable app with needs_reboot=true needs a reboot for its update, and
+ * kind=os-update makes it the operating system: together, the update of an
+ * rpm-ostree deployment, under Requires Restart with Restart & Update.
+ *
  * An app with kind=os-upgrade is a distro upgrade: no list of apps has it,
  * the Updates page lists it as an upgrade (with its version=), and its
  * download takes upgrade_ms and leaves it ready to install.
@@ -105,6 +109,8 @@ typedef struct {
 	gchar		**addons;  /* (nullable), the IDs of its addons */
 	gchar		*version;  /* (nullable) */
 	gboolean	 offline;  /* its update is installed offline */
+	gboolean	 needs_reboot;  /* its update needs a reboot (GS_APP_QUIRK_NEEDS_REBOOT) */
+	gboolean	 upgrade;  /* a distro upgrade, which no list of apps has */
 	gboolean	 downloaded;  /* the offline update was downloaded */
 } CatalogEntry;
 
@@ -239,7 +245,7 @@ catalog_kind_from_string (const gchar *kind)
 		return AS_COMPONENT_KIND_ADDON;
 	if (g_strcmp0 (kind, "runtime") == 0)
 		return AS_COMPONENT_KIND_RUNTIME;
-	if (g_strcmp0 (kind, "os-upgrade") == 0)
+	if (g_strcmp0 (kind, "os-upgrade") == 0 || g_strcmp0 (kind, "os-update") == 0)
 		return AS_COMPONENT_KIND_OPERATING_SYSTEM;
 	if (g_strcmp0 (kind, "package") == 0)
 		return AS_COMPONENT_KIND_GENERIC;
@@ -385,6 +391,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 		entry->state = catalog_state_from_string (state);
 		kind = g_key_file_get_string (key_file, groups[i], "kind", NULL);
 		entry->kind = catalog_kind_from_string (kind);
+		entry->upgrade = g_strcmp0 (kind, "os-upgrade") == 0;
 		entry->desktop = entry->kind == AS_COMPONENT_KIND_DESKTOP_APP &&
 				 !g_key_file_has_key (key_file, groups[i], "desktop", NULL);
 		if (g_key_file_has_key (key_file, groups[i], "desktop", NULL))
@@ -400,6 +407,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 		entry->addons = g_key_file_get_string_list (key_file, groups[i], "addons", NULL, NULL);
 		entry->version = g_key_file_get_string (key_file, groups[i], "version", NULL);
 		entry->offline = g_key_file_get_boolean (key_file, groups[i], "offline", NULL);
+		entry->needs_reboot = g_key_file_get_boolean (key_file, groups[i], "needs_reboot", NULL);
 
 		catalog_add_entry (self, entry);
 	}
@@ -469,6 +477,8 @@ get_app (GsPluginDummyCatalog *self,
 
 	app = gs_app_new (entry->id);
 	gs_app_set_kind (app, entry->kind);
+	if (entry->needs_reboot)
+		gs_app_add_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT);
 	/* a package of the system, which generic-updates groups */
 	if (entry->kind == AS_COMPONENT_KIND_GENERIC) {
 		gs_app_set_scope (app, AS_COMPONENT_SCOPE_SYSTEM);
@@ -855,7 +865,7 @@ list_apps (GsPluginDummyCatalog *self,
 		g_autoptr(GsApp) app = NULL;
 
 		/* a distro upgrade is listed by list_distro_upgrades() only */
-		if (entry->kind == AS_COMPONENT_KIND_OPERATING_SYSTEM)
+		if (entry->upgrade)
 			continue;
 		if (keywords != NULL && !entry_matches_keywords (entry, keywords))
 			continue;
@@ -1470,7 +1480,7 @@ gs_plugin_dummy_catalog_list_distro_upgrades_async (GsPlugin                    
 		CatalogEntry *entry = g_hash_table_lookup (self->entries, g_ptr_array_index (self->order, i));
 		g_autoptr(GsApp) app = NULL;
 
-		if (entry->kind != AS_COMPONENT_KIND_OPERATING_SYSTEM)
+		if (!entry->upgrade)
 			continue;
 		app = get_app (self, entry);
 		gs_app_list_add (list, app);
@@ -1537,6 +1547,23 @@ make_updatable (GsPluginDummyCatalog *self,
 	app = gs_plugin_cache_lookup (GS_PLUGIN (self), id);
 	if (app != NULL && gs_app_get_state (app) == GS_APP_STATE_INSTALLED)
 		gs_app_set_state (app, GS_APP_STATE_UPDATABLE_LIVE);
+}
+
+static void
+make_installed (GsPluginDummyCatalog *self,
+                const gchar          *id)
+{
+	CatalogEntry *entry = g_hash_table_lookup (self->entries, id);
+	g_autoptr(GsApp) app = NULL;
+
+	if (entry == NULL || entry->state != CATALOG_STATE_UPDATABLE)
+		return;
+
+	entry->state = CATALOG_STATE_INSTALLED;
+	app = gs_plugin_cache_lookup (GS_PLUGIN (self), id);
+	if (app != NULL && (gs_app_get_state (app) == GS_APP_STATE_UPDATABLE ||
+			    gs_app_get_state (app) == GS_APP_STATE_UPDATABLE_LIVE))
+		gs_app_set_state (app, GS_APP_STATE_INSTALLED);
 }
 
 static void
@@ -1654,6 +1681,11 @@ fake_activate_cb (GSimpleAction *action,
 	/* the flow says when the UI learns about it */
 	if (g_str_has_prefix (what, "updatable ")) {
 		make_updatable (self, what + strlen ("updatable "));
+		return;
+	}
+	/* the update went away, as if it was installed elsewhere */
+	if (g_str_has_prefix (what, "installed ")) {
+		make_installed (self, what + strlen ("installed "));
 		return;
 	}
 	/* what the plugin posts when its data changed: the plugin loader

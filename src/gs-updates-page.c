@@ -94,6 +94,8 @@ struct _GsUpdatesPage
 	GtkSizeGroup		*sizegroup_header;
 	GsUpdatesSection	*sections[GS_UPDATES_SECTION_KIND_LAST];
 	GHashTable		*sections_by_key;	/* (owned) (nullable) GRefString → GsUpdatesSectionKind */
+	GHashTable		*placed;		/* (owned) GRefString → GsUpdatesSectionKind, by the
+							 * update records seen, kept for the page's life */
 	GsSortKeys		*sort_keys;		/* (owned), of the keys of @sections_by_key */
 
 	guint			 refresh_last_checked_id;
@@ -173,17 +175,21 @@ section_for_update (AsComponentKind kind,
 }
 
 /* The section of an update by stable facts (ARCHITECTURE.md, 9.1): its
- * kind and whether it is live or offline, as the store's record says
- * rather than the state an operation gives the object; while the record
- * is not an update, the state derived from it and the key's job.
+ * kind, and whether it is live or offline as its record said when it last
+ * was an update. The record is no update for a while during an operation,
+ * or when a lookup found the update downloaded (a LOOKUP presence beats
+ * the update list's CARRIED one): the update keeps the section it was
+ * placed in, also if it left the list meanwhile, as it did while a
+ * background download ran, so it never falls into Requires Restart for a
+ * state it only passes through.
  *
- * A result can list keys before the store has their records, until
- * they are posted. The derived state is then unknown, which is no update at all,
- * and must not put a live update into the offline section, under
- * Requires Restart and with Restart & Update; the object @app the result
- * listed says what the update is, as it always does upstream. */
+ * An update never placed yet is placed by the state its running update job
+ * gives it, or by the object the result listed, as upstream does: a result
+ * can list keys before the store has their records. A key which is no
+ * update by any of these is not shown: GS_UPDATES_SECTION_KIND_LAST. */
 static GsUpdatesSectionKind
-_get_app_section (const GsState     *state,
+_get_app_section (GsUpdatesPage     *self,
+		  const GsState     *state,
 		  GRefString        *key,
 		  const GsAppRecord *record,
 		  GsApp             *app)
@@ -191,22 +197,36 @@ _get_app_section (const GsState     *state,
 	const GsOpState *op = NULL;
 	const GsJobRecord *job = NULL;
 	GsAppState app_state;
+	gpointer placed;
 
-	if (record_is_update (record))
-		return section_for_update (record->kind,
-					   gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT),
-					   record->install->presence);
+	if (record_is_update (record)) {
+		GsUpdatesSectionKind section = section_for_update (record->kind,
+								   gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT),
+								   record->install->presence);
+
+		g_hash_table_replace (self->placed, g_ref_string_acquire (key), GUINT_TO_POINTER (section));
+		return section;
+	}
+	if (g_hash_table_lookup_extended (self->placed, key, NULL, &placed))
+		return GPOINTER_TO_UINT (placed);
 
 	job = gs_state_lookup_job_for_key (state, key, &op);
 	app_state = gs_compute_state (record, job, op);
-	if (app_state == GS_APP_STATE_UNKNOWN || record == NULL)
-		return section_for_update (gs_app_get_kind (app),
-					   gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT),
-					   (app_state != GS_APP_STATE_UNKNOWN) ? app_state : gs_app_get_state (app));
-
-	return section_for_update (record->kind,
-				   gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT),
-				   app_state);
+	if (app_state == GS_APP_STATE_INSTALLING || app_state == GS_APP_STATE_DOWNLOADING)
+		return section_for_update ((record != NULL) ? record->kind : gs_app_get_kind (app),
+					   (record != NULL) ? gs_app_record_has_quirk (record, GS_APP_QUIRK_NEEDS_REBOOT)
+							    : gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT),
+					   app_state);
+	if (record == NULL || record->install == NULL) {
+		app_state = gs_app_get_state (app);
+		if (gs_app_state_is_updatable (app_state) ||
+		    app_state == GS_APP_STATE_INSTALLING ||
+		    app_state == GS_APP_STATE_DOWNLOADING)
+			return section_for_update (gs_app_get_kind (app),
+						   gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT),
+						   app_state);
+	}
+	return GS_UPDATES_SECTION_KIND_LAST;
 }
 
 static gchar *
@@ -568,7 +588,6 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 	const GsResultSet *result = gs_query_view_get_result (self->view);
 	GArray *sections[GS_UPDATES_SECTION_KIND_LAST];
 	GsUpdatesPageState next_state;
-	g_autoptr(GHashTable) old_sections = g_steal_pointer (&self->sections_by_key);
 	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
 	GHashTableIter iter;
 	gpointer key;
@@ -583,6 +602,7 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 		GS_UI_TRACE_EVENT ("load-start", "updates");
 	self->result_loading = is_loading;
 
+	g_clear_pointer (&self->sections_by_key, g_hash_table_unref);
 	self->sections_by_key = g_hash_table_new_full (g_direct_hash, g_direct_equal,
 						       (GDestroyNotify) g_ref_string_release, NULL);
 	for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++)
@@ -602,19 +622,16 @@ gs_updates_page_refresh (GsUpdatesPage *self)
 		GRefString *rkey = key;
 		const GsAppRecord *record = gs_state_lookup_record (state, rkey);
 		SectionItem item = { rkey, gs_store_dup_object (self->store, rkey), record };
-		gpointer old_section = NULL;
 		GsUpdatesSectionKind section;
 
 		if (item.app == NULL)
 			continue;
 
-		/* an update stays in its section until it leaves the list,
-		 * whatever state its record goes through meanwhile */
-		if (!record_is_update (record) && old_sections != NULL &&
-		    g_hash_table_lookup_extended (old_sections, rkey, NULL, &old_section))
-			section = GPOINTER_TO_UINT (old_section);
-		else
-			section = _get_app_section (state, rkey, record, item.app);
+		section = _get_app_section (self, state, rkey, record, item.app);
+		if (section == GS_UPDATES_SECTION_KIND_LAST) {
+			g_object_unref (item.app);
+			continue;
+		}
 		g_hash_table_insert (self->sections_by_key, g_ref_string_acquire (rkey), GUINT_TO_POINTER (section));
 		g_array_append_val (sections[section], item);
 	}
@@ -1513,6 +1530,7 @@ gs_updates_page_dispose (GObject *object)
 	}
 	g_clear_object (&self->store);
 	g_clear_pointer (&self->sections_by_key, g_hash_table_unref);
+	g_clear_pointer (&self->placed, g_hash_table_unref);
 	g_clear_pointer (&self->sort_keys, gs_sort_keys_free);
 	g_clear_object (&self->plugin_loader);
 	g_clear_object (&self->cancellable);
@@ -1611,6 +1629,8 @@ gs_updates_page_init (GsUpdatesPage *self)
 
 	self->state = GS_UPDATES_PAGE_STATE_STARTUP;
 	self->sort_keys = gs_sort_keys_new ();
+	self->placed = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+					      (GDestroyNotify) g_ref_string_release, NULL);
 
 	self->settings = g_settings_new ("org.gnome.software");
 	self->settings_changed_id = g_signal_connect (self->settings, "changed::check-timestamp",

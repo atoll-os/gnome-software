@@ -127,6 +127,9 @@ gs_result_model_new (GType                  item_type,
  * Changes the model's keys to @keys. The change is made one splice of
  * gs_key_diff() at a time, each followed by its #GListModel::items-changed,
  * so keys that stay in order keep their positions and their rows.
+ *
+ * A key given twice is a bug of the caller: it is reported, and shown once,
+ * at its first place, so a list never shows a key in two rows.
  */
 void
 gs_result_model_set_keys (GsResultModel  *self,
@@ -134,9 +137,29 @@ gs_result_model_set_keys (GsResultModel  *self,
 			  guint           n_keys)
 {
 	g_autoptr(GArray) splices = g_array_new (FALSE, FALSE, sizeof (GsSplice));
+	g_autoptr(GHashTable) seen = g_hash_table_new (g_direct_hash, g_direct_equal);
+	g_autoptr(GPtrArray) unique = NULL;
 
 	g_return_if_fail (GS_IS_RESULT_MODEL (self));
 	g_return_if_fail (keys != NULL || n_keys == 0);
+
+	for (guint i = 0; i < n_keys; i++) {
+		if (g_hash_table_add (seen, keys[i])) {
+			if (unique != NULL)
+				g_ptr_array_add (unique, keys[i]);
+			continue;
+		}
+		if (unique == NULL) {
+			g_critical ("%s: key %s given twice", G_STRFUNC, (const gchar *) keys[i]);
+			unique = g_ptr_array_new ();
+			for (guint j = 0; j < i; j++)
+				g_ptr_array_add (unique, keys[j]);
+		}
+	}
+	if (unique != NULL) {
+		keys = (GRefString **) unique->pdata;
+		n_keys = unique->len;
+	}
 
 	gs_key_diff ((GRefString **) self->keys->pdata, self->keys->len, keys, n_keys, splices);
 

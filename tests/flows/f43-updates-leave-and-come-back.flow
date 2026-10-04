@@ -1,0 +1,76 @@
+# F43: an update leaves the list and comes back while its row slides shut,
+# as Flatpak updates did while a background download ran. The row is
+# shown once, by the sliding row and then by a new one, and stays in the
+# live section; it never falls into Requires Restart. Then the same while
+# the page is left in the middle of the slide, twice: GTK ends the
+# animation of an unmapped revealer at once, and the row must go all the
+# same (fork issue #64), not stay as an empty strip, nor be shown once
+# more after each refresh. I6 checks the rows in every frame.
+
+mark load
+mode updates
+wait updates.stack=view
+wait updates.n_rows=3
+wait jobs=0
+sleep 500
+
+mark visible
+fake installed org.flows.Live
+fake reload
+sleep 100
+fake updatable org.flows.Live
+fake reload
+sleep 1500
+
+mark away
+fake installed org.flows.Live
+fake reload
+sleep 60
+mode installed
+sleep 40
+fake updatable org.flows.Live
+fake reload
+sleep 1500
+mode updates
+sleep 1500
+
+mark again
+fake installed org.flows.Live
+fake reload
+sleep 60
+mode installed
+sleep 1500
+fake updatable org.flows.Live
+fake reload
+sleep 500
+mode updates
+sleep 500
+fake reload
+sleep 500
+fake reload
+sleep 1500
+checkpoint
+quit
+
+[expect]
+# the sections are offline-firmware, offline, online and online-firmware
+never updates.sections.1.visible=true
+eventually updates.n_rows=3 @visible
+eventually updates.n_rows=3 @away
+eventually updates.n_rows=3 @again
+never updates.n_rows=4
+never updates.n_rows=5
+
+[catalog]
+
+[app org.flows.First]
+name=First
+state=updatable
+
+[app org.flows.Live]
+name=Live
+state=updatable
+
+[app org.flows.Last]
+name=Last
+state=updatable
