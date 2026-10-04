@@ -208,7 +208,10 @@ category), `upgrade_ms` (the download of a distro upgrade), `job_tail_ms` (the j
 `new_object_after_op`, `installed_changed_after_op`, `serial_ops`,
 `refresh_cached_after_op`, `refine_state_at_start` (a refine sets the
 state it read when it started, over one set meanwhile), `export_desktop_ms`,
-`refresh_makes_updatable=<id>`, `branch_when_installed=<branch>` (an
+`refresh_makes_updatable=<id>`, `lookup_ignores_updates=true` (a state
+lookup finds an updatable app installed, as Flatpak's does),
+`updates_need_network=true` (the list of updates is empty while the network
+is off, as libflatpak's), `branch_when_installed=<branch>` (an
 installed app has that branch, an available one none, so an install gives
 the app another unique ID), and `generate=<n>` with
 `generate_categories=<list>` for n available apps `org.flows.Tile001` on.

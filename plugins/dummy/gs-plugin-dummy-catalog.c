@@ -41,6 +41,14 @@
  *    app's object in the plugin cache is looked up too, if it is not the
  *    job's object; without it, only the job's object changes state.
  *
+ * Two more switches, off unless set:
+ *  - lookup_ignores_updates: a state lookup finds an updatable app
+ *    installed, as Flatpak's finds the installed ref and does not ask the
+ *    remote whether it has an update;
+ *  - updates_need_network: the list of updates is empty while the network
+ *    is unavailable, as libflatpak resolves the refs of a remote it cannot
+ *    reach to their installed commits.
+ *
  * branch_when_installed=<branch> gives an installed app a branch, which it
  * has none of while it is only available, so that an install gives the app
  * another unique ID, as a package or an app from the AppStream data gets
@@ -148,6 +156,8 @@ struct _GsPluginDummyCatalog {
 	gboolean		 fail_next_update;
 	gboolean		 fail_next_upgrade;
 	gboolean		 fail_list_updates;
+	gboolean		 lookup_ignores_updates;
+	gboolean		 updates_need_network;
 	gchar			*refresh_makes_updatable;  /* (nullable) */
 	gchar			*branch_when_installed;  /* (nullable) */
 };
@@ -357,6 +367,8 @@ catalog_load (GsPluginDummyCatalog  *self,
 	self->serial_ops = get_switch (key_file, "serial_ops", flatpak);
 	self->refresh_cached_after_op = get_switch (key_file, "refresh_cached_after_op", TRUE);
 	self->refine_state_at_start = get_switch (key_file, "refine_state_at_start", FALSE);
+	self->lookup_ignores_updates = get_switch (key_file, "lookup_ignores_updates", FALSE);
+	self->updates_need_network = get_switch (key_file, "updates_need_network", FALSE);
 	state_at = g_key_file_get_string (key_file, "catalog", "state_at", NULL);
 	self->state_at_job_end = g_strcmp0 (state_at, "job-end") == 0;
 	uninstall_progress = g_key_file_get_string (key_file, "catalog", "uninstall_progress", NULL);
@@ -576,6 +588,9 @@ refine_app (GsPluginDummyCatalog       *self,
 		gs_app_set_state (app, GS_APP_STATE_UNKNOWN);
 	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
 		gs_app_set_state (app, catalog_entry_get_app_state (entry));
+	if (lookup_state && !transient && self->lookup_ignores_updates &&
+	    entry->state == CATALOG_STATE_UPDATABLE)
+		gs_app_set_state (app, GS_APP_STATE_INSTALLED);
 
 	if (require_flags & (GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE | GS_PLUGIN_REFINE_REQUIRE_FLAGS_SIZE_DATA)) {
 		gs_app_set_size_installed (app, GS_SIZE_TYPE_VALID, 10 * 1024 * 1024);
@@ -878,6 +893,9 @@ list_apps (GsPluginDummyCatalog *self,
 		if (is_installed == GS_APP_QUERY_TRISTATE_FALSE && entry->state != CATALOG_STATE_AVAILABLE)
 			continue;
 		if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE && entry->state != CATALOG_STATE_UPDATABLE)
+			continue;
+		if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE && self->updates_need_network &&
+		    !gs_plugin_get_network_available (GS_PLUGIN (self)))
 			continue;
 		if (is_featured != GS_APP_QUERY_TRISTATE_UNSET &&
 		    entry->featured != (is_featured == GS_APP_QUERY_TRISTATE_TRUE))
@@ -1545,8 +1563,9 @@ make_updatable (GsPluginDummyCatalog *self,
 
 	entry->state = CATALOG_STATE_UPDATABLE;
 	app = gs_plugin_cache_lookup (GS_PLUGIN (self), id);
+	/* live, or offline as the entry says */
 	if (app != NULL && gs_app_get_state (app) == GS_APP_STATE_INSTALLED)
-		gs_app_set_state (app, GS_APP_STATE_UPDATABLE_LIVE);
+		gs_app_set_state (app, catalog_entry_get_app_state (entry));
 }
 
 static void

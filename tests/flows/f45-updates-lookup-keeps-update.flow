@@ -1,0 +1,41 @@
+# F45: a state lookup does not refute an update. Flatpak's lookup finds an
+# updatable app installed, as it does not ask the remote for updates; the
+# store asks for one when a key enters the list of updates at a newer
+# generation. The update stays listed, and its row offers the update
+# (fork issue #66; seen on 2026-10-04: the row came and went at once).
+
+mark load
+mode updates
+wait updates.stack=view
+wait updates.n_rows=2
+wait jobs=0
+sleep 500
+
+mark leave
+fake installed org.flows.Chrome
+fake reload
+wait updates.n_rows=1
+sleep 1000
+
+mark back
+fake updatable org.flows.Chrome
+fake reload
+sleep 3000
+checkpoint
+quit
+
+[expect]
+sequence updates.n_rows @back ^1 2$
+never updates.sections.2.rows.0.state=installed @back
+never updates.sections.2.rows.1.state=installed @back
+
+[catalog]
+lookup_ignores_updates=true
+
+[app org.flows.Chrome]
+name=Chrome
+state=updatable
+
+[app org.flows.Other]
+name=Other
+state=updatable
