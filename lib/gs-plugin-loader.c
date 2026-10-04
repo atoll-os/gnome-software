@@ -2462,6 +2462,8 @@ post_app (GsStore                    *store,
 	  GsApp                      *app,
 	  GsPluginRefineRequireFlags  have,
 	  GsProvenance                provenance,
+	  gboolean                    update_unknown,
+	  gboolean                    from_update_list,
 	  GArray                     *gens,
 	  GHashTable                 *facts_by_source)
 {
@@ -2479,6 +2481,10 @@ post_app (GsStore                    *store,
 	if (app_facts == NULL)
 		return NULL;
 	app_facts->source = app_source;
+	if (update_unknown && app_facts->install != NULL)
+		app_facts->install->update_unknown = TRUE;
+	if (from_update_list && app_facts->install != NULL)
+		app_facts->install->from_update_list = TRUE;
 
 	gs_store_note_facts (store, app, app_facts);
 	source_facts = g_hash_table_lookup (facts_by_source, GUINT_TO_POINTER (app_source));
@@ -2503,6 +2509,7 @@ post_facts (GsPluginLoader             *plugin_loader,
 	    GHashTable                 *alternates,
 	    GsPluginRefineRequireFlags  have,
 	    GsProvenance                provenance,
+	    gboolean                    update_unknown,
 	    GArray                     *gens,
 	    const gchar                *query,
 	    gboolean                    installed,
@@ -2523,7 +2530,8 @@ post_facts (GsPluginLoader             *plugin_loader,
 		keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
 
 	for (guint i = 0; i < apps->len; i++) {
-		GRefString *key = post_app (store, g_ptr_array_index (apps, i), have, provenance,
+		GRefString *key = post_app (store, g_ptr_array_index (apps, i), have, provenance, update_unknown,
+					    query != NULL && g_str_equal (query, GS_QUERY_FOR_UPDATE),
 					    gens, facts_by_source);
 
 		if (key == NULL)
@@ -2534,7 +2542,7 @@ post_facts (GsPluginLoader             *plugin_loader,
 			g_ref_string_release (key);
 	}
 	for (guint i = 0; extras != NULL && i < extras->len; i++) {
-		GRefString *key = post_app (store, g_ptr_array_index (extras, i), have, provenance,
+		GRefString *key = post_app (store, g_ptr_array_index (extras, i), have, provenance, update_unknown, FALSE,
 					    gens, facts_by_source);
 
 		g_clear_pointer (&key, g_ref_string_release);
@@ -2597,6 +2605,7 @@ post_addons (GsPluginLoader             *plugin_loader,
 	     GPtrArray                  *apps,
 	     GsPluginRefineRequireFlags  have,
 	     GsProvenance                provenance,
+	     gboolean                    update_unknown,
 	     GArray                     *gens)
 {
 	g_autoptr(GsAppList) addons = gs_app_list_new ();
@@ -2618,7 +2627,7 @@ post_addons (GsPluginLoader             *plugin_loader,
 	have &= ~(GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS |
 		  GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEWS |
 		  GS_PLUGIN_REFINE_REQUIRE_FLAGS_REVIEW_RATINGS);
-	post_facts (plugin_loader, addon_apps, NULL, NULL, have, provenance, gens, NULL, FALSE, 0, FALSE);
+	post_facts (plugin_loader, addon_apps, NULL, NULL, have, provenance, update_unknown, gens, NULL, FALSE, 0, FALSE);
 }
 
 /* Posts what a finished job returned to the store (ARCHITECTURE.md, 7.1):
@@ -2631,6 +2640,7 @@ post_job_facts (GsPluginLoader *plugin_loader,
 {
 	GsAppList *list = NULL;
 	GsProvenance provenance = GS_PROVENANCE_CARRIED;
+	gboolean update_unknown = FALSE;
 	GsPluginRefineRequireFlags have = 0;  /* what the job asked the plugins for */
 	g_autofree gchar *query = NULL;
 	gboolean installed = FALSE;
@@ -2659,8 +2669,13 @@ post_job_facts (GsPluginLoader *plugin_loader,
 
 		list = gs_plugin_job_refine_get_result_list (GS_PLUGIN_JOB_REFINE (plugin_job));
 		g_object_get (plugin_job, "job-flags", &job_flags, "require-flags", &have, NULL);
-		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE)
+		/* a lookup tells installed from not installed; whether an
+		 * update is available only a list of updates or an
+		 * operation knows (ARCHITECTURE.md, 5.3) */
+		if (job_flags & GS_PLUGIN_REFINE_FLAGS_LOOKUP_STATE) {
 			provenance = GS_PROVENANCE_LOOKUP;
+			update_unknown = TRUE;
+		}
 	} else if (GS_IS_PLUGIN_JOB_FILE_TO_APP (plugin_job)) {
 		/* the job refines the app it made with these */
 		list = gs_plugin_job_file_to_app_get_result_list (GS_PLUGIN_JOB_FILE_TO_APP (plugin_job));
@@ -2701,11 +2716,11 @@ post_job_facts (GsPluginLoader *plugin_loader,
 	if (query != NULL)
 		collect_alternates (apps, groups, &extras, &alternates);
 
-	post_facts (plugin_loader, apps, extras, alternates, have, provenance, gens, query, installed,
+	post_facts (plugin_loader, apps, extras, alternates, have, provenance, update_unknown, gens, query, installed,
 		    truncated_peak, upgrades);
 
 	if ((have & GS_PLUGIN_REFINE_REQUIRE_FLAGS_ADDONS) != 0)
-		post_addons (plugin_loader, apps, have, provenance, gens);
+		post_addons (plugin_loader, apps, have, provenance, update_unknown, gens);
 }
 
 /* Posts the end of a refine the store asked for a need (6.6), after its

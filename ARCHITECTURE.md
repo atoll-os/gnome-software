@@ -549,6 +549,20 @@ typedef struct {
   plugin left on its cached object (which property 2 says may be stale),
   never replaces a `LOOKUP` or `OPERATION` presence at any generation; it
   only fills an empty install part or replaces another `CARRIED` one.
+- Except for updates, which only a list of updates or an operation
+  knows: a lookup the store asks for (a refine with `LOOKUP_STATE`) tells
+  installed from not installed, not whether an update is available
+  (Flatpak's reads the installed ref, not the remote), and its install
+  part says so (`update_unknown`). While the `is-for-update` result names
+  the key, such a lookup does not replace an update presence; the list
+  decides, as upstream's refines leave an app's update state to its list.
+  A key which leaves the list is looked up again, and then the lookup
+  applies. An update listed at the generation of such a lookup, or a
+  newer one, refines what it found installed. The end of an operation job
+  the store did not observe still looks its apps up with full authority.
+  Without this, the lookup the reducer asks for when a key enters
+  `is-for-update` at a newer generation took the update out again at once
+  (fork issue #66).
 - So a stale install part is refreshed by a lookup, never by a list. The
   reducer asks for the lookups: for the keys views watch when their
   source's installation changed otherwise than by an operation of the

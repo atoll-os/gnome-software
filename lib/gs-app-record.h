@@ -44,6 +44,13 @@ typedef struct {
 	guint32			 gen;		/* the source's install generation it was read at */
 	GsProvenance		 provenance;
 	GsAppState		 presence;	/* never a transient state, never unknown */
+	gboolean		 update_unknown;	/* found by a state lookup the store asked
+						 * for, which tells installed from not
+						 * installed but not whether an update is
+						 * available (Flatpak's reads the installed
+						 * ref, not the remote) */
+	gboolean		 from_update_list;	/* read by a list of updates, which knows
+							 * whether an update is available */
 	GRefString		*version;	/* (nullable) */
 	GRefString		*update_version;	/* (nullable) */
 	AsUrgencyKind		 urgency;

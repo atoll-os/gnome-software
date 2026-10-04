@@ -128,6 +128,8 @@ gs_app_install_equal (const GsAppInstall *a,
 	return a->gen == b->gen &&
 	       a->provenance == b->provenance &&
 	       a->presence == b->presence &&
+	       a->update_unknown == b->update_unknown &&
+	       a->from_update_list == b->from_update_list &&
 	       g_strcmp0 (a->version, b->version) == 0 &&
 	       g_strcmp0 (a->update_version, b->update_version) == 0 &&
 	       a->urgency == b->urgency &&
@@ -142,12 +144,20 @@ gs_app_install_equal (const GsAppInstall *a,
 /* Whether @candidate replaces @old (ARCHITECTURE.md, 5.3): a carried
  * presence never replaces one that was looked up or reported by an
  * operation; otherwise the newer generation wins, and at the same
- * generation the higher provenance. */
+ * generation the higher provenance. An update which a list of updates
+ * read at the generation of a lookup which did not know about updates, or
+ * at a newer one, refines what that lookup found installed. */
 static gboolean
 install_replaces (const GsAppInstall *old,
 		  const GsAppInstall *candidate)
 {
 	if (old == NULL)
+		return TRUE;
+	if (old->update_unknown && old->presence == GS_APP_STATE_INSTALLED &&
+	    candidate->from_update_list &&
+	    (candidate->presence == GS_APP_STATE_UPDATABLE ||
+	     candidate->presence == GS_APP_STATE_UPDATABLE_LIVE) &&
+	    candidate->gen >= old->gen)
 		return TRUE;
 	if (candidate->provenance == GS_PROVENANCE_CARRIED &&
 	    old->provenance != GS_PROVENANCE_CARRIED)
