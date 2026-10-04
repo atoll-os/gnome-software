@@ -65,6 +65,7 @@ struct _GsPluginLoader
 	GNetworkMonitor		*network_monitor;
 	gulong			 network_changed_handler;
 	gulong			 network_available_notify_handler;
+	gboolean		 network_was_available;	/* when last notified */
 	gulong			 network_metered_notify_handler;
 
 	GPowerProfileMonitor	*power_profile_monitor;  /* (owned) (nullable) */
@@ -2287,6 +2288,22 @@ gs_plugin_loader_network_changed_cb (GNetworkMonitor *monitor,
 		 available ? "online" : "offline",
 		 metered ? "metered" : "unmetered");
 
+	/* a list of updates read without the network misses the updates of
+	 * the remotes it could not reach, as libflatpak resolves their refs
+	 * to the installed commits without an error: once the network is
+	 * back, every plugin's installation counts as changed, and the store
+	 * loads again the lists a view shows (ARCHITECTURE.md, 9.6). Upstream
+	 * keeps such a list until the next reload. */
+	if (available && !plugin_loader->network_was_available && plugin_loader->store != NULL) {
+		for (guint i = 0; i < plugin_loader->plugins->len; i++) {
+			GsPlugin *plugin = g_ptr_array_index (plugin_loader->plugins, i);
+
+			if (gs_plugin_get_enabled (plugin))
+				gs_plugin_loader_post_source_changed (plugin_loader, plugin, GS_SOURCE_CHANGED_INSTALL);
+		}
+	}
+	plugin_loader->network_was_available = available;
+
 	g_object_notify_by_pspec (G_OBJECT (plugin_loader), obj_props[PROP_NETWORK_AVAILABLE]);
 	g_object_notify_by_pspec (G_OBJECT (plugin_loader), obj_props[PROP_NETWORK_METERED]);
 }
@@ -2322,6 +2339,7 @@ gs_plugin_loader_monitor_network (GsPluginLoader *plugin_loader)
 	if (network_monitor == NULL || plugin_loader->network_changed_handler != 0)
 		return;
 	plugin_loader->network_monitor = g_object_ref (network_monitor);
+	plugin_loader->network_was_available = g_network_monitor_get_network_available (network_monitor);
 
 	plugin_loader->network_changed_handler =
 		g_signal_connect (plugin_loader->network_monitor, "network-changed",

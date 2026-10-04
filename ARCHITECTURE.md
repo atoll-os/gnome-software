@@ -1446,6 +1446,13 @@ the place it had. Two rules make this safe in any order of events:
   moving it onto the helper). `GsResultModel` refuses a key given twice
   for every page: it is reported and shown once.
 
+A list of updates read while the network is down misses the updates of
+the remotes it could not reach: libflatpak resolves their refs to the
+installed commits, without an error. The pages show that they are offline
+meanwhile, as upstream; when the network is back, the plugin loader posts
+an install change for every plugin, so the store loads again the lists a
+view shows, which upstream keeps until the next reload.
+
 An update keeps the section it was placed in by its record when the
 record last was an update (9.1): a record which is no update for a while,
 during an operation or after a lookup, does not move it, also not if it
