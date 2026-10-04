@@ -826,6 +826,75 @@ test_lookup_keeps_results_live (Fixture *fx, gconstpointer data)
 	g_assert_false (result_has (fx, GS_QUERY_INSTALLED, 1));
 }
 
+/* What a lookup the store asked for found: installed, not knowing whether
+ * an update is available, as Flatpak's */
+static GsMsg *
+check_lookup_msg (guint key, guint32 gen)
+{
+	GPtrArray *facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+	GsGens gens = { 0, gen };
+	GsAppFacts *f = facts_for (key, GS_PROVENANCE_LOOKUP, gen, GS_APP_STATE_INSTALLED);
+
+	f->install->update_unknown = TRUE;
+	g_ptr_array_add (facts, f);
+	return gs_msg_new_facts (SOURCE, &gens, facts);
+}
+
+/* What a list of updates read: an update */
+static GsMsg *
+listed_update_msg (guint key, guint32 gen)
+{
+	GPtrArray *facts = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_app_facts_free);
+	GsGens gens = { 0, gen };
+	GsAppFacts *f = facts_for (key, GS_PROVENANCE_CARRIED, gen, GS_APP_STATE_UPDATABLE_LIVE);
+
+	f->install->from_update_list = TRUE;
+	g_ptr_array_add (facts, f);
+	return gs_msg_new_facts (SOURCE, &gens, facts);
+}
+
+/* A lookup the store asked for does not refute an update the list of
+ * updates names (fork issue #66): the update stays listed and its record
+ * an update, also when the lookup came first. Once the list no longer
+ * names the key, the lookup applies, as after an update made elsewhere. */
+static void
+test_check_lookup_keeps_update (Fixture *fx, gconstpointer data)
+{
+	GsGens gens = { 0, 0 };
+
+	post (fx, listed_update_msg (3, 0));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_INSTALLED, keys (1, 3), TRUE));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (1, 3), TRUE));
+
+	post (fx, check_lookup_msg (3, 0));
+	g_assert_true (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_UPDATABLE_LIVE);
+
+	/* the lookup first: the update the list reports refines it */
+	post (fx, check_lookup_msg (4, 0));
+	g_assert_cmpint (state_of (fx, 4), ==, GS_APP_STATE_INSTALLED);
+	post (fx, facts_msg (4, GS_PROVENANCE_CARRIED, 0, GS_APP_STATE_UPDATABLE_LIVE));
+	g_assert_cmpint (state_of (fx, 4), ==, GS_APP_STATE_INSTALLED);
+	post (fx, listed_update_msg (4, 0));
+	g_assert_cmpint (state_of (fx, 4), ==, GS_APP_STATE_UPDATABLE_LIVE);
+
+	/* nor does another list, as the installed apps at a newer generation */
+	post (fx, facts_msg (3, GS_PROVENANCE_CARRIED, 1, GS_APP_STATE_INSTALLED));
+	g_assert_true (result_has (fx, GS_QUERY_FOR_UPDATE, 3));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_UPDATABLE_LIVE);
+
+	/* but an operation does */
+	post (fx, facts_msg (1, GS_PROVENANCE_OPERATION, 1, GS_APP_STATE_INSTALLED));
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (2, 1, 3), TRUE));
+	post (fx, facts_msg (1, GS_PROVENANCE_OPERATION, 2, GS_APP_STATE_INSTALLED));
+	g_assert_cmpint (state_of (fx, 1), ==, GS_APP_STATE_INSTALLED);
+
+	/* the list no longer names 3: a lookup applies again */
+	post (fx, gs_msg_new_result (SOURCE, &gens, GS_QUERY_FOR_UPDATE, keys (0), TRUE));
+	post (fx, check_lookup_msg (3, 0));
+	g_assert_cmpint (state_of (fx, 3), ==, GS_APP_STATE_INSTALLED);
+}
+
 static guint
 n_runs (Fixture *fx, const gchar *query)
 {
@@ -1364,6 +1433,7 @@ main (int argc, char **argv)
 	ADD ("/store-jobs/downloaded-upgrade-invalidated", test_downloaded_upgrade_invalidated);
 	ADD ("/store-jobs/upgrade-downloaded-before", test_upgrade_downloaded_before);
 	ADD ("/store-jobs/lookup-keeps-results-live", test_lookup_keeps_results_live);
+	ADD ("/store-jobs/check-lookup-keeps-update", test_check_lookup_keeps_update);
 	ADD ("/store-jobs/own-change-keeps-live-results", test_own_change_keeps_live_results);
 	ADD ("/store-jobs/other-change-loads-live-results", test_other_change_loads_live_results);
 	ADD ("/store-jobs/own-change-after-job", test_own_change_after_job);

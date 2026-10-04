@@ -120,6 +120,46 @@ test_install_precedence (void)
 	}
 }
 
+/* What a lookup the store asked for found installed, not knowing about
+ * updates, is refined by an update a list of updates read at its
+ * generation or a newer one; a lookup which knows (an operation's end) is
+ * not, nor by an older list, nor by another list's object, which may be
+ * stale */
+static void
+test_update_refines_unknown (void)
+{
+	const struct {
+		const gchar	*name;
+		gboolean	 unknown;
+		gboolean	 listed;
+		guint32		 old_gen;
+		guint32		 new_gen;
+		GsAppState	 expected;
+	} rows[] = {
+		{ "same gen", TRUE, TRUE, 1, 1, GS_APP_STATE_UPDATABLE_LIVE },
+		{ "newer gen", TRUE, TRUE, 1, 2, GS_APP_STATE_UPDATABLE_LIVE },
+		{ "older gen", TRUE, TRUE, 2, 1, GS_APP_STATE_INSTALLED },
+		{ "a lookup which knows, same gen", FALSE, TRUE, 1, 1, GS_APP_STATE_INSTALLED },
+		{ "another list's object, same gen", TRUE, FALSE, 1, 1, GS_APP_STATE_INSTALLED },
+	};
+
+	for (gsize i = 0; i < G_N_ELEMENTS (rows); i++) {
+		g_autoptr(GsAppFacts) first = install_facts (GS_PROVENANCE_LOOKUP, rows[i].old_gen, GS_APP_STATE_INSTALLED);
+		g_autoptr(GsAppFacts) second = install_facts (GS_PROVENANCE_CARRIED, rows[i].new_gen, GS_APP_STATE_UPDATABLE_LIVE);
+		GsGens gens_first = { 0, 0 };
+		GsGens gens_second = { 0, MIN (rows[i].old_gen, rows[i].new_gen) };
+		g_autoptr(GsAppRecord) old = NULL;
+		g_autoptr(GsAppRecord) merged = NULL;
+
+		first->install->update_unknown = rows[i].unknown;
+		second->install->from_update_list = rows[i].listed;
+		old = gs_app_record_merge (NULL, first, &gens_first);
+		merged = gs_app_record_merge (old, second, &gens_second);
+		g_test_message ("%s", rows[i].name);
+		g_assert_cmpint (merged->install->presence, ==, rows[i].expected);
+	}
+}
+
 static void
 test_unchanged_is_same_record (void)
 {
@@ -486,6 +526,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/app-record/key/interned", test_key_interned);
 	g_test_add_func ("/app-record/key/for-app", test_key_for_app);
 	g_test_add_func ("/app-record/presence", test_presence);
+	g_test_add_func ("/app-record/update-refines-unknown", test_update_refines_unknown);
 	g_test_add_func ("/app-record/install/precedence", test_install_precedence);
 	g_test_add_func ("/app-record/unchanged-is-same-record", test_unchanged_is_same_record);
 	g_test_add_func ("/app-record/meta/quality", test_meta_quality);

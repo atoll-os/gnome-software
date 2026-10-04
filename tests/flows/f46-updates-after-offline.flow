@@ -1,0 +1,29 @@
+# F46: the list of updates read while the network was down misses the
+# updates of the remotes it could not reach, as libflatpak resolves their
+# refs to the installed commits. The page shows that it is offline, as
+# upstream does, and lists the update once the network is back, without a
+# refresh (seen on 2026-10-04 after a resume from suspend).
+
+mark offline
+fake network off
+fake reload
+sleep 1000
+mode updates
+sleep 1500
+
+mark online
+fake network on
+sleep 3000
+checkpoint
+quit
+
+[expect]
+eventually updates.stack=offline @offline
+eventually updates.stack=view&updates.n_rows=1 @online
+
+[catalog]
+updates_need_network=true
+
+[app org.flows.Chrome]
+name=Chrome
+state=updatable

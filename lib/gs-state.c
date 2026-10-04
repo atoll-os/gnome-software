@@ -2613,6 +2613,55 @@ reduce_need (const GsState *state,
 	}
 }
 
+/* Whether an operation on @key ended and waits for its facts */
+static gboolean
+key_awaits_facts (const GsState *state,
+		  const GsPatch *patch,
+		  GRefString    *key)
+{
+	GHashTableIter iter;
+	gpointer id;
+
+	g_hash_table_iter_init (&iter, state->jobs);
+	while (g_hash_table_iter_next (&iter, &id, NULL)) {
+		const GsJobRecord *job = patch_lookup_job (patch, state, *(guint64 *) id);
+		const GsOpState *op = (job != NULL) ? gs_job_record_get_op (job, key) : NULL;
+
+		if (op != NULL && op->status == GS_OP_DONE_AWAITING_FACTS)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Whether @facts found @old's update installed while the list of updates
+ * names the key, and they cannot know better than the list: neither an
+ * operation's, nor an operation job's lookup at its end (it reports what
+ * the job did, also one the store did not observe), nor the lookup which
+ * settles an operation, nor the list of updates itself. A lookup the store
+ * asked for and the other lists (the installed apps) do not know whether
+ * an update is available. */
+static gboolean
+lookup_cannot_refute_update (const GsState     *state,
+			     const GsPatch     *patch,
+			     const GsAppFacts  *facts,
+			     const GsAppRecord *old)
+{
+	const GsResultSet *updates;
+
+	if (facts->install == NULL ||
+	    facts->install->provenance == GS_PROVENANCE_OPERATION ||
+	    (facts->install->provenance == GS_PROVENANCE_LOOKUP && !facts->install->update_unknown) ||
+	    facts->install->from_update_list ||
+	    facts->install->presence != GS_APP_STATE_INSTALLED ||
+	    old == NULL || old->install == NULL ||
+	    (old->install->presence != GS_APP_STATE_UPDATABLE &&
+	     old->install->presence != GS_APP_STATE_UPDATABLE_LIVE))
+		return FALSE;
+	updates = patch_lookup_request (patch, state, GS_REQUEST_QUERY, GS_QUERY_FOR_UPDATE);
+	return updates != NULL && updates->loaded && g_ptr_array_find (updates->keys, facts->key, NULL) &&
+	       !key_awaits_facts (state, patch, facts->key);
+}
+
 static void
 reduce_facts (const GsState *state,
 	      const GsMsg   *msg,
@@ -2625,7 +2674,23 @@ reduce_facts (const GsState *state,
 	for (guint i = 0; i < msg->facts.facts->len; i++) {
 		const GsAppFacts *facts = g_ptr_array_index (msg->facts.facts, i);
 		const GsAppRecord *old = gs_patch_lookup_record (patch, state, facts->key);
-		g_autoptr(GsAppRecord) merged = gs_app_record_merge (old, facts, &current);
+		g_autoptr(GsAppRecord) merged = NULL;
+
+		/* only an operation and the list of updates know whether an
+		 * update is available (5.3): while the list names the key, a
+		 * lookup the store asked for or another list leaves the update
+		 * as it is, and the list decides, as upstream's refines and
+		 * lists leave an app's update state to its list of updates. A
+		 * key which leaves the list is looked up again, and then this
+		 * does not hold. */
+		if (lookup_cannot_refute_update (state, patch, facts, old)) {
+			GsAppFacts without_install = *facts;
+
+			without_install.install = NULL;
+			merged = gs_app_record_merge (old, &without_install, &current);
+		} else {
+			merged = gs_app_record_merge (old, facts, &current);
+		}
 
 		/* only facts read after the operation settle it: older ones
 		 * are dropped by the merge too */
