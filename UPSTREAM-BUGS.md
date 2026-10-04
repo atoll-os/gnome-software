@@ -905,6 +905,41 @@ Install came 3.2 to 3.5 s after the click. Looking the state up as soon as the
 operation is done brought it to 1.2 to 1.3 s, a few milliseconds after the
 operation.
 
+### A row that leaves while the page is being switched away stays as an empty, clickable strip
+
+Found: seen on a real system (Fedora Silverblue 45, the Updates page of this
+fork's build based on 51.0), then the GTK behaviour behind it measured with a
+small test program (GTK 4.24, headless mutter). The code involved is the same
+in `main`.
+
+Steps that should show it:
+
+1. Have a list with rows that leave with an animation: the Installed page
+   while an app is being removed, or the Updates page while an update
+   finishes.
+2. Within the quarter second the row takes to slide shut, switch to another
+   page, or close the window while GNOME Software keeps running.
+3. Come back to the page.
+
+What happens: where the row was, there is a thin empty row. It can still be
+clicked, and opens the details of the app that left.
+
+What I expected: the row is gone.
+
+`gs_app_row_unreveal()` (`src/gs-app-row.c:727`) wraps the row in a
+`GtkRevealer` and waits for its `child-revealed` to turn false.
+`child_unrevealed()` (685) ignores that notification when the row is not
+mapped (694), meant for rows being destroyed. But when a revealer is unmapped
+in the middle of its transition, GTK ends the transition at once and sends
+`child-revealed` while the widget is already unmapped: in the test, the
+notification came in the same main loop iteration as the page switch, with
+`gtk_widget_get_mapped()` false, and none came after the page was shown
+again. So `finish_unreveal()` never runs, the row is never hidden, and the
+`unrevealed` signal the pages wait for (`src/gs-installed-page.c:189`,
+`src/gs-updates-section.c:129`) is never emitted, so the row is never removed
+either. The case of a row that is unmapped when the unreveal starts is
+handled (743), the one of a row unmapped during it is not.
+
 ## Not confirmed
 
 Things we noticed in the rpm-ostree plugin but didn't check well enough to

@@ -57,6 +57,8 @@ typedef struct
 	gboolean	 show_installed;
 	guint		 pending_refresh_id;
 	guint		 unreveal_in_idle_id;
+	gboolean	 unrevealing;	/* gs_app_row_unreveal() was called */
+	gboolean	 unrevealed;	/* GsAppRow::unrevealed was emitted */
 	gboolean	 is_narrow;
 	gboolean	 button_shows_state;
 } GsAppRowPrivate;
@@ -751,12 +753,44 @@ gs_app_row_actually_refresh (GsAppRow *app_row)
 	gs_app_row_update_accessible_name (app_row);
 }
 
+/* Hides the row and emits GsAppRow::unrevealed, once */
 static void
 finish_unreveal (GsAppRow *app_row)
 {
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	if (priv->unrevealed)
+		return;
+	priv->unrevealed = TRUE;
+	g_clear_handle_id (&priv->unreveal_in_idle_id, g_source_remove);
+
 	gtk_widget_set_visible (GTK_WIDGET (app_row), FALSE);
 
 	g_signal_emit (app_row, signals[SIGNAL_UNREVEALED], 0);
+}
+
+static gboolean
+finish_unreveal_idle_cb (gpointer user_data)
+{
+	GsAppRow *app_row = user_data;
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	priv->unreveal_in_idle_id = 0;
+	finish_unreveal (app_row);
+
+	return G_SOURCE_REMOVE;
+}
+
+/* Finishes the unreveal from an idle callback, when the revealer cannot
+ * animate: the caller gets the signal asynchronously all the same */
+static void
+schedule_finish_unreveal (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	if (priv->unrevealed || priv->unreveal_in_idle_id != 0)
+		return;
+	priv->unreveal_in_idle_id = g_idle_add_full (G_PRIORITY_HIGH, finish_unreveal_idle_cb, app_row, NULL);
 }
 
 static void
@@ -765,27 +799,21 @@ child_unrevealed (GObject *revealer, GParamSpec *pspec, gpointer user_data)
 	GsAppRow *app_row = user_data;
 	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
 
-	/* return immediately if we are in destruction (this doesn't, however,
-	 * catch the case where we are being removed from a container without
-	 * having been destroyed first.)
-	 */
-	if (priv->app == NULL || !gtk_widget_get_mapped (GTK_WIDGET (app_row)))
+	if (gtk_revealer_get_child_revealed (GTK_REVEALER (revealer)))
 		return;
 
-	finish_unreveal (app_row);
-}
+	/* the row is being destroyed */
+	if (priv->app == NULL)
+		return;
 
-static gboolean
-child_unrevealed_unmapped_cb (gpointer user_data)
-{
-	GsAppRow *app_row = user_data;
-	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
-
-	priv->unreveal_in_idle_id = 0;
-
-	finish_unreveal (app_row);
-
-	return G_SOURCE_REMOVE;
+	/* GTK ends the transition of a revealer which is unmapped in the
+	 * middle of it at once, and notifies while it is unmapped (when the
+	 * page is switched or the window closed); the row must go all the
+	 * same, or it stays as an empty strip (fork issue #64) */
+	if (gtk_widget_get_mapped (GTK_WIDGET (app_row)))
+		finish_unreveal (app_row);
+	else
+		schedule_finish_unreveal (app_row);
 }
 
 /**
@@ -793,35 +821,33 @@ child_unrevealed_unmapped_cb (gpointer user_data)
  * @app_row: a #GsAppRow
  *
  * Hide the row with an animation. Once the animation is done
- * the GsAppRow:unrevealed signal is emitted. This handles
- * the case when the widget is not mapped as well, in which case
- * the GsAppRow:unrevealed signal is emitted from an idle
- * callback, to ensure async nature of the function call and
- * the signal emission.
+ * the GsAppRow:unrevealed signal is emitted, exactly once, whether the
+ * row stays mapped, is unmapped during the animation or was never mapped;
+ * in the last two cases it is emitted from an idle callback, to ensure
+ * the async nature of the function call and the signal emission.
  *
  * Calling the function multiple times has no effect.
  **/
 void
 gs_app_row_unreveal (GsAppRow *app_row)
 {
+	GsAppRowPrivate *priv;
 	GtkWidget *child;
 	GtkWidget *revealer;
 
 	g_return_if_fail (GS_IS_APP_ROW (app_row));
 
-	child = gtk_list_box_row_get_child (GTK_LIST_BOX_ROW (app_row));
-
-	/* This means the row is already hiding */
-	if (GTK_IS_REVEALER (child))
+	priv = gs_app_row_get_instance_private (app_row);
+	if (priv->unrevealing)
 		return;
+	priv->unrevealing = TRUE;
 
+	child = gtk_list_box_row_get_child (GTK_LIST_BOX_ROW (app_row));
 	gtk_widget_set_sensitive (child, FALSE);
 
 	/* Revealer does not animate when the widget is not mapped */
 	if (!gtk_widget_get_mapped (GTK_WIDGET (app_row))) {
-		GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
-		if (priv->unreveal_in_idle_id == 0)
-			priv->unreveal_in_idle_id = g_idle_add_full (G_PRIORITY_HIGH, child_unrevealed_unmapped_cb, app_row, NULL);
+		schedule_finish_unreveal (app_row);
 		return;
 	}
 
@@ -837,6 +863,36 @@ gs_app_row_unreveal (GsAppRow *app_row)
 	g_signal_connect (revealer, "notify::child-revealed",
 			  G_CALLBACK (child_unrevealed), app_row);
 	gtk_revealer_set_reveal_child (GTK_REVEALER (revealer), FALSE);
+}
+
+/**
+ * gs_app_row_is_unrevealing:
+ * @app_row: a #GsAppRow
+ *
+ * Returns: whether gs_app_row_unreveal() was called on the row
+ */
+gboolean
+gs_app_row_is_unrevealing (GsAppRow *app_row)
+{
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	g_return_val_if_fail (GS_IS_APP_ROW (app_row), FALSE);
+
+	return priv->unrevealing;
+}
+
+/* A row unmapped while it unreveals finishes, should the revealer not
+ * notify (as it does in GTK 4.24) */
+static void
+gs_app_row_unmap (GtkWidget *widget)
+{
+	GsAppRow *app_row = GS_APP_ROW (widget);
+	GsAppRowPrivate *priv = gs_app_row_get_instance_private (app_row);
+
+	GTK_WIDGET_CLASS (gs_app_row_parent_class)->unmap (widget);
+
+	if (priv->unrevealing && priv->app != NULL)
+		schedule_finish_unreveal (app_row);
 }
 
 GsApp *
@@ -1079,6 +1135,7 @@ gs_app_row_class_init (GsAppRowClass *klass)
 	object_class->get_property = gs_app_row_get_property;
 	object_class->set_property = gs_app_row_set_property;
 	object_class->dispose = gs_app_row_dispose;
+	widget_class->unmap = gs_app_row_unmap;
 
 	/**
 	 * GsAppRow:app:
