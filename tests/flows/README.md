@@ -109,6 +109,7 @@ Steps:
 | `fake fail next install\|uninstall\|update\|upgrade` | make the next operation fail (`upgrade`: the download of a distro upgrade) |
 | `fake fail list-updates on\|off` | make every list of updates fail as cancelled by the plugin (a list job drops the other errors of a plugin), or stop doing so |
 | `fake updatable <id>` | give an installed app an update, silently |
+| `fake installed <id>` | take the update of an app away, silently, as if it was installed elsewhere |
 | `scroll <page> <pixels>\|end` | scroll the visible page |
 | `remote <arguments>` | run a second `gnome-software <arguments>`, in the directory of the flow file, as another program does: `remote --local-filename=FILE` opens a file, `remote appstream://ID` a link |
 | `checkpoint [pages…]` | record every page, for invariant I3 |
@@ -187,6 +188,10 @@ Invariants checked in every flow:
 - I2: the ready details page never shows an empty button area;
 - I3: at each checkpoint, all objects shown for one app ID have the same
   state (the pages named, or the visible page and the details page);
+- I6: a list shows a key at most once within a section, and at most once
+  across a page apart from rows sliding shut; a row sliding shut is gone
+  or hidden within 1 s (times `FLOW_TIME_SCALE`), also when the page or
+  the window was left meanwhile;
 - I5: no frame comes more than `FLOW_FRAME_BUDGET_MS` (times
   `FLOW_TIME_SCALE`) after the previous one once the script runs. The
   trace records every frame which took over 50 ms. `run.sh` sets the
@@ -210,7 +215,8 @@ the app another unique ID), and `generate=<n>` with
 App groups take `name`, `summary`, `state=available|installed|updatable`,
 `offline=true` (an update installed offline, under Requires Restart, whose
 download leaves it with nothing more to download),
-`kind=desktop|addon|runtime|os-upgrade|package` (`os-upgrade`: a distro upgrade, which only the Updates page lists, with its `version=`; `package`: a plain package of the system, a generic component with no desktop file, which the generic-updates plugin groups under its System Updates proxy when it is updatable, as it does PackageKit's; the plugins update the proxy's packages one after the other), `desktop=false` (no desktop file, so no Open
+`needs_reboot=true` (its update needs a reboot),
+`kind=desktop|addon|runtime|os-update|os-upgrade|package` (`os-update`: the operating system, whose update is listed as any other, as rpm-ostree's with `offline=true` and `needs_reboot=true`; `os-upgrade`: a distro upgrade, which only the Updates page lists, with its `version=`; `package`: a plain package of the system, a generic component with no desktop file, which the generic-updates plugin groups under its System Updates proxy when it is updatable, as it does PackageKit's; the plugins update the proxy's packages one after the other), `desktop=false` (no desktop file, so no Open
 button), `categories=<list>` (desktop categories, such as
 `Game;ActionGame`), `featured=true` and `curated=true` (found by the
 overview's featured and curated queries; a featured app has a 128 px icon,

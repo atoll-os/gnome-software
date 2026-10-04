@@ -1,0 +1,66 @@
+# F44: as F43, for the updates of Requires Restart: a package updated
+# offline, as PackageKit's, and the update of the operating system, which
+# needs a reboot, as rpm-ostree's. They leave and come back while their rows
+# slide shut and while the page is left, and stay in Requires Restart,
+# never in the live section. Then they are downloaded, and the section
+# offers Restart & Update.
+
+mark load
+mode updates
+wait updates.stack=view
+wait updates.n_rows=2
+wait jobs=0
+sleep 500
+
+mark visible
+fake installed org.flows.Package
+fake reload
+sleep 100
+fake updatable org.flows.Package
+fake reload
+sleep 1500
+
+mark away
+fake installed org.flows.System
+fake installed org.flows.Package
+fake reload
+sleep 60
+mode installed
+sleep 40
+fake updatable org.flows.System
+fake updatable org.flows.Package
+fake reload
+sleep 1500
+mode updates
+sleep 1500
+
+mark download
+click updates.download
+wait ops=1
+wait ops=0 20
+sleep 500
+checkpoint
+quit
+
+[expect]
+never updates.sections.2.visible=true
+eventually updates.n_rows=2 @visible
+eventually updates.n_rows=2 @away
+never updates.n_rows=3
+never updates.n_rows=4
+sequence updates.sections.1.button @download ^download cancel update$
+
+[catalog]
+update_ms=1000
+
+[app org.flows.Package]
+name=Package
+state=updatable
+offline=true
+
+[app org.flows.System]
+name=System
+kind=os-update
+state=updatable
+offline=true
+needs_reboot=true

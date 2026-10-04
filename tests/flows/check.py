@@ -26,6 +26,10 @@ TIME_SCALE = float(os.environ.get('FLOW_TIME_SCALE', '1'))
 # runs. Unset or empty, the longest frame is only reported.
 FRAME_BUDGET_MS = os.environ.get('FLOW_FRAME_BUDGET_MS') or None
 
+# I6: the longest a row may stay on screen sliding shut, or shut, before
+# it is gone; the animation takes a quarter of a second
+UNREVEAL_LIMIT_MS = 1000
+
 # The member of a page and its value while the page shows its list
 LIST_SHOWN = {
     'installed': ('stack', 'view'),
@@ -248,6 +252,71 @@ class Checker:
                 self.fail('I5: a frame took %d ms at %.0f ms (mark %s), over the budget of %.0f ms'
                           % (e['ms'], e['t'], e['mark'], budget))
 
+    def check_rows(self):
+        """I6: a list shows a key at most once within a section, and at
+        most once across a page except for rows sliding shut, which are
+        gone, or hidden, within UNREVEAL_LIMIT_MS."""
+        limit = UNREVEAL_LIMIT_MS * TIME_SCALE
+        sliding = {}   # row pointer -> (since, key, page)
+        last_t = 0
+        failed = set()
+
+        def fail_once(what, message):
+            if what not in failed:
+                failed.add(what)
+                self.fail(message)
+
+        for f in self.trace:
+            last_t = max(last_t, f.get('t', 0))
+            if f.get('k') != 'frame':
+                continue
+            seen_rows = set()
+            for name, page in f.items():
+                if not isinstance(page, dict):
+                    continue
+                sections = page.get('sections', [])
+                if isinstance(sections, dict):
+                    sections = list(sections.values())
+                groups = [s.get('rows', []) for s in sections if isinstance(s, dict)]
+                if isinstance(page.get('rows'), list):
+                    groups.append(page['rows'])
+                live = {}
+                for gi, rows in enumerate(groups):
+                    in_group = {}
+                    for row in rows:
+                        if not isinstance(row, dict) or 'unrevealing' not in row:
+                            continue
+                        key = row.get('key')
+                        seen_rows.add(row['row'])
+                        if key is not None:
+                            if key in in_group:
+                                fail_once(('dup', name, key),
+                                          'I6: at %.0f ms (mark %s) %s shows %s twice in one list'
+                                          % (f['t'], f['mark'], name, key))
+                            in_group[key] = row
+                        if row['unrevealing'] and row.get('visible'):
+                            sliding.setdefault(row['row'], (f['t'], key, name))
+                        else:
+                            sliding.pop(row['row'], None)
+                        if not row['unrevealing'] and row.get('visible') and key is not None:
+                            if key in live:
+                                fail_once(('live', name, key),
+                                          'I6: at %.0f ms (mark %s) %s shows %s in two rows'
+                                          % (f['t'], f['mark'], name, key))
+                            live[key] = row
+            for ptr in [p for p in sliding if p not in seen_rows]:
+                del sliding[ptr]
+            for ptr, (since, key, name) in sliding.items():
+                if f['t'] - since > limit:
+                    fail_once(('stuck', ptr),
+                              'I6: at %.0f ms (mark %s) the row of %s on %s is still shown %.0f ms after it began to slide shut'
+                              % (f['t'], f['mark'], key, name, f['t'] - since))
+        for ptr, (since, key, name) in sliding.items():
+            if last_t - since > limit:
+                fail_once(('stuck', ptr),
+                          'I6: the row of %s on %s is still shown at the end, %.0f ms after it began to slide shut'
+                          % (key, name, last_t - since))
+
     def check_objects(self):
         """I3: at each checkpoint, every object shown for an app id is in
         the same state."""
@@ -455,6 +524,7 @@ class Checker:
         self.check_cancel_has_job()
         self.check_button_area()
         self.check_objects()
+        self.check_rows()
         self.check_frame_budget()
         for n, line in rules:
             words = line.split()

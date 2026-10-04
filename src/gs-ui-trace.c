@@ -45,6 +45,7 @@
 
 #include "gs-shell.h"
 #include "gs-store.h"
+#include "gs-app-key.h"
 #include "gs-app-row.h"
 #include "gs-app-tile.h"
 #include "gs-screenshot-image.h"
@@ -425,6 +426,16 @@ gs_ui_trace_add_app_row (JsonBuilder *builder,
 				  gs_app_row_get_progress (GS_APP_ROW (row)));
 	json_builder_set_member_name (builder, "visible");
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (row) && gtk_widget_get_child_visible (row));
+	/* the store key of the row's object, which a list shows once (I6) */
+	{
+		g_autoptr(GRefString) key = gs_app_key_for_app (gs_app_row_get_app (GS_APP_ROW (row)));
+
+		json_builder_set_member_name (builder, "key");
+		json_builder_add_string_value (builder, key);
+	}
+	/* sliding shut, or shut and waiting to be removed (I6) */
+	json_builder_set_member_name (builder, "unrevealing");
+	json_builder_add_boolean_value (builder, gs_app_row_is_unrevealing (GS_APP_ROW (row)));
 	json_builder_set_member_name (builder, "button");
 	json_builder_add_string_value (builder, describe_button (find_progress_button (row)));
 	json_builder_end_object (builder);
