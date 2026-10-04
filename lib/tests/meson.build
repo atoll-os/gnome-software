@@ -16,6 +16,7 @@ libgnomesoftware_tests = {
   'query-view': {},
   'remote-icon': {},
   'result-model': {},
+  'section-keys': {},
   'store': {},
   'store-jobs': {},
   'store-load': {},
