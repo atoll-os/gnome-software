@@ -407,6 +407,10 @@ code, its issues or its analysis upstream as they are. If something here is
 useful to you, check it yourself and write it up in your own words, following
 the [GNOME issue reporting guidelines](https://handbook.gnome.org/issues/reporting.html).
 
+Contributions to the fork made with AI are welcome; see
+[CONTRIBUTING.md](./CONTRIBUTING.md), and [AGENTS.md](./AGENTS.md) for coding
+agents.
+
 # Documentation for app developers and vendors
 
 Specific documentation is available for app developers who wish to test
