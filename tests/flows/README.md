@@ -242,9 +242,11 @@ application starts), `metadata_delay_ms` (added to each fetch of an app's
 metadata from the remote, as for its permissions), `list_delay_ms` (added
 to each listing of the refs of the remote, as for Flathub) and
 `install_tail_ms` (the install job goes on after the transaction, as
-flatpak prunes the repository and runs the triggers) and `silo_rebuild_ms`
-(added to each build of the silo but the first, as for Flathub). The
-delays only exist in a build with the UI trace.
+flatpak prunes the repository and runs the triggers), `silo_rebuild_ms`
+(added to each build of the silo but the first, as for Flathub) and
+`refresh_delay_ms` (added to each download of the metadata of a remote by
+a refresh, as for Flathub on a slow connection). The delays only exist in a
+build with the UI trace.
 
 The flows
 ---------

@@ -1789,6 +1789,7 @@ gs_flatpak_refresh_appstream_remote (GsFlatpak *self,
 	str = g_strdup_printf (_("Getting flatpak metadata for %s…"), remote_name);
 	gs_app_set_summary_missing (app_dl, str);
 
+	gs_flatpak_test_delay ("GS_TEST_FLATPAK_REFRESH_DELAY_MS");
 	if (!flatpak_installation_update_remote_sync (installation,
 						      remote_name,
 						      cancellable,
