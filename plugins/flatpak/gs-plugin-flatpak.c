@@ -26,10 +26,12 @@
  * It has two lanes (gs_worker_thread_new_with_lanes()): the interactive jobs
  * run in one and the others, such as a prefetch or the list of updates, in
  * the other, so a list or refine the user waits for never waits for a
- * background one. The lanes share what the long running worker already
- * shares with them: the #GsFlatpak installations, which keep a separate
- * #FlatpakInstallation per interactivity and lock their caches, the silo
- * wrapper, which lets several threads read the silo, and the plugin cache.
+ * background one. A refresh of the metadata always runs in the background
+ * lane, as it downloads for seconds. The lanes share what the long running
+ * worker already shares with them: the #GsFlatpak installations, which keep
+ * a separate #FlatpakInstallation per interactivity and lock their caches,
+ * the silo wrapper, which lets several threads read the silo, and the
+ * plugin cache.
  */
 
 #include <config.h>
@@ -591,14 +593,17 @@ gs_plugin_flatpak_refresh_metadata_async (GsPlugin                     *plugin,
 {
 	GsPluginFlatpak *self = GS_PLUGIN_FLATPAK (plugin);
 	g_autoptr(GTask) task = NULL;
-	gboolean interactive = (flags & GS_PLUGIN_REFRESH_METADATA_FLAGS_INTERACTIVE);
 
 	task = g_task_new (plugin, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_flatpak_refresh_metadata_async);
 	g_task_set_task_data (task, gs_plugin_refresh_metadata_data_new (cache_age_secs, flags, event_callback, event_user_data), (GDestroyNotify) gs_plugin_refresh_metadata_data_free);
 
-	/* Queue a job to get the installed apps. */
-	gs_worker_thread_queue (self->worker, get_priority_for_interactivity (interactive),
+	/* The background lane, also for the refresh button of the Updates
+	 * page: downloading the metadata of the remotes takes seconds, and in
+	 * the interactive lane every refine, such as the one of the details
+	 * page opened meanwhile, waited for it. Its interactivity still
+	 * goes to libflatpak, for authorization. */
+	gs_worker_thread_queue (self->worker, G_PRIORITY_LOW,
 				refresh_metadata_thread_cb, g_steal_pointer (&task));
 }
 

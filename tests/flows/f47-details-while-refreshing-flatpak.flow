@@ -1,0 +1,36 @@
+# F47: press the refresh button of the Updates page with the real Flatpak
+# plugin, then open the details page of an app while the metadata is still
+# being downloaded; that takes 4 s here (several seconds for Flathub on a
+# slow connection). The page must not wait for the download: the refresh
+# runs in the background lane of the plugin's worker, whatever the
+# interactivity of its job, so the refine of the page does not queue
+# behind it. Before "flatpak: Refresh the metadata in the background lane",
+# the refresh of the button ran in the interactive lane, and the page
+# showed "Loading App Details" until the download was done.
+
+mark load
+mode updates
+wait updates.stack=uptodate 20
+wait jobs=0 30
+
+mark refresh
+click updates.refresh
+sleep 500
+
+mark open
+details org.test.Chiron
+wait details.stack=ready 30
+wait jobs=0 30
+sleep 1000
+checkpoint
+quit
+
+[expect]
+count job-added:GsPluginJobRefreshMetadata @refresh == 1
+time mode=details&details.stack=ready @open < 1000
+eventually details.app.state=available @open
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+refresh_delay_ms=4000

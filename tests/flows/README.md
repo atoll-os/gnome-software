@@ -294,6 +294,7 @@ The flows
 | F40 update the System Updates proxy | the proxy's row, whose packages the plugins update in its place, not showing the update, showing it again for each package, its progress going back with each package, or the row updatable again, with Update, when the last package is done; a Cancel which does not leave it updatable |
 | F41 Open after an install (real Flatpak) | Open insensitive after the install is done, as GLib's index of the desktop files has not seen the exported desktop file (#50) |
 | F42 install while the details page refines | a click on Install lost while the slow refine of the app runs: no install job, Install shown again (#51) |
+| F47 details while refreshing (real Flatpak) | the details page opened while the refresh button of the Updates page downloads the metadata waiting for the download to end |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -323,6 +324,7 @@ all six fail before the first:
 | F30 | gs-details-page: Keep the origin button across a reload of the page | its parent: FAIL, the button greyed out after the install until the alternates were loaded again, `shown shown:off shown` | PASS |
 | F32 | gs-state: Show an uninstall until its job ends | its parent: FAIL, the details page shows the app available 2.0 s after the click and the Installed page's row available with the job still running, 1.5 s before the job ends | PASS |
 | F40 | gs-store-runner: End the operation on a proxy with its last package | its parent: FAIL, the row's progress goes back to 0% with each package, as the operation ends and starts again, and the row is updatable again, with Update, when the last package is done | PASS |
+| F47 | flatpak: Refresh the metadata in the background lane | its parent: FAIL, the details page opened 0.5 s into the 4 s download shown after 3566 ms | PASS, 34 and 69 ms |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was
