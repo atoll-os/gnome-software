@@ -2850,16 +2850,18 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 		return FALSE;
 	}
 
+	/* The proxy drops its cached properties when the daemon exits, as when
+	 * it crashes, so the deployment is missing until the daemon is started
+	 * again. */
 	default_deployment = gs_rpmostree_os_dup_default_deployment (os_proxy);
-	g_assert (g_variant_lookup (default_deployment,
-	                            "packages", "^as",
-	                            &layered_packages_strv));
-	g_assert (g_variant_lookup (default_deployment,
-	                            "requested-local-packages", "^as",
-	                            &layered_local_packages_strv));
-	g_assert (g_variant_lookup (default_deployment,
-	                            "checksum", "s",
-	                            &checksum));
+	if (default_deployment == NULL ||
+	    !g_variant_lookup (default_deployment, "packages", "^as", &layered_packages_strv) ||
+	    !g_variant_lookup (default_deployment, "requested-local-packages", "^as", &layered_local_packages_strv) ||
+	    !g_variant_lookup (default_deployment, "checksum", "s", &checksum)) {
+		g_set_error_literal (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_FAILED,
+				     "no default deployment provided by the rpm-ostree daemon");
+		return FALSE;
+	}
 
 	/* Reading the package database of a deployment takes long, and it does
 	 * not change until there is a new deployment, so keep it. */
