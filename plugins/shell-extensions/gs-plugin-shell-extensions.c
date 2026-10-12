@@ -19,22 +19,26 @@
  * Lists GNOME Shell extensions from a signed static catalogue and installs
  * them through GNOME Shell.
  *
- * The catalogue is the one GNOME Shell itself uses, set in org.gnome.shell:
- * `extension-repository` names its index.json and `extension-repository-key`
- * holds the Ed25519 key that signs it, both changeable at any time. This
- * plugin verifies the index's detached signature against that key, refuses
- * an expired index and one older than an index already seen, and lists the
- * extensions that have a release for the running Shell, in search results
- * and in the Shell Extensions add-on category.
+ * A GNOME Shell that installs from such a catalogue itself has it set in
+ * org.gnome.shell: `extension-repository` names its index.json and
+ * `extension-repository-key` holds the Ed25519 key that signs it. When that
+ * Shell has a repository set, this plugin uses it. Otherwise, as with a
+ * stock Shell, it uses its own settings, org.gnome.software
+ * `shell-extension-repository` and `shell-extension-repository-key`. All
+ * are changeable at any time.
  *
- * A repository URL without a valid key is refused and reported as an error;
- * nothing is listed from it. Without a URL, Shell installs from
- * extensions.gnome.org as before and this plugin lists nothing.
+ * The plugin verifies the index's detached signature against the key,
+ * refuses an expired index and one older than an index already seen, and
+ * lists the extensions that have a release for the running Shell, in search
+ * results and in the Shell Extensions add-on category. A repository URL
+ * without a valid key is refused and reported as an error; nothing is
+ * listed from it. Without a URL the plugin lists nothing.
  *
- * Installing calls Shell's InstallRemoteExtension: Shell asks the user,
- * downloads the package from the same catalogue, checks its SHA-256 and
- * loads the extension at once. Updates stay with Shell, which checks the
- * same catalogue. Uninstalling calls UninstallExtension.
+ * Installing calls Shell's InstallRemoteExtension: Shell asks the user and
+ * loads the extension at once. A Shell with a repository set downloads the
+ * package from it and checks its SHA-256; a stock Shell installs from
+ * extensions.gnome.org, which reviewed the mirrored releases. Updates stay
+ * with Shell. Uninstalling calls UninstallExtension.
  *
  * Everything runs in the main thread; Shell does the work over D-Bus.
  */
@@ -52,7 +56,9 @@ struct _GsPluginShellExtensions
 {
 	GsPlugin parent;
 
+	GSettings *settings;		/* (owned) (nullable) */
 	GSettings *shell_settings;	/* (owned) (nullable) */
+	gboolean shell_has_repository;	/* whether Shell has extension-repository */
 	gboolean has_key_setting;
 	GError *refusal;		/* (owned) (nullable), why the repository is refused */
 	gboolean refusal_reported;	/* since the settings last changed */
@@ -73,25 +79,30 @@ struct _GsPluginShellExtensions
 
 G_DEFINE_TYPE (GsPluginShellExtensions, gs_plugin_shell_extensions, GS_TYPE_PLUGIN)
 
-static gchar *
-get_repository_key (GsPluginShellExtensions *self)
-{
-	if (self->shell_settings == NULL || !self->has_key_setting)
-		return g_strdup ("");
-	return g_settings_get_string (self->shell_settings, "extension-repository-key");
-}
-
-static gchar *
-get_repository_url (GsPluginShellExtensions *self)
+/* The repository URL and key: Shell's when it has a repository set, else
+ * ours */
+static void
+get_repository (GsPluginShellExtensions  *self,
+		gchar                   **url_out,
+		gchar                   **key_out)
 {
 	g_autofree gchar *url = NULL;
+	g_autofree gchar *key = NULL;
 
-	if (self->shell_settings == NULL)
-		return NULL;
-	url = g_settings_get_string (self->shell_settings, "extension-repository");
-	if (url == NULL || *url == '\0')
-		return NULL;
-	return g_steal_pointer (&url);
+	if (self->shell_has_repository)
+		url = g_settings_get_string (self->shell_settings, "extension-repository");
+	if (url != NULL && *url != '\0') {
+		key = self->has_key_setting ?
+		      g_settings_get_string (self->shell_settings, "extension-repository-key") :
+		      g_strdup ("");
+	} else if (self->settings != NULL) {
+		g_free (url);
+		url = g_settings_get_string (self->settings, "shell-extension-repository");
+		key = g_settings_get_string (self->settings, "shell-extension-repository-key");
+	}
+
+	*url_out = (url != NULL && *url != '\0') ? g_steal_pointer (&url) : NULL;
+	*key_out = (key != NULL) ? g_steal_pointer (&key) : g_strdup ("");
 }
 
 /* HTTPS, or plain HTTP on the loopback interface for tests, as Shell requires */
@@ -156,20 +167,31 @@ gs_plugin_shell_extensions_setup_async (GsPlugin            *plugin,
 	task = g_task_new (plugin, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_shell_extensions_setup_async);
 
+	/* GSettings aborts on a key its schema lacks, and only some Shells
+	 * have the repository keys, so each is looked up first */
 	if (source != NULL)
 		schema = g_settings_schema_source_lookup (source, "org.gnome.shell", TRUE);
-	if (schema == NULL || !g_settings_schema_has_key (schema, "extension-repository")) {
+	if (schema == NULL || !g_settings_schema_has_key (schema, "enabled-extensions")) {
 		g_task_return_new_error (task, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NOT_SUPPORTED,
-					 "GNOME Shell has no extension-repository setting");
+					 "GNOME Shell is not installed");
 		return;
 	}
 
+	self->settings = g_settings_new ("org.gnome.software");
+	g_signal_connect_object (self->settings, "changed::shell-extension-repository",
+				 G_CALLBACK (settings_changed_cb), self, G_CONNECT_SWAPPED);
+	g_signal_connect_object (self->settings, "changed::shell-extension-repository-key",
+				 G_CALLBACK (settings_changed_cb), self, G_CONNECT_SWAPPED);
+
 	self->shell_settings = g_settings_new ("org.gnome.shell");
+	self->shell_has_repository = g_settings_schema_has_key (schema, "extension-repository");
 	self->has_key_setting = g_settings_schema_has_key (schema, "extension-repository-key");
-	g_signal_connect_object (self->shell_settings, "changed::extension-repository",
-				 G_CALLBACK (settings_changed_cb), self, G_CONNECT_SWAPPED);
-	g_signal_connect_object (self->shell_settings, "changed::extension-repository-key",
-				 G_CALLBACK (settings_changed_cb), self, G_CONNECT_SWAPPED);
+	if (self->shell_has_repository)
+		g_signal_connect_object (self->shell_settings, "changed::extension-repository",
+					 G_CALLBACK (settings_changed_cb), self, G_CONNECT_SWAPPED);
+	if (self->has_key_setting)
+		g_signal_connect_object (self->shell_settings, "changed::extension-repository-key",
+					 G_CALLBACK (settings_changed_cb), self, G_CONNECT_SWAPPED);
 
 	self->state_changed_id =
 		g_dbus_connection_signal_subscribe (gs_plugin_get_session_bus_connection (plugin),
@@ -205,6 +227,7 @@ gs_plugin_shell_extensions_dispose (GObject *object)
 						      self->state_changed_id);
 		self->state_changed_id = 0;
 	}
+	g_clear_object (&self->settings);
 	g_clear_object (&self->shell_settings);
 	g_clear_object (&self->soup_session);
 	g_clear_pointer (&self->installed, g_hash_table_unref);
@@ -252,6 +275,10 @@ app_for_entry (GsPluginShellExtensions *self,
 	g_autoptr(GIcon) icon = NULL;
 	g_autofree gchar *version = g_strdup_printf ("%" G_GINT64_FORMAT, entry->version);
 
+	/* another repository's app is another app */
+	if (app != NULL && gs_app_get_origin (app) != NULL &&
+	    g_strcmp0 (gs_app_get_origin (app), url) != 0)
+		g_clear_object (&app);
 	if (app == NULL) {
 		app = gs_app_new (entry->uuid);
 		gs_app_set_kind (app, AS_COMPONENT_KIND_DESKTOP_APP);
@@ -297,6 +324,7 @@ app_for_entry (GsPluginShellExtensions *self,
 static gboolean
 load_catalogue (GsPluginShellExtensions  *self,
 		const gchar              *url,
+		const gchar              *key,
 		const gchar              *index_path,
 		const gchar              *sig_path,
 		GError                  **error)
@@ -306,7 +334,6 @@ load_catalogue (GsPluginShellExtensions  *self,
 	g_autoptr(GsShellExtensionIndex) index = NULL;
 	g_autoptr(GDateTime) now = g_date_time_new_now_utc ();
 	g_autofree gchar *serials_path = NULL;
-	g_autofree gchar *key = get_repository_key (self);
 	gchar *contents = NULL;
 	gsize len = 0;
 
@@ -371,6 +398,7 @@ typedef struct {
 	gboolean allow_download;
 	gboolean download_tried;
 	gchar *url;		/* (owned) (nullable) */
+	gchar *key;		/* (owned) (nullable) */
 	gchar *index_path;	/* (owned) (nullable) */
 	gchar *sig_path;	/* (owned) (nullable) */
 	gchar *index_new;	/* (owned) (nullable) */
@@ -383,6 +411,7 @@ static void
 ensure_data_free (EnsureData *data)
 {
 	g_free (data->url);
+	g_free (data->key);
 	g_free (data->index_path);
 	g_free (data->sig_path);
 	g_free (data->index_new);
@@ -523,7 +552,7 @@ download_sig_cb (GObject      *source_object,
 	GError *local_error = NULL;
 
 	if (!gs_download_file_finish (SOUP_SESSION (source_object), result, &local_error) ||
-	    !load_catalogue (self, data->url, data->index_new, data->sig_new, &local_error)) {
+	    !load_catalogue (self, data->url, data->key, data->index_new, data->sig_new, &local_error)) {
 		download_failed (task, local_error);
 		return;
 	}
@@ -562,7 +591,8 @@ ensure_step (GTask *task)
 		}
 		/* fall back to the cached pair: offline, or the download failed */
 		if (!catalogue_is_current (self, data->url) &&
-		    !load_catalogue (self, data->url, data->index_path, data->sig_path, &local_error)) {
+		    !load_catalogue (self, data->url, data->key, data->index_path, data->sig_path,
+				     &local_error)) {
 			drop_catalogue (self);
 			if (data->download_error != NULL) {
 				g_task_return_error (task, g_steal_pointer (&data->download_error));
@@ -608,12 +638,13 @@ ensure_async (GsPluginShellExtensions *self,
 {
 	GTask *task = g_task_new (self, cancellable, callback, user_data);
 	EnsureData *data = g_new0 (EnsureData, 1);
-	g_autofree gchar *url = get_repository_url (self);
-	g_autofree gchar *key = get_repository_key (self);
+	g_autofree gchar *url = NULL;
+	g_autofree gchar *key = NULL;
 	g_autoptr(GError) local_error = NULL;
 
 	g_task_set_source_tag (task, ensure_async);
 	g_task_set_task_data (task, data, (GDestroyNotify) ensure_data_free);
+	get_repository (self, &url, &key);
 	data->cache_age_secs = cache_age_secs;
 	data->allow_download = allow_download;
 
@@ -630,6 +661,7 @@ ensure_async (GsPluginShellExtensions *self,
 			     url);
 	} else if (url != NULL) {
 		data->url = g_steal_pointer (&url);
+		data->key = g_steal_pointer (&key);
 		data->index_path = get_cache_path (data->url, "index.json", &local_error);
 		data->sig_path = get_cache_path (data->url, "index.json.sig", NULL);
 		if (data->index_path == NULL) {

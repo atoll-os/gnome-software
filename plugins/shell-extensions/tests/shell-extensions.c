@@ -235,6 +235,10 @@ static guint server_port;
 static GCond server_cond;
 static gint installed_a;	/* (atomic) whether the mock Shell has a@x */
 
+/* our own repository */
+static gchar *served_own_index;	/* (owned) (nullable) */
+static gchar *served_own_sig;	/* (owned) (nullable) */
+
 /* uninstalling it stops the mock Shell */
 #define STOP_UUID "stop@test"
 
@@ -252,6 +256,10 @@ serve_cb (SoupServer        *server,
 		body = served_index;
 	else if (g_strcmp0 (path, "/index.json.sig") == 0)
 		body = served_sig;
+	else if (g_strcmp0 (path, "/own/index.json") == 0)
+		body = served_own_index;
+	else if (g_strcmp0 (path, "/own/index.json.sig") == 0)
+		body = served_own_sig;
 	if (body == NULL) {
 		soup_server_message_set_status (msg, SOUP_STATUS_NOT_FOUND, NULL);
 		return;
@@ -298,6 +306,25 @@ serve_index (gint64 serial)
 	g_free (served_sig);
 	served_index = g_steal_pointer (&index);
 	served_sig = g_steal_pointer (&sig);
+}
+
+/* Our repository, with a@x mirrored */
+static void
+serve_own_index (gint64 serial)
+{
+	g_autofree gchar *expires = iso_in_days (14);
+	g_autofree gchar *index = g_strdup_printf (
+		"{\"schema_version\": 1, \"serial\": %" G_GINT64_FORMAT ", \"expires_at\": \"%s\", \"extensions\": [\n"
+		"  {\"uuid\": \"a@x\", \"name\": \"Alpha\", \"description\": \"Does alpha things\", \"tier\": \"ego-mirror\",\n"
+		"   \"releases\": [{\"version\": 4, \"shell_versions\": [\"51\"], \"sha256\": \"00\", \"size\": 200, \"download\": \"downloads/4.zip\"}]}]}\n",
+		serial, expires);
+	g_autofree gchar *sig = sign (index);
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&server_lock);
+
+	g_free (served_own_index);
+	g_free (served_own_sig);
+	served_own_index = g_steal_pointer (&index);
+	served_own_sig = g_steal_pointer (&sig);
 }
 
 /* GNOME Shell 51 with one extension of its own, one from the system and,
@@ -524,10 +551,17 @@ refresh (GsPluginLoader *plugin_loader)
 	g_assert_no_error (error);
 }
 
+/* The settings which name the repository the plugin uses: Shell's, or
+ * ours on a stock Shell */
+static gboolean stock;
+static const gchar *repository_schema;
+static const gchar *repository_key_setting;
+static gchar *own_url;
+
 static void
 plugin_refused_func (GsPluginLoader *plugin_loader)
 {
-	g_autoptr(GSettings) shell_settings = g_settings_new ("org.gnome.shell");
+	g_autoptr(GSettings) shell_settings = g_settings_new (repository_schema);
 	const gchar *keys[] = { "", "bm90IGEga2V5", NULL };
 
 	/* a repository without a valid key lists nothing, and refreshing it
@@ -541,7 +575,7 @@ plugin_refused_func (GsPluginLoader *plugin_loader)
 		g_autoptr(GPtrArray) events = NULL;
 		const GError *reported;
 
-		g_settings_set_string (shell_settings, "extension-repository-key", keys[i]);
+		g_settings_set_string (shell_settings, repository_key_setting, keys[i]);
 		gs_test_flush_main_context ();
 		gs_plugin_loader_remove_events (plugin_loader);
 
@@ -564,12 +598,58 @@ plugin_refused_func (GsPluginLoader *plugin_loader)
 
 	/* the right key brings it back */
 	serve_index (40);
-	g_settings_set_string (shell_settings, "extension-repository-key", public_key);
+	g_settings_set_string (shell_settings, repository_key_setting, public_key);
 	gs_test_flush_main_context ();
 	{
 		g_autoptr(GsAppList) list = search (plugin_loader, "alpha");
 		g_assert_cmpuint (gs_app_list_length (list), ==, 1);
 	}
+}
+
+/* Our repository is used when Shell's is unset, as on a stock Shell */
+static void
+plugin_fallback_func (GsPluginLoader *plugin_loader)
+{
+	g_autoptr(GSettings) shell_settings = g_settings_new ("org.gnome.shell");
+	g_autofree gchar *shell_url = g_settings_get_string (shell_settings, "extension-repository");
+	g_autoptr(GsAppList) list = NULL;
+
+	/* a validly signed index again, after the forged one of the rollback
+	 * test, as the catalogue is downloaded again */
+	serve_index (50);
+	list = search (plugin_loader, "alpha");
+	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
+	g_assert_cmpstr (gs_app_get_origin (gs_app_list_index (list, 0)), ==, shell_url);
+	g_clear_object (&list);
+
+	g_settings_set_string (shell_settings, "extension-repository", "");
+	gs_test_flush_main_context ();
+	list = search (plugin_loader, "alpha");
+	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
+	g_assert_cmpstr (gs_app_get_origin (gs_app_list_index (list, 0)), ==, own_url);
+	g_clear_object (&list);
+
+	g_settings_set_string (shell_settings, "extension-repository", shell_url);
+	gs_test_flush_main_context ();
+	list = search (plugin_loader, "alpha");
+	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
+	g_assert_cmpstr (gs_app_get_origin (gs_app_list_index (list, 0)), ==, shell_url);
+}
+
+static void
+plugin_stock_search_func (GsPluginLoader *plugin_loader)
+{
+	g_autoptr(GsAppList) list = search (plugin_loader, "alpha");
+	g_autofree gchar *origin_ui = NULL;
+	GsApp *app;
+
+	/* our repository, as Shell has none */
+	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
+	app = gs_app_list_index (list, 0);
+	g_assert_cmpstr (gs_app_get_id (app), ==, "a@x");
+	g_assert_cmpstr (gs_app_get_origin (app), ==, own_url);
+	origin_ui = gs_app_dup_origin_ui (app, FALSE);
+	g_assert_cmpstr (origin_ui, ==, "Reviewed by extensions.gnome.org");
 }
 
 static void
@@ -622,6 +702,8 @@ main (int argc, char **argv)
 	g_autoptr(GsPluginLoader) plugin_loader = NULL;
 	g_autoptr(GtDBusQueue) queue = NULL;
 	g_autoptr(GSettings) shell_settings = NULL;
+	g_autoptr(GSettings) settings = NULL;
+	g_autoptr(GSettingsSchema) shell_schema = NULL;
 	g_autofree gchar *url = NULL;
 	g_autoptr(GThread) thread = NULL;
 	int res;
@@ -644,8 +726,18 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/plugins/shell-extensions/index/parse", index_parse_func);
 	g_test_add_func ("/gnome-software/plugins/shell-extensions/index/serial", index_serial_func);
 
-	/* the catalogue, served on the loopback interface */
+	/* Shell's stand-in schema, of a Shell with a repository setting or
+	 * of a stock one, depends on the run */
+	shell_schema = g_settings_schema_source_lookup (g_settings_schema_source_get_default (),
+							"org.gnome.shell", TRUE);
+	g_assert_nonnull (shell_schema);
+	stock = !g_settings_schema_has_key (shell_schema, "extension-repository");
+	repository_schema = stock ? "org.gnome.software" : "org.gnome.shell";
+	repository_key_setting = stock ? "shell-extension-repository-key" : "extension-repository-key";
+
+	/* the catalogues, served on the loopback interface */
 	serve_index (10);
+	serve_own_index (1);
 	thread = g_thread_new ("catalogue-server", server_thread, NULL);
 	g_mutex_lock (&server_lock);
 	while (server_port == 0)
@@ -653,9 +745,15 @@ main (int argc, char **argv)
 	g_mutex_unlock (&server_lock);
 
 	url = g_strdup_printf ("http://127.0.0.1:%u/index.json", server_port);
-	shell_settings = g_settings_new ("org.gnome.shell");
-	g_settings_set_string (shell_settings, "extension-repository", url);
-	g_settings_set_string (shell_settings, "extension-repository-key", public_key);
+	own_url = g_strdup_printf ("http://127.0.0.1:%u/own/index.json", server_port);
+	settings = g_settings_new ("org.gnome.software");
+	g_settings_set_string (settings, "shell-extension-repository", own_url);
+	g_settings_set_string (settings, "shell-extension-repository-key", public_key);
+	if (!stock) {
+		shell_settings = g_settings_new ("org.gnome.shell");
+		g_settings_set_string (shell_settings, "extension-repository", url);
+		g_settings_set_string (shell_settings, "extension-repository-key", public_key);
+	}
 
 	/* a mock GNOME Shell */
 	queue = gt_dbus_queue_new ();
@@ -676,16 +774,27 @@ main (int argc, char **argv)
 
 	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/enabled",
 			      plugin_loader, (GTestDataFunc) plugin_enabled_func);
-	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/search",
-			      plugin_loader, (GTestDataFunc) plugin_search_func);
-	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/installed",
-			      plugin_loader, (GTestDataFunc) plugin_installed_func);
-	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/install",
-			      plugin_loader, (GTestDataFunc) plugin_install_func);
-	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/category",
-			      plugin_loader, (GTestDataFunc) plugin_category_func);
-	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/rollback",
-			      plugin_loader, (GTestDataFunc) plugin_rollback_func);
+	if (!stock) {
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/search",
+				      plugin_loader, (GTestDataFunc) plugin_search_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/installed",
+				      plugin_loader, (GTestDataFunc) plugin_installed_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/install",
+				      plugin_loader, (GTestDataFunc) plugin_install_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/category",
+				      plugin_loader, (GTestDataFunc) plugin_category_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/rollback",
+				      plugin_loader, (GTestDataFunc) plugin_rollback_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/fallback",
+				      plugin_loader, (GTestDataFunc) plugin_fallback_func);
+	} else {
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/stock-search",
+				      plugin_loader, (GTestDataFunc) plugin_stock_search_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/stock-installed",
+				      plugin_loader, (GTestDataFunc) plugin_installed_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/stock-install",
+				      plugin_loader, (GTestDataFunc) plugin_install_func);
+	}
 	/* last: it changes the settings */
 	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/refused",
 			      plugin_loader, (GTestDataFunc) plugin_refused_func);

@@ -1,6 +1,15 @@
-<!-- Stands in for GNOME Shell's schema, of which the plugin reads one key -->
+<!-- Stands in for the schema of a GNOME Shell with an extension repository
+     setting, of which the plugin reads these keys -->
 <schemalist>
   <schema id="org.gnome.shell" path="/org/gnome/shell/">
+    <key name="enabled-extensions" type="as">
+      <default>[]</default>
+      <summary>UUIDs of extensions to enable</summary>
+    </key>
+    <key name="disabled-extensions" type="as">
+      <default>[]</default>
+      <summary>UUIDs of extensions to force disabling</summary>
+    </key>
     <key name="extension-repository" type="s">
       <default>''</default>
       <summary>Extension repository index</summary>
