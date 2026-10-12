@@ -47,6 +47,9 @@ endif
 if get_option('webapps')
   subdir('epiphany')
 endif
+if get_option('shell_extensions')
+  subdir('shell-extensions')
+endif
 if get_option('systemd-sysupdate')
   subdir('systemd-sysupdate')
 endif

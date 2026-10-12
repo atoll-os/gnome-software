@@ -1,0 +1,13 @@
+<!-- Stands in for GNOME Shell's schema, of which the plugin reads one key -->
+<schemalist>
+  <schema id="org.gnome.shell" path="/org/gnome/shell/">
+    <key name="extension-repository" type="s">
+      <default>''</default>
+      <summary>Extension repository index</summary>
+    </key>
+    <key name="extension-repository-key" type="s">
+      <default>''</default>
+      <summary>Extension repository signing key</summary>
+    </key>
+  </schema>
+</schemalist>

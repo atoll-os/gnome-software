@@ -38,7 +38,9 @@ gs_test_init (gint *pargc,
 
 	/* Override the GSettings schema directory before calling g_test_init()
 	 * so that we retain access to the system GSettings schemas, for things
-	 * like proxy information. */
+	 * like proxy information. A test may compile schemas of its own, such
+	 * as stand-ins for other projects', into its build directory. */
+	g_strv_builder_add (builder, g_getenv ("G_TEST_BUILDDIR"));
 	g_strv_builder_take (builder, g_build_filename (g_getenv ("G_TEST_BUILDDIR"), "..", "..", "data", NULL));
 	g_strv_builder_take (builder, g_build_filename (g_getenv ("G_TEST_BUILDDIR"), "..", "..", "..", "data", NULL));
 	system_data_dirs = g_get_system_data_dirs ();
