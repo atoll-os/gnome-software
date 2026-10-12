@@ -151,7 +151,7 @@
       <summary>The timestamp of the last received historical updates.</summary>
     </key>
     <key name="shell-extension-repository" type="s">
-      <default>'https://shell-extension-registry-81c4e5.gitlab.io/index.json'</default>
+      <default>'https://shell-extension-registry-550115.gitlab.io/index.json'</default>
       <summary>The index of the GNOME Shell extension repository</summary>
       <description>The HTTPS URL of a signed index.json to list GNOME Shell extensions from, or an empty string for none. When GNOME Shell has an extension-repository setting of its own and it is set, that one is used instead, with its key.</description>
     </key>
