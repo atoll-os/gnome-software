@@ -44,6 +44,7 @@ exe = executable('shell-extensions',
   sources : [
     'shell-extensions.c',
     '../gs-shell-extension-index.c',
+    '../gs-shell-extension-package.c',
     shell_extensions_iface_c,
     shell_extensions_iface_h,
   ],

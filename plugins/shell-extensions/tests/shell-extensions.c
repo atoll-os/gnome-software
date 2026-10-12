@@ -8,10 +8,12 @@
 
 #include <glib/gstdio.h>
 #include <libsoup/soup.h>
+#include <sys/stat.h>
 
 #include "gnome-software-private.h"
 
 #include "gs-shell-extension-index.h"
+#include "gs-shell-extension-package.h"
 #include "gs-shell-extensions-iface.h"
 #include "gs-test.h"
 
@@ -93,7 +95,7 @@ make_index (gint64       serial,
 		"    {\"version\": 4, \"shell_versions\": [\"50\", \"51\"], \"sha256\": \"00\", \"size\": 200, \"download\": \"downloads/4.zip\", \"license\": \"MIT\"}]},\n"
 		"  {\"uuid\": \"b@x\", \"name\": \"Beta\", \"description\": \"\", \"tier\": \"ego-mirror\",\n"
 		"   \"releases\": [{\"version\": 1, \"shell_versions\": [\"50\"], \"size\": 5}]},\n"
-		"  {\"uuid\": \"c@x\", \"name\": \"Gamma\", \"description\": \"\", \"tier\": \"approved\",\n"
+		"  {\"uuid\": \"c@x\", \"name\": \"Gamma\", \"description\": \"\", \"tier\": \"experimental\",\n"
 		"   \"releases\": [{\"version\": 1, \"shell_versions\": [\"51\"], \"size\": 5}]},\n"
 		"  {\"uuid\": \"not a uuid\", \"name\": \"Delta\", \"tier\": \"ego-mirror\",\n"
 		"   \"releases\": [{\"version\": 1, \"shell_versions\": [\"51\"], \"size\": 5}]},\n"
@@ -108,6 +110,144 @@ iso_in_days (gint days)
 	g_autoptr(GDateTime) now = g_date_time_new_now_utc ();
 	g_autoptr(GDateTime) then = g_date_time_add_days (now, days);
 	return g_date_time_format (then, "%Y-%m-%dT%H:%M:%SZ");
+}
+
+/* Extension packages: a ZIP writer for the fixtures, which can also
+ * write what a hostile package would */
+
+typedef struct {
+	const gchar *name;
+	const gchar *contents;	/* (nullable) for a directory */
+	guint32 mode;		/* Unix mode, with its file type */
+	gboolean deflate;
+} ZipFile;
+
+static guint32
+crc32 (const guint8 *data,
+       gsize         len)
+{
+	guint32 crc = 0xffffffff;
+
+	for (gsize i = 0; i < len; i++) {
+		crc ^= data[i];
+		for (guint k = 0; k < 8; k++)
+			crc = (crc >> 1) ^ (0xedb88320 & -(crc & 1));
+	}
+	return ~crc;
+}
+
+static void
+put16 (GByteArray *out,
+       guint16     value)
+{
+	guint8 b[] = { value & 0xff, value >> 8 };
+	g_byte_array_append (out, b, sizeof (b));
+}
+
+static void
+put32 (GByteArray *out,
+       guint32     value)
+{
+	put16 (out, value & 0xffff);
+	put16 (out, value >> 16);
+}
+
+static GBytes *
+deflate_raw (const gchar *contents)
+{
+	g_autoptr(GConverter) compressor = G_CONVERTER (g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, 9));
+	g_autoptr(GOutputStream) memory = g_memory_output_stream_new_resizable ();
+	g_autoptr(GOutputStream) out = g_converter_output_stream_new (memory, compressor);
+
+	g_assert_true (g_output_stream_write_all (out, contents, strlen (contents), NULL, NULL, NULL));
+	g_assert_true (g_output_stream_close (out, NULL, NULL));
+	return g_memory_output_stream_steal_as_bytes (G_MEMORY_OUTPUT_STREAM (memory));
+}
+
+static GBytes *
+make_zip (const ZipFile *files)
+{
+	g_autoptr(GByteArray) out = g_byte_array_new ();
+	g_autoptr(GByteArray) central = g_byte_array_new ();
+	guint n = 0;
+	guint32 central_offset;
+
+	for (; files[n].name != NULL; n++) {
+		const ZipFile *file = &files[n];
+		const gchar *contents = file->contents != NULL ? file->contents : "";
+		g_autoptr(GBytes) data = file->deflate ? deflate_raw (contents)
+						       : g_bytes_new_static (contents, strlen (contents));
+		guint32 crc = crc32 ((const guint8 *) contents, strlen (contents));
+		guint32 offset = out->len;
+		guint16 method = file->deflate ? 8 : 0;
+
+		put32 (out, 0x04034b50);
+		put16 (out, 20);
+		put16 (out, 0);
+		put16 (out, method);
+		put16 (out, 0);
+		put16 (out, 0x21);
+		put32 (out, crc);
+		put32 (out, g_bytes_get_size (data));
+		put32 (out, strlen (contents));
+		put16 (out, strlen (file->name));
+		put16 (out, 0);
+		g_byte_array_append (out, (const guint8 *) file->name, strlen (file->name));
+		g_byte_array_append (out, g_bytes_get_data (data, NULL), g_bytes_get_size (data));
+
+		put32 (central, 0x02014b50);
+		put16 (central, (3 << 8) | 20);
+		put16 (central, 20);
+		put16 (central, 0);
+		put16 (central, method);
+		put16 (central, 0);
+		put16 (central, 0x21);
+		put32 (central, crc);
+		put32 (central, g_bytes_get_size (data));
+		put32 (central, strlen (contents));
+		put16 (central, strlen (file->name));
+		put16 (central, 0);
+		put16 (central, 0);
+		put16 (central, 0);
+		put16 (central, 0);
+		put32 (central, file->mode << 16);
+		put32 (central, offset);
+		g_byte_array_append (central, (const guint8 *) file->name, strlen (file->name));
+	}
+
+	central_offset = out->len;
+	g_byte_array_append (out, central->data, central->len);
+	put32 (out, 0x06054b50);
+	put16 (out, 0);
+	put16 (out, 0);
+	put16 (out, n);
+	put16 (out, n);
+	put32 (out, central->len);
+	put32 (out, central_offset);
+	put16 (out, 0);
+	return g_byte_array_free_to_bytes (g_steal_pointer (&out));
+}
+
+#define FILE_MODE (S_IFREG | 0644)
+#define EXEC_MODE (S_IFREG | 0755)
+#define DIR_MODE (S_IFDIR | 0755)
+
+static GBytes *
+make_package (const gchar *uuid,
+	      gint64       version,
+	      const gchar *shell_version)
+{
+	g_autofree gchar *metadata = g_strdup_printf ("{\"uuid\": \"%s\", \"name\": \"Own\", "
+						      "\"shell-version\": [\"%s\"], \"version\": %" G_GINT64_FORMAT "}",
+						      uuid, shell_version, version);
+	const ZipFile files[] = {
+		{ "metadata.json", metadata, FILE_MODE, FALSE },
+		{ "extension.js", "export default class Own {}\n// padding padding padding padding\n", FILE_MODE, TRUE },
+		{ "bin/", NULL, DIR_MODE, FALSE },
+		{ "bin/helper", "#!/bin/sh\n", EXEC_MODE, FALSE },
+		{ NULL }
+	};
+	return make_zip (files);
 }
 
 /* The catalogue module */
@@ -202,6 +342,56 @@ index_parse_func (void)
 }
 
 static void
+index_tiers_func (void)
+{
+	const gchar *sha = "2bcf218871d48de4f63a76fd7b86adb0cf4d2af6dc25c27457639a9f133181b2";
+	g_autofree gchar *expires = iso_in_days (14);
+	g_autofree gchar *text = g_strdup_printf (
+		"{\"schema_version\": 1, \"serial\": 1, \"expires_at\": \"%s\", \"extensions\": [\n"
+		"  {\"uuid\": \"m@x\", \"name\": \"Imposter\", \"tier\": \"approved\",\n"
+		"   \"releases\": [{\"version\": 9, \"shell_versions\": [\"51\"], \"size\": 5, \"sha256\": \"%s\", \"download\": \"downloads/m.zip\"}]},\n"
+		"  {\"uuid\": \"m@x\", \"name\": \"Mirrored\", \"tier\": \"ego-mirror\",\n"
+		"   \"releases\": [{\"version\": 1, \"shell_versions\": [\"51\"], \"size\": 5}]},\n"
+		"  {\"uuid\": \"own@x\", \"name\": \"Own\", \"tier\": \"approved\",\n"
+		"   \"releases\": [{\"version\": 2, \"shell_versions\": [\"51\"], \"size\": 5, \"sha256\": \"%s\", \"download\": \"downloads/own.zip\"}]},\n"
+		"  {\"uuid\": \"nopkg@x\", \"name\": \"No package\", \"tier\": \"approved\",\n"
+		"   \"releases\": [{\"version\": 2, \"shell_versions\": [\"51\"], \"size\": 5}]},\n"
+		"  {\"uuid\": \"up@x\", \"name\": \"Elsewhere\", \"tier\": \"approved\",\n"
+		"   \"releases\": [{\"version\": 2, \"shell_versions\": [\"51\"], \"size\": 5, \"sha256\": \"%s\", \"download\": \"../up.zip\"}]}]}\n",
+		expires, sha, sha, sha);
+	g_autoptr(GBytes) bytes = g_bytes_new_static (text, strlen (text));
+	g_autoptr(GDateTime) now = g_date_time_new_now_utc ();
+	g_autoptr(GsShellExtensionIndex) index = NULL;
+	g_autoptr(GError) error = NULL;
+	GsShellExtensionEntry *entry;
+
+	/* the approved entry of a mirrored uuid is left out, wherever it is
+	 * listed, as are approved entries without a package below the index */
+	index = gs_shell_extension_index_parse (bytes, "51", now, &error);
+	g_assert_no_error (error);
+	g_assert_cmpuint (index->entries->len, ==, 2);
+	entry = g_ptr_array_index (index->entries, 0);
+	g_assert_cmpstr (entry->uuid, ==, "m@x");
+	g_assert_cmpstr (entry->name, ==, "Mirrored");
+	g_assert_cmpstr (entry->tier, ==, GS_SHELL_EXTENSION_TIER_EGO_MIRROR);
+	entry = g_ptr_array_index (index->entries, 1);
+	g_assert_cmpstr (entry->uuid, ==, "own@x");
+	g_assert_cmpstr (entry->tier, ==, GS_SHELL_EXTENSION_TIER_APPROVED);
+	g_assert_cmpstr (entry->download, ==, "downloads/own.zip");
+	g_assert_cmpstr (entry->sha256, ==, sha);
+
+	/* repository URLs and keys */
+	g_assert_true (gs_shell_extension_repository_url_is_valid ("https://example.org/index.json"));
+	g_assert_true (gs_shell_extension_repository_url_is_valid ("http://127.0.0.1:8080/index.json"));
+	g_assert_false (gs_shell_extension_repository_url_is_valid ("http://example.org/index.json"));
+	g_assert_false (gs_shell_extension_repository_url_is_valid ("file:///index.json"));
+	g_assert_false (gs_shell_extension_repository_url_is_valid ("index.json"));
+	g_assert_true (gs_shell_extension_key_is_valid ("37rwPeZLAvu/3PO70cbnr6trHwutr7SetPnOkCNm5/g="));
+	g_assert_false (gs_shell_extension_key_is_valid ("bm90IGEga2V5"));
+	g_assert_false (gs_shell_extension_key_is_valid (""));
+}
+
+static void
 index_serial_func (void)
 {
 	g_autofree gchar *path = g_build_filename (tmp_dir, "serials.json", NULL);
@@ -226,6 +416,119 @@ index_serial_func (void)
 	g_assert_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NO_SECURITY);
 }
 
+static gboolean
+extract_fails (GBytes      *package,
+	       const gchar *uuid,
+	       const gchar *target,
+	       gint         code)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *parent = g_path_get_dirname (target);
+	g_autoptr(GDir) dir = NULL;
+	const gchar *name;
+	gboolean ret = gs_shell_extension_package_extract (package, uuid, "51", target, &error);
+
+	g_assert_false (ret);
+	g_assert_error (error, GS_PLUGIN_ERROR, code);
+	g_test_message ("Refused as expected: %s", error->message);
+	g_assert_false (g_file_test (target, G_FILE_TEST_EXISTS));
+	/* and nothing is left beside the target */
+	dir = g_dir_open (parent, 0, NULL);
+	while (dir != NULL && (name = g_dir_read_name (dir)) != NULL)
+		g_assert_false (g_str_has_prefix (name, "."));
+	return TRUE;
+}
+
+static void
+package_func (void)
+{
+	g_autofree gchar *root = g_build_filename (tmp_dir, "package", NULL);
+	g_autofree gchar *target = g_build_filename (root, "extensions", "own@x", NULL);
+	g_autofree gchar *helper = g_build_filename (target, "bin", "helper", NULL);
+	g_autofree gchar *script = g_build_filename (target, "extension.js", NULL);
+	g_autofree gchar *outside = g_build_filename (root, "extensions", "evil.js", NULL);
+	g_autofree gchar *contents = NULL;
+	g_autoptr(GBytes) package = make_package ("own@x", 2, "51");
+	g_autofree gchar *sha256 = g_compute_checksum_for_bytes (G_CHECKSUM_SHA256, package);
+	g_autoptr(GError) error = NULL;
+	GStatBuf st;
+	const ZipFile traversal[] = {
+		{ "metadata.json", "{\"uuid\": \"own@x\", \"shell-version\": [\"51\"]}", FILE_MODE, FALSE },
+		{ "../evil.js", "boo", FILE_MODE, FALSE },
+		{ NULL }
+	};
+	const ZipFile absolute[] = {
+		{ "metadata.json", "{\"uuid\": \"own@x\", \"shell-version\": [\"51\"]}", FILE_MODE, FALSE },
+		{ "/tmp/evil.js", "boo", FILE_MODE, FALSE },
+		{ NULL }
+	};
+	const ZipFile symlink[] = {
+		{ "metadata.json", "{\"uuid\": \"own@x\", \"shell-version\": [\"51\"]}", FILE_MODE, FALSE },
+		{ "link", "/etc/passwd", S_IFLNK | 0777, FALSE },
+		{ NULL }
+	};
+	const ZipFile twice[] = {
+		{ "metadata.json", "{\"uuid\": \"own@x\", \"shell-version\": [\"51\"]}", FILE_MODE, FALSE },
+		{ "a.js", "1", FILE_MODE, FALSE },
+		{ "a.js", "2", FILE_MODE, FALSE },
+		{ NULL }
+	};
+	const ZipFile nested[] = {
+		{ "own@x/metadata.json", "{\"uuid\": \"own@x\", \"shell-version\": [\"51\"]}", FILE_MODE, FALSE },
+		{ NULL }
+	};
+	g_autoptr(GBytes) traversal_zip = make_zip (traversal);
+	g_autoptr(GBytes) absolute_zip = make_zip (absolute);
+	g_autoptr(GBytes) symlink_zip = make_zip (symlink);
+	g_autoptr(GBytes) twice_zip = make_zip (twice);
+	g_autoptr(GBytes) nested_zip = make_zip (nested);
+	g_autoptr(GBytes) other_uuid = make_package ("other@x", 2, "51");
+	g_autoptr(GBytes) old_shell = make_package ("own@x", 2, "50");
+	g_autoptr(GBytes) truncated = g_bytes_new_from_bytes (package, 0, g_bytes_get_size (package) - 30);
+
+	/* the index's size and checksum */
+	g_assert_true (gs_shell_extension_package_verify (package, g_bytes_get_size (package), sha256, &error));
+	g_assert_no_error (error);
+	g_assert_false (gs_shell_extension_package_verify (package, g_bytes_get_size (package) + 1, sha256, &error));
+	g_assert_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NO_SECURITY);
+	g_clear_error (&error);
+	g_assert_false (gs_shell_extension_package_verify (package, g_bytes_get_size (package),
+							   "0000000000000000000000000000000000000000000000000000000000000000",
+							   &error));
+	g_assert_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NO_SECURITY);
+	g_clear_error (&error);
+
+	/* hostile and broken packages write nothing */
+	extract_fails (traversal_zip, "own@x", target, GS_PLUGIN_ERROR_NO_SECURITY);
+	g_assert_false (g_file_test (outside, G_FILE_TEST_EXISTS));
+	extract_fails (absolute_zip, "own@x", target, GS_PLUGIN_ERROR_NO_SECURITY);
+	extract_fails (symlink_zip, "own@x", target, GS_PLUGIN_ERROR_NO_SECURITY);
+	extract_fails (twice_zip, "own@x", target, GS_PLUGIN_ERROR_NO_SECURITY);
+	extract_fails (nested_zip, "own@x", target, GS_PLUGIN_ERROR_INVALID_FORMAT);
+	extract_fails (other_uuid, "own@x", target, GS_PLUGIN_ERROR_NO_SECURITY);
+	extract_fails (old_shell, "own@x", target, GS_PLUGIN_ERROR_NOT_SUPPORTED);
+	extract_fails (truncated, "own@x", target, GS_PLUGIN_ERROR_INVALID_FORMAT);
+
+	/* a good one, deflated and stored entries alike */
+	g_assert_true (gs_shell_extension_package_extract (package, "own@x", "51", target, &error));
+	g_assert_no_error (error);
+	g_assert_true (g_file_get_contents (script, &contents, NULL, NULL));
+	g_assert_true (g_str_has_prefix (contents, "export default class Own"));
+	g_assert_cmpint (g_stat (helper, &st), ==, 0);
+	g_assert_cmpint (st.st_mode & 0777, ==, 0755);
+	g_assert_cmpint (g_stat (target, &st), ==, 0);
+	g_assert_cmpint (st.st_mode & 0777, ==, 0755);
+
+	/* the target is never replaced */
+	g_assert_false (gs_shell_extension_package_extract (package, "own@x", "51", target, &error));
+	g_assert_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_WRITE_FAILED);
+	g_clear_error (&error);
+
+	g_assert_true (gs_shell_extension_package_remove_dir (root, &error));
+	g_assert_no_error (error);
+	g_assert_false (g_file_test (root, G_FILE_TEST_EXISTS));
+}
+
 /* The plugin, against a mock GNOME Shell and a local HTTP catalogue */
 
 static GMutex server_lock;
@@ -234,10 +537,12 @@ static gchar *served_sig;	/* (owned) (nullable) */
 static guint server_port;
 static GCond server_cond;
 static gint installed_a;	/* (atomic) whether the mock Shell has a@x */
+static gint listed_own;		/* (atomic) the version of own@x the mock Shell has, or 0 */
 
-/* our own repository */
+/* our own repository, which also has approved releases */
 static gchar *served_own_index;	/* (owned) (nullable) */
 static gchar *served_own_sig;	/* (owned) (nullable) */
+static GHashTable *served_packages;	/* (owned) (element-type utf8 GBytes), by path */
 
 /* uninstalling it stops the mock Shell */
 #define STOP_UUID "stop@test"
@@ -252,6 +557,14 @@ serve_cb (SoupServer        *server,
 	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&server_lock);
 	const gchar *body = NULL;
 
+	GBytes *package = g_hash_table_lookup (served_packages, path);
+
+	if (package != NULL) {
+		soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
+		soup_server_message_set_response (msg, "application/zip", SOUP_MEMORY_COPY,
+						  g_bytes_get_data (package, NULL), g_bytes_get_size (package));
+		return;
+	}
 	if (g_strcmp0 (path, "/index.json") == 0)
 		body = served_index;
 	else if (g_strcmp0 (path, "/index.json.sig") == 0)
@@ -308,22 +621,67 @@ serve_index (gint64 serial)
 	served_sig = g_steal_pointer (&sig);
 }
 
-/* Our repository, with a@x mirrored */
+/* Our repository: a@x mirrored, with an approved entry of the same uuid
+ * that must be ignored, own@x approved, and approved packages that must
+ * not be installed */
 static void
-serve_own_index (gint64 serial)
+serve_own_index (gint64 own_version)
 {
 	g_autofree gchar *expires = iso_in_days (14);
-	g_autofree gchar *index = g_strdup_printf (
+	g_autoptr(GBytes) own = make_package ("own@x", own_version, "51");
+	g_autoptr(GBytes) evil = NULL;
+	g_autoptr(GBytes) other = make_package ("wrongid@other", 1, "51");
+	g_autoptr(GString) text = g_string_new (NULL);
+	g_autofree gchar *sig = NULL;
+	g_autoptr(GMutexLocker) locker = NULL;
+	const ZipFile evil_files[] = {
+		{ "metadata.json", "{\"uuid\": \"evil@x\", \"shell-version\": [\"51\"]}", FILE_MODE, FALSE },
+		{ "../evil.js", "boo", FILE_MODE, FALSE },
+		{ NULL }
+	};
+	struct {
+		const gchar *uuid;
+		const gchar *path;
+		GBytes *package;
+		gboolean bad_sum;
+	} approved[] = {
+		{ "own@x", "downloads/own.zip", own, FALSE },
+		{ "evil@x", "downloads/evil.zip", NULL, FALSE },
+		{ "wrongid@x", "downloads/wrongid.zip", other, FALSE },
+		{ "badsum@x", "downloads/own.zip", own, TRUE },
+		{ "a@x", "downloads/own.zip", own, FALSE },
+	};
+
+	evil = make_zip (evil_files);
+	approved[1].package = evil;
+
+	g_string_append_printf (text,
 		"{\"schema_version\": 1, \"serial\": %" G_GINT64_FORMAT ", \"expires_at\": \"%s\", \"extensions\": [\n"
 		"  {\"uuid\": \"a@x\", \"name\": \"Alpha\", \"description\": \"Does alpha things\", \"tier\": \"ego-mirror\",\n"
-		"   \"releases\": [{\"version\": 4, \"shell_versions\": [\"51\"], \"sha256\": \"00\", \"size\": 200, \"download\": \"downloads/4.zip\"}]}]}\n",
-		serial, expires);
-	g_autofree gchar *sig = sign (index);
-	g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&server_lock);
+		"   \"releases\": [{\"version\": 4, \"shell_versions\": [\"51\"], \"sha256\": \"00\", \"size\": 200, \"download\": \"downloads/4.zip\"}]}",
+		own_version, expires);
+	for (guint i = 0; i < G_N_ELEMENTS (approved); i++) {
+		g_autofree gchar *sha256 = g_compute_checksum_for_bytes (G_CHECKSUM_SHA256, approved[i].package);
+		g_autofree gchar *path = g_strconcat ("/own/", approved[i].path, NULL);
 
+		g_string_append_printf (text,
+			",\n  {\"uuid\": \"%s\", \"name\": \"Approved %s\", \"description\": \"Reviewed here\", \"tier\": \"approved\",\n"
+			"   \"releases\": [{\"version\": %" G_GINT64_FORMAT ", \"shell_versions\": [\"51\"], \"sha256\": \"%s\", "
+			"\"size\": %" G_GSIZE_FORMAT ", \"download\": \"%s\", \"license\": \"GPL-2.0-or-later\"}]}",
+			approved[i].uuid, approved[i].uuid, own_version,
+			approved[i].bad_sum ? "0000000000000000000000000000000000000000000000000000000000000000" : sha256,
+			g_bytes_get_size (approved[i].package), approved[i].path);
+		locker = g_mutex_locker_new (&server_lock);
+		g_hash_table_replace (served_packages, g_steal_pointer (&path), g_bytes_ref (approved[i].package));
+		g_clear_pointer (&locker, g_mutex_locker_free);
+	}
+	g_string_append (text, "]}\n");
+
+	sig = sign (text->str);
+	locker = g_mutex_locker_new (&server_lock);
 	g_free (served_own_index);
 	g_free (served_own_sig);
-	served_own_index = g_steal_pointer (&index);
+	served_own_index = g_string_free (g_steal_pointer (&text), FALSE);
 	served_own_sig = g_steal_pointer (&sig);
 }
 
@@ -347,6 +705,10 @@ handle_shell_call (GDBusMethodInvocation *invocation)
 		g_variant_builder_add_parsed (&builder, "{'system@x', {'name': <'System'>, 'type': <1.0>}}");
 		if (g_atomic_int_get (&installed_a))
 			g_variant_builder_add_parsed (&builder, "{'a@x', {'name': <'Alpha'>, 'type': <2.0>}}");
+		if (g_atomic_int_get (&listed_own) > 0)
+			g_variant_builder_add (&builder, "{s@a{sv}}", "own@x",
+					       g_variant_new_parsed ("{'name': <'Own'>, 'type': <2.0>, 'version': <%d>}",
+								     (gdouble) g_atomic_int_get (&listed_own)));
 		g_dbus_method_invocation_return_value (invocation, g_variant_new ("(a{sa{sv}})", &builder));
 	} else if (g_strcmp0 (method, "InstallRemoteExtension") == 0) {
 		g_variant_get (parameters, "(&s)", &uuid);
@@ -359,8 +721,13 @@ handle_shell_call (GDBusMethodInvocation *invocation)
 			g_dbus_method_invocation_return_value (invocation, g_variant_new ("(b)", TRUE));
 			return FALSE;
 		}
-		g_assert_cmpstr (uuid, ==, "a@x");
-		g_atomic_int_set (&installed_a, FALSE);
+		if (g_strcmp0 (uuid, "own@x") == 0) {
+			g_assert_cmpint (g_atomic_int_get (&listed_own), >, 0);
+			g_atomic_int_set (&listed_own, 0);
+		} else {
+			g_assert_cmpstr (uuid, ==, "a@x");
+			g_atomic_int_set (&installed_a, FALSE);
+		}
 		g_dbus_method_invocation_return_value (invocation, g_variant_new ("(b)", TRUE));
 	} else {
 		g_dbus_method_invocation_return_dbus_error (invocation,
@@ -606,13 +973,62 @@ plugin_refused_func (GsPluginLoader *plugin_loader)
 	}
 }
 
-/* Our repository is used when Shell's is unset, as on a stock Shell */
+static GsApp *
+find_app (GsAppList   *list,
+	  const gchar *uuid)
+{
+	for (guint i = 0; i < gs_app_list_length (list); i++) {
+		if (g_strcmp0 (gs_app_get_id (gs_app_list_index (list, i)), uuid) == 0)
+			return gs_app_list_index (list, i);
+	}
+	return NULL;
+}
+
+static GError *
+run_on_app (GsPluginLoader *plugin_loader,
+	    GsPluginJob    *plugin_job)
+{
+	g_autoptr(GsPluginJob) owned = plugin_job;
+	GError *error = NULL;
+
+	gs_plugin_loader_job_process (plugin_loader, plugin_job, NULL, &error);
+	gs_test_flush_main_context ();
+	return error;
+}
+
+static GsAppList *
+list_updates (GsPluginLoader *plugin_loader)
+{
+	g_autoptr(GsAppQuery) query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE, NULL);
+	return list_apps (plugin_loader, query);
+}
+
+static gboolean
+is_enabled (const gchar *uuid)
+{
+	g_autoptr(GSettings) shell_settings = g_settings_new ("org.gnome.shell");
+	g_auto(GStrv) enabled = g_settings_get_strv (shell_settings, "enabled-extensions");
+	return g_strv_contains ((const gchar * const *) enabled, uuid);
+}
+
+static gchar *
+user_shell_path (const gchar *subdir,
+		 const gchar *name)
+{
+	return g_build_filename (g_get_user_data_dir (), "gnome-shell", subdir, name, NULL);
+}
+
+/* Our repository is used when Shell's is unset, as on a stock Shell: its
+ * approved releases are listed then, and only then */
 static void
 plugin_fallback_func (GsPluginLoader *plugin_loader)
 {
 	g_autoptr(GSettings) shell_settings = g_settings_new ("org.gnome.shell");
 	g_autofree gchar *shell_url = g_settings_get_string (shell_settings, "extension-repository");
 	g_autoptr(GsAppList) list = NULL;
+	g_autoptr(GsAppList) approved = NULL;
+	g_autofree gchar *origin_ui = NULL;
+	GsApp *app;
 
 	/* a validly signed index again, after the forged one of the rollback
 	 * test, as the catalogue is downloaded again */
@@ -621,25 +1037,44 @@ plugin_fallback_func (GsPluginLoader *plugin_loader)
 	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_origin (gs_app_list_index (list, 0)), ==, shell_url);
 	g_clear_object (&list);
+	approved = search (plugin_loader, "approved");
+	g_assert_cmpuint (gs_app_list_length (approved), ==, 0);
+	g_clear_object (&approved);
 
 	g_settings_set_string (shell_settings, "extension-repository", "");
 	gs_test_flush_main_context ();
 	list = search (plugin_loader, "alpha");
 	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_origin (gs_app_list_index (list, 0)), ==, own_url);
+	origin_ui = gs_app_dup_origin_ui (gs_app_list_index (list, 0), FALSE);
+	g_assert_cmpstr (origin_ui, ==, "Reviewed by extensions.gnome.org");
 	g_clear_object (&list);
+	approved = search (plugin_loader, "approved");
+	g_assert_cmpuint (gs_app_list_length (approved), ==, 4);
+	app = find_app (approved, "own@x");
+	g_assert_nonnull (app);
+	g_assert_true (gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT));
+	g_clear_pointer (&origin_ui, g_free);
+	origin_ui = gs_app_dup_origin_ui (app, FALSE);
+	g_assert_cmpstr (origin_ui, !=, "Reviewed by extensions.gnome.org");
+	/* the approved entry for a mirrored uuid is not listed */
+	g_assert_null (find_app (approved, "a@x"));
+	g_clear_object (&approved);
 
 	g_settings_set_string (shell_settings, "extension-repository", shell_url);
 	gs_test_flush_main_context ();
 	list = search (plugin_loader, "alpha");
 	g_assert_cmpuint (gs_app_list_length (list), ==, 1);
 	g_assert_cmpstr (gs_app_get_origin (gs_app_list_index (list, 0)), ==, shell_url);
+	approved = search (plugin_loader, "approved");
+	g_assert_cmpuint (gs_app_list_length (approved), ==, 0);
 }
 
 static void
 plugin_stock_search_func (GsPluginLoader *plugin_loader)
 {
 	g_autoptr(GsAppList) list = search (plugin_loader, "alpha");
+	g_autoptr(GsAppList) approved = NULL;
 	g_autofree gchar *origin_ui = NULL;
 	GsApp *app;
 
@@ -648,8 +1083,127 @@ plugin_stock_search_func (GsPluginLoader *plugin_loader)
 	app = gs_app_list_index (list, 0);
 	g_assert_cmpstr (gs_app_get_id (app), ==, "a@x");
 	g_assert_cmpstr (gs_app_get_origin (app), ==, own_url);
+	g_assert_false (gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT));
 	origin_ui = gs_app_dup_origin_ui (app, FALSE);
 	g_assert_cmpstr (origin_ui, ==, "Reviewed by extensions.gnome.org");
+
+	approved = search (plugin_loader, "approved");
+	g_assert_cmpuint (gs_app_list_length (approved), ==, 4);
+	for (guint i = 0; i < gs_app_list_length (approved); i++) {
+		app = gs_app_list_index (approved, i);
+		g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+		g_assert_true (gs_app_has_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT));
+	}
+	g_assert_null (find_app (approved, "a@x"));
+}
+
+/* An approved release, which Shell cannot install, is installed here */
+static void
+plugin_install_here_func (GsPluginLoader *plugin_loader)
+{
+	g_autoptr(GsAppList) list = search (plugin_loader, "approved");
+	g_autoptr(GsAppList) one = gs_app_list_new ();
+	g_autoptr(GsAppList) installed = NULL;
+	g_autoptr(GsAppList) updates = NULL;
+	g_autoptr(GsAppQuery) query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE, NULL);
+	g_autofree gchar *dir = user_shell_path ("extensions", "own@x");
+	g_autofree gchar *metadata = g_build_filename (dir, "metadata.json", NULL);
+	g_autofree gchar *helper = g_build_filename (dir, "bin", "helper", NULL);
+	g_autofree gchar *staged = user_shell_path ("extension-updates", "own@x");
+	g_autofree gchar *staged_metadata = g_build_filename (staged, "metadata.json", NULL);
+	g_autofree gchar *contents = NULL;
+	g_autoptr(GError) error = NULL;
+	GsApp *app = find_app (list, "own@x");
+
+	g_assert_nonnull (app);
+	gs_app_list_add (one, app);
+
+	/* extracted and enabled; Shell loads it at the next login */
+	error = run_on_app (plugin_loader, gs_plugin_job_install_apps_new (one, GS_PLUGIN_INSTALL_APPS_FLAGS_NONE));
+	g_assert_no_error (error);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_PENDING_INSTALL);
+	g_assert_true (g_file_test (metadata, G_FILE_TEST_IS_REGULAR));
+	g_assert_true (g_file_test (helper, G_FILE_TEST_IS_EXECUTABLE));
+	g_assert_true (is_enabled ("own@x"));
+	g_assert_false (g_atomic_int_get (&installed_a));
+
+	installed = list_apps (plugin_loader, query);
+	g_assert_nonnull (find_app (installed, "own@x"));
+	g_assert_nonnull (find_app (installed, "mine@x"));
+	g_assert_cmpint (gs_app_get_state (find_app (installed, "own@x")), ==, GS_APP_STATE_PENDING_INSTALL);
+	g_clear_object (&installed);
+
+	/* uninstalled before Shell loaded it, which only this plugin can do */
+	error = run_on_app (plugin_loader, gs_plugin_job_uninstall_apps_new (one, GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE));
+	g_assert_no_error (error);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+	g_assert_false (g_file_test (dir, G_FILE_TEST_EXISTS));
+	g_assert_false (is_enabled ("own@x"));
+
+	/* installed again and, after a login, loaded by Shell as version 1,
+	 * while the repository has version 2 */
+	error = run_on_app (plugin_loader, gs_plugin_job_install_apps_new (one, GS_PLUGIN_INSTALL_APPS_FLAGS_NONE));
+	g_assert_no_error (error);
+	g_atomic_int_set (&listed_own, 1);
+	gs_test_flush_main_context ();
+
+	updates = list_updates (plugin_loader);
+	g_assert_cmpuint (gs_app_list_length (updates), ==, 1);
+	app = gs_app_list_index (updates, 0);
+	g_assert_cmpstr (gs_app_get_id (app), ==, "own@x");
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_UPDATABLE);
+	g_assert_cmpstr (gs_app_get_version (app), ==, "1");
+	g_assert_cmpstr (gs_app_get_update_version (app), ==, "2");
+
+	/* the update is staged for Shell to apply at the next login */
+	error = run_on_app (plugin_loader, gs_plugin_job_update_apps_new (updates, GS_PLUGIN_UPDATE_APPS_FLAGS_NONE));
+	g_assert_no_error (error);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_INSTALLED);
+	g_assert_true (g_file_get_contents (staged_metadata, &contents, NULL, NULL));
+	g_assert_nonnull (strstr (contents, "\"version\": 2"));
+	g_assert_true (g_file_test (metadata, G_FILE_TEST_IS_REGULAR));
+	g_clear_object (&updates);
+	updates = list_updates (plugin_loader);
+	g_assert_cmpuint (gs_app_list_length (updates), ==, 0);
+
+	/* once loaded, Shell uninstalls it */
+	error = run_on_app (plugin_loader, gs_plugin_job_uninstall_apps_new (one, GS_PLUGIN_UNINSTALL_APPS_FLAGS_NONE));
+	g_assert_no_error (error);
+	g_assert_cmpint (g_atomic_int_get (&listed_own), ==, 0);
+	g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+}
+
+/* Packages that do not match the index, or would write outside their
+ * directory, or claim to be another extension, are not installed */
+static void
+plugin_unsafe_func (GsPluginLoader *plugin_loader)
+{
+	g_autoptr(GsAppList) list = search (plugin_loader, "approved");
+	g_autofree gchar *extensions = user_shell_path ("extensions", NULL);
+	g_autofree gchar *outside = user_shell_path ("extensions", "evil.js");
+	const gchar *uuids[] = { "evil@x", "wrongid@x", "badsum@x", NULL };
+
+	for (guint i = 0; uuids[i] != NULL; i++) {
+		g_autoptr(GsAppList) one = gs_app_list_new ();
+		g_autofree gchar *dir = user_shell_path ("extensions", uuids[i]);
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GDir) parent = NULL;
+		const gchar *name;
+		GsApp *app = find_app (list, uuids[i]);
+
+		g_assert_nonnull (app);
+		gs_app_list_add (one, app);
+		error = run_on_app (plugin_loader, gs_plugin_job_install_apps_new (one, GS_PLUGIN_INSTALL_APPS_FLAGS_NONE));
+		g_assert_nonnull (error);
+		g_test_message ("%s refused: %s", uuids[i], error->message);
+		g_assert_cmpint (gs_app_get_state (app), ==, GS_APP_STATE_AVAILABLE);
+		g_assert_false (g_file_test (dir, G_FILE_TEST_EXISTS));
+		g_assert_false (is_enabled (uuids[i]));
+		parent = g_dir_open (extensions, 0, NULL);
+		while (parent != NULL && (name = g_dir_read_name (parent)) != NULL)
+			g_assert_false (g_str_has_prefix (name, "."));
+	}
+	g_assert_false (g_file_test (outside, G_FILE_TEST_EXISTS));
 }
 
 static void
@@ -725,6 +1279,8 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/plugins/shell-extensions/index/verify", index_verify_func);
 	g_test_add_func ("/gnome-software/plugins/shell-extensions/index/parse", index_parse_func);
 	g_test_add_func ("/gnome-software/plugins/shell-extensions/index/serial", index_serial_func);
+	g_test_add_func ("/gnome-software/plugins/shell-extensions/index/tiers", index_tiers_func);
+	g_test_add_func ("/gnome-software/plugins/shell-extensions/package", package_func);
 
 	/* Shell's stand-in schema, of a Shell with a repository setting or
 	 * of a stock one, depends on the run */
@@ -736,8 +1292,9 @@ main (int argc, char **argv)
 	repository_key_setting = stock ? "shell-extension-repository-key" : "extension-repository-key";
 
 	/* the catalogues, served on the loopback interface */
+	served_packages = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_bytes_unref);
 	serve_index (10);
-	serve_own_index (1);
+	serve_own_index (2);
 	thread = g_thread_new ("catalogue-server", server_thread, NULL);
 	g_mutex_lock (&server_lock);
 	while (server_port == 0)
@@ -794,6 +1351,10 @@ main (int argc, char **argv)
 				      plugin_loader, (GTestDataFunc) plugin_installed_func);
 		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/stock-install",
 				      plugin_loader, (GTestDataFunc) plugin_install_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/stock-install-here",
+				      plugin_loader, (GTestDataFunc) plugin_install_here_func);
+		g_test_add_data_func ("/gnome-software/plugins/shell-extensions/stock-unsafe",
+				      plugin_loader, (GTestDataFunc) plugin_unsafe_func);
 	}
 	/* last: it changes the settings */
 	g_test_add_data_func ("/gnome-software/plugins/shell-extensions/refused",

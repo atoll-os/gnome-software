@@ -10,9 +10,14 @@
 
 G_BEGIN_DECLS
 
-/* The one tier the catalogue defines so far: releases mirrored from
- * extensions.gnome.org, reviewed there and nowhere else. */
+/* Releases mirrored from extensions.gnome.org, reviewed there and nowhere
+ * else, which GNOME Shell installs from there */
 #define GS_SHELL_EXTENSION_TIER_EGO_MIRROR "ego-mirror"
+/* Releases the repository reviewed itself, which only it serves */
+#define GS_SHELL_EXTENSION_TIER_APPROVED "approved"
+
+/* The largest package of the approved tier this client downloads */
+#define GS_SHELL_EXTENSION_MAX_PACKAGE_SIZE (32 * 1024 * 1024)
 
 typedef struct {
 	gchar *uuid;
@@ -26,6 +31,8 @@ typedef struct {
 	gint64 version;		/* of the newest release for this Shell */
 	guint64 size;		/* of that release's package */
 	gchar *license;		/* (nullable), SPDX expression of that release */
+	gchar *download;	/* (nullable), that release's package, relative to the index */
+	gchar *sha256;		/* (nullable), lower case hex of the package's SHA-256 */
 } GsShellExtensionEntry;
 
 typedef struct {
@@ -35,6 +42,8 @@ typedef struct {
 } GsShellExtensionIndex;
 
 gboolean		 gs_shell_extension_key_is_valid	(const gchar	 *public_key_b64);
+gboolean		 gs_shell_extension_repository_url_is_valid
+								(const gchar	 *url);
 gboolean		 gs_shell_extension_index_verify	(GBytes		 *index,
 								 GBytes		 *signature_b64,
 								 const gchar	 *public_key_b64,
