@@ -130,6 +130,7 @@ plugins/opensuse-distro-upgrade/gs-plugin-opensuse-distro-upgrade.c
 plugins/packagekit/gs-packagekit-task.c
 plugins/packagekit/gs-plugin-packagekit.c
 plugins/rpm-ostree/gs-plugin-rpm-ostree.c
+plugins/shell-extensions/gs-plugin-shell-extensions.c
 plugins/snap/gs-plugin-snap.c
 plugins/snap/org.gnome.Software.Plugin.Snap.metainfo.xml.in
 plugins/systemd-sysupdate/gs-plugin-systemd-sysupdate.c

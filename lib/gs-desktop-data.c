@@ -278,6 +278,13 @@ static const GsDesktopMap map_addon_localization[] = {
 	{ NULL }
 };
 
+static const GsDesktopMap map_addon_shell_extensions[] = {
+	{ "all",		NC_("Menu of Add-ons", "Shell Extensions"),
+					{ "Addon::ShellExtension",
+					  NULL } },
+	{ NULL }
+};
+
 /* main categories */
 /* Please keep category name and subcategory context synchronized!!! */
 static const GsDesktopData msdata[] = {
@@ -306,6 +313,8 @@ static const GsDesktopData msdata[] = {
 	{ "language-packs", map_addon_language_packs, N_("Language Packs"), NULL, 10 },
 	/* Translators: this is a menu category */
 	{ "localization", map_addon_localization, N_("Localization"), NULL, 10 },
+	/* Translators: this is a menu category */
+	{ "shell-extensions", map_addon_shell_extensions, N_("Shell Extensions"), NULL, 10 },
 
 	{ NULL }
 };
