@@ -25,6 +25,7 @@ typedef struct {
 	gchar *tier;
 	gint64 version;		/* of the newest release for this Shell */
 	guint64 size;		/* of that release's package */
+	gchar *license;		/* (nullable), SPDX expression of that release */
 } GsShellExtensionEntry;
 
 typedef struct {

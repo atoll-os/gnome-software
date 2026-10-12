@@ -38,6 +38,7 @@ gs_shell_extension_entry_free (GsShellExtensionEntry *entry)
 	g_free (entry->homepage);
 	g_free (entry->link);
 	g_free (entry->tier);
+	g_free (entry->license);
 	g_free (entry);
 }
 
@@ -371,6 +372,9 @@ gs_shell_extension_index_parse (GBytes       *index,
 		get_int (release, "version", &entry->version);
 		get_int (release, "size", &size);
 		entry->size = (guint64) size;
+		entry->license = clean_text (release, "license", MAX_SUMMARY);
+		if (*entry->license == '\0')
+			g_clear_pointer (&entry->license, g_free);
 
 		/* the summary is the description's first line */
 		entry->summary = g_strndup (entry->description, MAX_SUMMARY);

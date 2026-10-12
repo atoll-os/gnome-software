@@ -277,6 +277,8 @@ app_for_entry (GsPluginShellExtensions *self,
 	if (entry->homepage != NULL)
 		gs_app_set_url (app, entry->link != NULL ? AS_URL_KIND_CONTRIBUTE : AS_URL_KIND_HOMEPAGE,
 				entry->homepage);
+	if (entry->license != NULL)
+		gs_app_set_license (app, GS_APP_QUALITY_NORMAL, entry->license);
 	gs_app_set_version (app, version);
 	gs_app_set_size_download (app, GS_SIZE_TYPE_VALID, entry->size);
 	gs_app_set_origin (app, url);

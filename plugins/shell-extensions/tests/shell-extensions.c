@@ -89,8 +89,8 @@ make_index (gint64       serial,
 		"   \"origin\": {\"site\": \"https://extensions.gnome.org\", \"extension_id\": 1,\n"
 		"              \"link\": \"https://extensions.gnome.org/extension/1/a/\"},\n"
 		"   \"releases\": [\n"
-		"    {\"version\": 3, \"shell_versions\": [\"50\"], \"sha256\": \"00\", \"size\": 100, \"download\": \"downloads/3.zip\"},\n"
-		"    {\"version\": 4, \"shell_versions\": [\"50\", \"51\"], \"sha256\": \"00\", \"size\": 200, \"download\": \"downloads/4.zip\"}]},\n"
+		"    {\"version\": 3, \"shell_versions\": [\"50\"], \"sha256\": \"00\", \"size\": 100, \"download\": \"downloads/3.zip\", \"license\": \"MIT\"},\n"
+		"    {\"version\": 4, \"shell_versions\": [\"50\", \"51\"], \"sha256\": \"00\", \"size\": 200, \"download\": \"downloads/4.zip\", \"license\": \"MIT\"}]},\n"
 		"  {\"uuid\": \"b@x\", \"name\": \"Beta\", \"description\": \"\", \"tier\": \"ego-mirror\",\n"
 		"   \"releases\": [{\"version\": 1, \"shell_versions\": [\"50\"], \"size\": 5}]},\n"
 		"  {\"uuid\": \"c@x\", \"name\": \"Gamma\", \"description\": \"\", \"tier\": \"approved\",\n"
@@ -179,6 +179,7 @@ index_parse_func (void)
 	g_assert_cmpstr (entry->tier, ==, GS_SHELL_EXTENSION_TIER_EGO_MIRROR);
 	g_assert_cmpint (entry->version, ==, 4);
 	g_assert_cmpuint (entry->size, ==, 200);
+	g_assert_cmpstr (entry->license, ==, "MIT");
 
 	/* Shell 50 sees the newest release for it, and Beta, whose
 	 * empty description falls back to the name */
@@ -190,6 +191,7 @@ index_parse_func (void)
 	entry = g_ptr_array_index (index_50->entries, 1);
 	g_assert_cmpstr (entry->uuid, ==, "b@x");
 	g_assert_cmpstr (entry->summary, ==, "Beta");
+	g_assert_null (entry->license);
 
 	g_assert_null (gs_shell_extension_index_parse (old_bytes, "51", now, &error));
 	g_assert_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NO_SECURITY);
@@ -409,6 +411,7 @@ plugin_search_func (GsPluginLoader *plugin_loader)
 	g_assert_false (gs_app_has_quirk (app, GS_APP_QUIRK_DEVELOPER_VERIFIED));
 	origin_ui = gs_app_dup_origin_ui (app, FALSE);
 	g_assert_cmpstr (origin_ui, ==, "Reviewed by extensions.gnome.org");
+	g_assert_true (gs_app_get_license_is_free (app));
 
 	/* Beta has no release for Shell 51; Gamma's tier is unknown */
 	none = search (plugin_loader, "beta");
