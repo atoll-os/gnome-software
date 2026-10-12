@@ -39,6 +39,8 @@ gs_shell_extension_entry_free (GsShellExtensionEntry *entry)
 	g_free (entry->link);
 	g_free (entry->tier);
 	g_free (entry->license);
+	g_free (entry->download);
+	g_free (entry->sha256);
 	g_free (entry);
 }
 
@@ -95,6 +97,32 @@ gs_shell_extension_key_is_valid (const gchar *public_key_b64)
 
 	return public_key_b64 != NULL &&
 	       decode_base64 (public_key_b64, strlen (public_key_b64), sizeof (raw), raw, "key", NULL);
+}
+
+/**
+ * gs_shell_extension_repository_url_is_valid:
+ * @url: (nullable): an index URL
+ *
+ * Returns: %TRUE if @url uses HTTPS, or plain HTTP on the loopback interface
+ *   for tests, as GNOME Shell requires
+ */
+gboolean
+gs_shell_extension_repository_url_is_valid (const gchar *url)
+{
+	g_autoptr(GUri) uri = NULL;
+	const gchar *host;
+
+	if (url == NULL)
+		return FALSE;
+	uri = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
+	if (uri == NULL || g_uri_get_host (uri) == NULL || *g_uri_get_host (uri) == '\0')
+		return FALSE;
+	if (g_strcmp0 (g_uri_get_scheme (uri), "https") == 0)
+		return TRUE;
+	host = g_uri_get_host (uri);
+	return g_strcmp0 (g_uri_get_scheme (uri), "http") == 0 &&
+	       (g_strcmp0 (host, "127.0.0.1") == 0 || g_strcmp0 (host, "::1") == 0 ||
+		g_strcmp0 (host, "localhost") == 0);
 }
 
 /**
@@ -209,6 +237,42 @@ uuid_is_valid (const gchar *uuid)
 	       g_regex_match_simple ("^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$", uuid, 0, 0);
 }
 
+static gboolean
+sha256_is_valid (const gchar *sha256)
+{
+	if (sha256 == NULL || strlen (sha256) != 64)
+		return FALSE;
+	for (const gchar *p = sha256; *p != '\0'; p++) {
+		if (!g_ascii_isdigit (*p) && !(*p >= 'a' && *p <= 'f'))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* A path below the index, as the registry writes them */
+static gboolean
+download_is_valid (const gchar *download)
+{
+	g_auto(GStrv) parts = NULL;
+
+	if (download == NULL || *download == '\0' || strlen (download) > 500 ||
+	    !g_regex_match_simple ("^[A-Za-z0-9_./-]+$", download, 0, 0))
+		return FALSE;
+	parts = g_strsplit (download, "/", -1);
+	for (guint i = 0; parts[i] != NULL; i++) {
+		if (*parts[i] == '\0' || g_strcmp0 (parts[i], ".") == 0 || g_strcmp0 (parts[i], "..") == 0)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+tier_is_known (const gchar *tier)
+{
+	return g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_EGO_MIRROR) == 0 ||
+	       g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0;
+}
+
 static gchar *
 https_or_null (const gchar *url)
 {
@@ -271,7 +335,10 @@ pick_release (JsonObject  *extension,
  *
  * Lists the extensions with a release for @shell_major. Entries this
  * client does not understand, or whose tier it does not know, are left
- * out rather than shown with a label they may not deserve.
+ * out rather than shown with a label they may not deserve. So is an
+ * approved entry for a uuid the index also mirrors from
+ * extensions.gnome.org: one uuid is one extension, and a package served
+ * under the name of a reviewed one must not replace it.
  *
  * Returns: (transfer full): the index, or %NULL on error
  */
@@ -284,6 +351,7 @@ gs_shell_extension_index_parse (GBytes       *index,
 	g_autoptr(JsonParser) parser = json_parser_new_immutable ();
 	g_autoptr(GsShellExtensionIndex) result = g_new0 (GsShellExtensionIndex, 1);
 	g_autoptr(GHashTable) seen = g_hash_table_new (g_str_hash, g_str_equal);
+	g_autoptr(GHashTable) mirrored = g_hash_table_new (g_str_hash, g_str_equal);
 	JsonNode *root, *extensions_node;
 	JsonObject *object;
 	JsonArray *extensions;
@@ -333,6 +401,19 @@ gs_shell_extension_index_parse (GBytes       *index,
 
 	for (guint i = 0; i < json_array_get_length (extensions); i++) {
 		JsonNode *node = json_array_get_element (extensions, i);
+		const gchar *uuid;
+
+		if (!JSON_NODE_HOLDS_OBJECT (node))
+			continue;
+		uuid = get_string (json_node_get_object (node), "uuid");
+		if (uuid != NULL &&
+		    g_strcmp0 (get_string (json_node_get_object (node), "tier"),
+			       GS_SHELL_EXTENSION_TIER_EGO_MIRROR) == 0)
+			g_hash_table_add (mirrored, (gpointer) uuid);
+	}
+
+	for (guint i = 0; i < json_array_get_length (extensions); i++) {
+		JsonNode *node = json_array_get_element (extensions, i);
 		JsonObject *extension, *release, *origin = NULL;
 		JsonNode *origin_node;
 		GsShellExtensionEntry *entry;
@@ -347,10 +428,21 @@ gs_shell_extension_index_parse (GBytes       *index,
 		tier = get_string (extension, "tier");
 		if (!uuid_is_valid (uuid) || g_hash_table_contains (seen, uuid))
 			continue;
-		if (g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_EGO_MIRROR) != 0)
+		if (!tier_is_known (tier))
 			continue;
+		if (g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0 &&
+		    g_hash_table_contains (mirrored, uuid)) {
+			g_debug ("Ignoring the approved entry of %s, which is mirrored from extensions.gnome.org", uuid);
+			continue;
+		}
 		release = pick_release (extension, shell_major);
 		if (release == NULL)
+			continue;
+		/* this client installs approved releases itself */
+		if (g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0 &&
+		    (!sha256_is_valid (get_string (release, "sha256")) ||
+		     !download_is_valid (get_string (release, "download")) ||
+		     !get_int (release, "size", &size) || size > GS_SHELL_EXTENSION_MAX_PACKAGE_SIZE))
 			continue;
 		g_hash_table_add (seen, (gpointer) uuid);
 
@@ -375,6 +467,10 @@ gs_shell_extension_index_parse (GBytes       *index,
 		entry->license = clean_text (release, "license", MAX_SUMMARY);
 		if (*entry->license == '\0')
 			g_clear_pointer (&entry->license, g_free);
+		if (sha256_is_valid (get_string (release, "sha256")))
+			entry->sha256 = g_strdup (get_string (release, "sha256"));
+		if (download_is_valid (get_string (release, "download")))
+			entry->download = g_strdup (get_string (release, "download"));
 
 		/* the summary is the description's first line */
 		entry->summary = g_strndup (entry->description, MAX_SUMMARY);

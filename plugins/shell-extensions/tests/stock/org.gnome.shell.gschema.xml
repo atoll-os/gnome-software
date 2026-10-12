@@ -1,0 +1,14 @@
+<!-- Stands in for the schema of a stock GNOME Shell, which has no extension
+     repository setting -->
+<schemalist>
+  <schema id="org.gnome.shell" path="/org/gnome/shell/">
+    <key name="enabled-extensions" type="as">
+      <default>[]</default>
+      <summary>UUIDs of extensions to enable</summary>
+    </key>
+    <key name="disabled-extensions" type="as">
+      <default>[]</default>
+      <summary>UUIDs of extensions to force disabling</summary>
+    </key>
+  </schema>
+</schemalist>

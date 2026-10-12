@@ -30,14 +30,21 @@ shell_schema = custom_target(
             meson.current_source_dir()],
 )
 
+subdir('stock')
+
 test_env = environment()
 test_env.set('G_TEST_SRCDIR', meson.current_source_dir())
 test_env.set('G_TEST_BUILDDIR', meson.current_build_dir())
+
+test_env_stock = environment()
+test_env_stock.set('G_TEST_SRCDIR', meson.current_source_dir())
+test_env_stock.set('G_TEST_BUILDDIR', meson.current_build_dir() / 'stock')
 
 exe = executable('shell-extensions',
   sources : [
     'shell-extensions.c',
     '../gs-shell-extension-index.c',
+    '../gs-shell-extension-package.c',
     shell_extensions_iface_c,
     shell_extensions_iface_h,
   ],
@@ -54,5 +61,14 @@ test('shell-extensions', exe,
   env: test_env,
   timeout: 60,
   depends: [compiled_schemas, shell_schema, gs_plugin_shell_extensions],
+  suite: ['plugins', 'shell-extensions'],
+)
+
+# the same test against a stock GNOME Shell
+test('shell-extensions-stock', exe,
+  protocol: 'tap',
+  env: test_env_stock,
+  timeout: 60,
+  depends: [shell_schema_stock, gs_plugin_shell_extensions],
   suite: ['plugins', 'shell-extensions'],
 )

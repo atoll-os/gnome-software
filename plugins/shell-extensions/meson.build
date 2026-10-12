@@ -7,6 +7,7 @@ gs_plugin_shell_extensions = shared_module(
   sources : [
     'gs-plugin-shell-extensions.c',
     'gs-shell-extension-index.c',
+    'gs-shell-extension-package.c',
   ],
   install : true,
   install_dir: plugin_dir,
