@@ -29,6 +29,7 @@ void		 gs_category_page_describe_ui	(GsCategoryPage		*self,
 						 JsonBuilder		*builder);
 void		 gs_category_page_scroll_ui	(GsCategoryPage		*self,
 						 gdouble		 value);
+gboolean	 gs_category_page_focus_ui	(GsCategoryPage		*self);
 GsApp		*gs_category_page_find_app_ui	(GsCategoryPage		*self,
 						 const gchar		*id);
 #endif

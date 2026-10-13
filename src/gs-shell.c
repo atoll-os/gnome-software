@@ -3362,6 +3362,21 @@ gs_shell_scroll_ui (GsShell     *self,
 	return TRUE;
 }
 
+/* Moves the focus into the list of the visible page, as Tab does */
+gboolean
+gs_shell_focus_ui (GsShell     *self,
+                   const gchar *page)
+{
+	GsShellMode mode = gs_shell_get_mode (self);
+
+	if (g_strcmp0 (page, page_name[mode]) != 0)
+		return FALSE;
+
+	if (mode == GS_SHELL_MODE_CATEGORY)
+		return gs_category_page_focus_ui (GS_CATEGORY_PAGE (self->pages[mode]));
+	return FALSE;
+}
+
 /* Returns the app of a row of the search page or of a tile of the category
  * page, if the visible page shows one for @id */
 GsApp *
