@@ -1572,6 +1572,13 @@ gs_category_page_scroll_ui (GsCategoryPage *self,
 	gtk_adjustment_set_value (adjustment, value);
 }
 
+/* Moves the focus to the first tile of the grid, as Tab does */
+gboolean
+gs_category_page_focus_ui (GsCategoryPage *self)
+{
+	return gtk_widget_child_focus (self->other_apps_grid, GTK_DIR_TAB_FORWARD);
+}
+
 /* Returns the app of the grid tile for @id, which a click on the tile
  * shows; the store holds it */
 GsApp *

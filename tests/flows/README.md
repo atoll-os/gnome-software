@@ -111,6 +111,7 @@ Steps:
 | `fake updatable <id>` | give an installed app an update, silently |
 | `fake installed <id>` | take the update of an app away, silently, as if it was installed elsewhere |
 | `scroll <page> <pixels>\|end` | scroll the visible page |
+| `focus <page>` | move the focus into the list of the visible page, as Tab does (`category`: the first tile of the grid) |
 | `remote <arguments>` | run a second `gnome-software <arguments>`, in the directory of the flow file, as another program does: `remote --local-filename=FILE` opens a file, `remote appstream://ID` a link |
 | `checkpoint [pages…]` | record every page, for invariant I3 |
 | `quit` | end the flow |
@@ -295,6 +296,7 @@ The flows
 | F41 Open after an install (real Flatpak) | Open insensitive after the install is done, as GLib's index of the desktop files has not seen the exported desktop file (#50) |
 | F42 install while the details page refines | a click on Install lost while the slow refine of the app runs: no install job, Install shown again (#51) |
 | F47 details while refreshing (real Flatpak) | the details page opened while the refresh button of the Updates page downloads the metadata waiting for the download to end |
+| F48 category opened again | the category page opened again from the overview scrolled down to a tile which kept the focus, out of view, from an earlier visit, as the page did not scroll up |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -325,6 +327,7 @@ all six fail before the first:
 | F32 | gs-state: Show an uninstall until its job ends | its parent: FAIL, the details page shows the app available 2.0 s after the click and the Installed page's row available with the job still running, 1.5 s before the job ends | PASS |
 | F40 | gs-store-runner: End the operation on a proxy with its last package | its parent: FAIL, the row's progress goes back to 0% with each package, as the operation ends and starts again, and the row is updatable again, with Update, when the last package is done | PASS |
 | F47 | flatpak: Refresh the metadata in the background lane | its parent: FAIL, the details page opened 0.5 s into the 4 s download shown after 3566 ms | PASS, 34 and 69 ms |
+| F48 | gs-category-page: Scroll up when the category is opened again | its parent, with the `focus` step: FAIL, the page opened again at 394 px, the focused tile at the bottom of the view | PASS |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was

@@ -117,6 +117,8 @@ gboolean	 gs_shell_click_ui		(GsShell	*shell,
 gboolean	 gs_shell_scroll_ui		(GsShell	*shell,
 						 const gchar	*page,
 						 gdouble	 value);
+gboolean	 gs_shell_focus_ui		(GsShell	*shell,
+						 const gchar	*page);
 GsApp		*gs_shell_find_app_ui		(GsShell	*shell,
 						 const gchar	*id);
 gboolean	 gs_shell_show_category_ui	(GsShell	*shell,

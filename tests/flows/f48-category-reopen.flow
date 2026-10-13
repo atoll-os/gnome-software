@@ -1,0 +1,93 @@
+# F48: open a category with a header (the carousel and the featured apps)
+# above its other apps, move the focus to the first tile of the grid, below
+# the header, and scroll back up, so the tile keeps the focus out of view.
+# Go back to the overview and open the category again: the window gives the
+# tile the focus again, and the page scrolls to show it. The page shows at
+# the top, as the shell scrolls it up, and not where the tile is.
+mark open
+category learn
+wait category.state=ready 20
+wait jobs=0
+sleep 1000
+mark focus
+focus category
+sleep 300
+scroll category 0
+sleep 300
+mark back
+back
+wait mode=overview
+sleep 800
+mark reopen
+category learn
+sleep 1500
+quit
+
+[expect]
+eventually category.state=ready @open
+eventually category.scroll!=0 @focus
+never category.scroll!=0 @reopen
+
+[catalog]
+generate=300
+generate_categories=Education
+
+[app org.flows.Featured01]
+name=Featured 01
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured02]
+name=Featured 02
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured03]
+name=Featured 03
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured04]
+name=Featured 04
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured05]
+name=Featured 05
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured06]
+name=Featured 06
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured07]
+name=Featured 07
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured08]
+name=Featured 08
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured09]
+name=Featured 09
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured10]
+name=Featured 10
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured11]
+name=Featured 11
+categories=Education;Featured;
+featured=true
+
+[app org.flows.Featured12]
+name=Featured 12
+categories=Education;Featured;
+featured=true

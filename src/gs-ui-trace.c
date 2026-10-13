@@ -1453,6 +1453,8 @@ script_run_step (Step *step)
 		return step_fake (step->arg);
 	if (g_str_equal (step->cmd, "scroll"))
 		return step_scroll (step->arg);
+	if (g_str_equal (step->cmd, "focus"))
+		return gs_shell_focus_ui (trace->shell, step->arg) ? STEP_DONE : STEP_FAILED;
 	if (g_str_equal (step->cmd, "remote"))
 		return step_remote (step->arg);
 	if (g_str_equal (step->cmd, "checkpoint")) {
