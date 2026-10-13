@@ -1023,6 +1023,19 @@ gs_rpmostree_wait_for_ongoing_transaction_end (GsRPMOSTreeSysroot *sysroot_proxy
 	return FALSE;
 }
 
+/* The packages of an update are what the daemon's diff of the deployments
+ * says: their state and versions are the change, and the refine leaves them
+ * alone. Looked up in the default deployment, which is the new one once
+ * the update is staged, they would read as installed, and the update dialog
+ * would list them as removals. */
+#define METADATA_UPDATE_PACKAGE "rpm-ostree::update-package"
+
+static gboolean
+is_update_package (GsApp *app)
+{
+	return gs_app_get_metadata_item (app, METADATA_UPDATE_PACKAGE) != NULL;
+}
+
 static GsApp *
 app_from_modified_pkg_variant (GsPlugin *plugin,
 			       GVariant *variant,
@@ -1059,6 +1072,7 @@ app_from_modified_pkg_variant (GsPlugin *plugin,
 		gs_app_set_version (app, old_evr);
 		gs_app_set_update_version (app, new_evr);
 		gs_app_set_state (app, GS_APP_STATE_UPDATABLE);
+		gs_app_set_metadata (app, METADATA_UPDATE_PACKAGE, "true");
 
 		g_debug ("!%s\n", old_nevra);
 		g_debug ("=%s\n", new_nevra);
@@ -1118,6 +1132,7 @@ app_from_single_pkg_variant (GsPlugin *plugin,
 
 			g_debug ("-%s\n", nevra);
 		}
+		gs_app_set_metadata (app, METADATA_UPDATE_PACKAGE, "true");
 
 		gs_plugin_cache_add (plugin, nevra, app);
 	}
@@ -2810,6 +2825,8 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 		if (!gs_app_has_management_plugin (app, plugin))
 			continue;
 		if (gs_app_get_default_source (app) == NULL)
+			continue;
+		if (is_update_package (app))
 			continue;
 
 		gs_app_list_add (todo_apps, app);
