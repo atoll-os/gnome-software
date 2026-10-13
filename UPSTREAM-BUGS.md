@@ -610,7 +610,8 @@ staged deployment (62 added packages here).
 
 What I expected: System Updates with the packages of the staged deployment.
 
-How often: every time (1 of 1 on `main`, 2 of 2 on this fork before the fix).
+How often: 1 of 1 on `main`; on this fork before the fix it follows from the
+code (the same `CachedUpdate` path), not counted.
 
 `list_apps_for_update_sync()` (`plugins/rpm-ostree/gs-plugin-rpm-ostree.c:3107`)
 builds the list only from the daemon's `CachedUpdate` property (3134, its
@@ -653,7 +654,8 @@ the date of the OS update.
 
 What I expected: only the updates installed since the last time.
 
-How often: after every OS update on this system.
+How often: 1 of 1 on `main`; on this fork it was seen after OS updates until
+the fix. The old results stay until fwupd drops them.
 
 For historical updates the fwupd plugin asks fwupd for the result of every
 supported device (`plugins/fwupd/gs-plugin-fwupd.c:810`) and lists each one
