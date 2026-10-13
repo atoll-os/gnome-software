@@ -15,6 +15,7 @@
 #include <gio/gunixfdlist.h>
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
+#include <time.h>
 
 #include <gnome-software.h>
 
@@ -652,6 +653,20 @@ gs_plugin_fwupd_list_updates_finish_op (GTask *task,
 		g_task_return_pointer (task, g_steal_pointer (&data->list), g_object_unref);
 }
 
+/* Wall-clock time of this boot, in seconds since the epoch */
+static guint64
+get_boot_time (void)
+{
+	struct timespec since_boot;
+
+	if (clock_gettime (CLOCK_BOOTTIME, &since_boot) != 0)
+		return 0;
+
+	return (guint64) (g_get_real_time () / G_USEC_PER_SEC - since_boot.tv_sec);
+}
+
+/* A result is listed in the boot it was recorded in: the boot that installed
+ * an update which needed a reboot, or the one it was installed in */
 static void
 gs_plugin_fwupd_list_historical_updates_got_dev_results_cb (GObject *source_object,
 							    GAsyncResult *result,
@@ -673,6 +688,12 @@ gs_plugin_fwupd_list_historical_updates_got_dev_results_cb (GObject *source_obje
 			gs_plugin_fwupd_error_convert (&local_error);
 		}
 		success = FALSE;
+	} else if (fwupd_device_get_modified (dev) < get_boot_time ()) {
+		/* fwupd keeps a device's last result until a client clears
+		 * it, so without this every firmware update ever installed
+		 * would be listed as just installed */
+		g_debug ("updates historical: skipping '%s', its result is from before this boot",
+			 fwupd_device_get_name (dev));
 	} else {
 		/* do not reuse cached GsApp for historical updates,
 		   to not overwrite updateID of a newer version */
