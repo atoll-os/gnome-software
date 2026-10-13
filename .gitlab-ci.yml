@@ -123,9 +123,9 @@ flatpak bundle:
     # The template parses the output of flatpak-builder, which must not
     # contain debug messages
     G_MESSAGES_DEBUG: ""
-  # built on every push to this fork's wip/core, on demand elsewhere
+  # built on every push to this fork's next, on demand elsewhere
   rules:
-    - if: $CI_COMMIT_BRANCH == "wip/core"
+    - if: $CI_COMMIT_BRANCH == "next"
     - when: manual
   allow_failure: true
 
@@ -145,7 +145,7 @@ debian testing packages:
   script:
     - .gitlab-ci/build-deb.sh
   rules:
-    - if: $CI_COMMIT_BRANCH == "wip/core"
+    - if: $CI_COMMIT_BRANCH == "next"
     - when: manual
   allow_failure: true
   artifacts:
@@ -176,7 +176,7 @@ apt repository:
     paths:
       - "public"
   rules:
-    - if: $CI_COMMIT_BRANCH == "wip/core" && $APT_SIGNING_KEY_B64
+    - if: $CI_COMMIT_BRANCH == "next" && $APT_SIGNING_KEY_B64
       when: manual
       allow_failure: true
 

@@ -74,7 +74,7 @@ how something was made.
 
 ## How to send a change
 
-1. Branch from `wip/core`, as `wip/<topic>`.
+1. Branch from `next`, as `wip/<topic>`.
 2. Build with `-Dui_trace=true` and run the flows that cover what you changed,
    headless:
 
@@ -91,7 +91,7 @@ how something was made.
    what changes. One change per commit.
 4. Push with `git push -o ci.skip` unless you need a pipeline. The fork runs
    on GNOME's shared CI runners, and they are not ours to waste.
-5. Open a merge request against `wip/core`. Say what you ran and what you
+5. Open a merge request against `next`. Say what you ran and what you
    saw.
 
 ## Code of conduct

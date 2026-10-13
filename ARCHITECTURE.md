@@ -5,9 +5,10 @@
 > streamlined on 2026-09-25. That history is kept under the tag
 > `archive/wip-next-pre-streamline`, so the links still work.
 
-Status: implemented on `wip/core` up to stage 6, which is closed with a
-narrower goal than planned (section 13 says what each stage left), and
-kept to match the code. First written as a design against
+Status: implemented on `next` (named `wip/core` until 2026-10-13) up to
+stage 6, which is closed with a narrower goal than planned (section 13
+says what each stage left), and kept to match the code. First written as
+a design against
 `wip/next` at 438252a59, before the point fixes for the Installed page
 flicker (B4) and the double spinner on the Updates page (B5); section 3
 says what those changed. [doc/store-views.md](doc/store-views.md) is a
