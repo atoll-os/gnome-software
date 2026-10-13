@@ -593,6 +593,84 @@ property (97448649e, "gs-shell: Add a property telling whether a page
 transition runs"); `main` has no such property. The second swipe is fixed
 separately in "gs-shell: Swipe one leaflet at a time" (129b6de80).
 
+### rpm-ostree: a staged update of layered or overridden packages is not listed
+
+Found: seen on a real system (Fedora Silverblue 45) with this fork, then
+reproduced with `main` at f165e3d20 (2026-10-12) on the same system, using
+`gnome-software-cmd updates`.
+
+Steps to reproduce:
+
+1. On an rpm-ostree system with no base OS update available, stage a change
+   to layered packages, for example `rpm-ostree install cowsay`.
+2. Run `gnome-software-cmd updates`, or open the Updates page.
+
+What happens: no update is listed, though `rpm-ostree status` shows the
+staged deployment (62 added packages here).
+
+What I expected: System Updates with the packages of the staged deployment.
+
+How often: every time (1 of 1 on `main`, 2 of 2 on this fork before the fix).
+
+`list_apps_for_update_sync()` (`plugins/rpm-ostree/gs-plugin-rpm-ostree.c:3107`)
+builds the list only from the daemon's `CachedUpdate` property (3134, its
+`rpm-diff` at 3189), and returns nothing when it has no checksum. That
+property describes an update of the base commit; after a layering-only change
+it is empty. A check (`rpm-ostree upgrade --check`, or one Software starts)
+also rewrites it as a diff of the base commits only, so next to a base update
+the overridden and layered packages (for example a Copr build of a package)
+come and go from the list depending on which operation wrote it last. That
+part was seen on this fork, not reproduced on `main` (it needs a new base
+compose). The staged deployment is only used for the offline update state
+(3849, 3872).
+
+This fork lists a staged update from `GetDeploymentsRpmDiff` of the booted
+and the staged deployment ("rpm-ostree: List a staged update from the
+deployments' diff", fda656185). Related upstream reports:
+[#1728](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/1728) (layered
+packages reported as updates, traced to
+[rpm-ostree#1579](https://github.com/coreos/rpm-ostree/issues/1579), `--check`
+being unreliable).
+
+### Installed Updates lists every firmware update fwupd ever recorded
+
+Found: seen on a real system (Fedora Silverblue 45, Dell Latitude 5310) with
+this fork, then reproduced with `main` at f165e3d20 (2026-10-12) on the same
+system, using the Installed Updates dialog's query from a local build of
+`gnome-software-cmd`.
+
+Steps to reproduce:
+
+1. Install a firmware update with fwupd, at any time in the past.
+2. Install an OS update and restart.
+3. Open the "Software Updates Installed" notification, or run
+   `gnome-software --mode=updated`.
+
+What happens: the dialog lists, next to the OS update, firmware updates
+installed long ago; here an SSD update from 2025-10-27, a system firmware
+update from 2026-08-18 and a dbx update from 2026-09-17, under "Installed on"
+the date of the OS update.
+
+What I expected: only the updates installed since the last time.
+
+How often: after every OS update on this system.
+
+For historical updates the fwupd plugin asks fwupd for the result of every
+supported device (`plugins/fwupd/gs-plugin-fwupd.c:810`) and lists each one
+it gets (657). fwupd keeps a device's last result until a client clears it
+with `fwupd_client_clear_results()`, which Software never calls, so old
+results come back forever. Their install date is the device's creation time
+in the history (`plugins/fwupd/gs-fwupd-app.c:162-163`), so they don't make
+the notification appear on their own, but they fill the dialog it opens.
+
+This fork lists a result only if fwupd recorded it in the current boot
+("fwupd: List only firmware results recorded in this boot as installed",
+27bd38a44). Upstream reports:
+[#2419](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2419) (open),
+[#2860](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/2860) (open;
+the maintainer suggests using the device's last-modified time), and
+[#3008](https://gitlab.gnome.org/GNOME/gnome-software/-/issues/3008) (closed).
+
 ## GNOME Software: performance
 
 ### Scrolling a large category runs at about 6 fps because of the blurred icon shadow
