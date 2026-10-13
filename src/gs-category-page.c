@@ -119,6 +119,7 @@ typedef enum {
 	PROP_CATEGORY = 1,
 	/* Override properties: */
 	PROP_TITLE,
+	PROP_VADJUSTMENT,
 } GsCategoryPageProperty;
 
 static GParamSpec *obj_props[PROP_CATEGORY + 1] = { NULL, };
@@ -1162,7 +1163,8 @@ gs_category_page_set_category (GsCategoryPage *self, GsCategory *category)
 {
 	GsCategory *all_subcat = NULL;
 
-	/* this means we've come from the app-view -> back */
+	/* the same category, back from the details page, or opened again
+	 * from the overview, where the shell scrolls the page up */
 	if (self->category == category) {
 		watch_queries (self);
 		return;
@@ -1245,6 +1247,9 @@ gs_category_page_get_property (GObject    *object,
 		else
 			g_value_set_string (value, NULL);
 		break;
+	case PROP_VADJUSTMENT:
+		g_value_set_object (value, gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (self->scrolledwindow_category)));
+		break;
 	case PROP_CATEGORY:
 		g_value_set_object (value, self->category);
 		break;
@@ -1264,6 +1269,7 @@ gs_category_page_set_property (GObject      *object,
 
 	switch ((GsCategoryPageProperty) prop_id) {
 	case PROP_TITLE:
+	case PROP_VADJUSTMENT:
 		/* Read only */
 		g_assert_not_reached ();
 		break;
@@ -1374,6 +1380,7 @@ gs_category_page_class_init (GsCategoryPageClass *klass)
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 
 	g_object_class_override_property (object_class, PROP_TITLE, "title");
+	g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");
 
 	/**
 	 * GsCategoryPage::app-clicked:
