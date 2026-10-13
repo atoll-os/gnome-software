@@ -364,8 +364,9 @@ ARCHITECTURE.md, section 15. The owner decided:
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md): the target design this plan
   migrates to.
-- [UPSTREAM-BUGS.md](./UPSTREAM-BUGS.md): the upstream bugs found while
-  working on this fork.
+- [UPSTREAM-BUGS.md](./UPSTREAM-BUGS.md): the policy for the upstream bugs
+  found while working on this fork, which are the
+  [upstream-main issues](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/?label_name%5B%5D=upstream-main).
 - [Issues of this fork](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues),
   including [the upstream bugs with proposed fixes](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/?label_name%5B%5D=upstream-main).
 - [Performance in this fork](./README.md#performance-in-this-fork), the

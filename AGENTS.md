@@ -73,6 +73,6 @@ its work never goes upstream:
 
 ## Elsewhere
 
-- Upstream bugs found here go in [UPSTREAM-BUGS.md](./UPSTREAM-BUGS.md) and
-  a fork issue labelled `upstream-main`, not upstream.
+- Upstream bugs found here go in a fork issue labelled `upstream-main`, not
+  upstream; [UPSTREAM-BUGS.md](./UPSTREAM-BUGS.md) states the policy.
 - Don't post about the fork on GNOME's Discourse, Matrix or GitLab.
