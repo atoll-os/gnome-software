@@ -13,8 +13,8 @@ its work never goes upstream:
 - Never open issues or merge requests on `GNOME/gnome-software`, and never
   push there. The fork's project is
   `gitlab.gnome.org/user_c1a5830a/gnome-software-next`.
-- Branches: `main` follows upstream; `wip/core` is the fork. Work on a
-  `wip/<topic>` branch from `wip/core`.
+- Branches: `main` follows upstream; `next` is the fork. Work on a
+  `wip/<topic>` branch from `next`.
 
 ## Read first
 
@@ -62,7 +62,7 @@ its work never goes upstream:
 - Subject: `area: What the commit does`, e.g.
   `store: Let only an operation or the list of updates take an update away`.
   Body: plain sentences on what was wrong, what the user saw, and what
-  changes. One change per commit; a topic branch is merged into `wip/core`
+  changes. One change per commit; a topic branch is merged into `next`
   with a merge commit, `Merge wip/<topic>`.
 - No `Co-Authored-By` or "Generated with" lines in commits or merge
   requests. Use the git identity the person you work for set up.

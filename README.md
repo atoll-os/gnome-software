@@ -50,7 +50,7 @@ Two kinds of test check every change:
 Please read and understand the changes before you install this. They were
 written with generative AI, have been tested on few machines, and replace the
 app that installs and removes software on your system. The changes compared
-with upstream are listed by `git log main..wip/core`, and every commit explains
+with upstream are listed by `git log main..next`, and every commit explains
 what it does and why.
 
 ### Fedora 45 Workstation
@@ -84,15 +84,15 @@ sudo dnf distro-sync gnome-software
 
 ```
 sudo curl -fLo /etc/yum.repos.d/gnome-software-next.repo \
-  https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/raw/wip/core/contrib/gnome-software-next.repo
+  https://gnome-software-next-855abc.pages.gitlab.gnome.org/gnome-software-next.repo
 sudo rpm-ostree override replace --experimental --from repo=gnome-software-next \
   gnome-software gnome-software-rpm-ostree
 ```
 
 The first command adds the COPR as a repository
-([contrib/gnome-software-next.repo](contrib/gnome-software-next.repo)), so new
-builds come with your normal updates; the second replaces Software with the
-COPR's. The change takes effect the next time you restart. To go back:
+([contrib/gnome-software-next.repo](contrib/gnome-software-next.repo), published
+on this project's GitLab Pages), so new builds come with your normal updates;
+the second replaces Software with the COPR's. The change takes effect the next time you restart. To go back:
 
 ```
 sudo rpm-ostree override reset gnome-software gnome-software-rpm-ostree
@@ -107,7 +107,7 @@ searching, and installing and removing an app work there; the Updates page
 has not been tried. Only Debian testing is supported: the packages are built
 against its libraries.
 
-The CI pipeline builds Debian's gnome-software packages from `wip/core`, with
+The CI pipeline builds Debian's gnome-software packages from `next`, with
 Debian's packaging ([build-aux/debian](build-aux/debian)). Builds which passed
 the tests are published as a signed apt repository on this project's
 [GitLab Pages](https://gnome-software-next-855abc.pages.gitlab.gnome.org/).
@@ -140,7 +140,7 @@ installed.
 
 ### Any distribution, next to your normal Software
 
-The CI pipeline builds a Flatpak bundle of `wip/core` which installs as
+The CI pipeline builds a Flatpak bundle of `next` which installs as
 "Software (Development)" and leaves your normal Software app alone. It needs
 the GNOME nightly runtime:
 
@@ -165,7 +165,7 @@ terminal after quitting it with `gnome-software --quit`.
 
 ## Performance in this fork
 
-Upstream main (e134276e1, 2026-09-29) compared with this fork (`wip/core` at
+Upstream main (e134276e1, 2026-09-29) compared with this fork (`next` at
 7387aa868), median of ten runs each, the range in brackets:
 
 | Scenario | Upstream | Fork |
