@@ -3589,6 +3589,104 @@ list_apps_provides_sync (GsPluginRpmOstree *self,
 	return g_steal_pointer (&list);
 }
 
+/* Values of the type in GetDeploymentsRpmDiff's result, as in rpm-ostree's
+ * RpmOstreePackageDiffType */
+#define RPMOSTREE_DIFF_ADDED 0
+#define RPMOSTREE_DIFF_REMOVED 1
+#define RPMOSTREE_DIFF_UPGRADED 2
+#define RPMOSTREE_DIFF_DOWNGRADED 3
+
+static gboolean
+lookup_diff_package (GVariant     *details,
+		     const gchar  *key,
+		     const gchar **out_evr,
+		     const gchar **out_arch)
+{
+	g_auto(GVariantDict) dict = G_VARIANT_DICT_INIT (details);
+
+	return g_variant_dict_lookup (&dict, key, "(&s&s&s)", NULL /* name */, out_evr, out_arch);
+}
+
+/* Once an update is staged, the update is the difference between the booted
+ * and the staged deployment, both in the local repo. The daemon's CachedUpdate
+ * is not: a check (`rpm-ostree upgrade --check`, or our own) rewrites it as a
+ * diff of the base commits only, which leaves out overridden and layered
+ * packages, and an update of those alone has no CachedUpdate at all. Returns
+ * the diff in CachedUpdate's "rpm-diff" format, or %NULL if nothing is staged. */
+static GVariant * /* (transfer full) (nullable) */
+dup_staged_rpm_diff (GsRPMOSTreeOS *os_proxy,
+		     GCancellable  *cancellable)
+{
+	g_autoptr(GVariant) staged_deployment = gs_rpmostree_os_dup_default_deployment (os_proxy);
+	g_autoptr(GVariant) booted_deployment = gs_rpmostree_os_dup_booted_deployment (os_proxy);
+	g_autoptr(GVariant) result = NULL;
+	g_autoptr(GError) local_error = NULL;
+	gboolean staged = FALSE;
+	const gchar *staged_id = NULL;
+	const gchar *booted_id = NULL;
+	GVariantBuilder upgraded, downgraded, removed, added;
+	GVariantBuilder rpm_diff;
+	GVariantIter iter;
+	const gchar *name;
+	guint32 type;
+	GVariant *details;
+
+	if (staged_deployment == NULL || booted_deployment == NULL)
+		return NULL;
+	if (!g_variant_lookup (staged_deployment, "staged", "b", &staged) || !staged ||
+	    !g_variant_lookup (staged_deployment, "id", "&s", &staged_id) ||
+	    !g_variant_lookup (booted_deployment, "id", "&s", &booted_id))
+		return NULL;
+
+	if (!gs_rpmostree_os_call_get_deployments_rpm_diff_sync (os_proxy, booted_id, staged_id,
+								 G_DBUS_CALL_FLAGS_NONE, -1 /* timeout */,
+								 &result, cancellable, &local_error)) {
+		g_debug ("Failed to diff the staged deployment %s: %s", staged_id, local_error->message);
+		return NULL;
+	}
+
+	g_variant_builder_init (&upgraded, G_VARIANT_TYPE ("a(us(ss)(ss))"));
+	g_variant_builder_init (&downgraded, G_VARIANT_TYPE ("a(us(ss)(ss))"));
+	g_variant_builder_init (&removed, G_VARIANT_TYPE ("a(usss)"));
+	g_variant_builder_init (&added, G_VARIANT_TYPE ("a(usss)"));
+
+	g_variant_iter_init (&iter, result);
+	while (g_variant_iter_loop (&iter, "(&su@a{sv})", &name, &type, &details)) {
+		const gchar *old_evr, *old_arch, *new_evr, *new_arch;
+
+		switch (type) {
+		case RPMOSTREE_DIFF_UPGRADED:
+		case RPMOSTREE_DIFF_DOWNGRADED:
+			if (!lookup_diff_package (details, "PreviousPackage", &old_evr, &old_arch) ||
+			    !lookup_diff_package (details, "NewPackage", &new_evr, &new_arch))
+				break;
+			g_variant_builder_add (type == RPMOSTREE_DIFF_UPGRADED ? &upgraded : &downgraded,
+					       "(us(ss)(ss))", type, name, old_evr, old_arch, new_evr, new_arch);
+			break;
+		case RPMOSTREE_DIFF_REMOVED:
+			if (lookup_diff_package (details, "PreviousPackage", &old_evr, &old_arch))
+				g_variant_builder_add (&removed, "(usss)", type, name, old_evr, old_arch);
+			break;
+		case RPMOSTREE_DIFF_ADDED:
+			if (lookup_diff_package (details, "NewPackage", &new_evr, &new_arch))
+				g_variant_builder_add (&added, "(usss)", type, name, new_evr, new_arch);
+			break;
+		default:
+			break;
+		}
+	}
+
+	g_debug ("listing the update from the diff of %s to the staged %s", booted_id, staged_id);
+
+	g_variant_builder_init (&rpm_diff, G_VARIANT_TYPE_VARDICT);
+	g_variant_builder_add (&rpm_diff, "{sv}", "upgraded", g_variant_builder_end (&upgraded));
+	g_variant_builder_add (&rpm_diff, "{sv}", "downgraded", g_variant_builder_end (&downgraded));
+	g_variant_builder_add (&rpm_diff, "{sv}", "removed", g_variant_builder_end (&removed));
+	g_variant_builder_add (&rpm_diff, "{sv}", "added", g_variant_builder_end (&added));
+
+	return g_variant_ref_sink (g_variant_builder_end (&rpm_diff));
+}
+
 static GsAppList * /* (transfer full) */
 list_apps_for_update_sync (GsPluginRpmOstree *self,
 			   gboolean interactive,
@@ -3617,15 +3715,16 @@ list_apps_for_update_sync (GsPluginRpmOstree *self,
 		return g_steal_pointer (&list);
 	}
 
+	rpm_diff = dup_staged_rpm_diff (os_proxy, cancellable);
+
 	cached_update = gs_rpmostree_os_dup_cached_update (os_proxy);
 	g_variant_dict_init (&cached_update_dict, cached_update);
 
-	if (!g_variant_dict_lookup (&cached_update_dict, "checksum", "&s", &checksum))
+	if (g_variant_dict_lookup (&cached_update_dict, "checksum", "&s", &checksum) &&
+	    g_variant_dict_lookup (&cached_update_dict, "version", "&s", &version))
+		g_debug ("got CachedUpdate version '%s', checksum '%s'", version, checksum);
+	else if (rpm_diff == NULL)
 		return g_steal_pointer (&list);
-	if (!g_variant_dict_lookup (&cached_update_dict, "version", "&s", &version))
-		return g_steal_pointer (&list);
-
-	g_debug ("got CachedUpdate version '%s', checksum '%s'", version, checksum);
 
 	advisories = g_variant_dict_lookup_value (&cached_update_dict, "advisories", G_VARIANT_TYPE ("a(suuasa{sv})"));
 	if (advisories != NULL) {
@@ -3672,7 +3771,8 @@ list_apps_for_update_sync (GsPluginRpmOstree *self,
 		}
 	}
 
-	rpm_diff = g_variant_dict_lookup_value (&cached_update_dict, "rpm-diff", G_VARIANT_TYPE ("a{sv}"));
+	if (rpm_diff == NULL)
+		rpm_diff = g_variant_dict_lookup_value (&cached_update_dict, "rpm-diff", G_VARIANT_TYPE ("a{sv}"));
 	if (rpm_diff != NULL) {
 		GsPlugin *plugin = GS_PLUGIN (self);
 		GVariantIter iter;
