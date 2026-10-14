@@ -1435,17 +1435,19 @@ the place it had. Two rules make this safe in any order of events:
   GTK ends the transition of an unmapped revealer at once and notifies
   while the row is unmapped; ignoring that left a shut row on screen for
   good, an empty strip which could still be clicked (fork issue #64).
-- A list shows a key at most once. The Updates sections keep their
-  current keys and their leaving keys in `GsSectionKeys`, a pure helper:
+- A list shows a key at most once. The Updates sections and the
+  Installed page keep their current keys and their leaving keys in
+  `GsSectionKeys`, a pure helper:
   the keys shown are unique, are exactly the current and the leaving
   ones, and show the current ones in their order. A key which comes back
   while its row slides shut is shown by that row until it is shut, then by
   a new one; if the diff replaced the sliding row (the key moved), the
   key stops leaving if it is current, and its new row slides shut if it
   is not. Its test runs every sequence of five events over three keys.
-  The Installed page keeps one entry per key (fork issue #65 is about
-  moving it onto the helper). `GsResultModel` refuses a key given twice
-  for every page: it is reported and shown once.
+  The Installed page keeps one helper for all its sections, in their
+  order, and puts each key shown into the section of its app; a leaving
+  app keeps its section. `GsResultModel` refuses a key given twice for
+  every page: it is reported and shown once.
 
 A list of updates read while the network is down misses the updates of
 the remotes it could not reach: libflatpak resolves their refs to the
@@ -1459,7 +1461,9 @@ record last was an update (9.1): a record which is no update for a while,
 during an operation or after a lookup, does not move it, also not if it
 left the list and came back meanwhile. The flows F43 and F44 make updates
 leave and come back with the page shown and left, live, offline and of
-the operating system, and the invariant I6 checks the rows of every flow.
+the operating system, and the invariant I6 checks the rows of every flow. F49 does the same on the
+Installed page, with an app uninstalled and installed again by another
+program.
 
 ## 10. What disappears
 

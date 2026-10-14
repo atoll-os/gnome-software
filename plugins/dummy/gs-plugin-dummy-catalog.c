@@ -1585,6 +1585,25 @@ make_installed (GsPluginDummyCatalog *self,
 		gs_app_set_state (app, GS_APP_STATE_INSTALLED);
 }
 
+/* The app was installed or uninstalled by another program, with no job of
+ * ours: the flow says when the UI learns about it */
+static void
+make_installed_elsewhere (GsPluginDummyCatalog *self,
+                          const gchar          *id,
+                          gboolean              installed)
+{
+	CatalogEntry *entry = g_hash_table_lookup (self->entries, id);
+	g_autoptr(GsApp) app = NULL;
+
+	if (entry == NULL || (entry->state != CATALOG_STATE_AVAILABLE) == installed)
+		return;
+
+	entry->state = installed ? CATALOG_STATE_INSTALLED : CATALOG_STATE_AVAILABLE;
+	app = gs_plugin_cache_lookup (GS_PLUGIN (self), id);
+	if (app != NULL)
+		gs_app_set_state (app, catalog_entry_get_app_state (entry));
+}
+
 static void
 refresh_delay_cb (GObject      *source_object,
                   GAsyncResult *result,
@@ -1662,6 +1681,7 @@ set_repository (GsPluginDummyCatalog *self,
 
 /* The "fake" action: "fail next install|uninstall|update|upgrade",
  * "fail list-updates on|off", "invalidate-cache", "updatable <id>",
+ * "installed <id>", "uninstalled <id>", "reinstalled <id>",
  * "source-changed" or "repository <name> off|on" */
 static void
 fake_activate_cb (GSimpleAction *action,
@@ -1705,6 +1725,14 @@ fake_activate_cb (GSimpleAction *action,
 	/* the update went away, as if it was installed elsewhere */
 	if (g_str_has_prefix (what, "installed ")) {
 		make_installed (self, what + strlen ("installed "));
+		return;
+	}
+	if (g_str_has_prefix (what, "uninstalled ")) {
+		make_installed_elsewhere (self, what + strlen ("uninstalled "), FALSE);
+		return;
+	}
+	if (g_str_has_prefix (what, "reinstalled ")) {
+		make_installed_elsewhere (self, what + strlen ("reinstalled "), TRUE);
 		return;
 	}
 	/* what the plugin posts when its data changed: the plugin loader
