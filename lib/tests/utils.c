@@ -92,10 +92,12 @@ test_estimate_average_rating_score (void)
 			total_votes += vectors[i].votes[j];
 		}
 
-		simple_mean = simple_mean * 20 /* convert to percentage points */ / total_votes;
-
+		/* a score is never shown without votes, which have no mean */
 		if (should_show_score) {
 			const unsigned int tolerance = 11;  /* half a star, in percentage points, allowing for rounding */
+
+			g_assert_cmpuint (total_votes, >, 0);
+			simple_mean = simple_mean * 20 /* convert to percentage points */ / total_votes;
 			g_assert_cmpuint (vectors[i].expected_score, >=, simple_mean - tolerance);
 			g_assert_cmpuint (vectors[i].expected_score, <=, simple_mean + tolerance);
 		}
