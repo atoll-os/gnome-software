@@ -760,7 +760,7 @@ typedef struct {
 	 * are dispatched in its thread-default context */
 	GsAppList *download_progress_list;
 	gboolean complete;
-	gboolean owner_changed;
+	gboolean daemon_gone;
 } TransactionProgress;
 
 static TransactionProgress *
@@ -850,16 +850,19 @@ on_transaction_progress (GDBusProxy *proxy,
 	}
 }
 
+/* The transaction's connection is to the daemon itself, without a bus name
+ * whose owner could vanish: it closes when the daemon exits or crashes. The
+ * signal comes in the same context as the transaction's, after those it
+ * sent before, so a Finished signal is not taken for a crash. */
 static void
-on_owner_notify (GObject    *obj,
-                 GParamSpec *pspec,
-                 gpointer    user_data)
+on_peer_connection_closed (GDBusConnection *connection,
+                           gboolean         remote_peer_vanished,
+                           GError          *error,
+                           gpointer         user_data)
 {
 	TransactionProgress *tp = user_data;
 
-	tp->owner_changed = TRUE;
-
-	/* Wake up the context so it can notice the server has disappeared. */
+	tp->daemon_gone = TRUE;
 	g_main_context_wakeup (tp->context);
 }
 
@@ -890,11 +893,9 @@ gs_rpmostree_transaction_get_response_sync (GsRPMOSTreeSysroot *sysroot_proxy,
 	g_autoptr(GDBusConnection) peer_connection = NULL;
 	gint cancel_handler = 0;
 	gulong signal_handler = 0;
-	gulong notify_handler = 0;
+	gulong closed_handler = 0;
 	gboolean success = FALSE;
 	gboolean just_started = FALSE;
-	gboolean saw_name_owner = FALSE;
-	g_autofree gchar *name_owner = NULL;
 
 	peer_connection = g_dbus_connection_new_for_address_sync (transaction_address,
 	                                                          G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
@@ -904,6 +905,10 @@ gs_rpmostree_transaction_get_response_sync (GsRPMOSTreeSysroot *sysroot_proxy,
 
 	if (peer_connection == NULL)
 		goto out;
+
+	closed_handler = g_signal_connect (peer_connection, "closed",
+					   G_CALLBACK (on_peer_connection_closed),
+					   tp);
 
 	transaction = gs_rpmostree_transaction_proxy_new_sync (peer_connection,
 	                                                       G_DBUS_PROXY_FLAGS_NONE,
@@ -925,10 +930,6 @@ gs_rpmostree_transaction_get_response_sync (GsRPMOSTreeSysroot *sysroot_proxy,
 	                                   G_CALLBACK (on_transaction_progress),
 	                                   tp);
 
-	notify_handler = g_signal_connect (transaction, "notify::g-name-owner",
-					   G_CALLBACK (on_owner_notify),
-					   tp);
-
 	/* Tell the server we're ready to receive signals. */
 	if (!gs_rpmostree_transaction_call_start_sync (transaction,
 	                                               interactive ? G_DBUS_CALL_FLAGS_ALLOW_INTERACTIVE_AUTHORIZATION : G_DBUS_CALL_FLAGS_NONE,
@@ -939,23 +940,16 @@ gs_rpmostree_transaction_get_response_sync (GsRPMOSTreeSysroot *sysroot_proxy,
 		goto out;
 
 	/* Process all the signals until we receive the Finished signal or the
-	 * daemon disappears (which can happen if it crashes).
-	 *
-	 * The property can be NULL right after connecting to it, before the D-Bus
-	 * transfers the property value to the client. */
+	 * daemon disappears (which can happen if it crashes). */
 	while (!tp->complete &&
-	       !g_cancellable_is_cancelled (cancellable) &&
-	       ((name_owner = g_dbus_proxy_get_name_owner (G_DBUS_PROXY (transaction))) != NULL ||
-		(!saw_name_owner && !tp->owner_changed))) {
-		saw_name_owner = saw_name_owner || name_owner != NULL;
-		g_clear_pointer (&name_owner, g_free);
+	       !tp->daemon_gone &&
+	       !g_cancellable_is_cancelled (cancellable))
 		g_main_context_iteration (tp->context, TRUE);
-	}
 
 	if (!g_cancellable_set_error_if_cancelled (cancellable, error)) {
 		if (tp->error) {
 			g_propagate_error (error, g_steal_pointer (&tp->error));
-		} else if (!tp->complete && name_owner == NULL) {
+		} else if (!tp->complete) {
 			g_set_error_literal (error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY,
 					     "Daemon disappeared");
 		} else {
@@ -966,8 +960,8 @@ gs_rpmostree_transaction_get_response_sync (GsRPMOSTreeSysroot *sysroot_proxy,
 out:
 	if (cancel_handler)
 		g_cancellable_disconnect (cancellable, cancel_handler);
-	if (notify_handler != 0)
-		g_signal_handler_disconnect (transaction, notify_handler);
+	if (closed_handler != 0)
+		g_signal_handler_disconnect (peer_connection, closed_handler);
 	if (signal_handler)
 		g_signal_handler_disconnect (transaction, signal_handler);
 	if (transaction != NULL)
