@@ -43,7 +43,15 @@ on a machine fills the cache; run the suite a second time before judging
 frame times.
 
 `FLOW_TIME_SCALE` multiplies every time bound and wait (default 1; use 3 on
-slow machines). The log directory gets, per flow, the trace (`.jsonl`), the
+slow machines).
+
+A flow which fails only on the frame budget (I5) runs once more: a frame
+over the budget can be a slow moment of the machine, which the flows share
+with whatever else runs, while a slow frame the code causes fails both runs.
+If the second run passes, the flow is `FLAKY`, which doesn't fail the suite,
+and its report names the slow frame of the first run; the first run's files
+are kept as `<flow>.try1.*`. Set `FLOW_NO_RETRY=1` to run each flow once.
+A flow which keeps coming up `FLAKY` is worth a look. The log directory gets, per flow, the trace (`.jsonl`), the
 application's stdout and stderr, and the checker's report, plus a
 `results.tsv` summary.
 
