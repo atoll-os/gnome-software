@@ -1,0 +1,72 @@
+# F49: an app is uninstalled and installed again by another program while
+# its row on the Installed page slides shut. The row is shown once, by the
+# sliding row and then by a new one, in its place among the apps. Then the
+# same while the page is left in the middle of the slide, twice: the row
+# must go all the same (fork issue #64) and the app come back with a new
+# one, not be shown twice nor stay as an empty strip (fork issue #65). I6
+# checks the rows in every frame.
+
+mark load
+mode installed
+wait installed.stack=view
+wait jobs=0
+sleep 500
+
+mark visible
+fake uninstalled org.flows.Beta
+fake reload
+sleep 100
+fake reinstalled org.flows.Beta
+fake reload
+sleep 1500
+
+mark away
+fake uninstalled org.flows.Beta
+fake reload
+sleep 60
+mode updates
+sleep 40
+fake reinstalled org.flows.Beta
+fake reload
+sleep 1500
+mode installed
+sleep 1500
+
+mark again
+fake uninstalled org.flows.Beta
+fake reload
+sleep 60
+mode updates
+sleep 1500
+fake reinstalled org.flows.Beta
+fake reload
+sleep 500
+mode installed
+sleep 500
+fake reload
+sleep 500
+fake reload
+sleep 1500
+checkpoint
+quit
+
+[expect]
+eventually installed.sections.apps.rows.1.key~org.flows.Beta&installed.sections.apps.rows.2.key~org.flows.Gamma @visible
+eventually installed.sections.apps.rows.1.key~org.flows.Beta&installed.sections.apps.rows.2.key~org.flows.Gamma @away
+eventually installed.sections.apps.rows.1.key~org.flows.Beta&installed.sections.apps.rows.2.key~org.flows.Gamma @again
+never installed.sections.apps.rows.3.visible=true
+never installed.sections.progress.visible=true
+
+[catalog]
+
+[app org.flows.Alpha]
+name=Alpha
+state=installed
+
+[app org.flows.Beta]
+name=Beta
+state=installed
+
+[app org.flows.Gamma]
+name=Gamma
+state=installed

@@ -110,6 +110,8 @@ Steps:
 | `fake fail list-updates on\|off` | make every list of updates fail as cancelled by the plugin (a list job drops the other errors of a plugin), or stop doing so |
 | `fake updatable <id>` | give an installed app an update, silently |
 | `fake installed <id>` | take the update of an app away, silently, as if it was installed elsewhere |
+| `fake uninstalled <id>` | uninstall an installed app, silently, as another program does |
+| `fake reinstalled <id>` | install an app again, silently, as another program does |
 | `scroll <page> <pixels>\|end` | scroll the visible page |
 | `focus <page>` | move the focus into the list of the visible page, as Tab does (`category`: the first tile of the grid) |
 | `remote <arguments>` | run a second `gnome-software <arguments>`, in the directory of the flow file, as another program does: `remote --local-filename=FILE` opens a file, `remote appstream://ID` a link |
