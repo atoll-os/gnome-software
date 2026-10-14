@@ -19,6 +19,8 @@
 #                              empty to only report the longest)
 #        FLOW_REPLAY           flow-replay from the build (-Dui_trace): replays
 #                              each flow's store messages and checks them
+#        FLOW_NO_RETRY         set to run a flow which fails only on the frame
+#                              budget (I5) once, instead of again
 # exit:  0 all flows passed or failed as expected, 1 otherwise
 set -u
 here=$(dirname "$(readlink -f "$0")")
@@ -153,6 +155,31 @@ fi
 
 [ ${#flows[@]} -gt 0 ] || { echo "usage: run.sh [--log DIR] (--all | FLOW...)" >&2; exit 2; }
 
+# Whether a report fails only on the frame budget (I5)
+i5_only () {
+	[ "$(head -1 "$1")" = FAIL ] && ! tail -n +2 "$1" | grep -v -e '^I5:' -e '^$' -q
+}
+
+# Runs the flow $path in a session of its own and checks its trace: sets
+# result, rc and secs
+run_check () {
+	local start replay_opt=
+	start=$(date +%s.%N)
+	# shellcheck disable=SC2086
+	${FLOW_SESSION_WRAPPER:-dbus-run-session --} "$0" --log "$log" --one "$path" >"$log/$name.session" 2>&1
+	secs=$(awk "BEGIN { printf \"%.1f\", $(date +%s.%N) - $start }")
+	# the store's message log, replayed through the reducer (flow-replay.c)
+	if [ -n "${FLOW_REPLAY:-}" ] && [ -x "$FLOW_REPLAY" ]; then
+		"$FLOW_REPLAY" "$log/$name.jsonl" >"$log/$name.replay" 2>&1
+		replay_opt="--replay $log/$name.replay"
+	fi
+	# shellcheck disable=SC2086
+	result=$(python3 "$here/check.py" --flow "$path" --trace "$log/$name.jsonl" \
+		--stderr "$log/$name.err" --rc "$(cat "$log/$name.rc" 2>/dev/null || echo 125)" \
+		--report "$log/$name.report" $replay_opt)
+	rc=$?
+}
+
 fail=0 total_start=$(date +%s.%N)
 : >"$log/results.tsv"
 for f in "${flows[@]}"; do
@@ -163,24 +190,27 @@ for f in "${flows[@]}"; do
 		continue
 	fi
 	name=$(basename "$path" .flow)
-	start=$(date +%s.%N)
-	# shellcheck disable=SC2086
-	${FLOW_SESSION_WRAPPER:-dbus-run-session --} "$0" --log "$log" --one "$path" >"$log/$name.session" 2>&1
-	secs=$(awk "BEGIN { printf \"%.1f\", $(date +%s.%N) - $start }")
-	# the store's message log, replayed through the reducer (flow-replay.c)
-	replay_opt=
-	if [ -n "${FLOW_REPLAY:-}" ] && [ -x "$FLOW_REPLAY" ]; then
-		"$FLOW_REPLAY" "$log/$name.jsonl" >"$log/$name.replay" 2>&1
-		replay_opt="--replay $log/$name.replay"
+	run_check
+	# A frame over the budget can be a slow moment of the machine, which
+	# the flows share with whatever else runs. A flow which fails only on
+	# that (I5) runs once more, and is FLAKY if it passes then; a slow frame
+	# which the code causes fails both runs. The first run's files are kept
+	# as <flow>.try1.*.
+	if [ $rc != 0 ] && [ -z "${FLOW_NO_RETRY:-}" ] && i5_only "$log/$name.report"; then
+		for ext in setup session jsonl out err rc replay report; do
+			[ ! -f "$log/$name.$ext" ] || mv "$log/$name.$ext" "$log/$name.try1.$ext"
+		done
+		first_secs=$secs
+		run_check
+		secs=$(awk "BEGIN { printf \"%.1f\", $first_secs + $secs }")
+		if [ $rc = 0 ]; then
+			result=FLAKY
+			sed -n 's/^I5: a frame/I5 (first run): a frame/p' "$log/$name.try1.report" >>"$log/$name.report"
+		fi
 	fi
-	# shellcheck disable=SC2086
-	result=$(python3 "$here/check.py" --flow "$path" --trace "$log/$name.jsonl" \
-		--stderr "$log/$name.err" --rc "$(cat "$log/$name.rc" 2>/dev/null || echo 125)" \
-		--report "$log/$name.report" $replay_opt)
-	rc=$?
 	printf 'flow: %-8s %-28s %6ss\n' "$result" "$name" "$secs"
 	if [ $rc = 0 ]; then
-		grep '^I5:' "$log/$name.report" | sed 's/^/flow:   /'
+		grep '^I5' "$log/$name.report" | sed 's/^/flow:   /'
 	else
 		sed 's/^/flow:   /' "$log/$name.report" | head -40
 	fi

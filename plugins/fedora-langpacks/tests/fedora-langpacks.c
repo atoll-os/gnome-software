@@ -91,7 +91,9 @@ main (int argc, char **argv)
 	/* we can only load this once per process */
 	plugin_loader = gs_plugin_loader_new (NULL, NULL);
 	gs_plugin_loader_add_location (plugin_loader, LOCALPLUGINDIR);
-	gs_plugin_loader_add_location (plugin_loader, LOCALPLUGINDIR_PACKAGEKIT);
+	/* a build without the packagekit plugin skips the tests below */
+	if (g_file_test (LOCALPLUGINDIR_PACKAGEKIT, G_FILE_TEST_IS_DIR))
+		gs_plugin_loader_add_location (plugin_loader, LOCALPLUGINDIR_PACKAGEKIT);
 	ret = gs_plugin_loader_setup (plugin_loader,
 				      allowlist,
 				      NULL,

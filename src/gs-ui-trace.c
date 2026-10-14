@@ -1266,11 +1266,14 @@ step_scroll (const gchar *arg)
 }
 
 /* Runs a second gnome-software with @arg, in the directory of the flow
- * file, so a file the flow names is found relative to it */
+ * file, so a file the flow names is found relative to it. It is this
+ * program, also when it runs from a prefix which is not in PATH. */
 static StepResult
 step_remote (const gchar *arg)
 {
-	g_autofree gchar *command = g_strconcat ("gnome-software ", arg, NULL);
+	g_autofree gchar *self_exe = g_file_read_link ("/proc/self/exe", NULL);
+	g_autofree gchar *quoted = g_shell_quote ((self_exe != NULL) ? self_exe : "gnome-software");
+	g_autofree gchar *command = g_strconcat (quoted, " ", arg, NULL);
 	g_autofree gchar *dir = NULL;
 	g_auto(GStrv) argv = NULL;
 	const gchar *script = g_getenv ("GS_UI_SCRIPT");
