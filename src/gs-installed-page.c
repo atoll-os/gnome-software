@@ -20,6 +20,7 @@
 #include "gs-derive.h"
 #include "gs-query-view.h"
 #include "gs-result-model.h"
+#include "gs-section-keys.h"
 #include "gs-store.h"
 #include "gs-utils.h"
 #include "gs-ui-trace.h"
@@ -45,9 +46,6 @@ typedef struct {
 	GsInstalledPageSection	 section;	/* where it is */
 	guint			 rank;		/* its operation, within the section */
 	GtkWidget		*row;		/* (owned) (nullable) */
-	gboolean		 leaving;	/* its row is being unrevealed */
-	gboolean		 gone;		/* its row was unrevealed */
-	gboolean		 placed;	/* in a section after the last refresh */
 } Entry;
 
 struct _GsInstalledPage
@@ -71,6 +69,8 @@ struct _GsInstalledPage
 
 	GHashTable		*entries;	/* (owned) GRefString key → (owned) Entry */
 	GsSortKeys		*sort_keys;	/* (owned), of the keys of @entries */
+	GsSectionKeys		*section_keys;	/* (owned), the keys shown, in the order of
+						 * the sections, and the leaving ones (9.6) */
 	GsResultModel		*models[GS_UPDATE_LIST_SECTION_LAST];
 
 	GtkWidget		*group_install_in_progress;
@@ -282,11 +282,34 @@ entry_compare (gconstpointer a,
 	const Entry *e1 = *(const Entry **) a;
 	const Entry *e2 = *(const Entry **) b;
 
+	if (e1->section != e2->section)
+		return (e1->section < e2->section) ? -1 : 1;
 	if (e1->rank != e2->rank)
 		return (e1->rank < e2->rank) ? -1 : 1;
 	return g_strcmp0 (e1->sort_key, e2->sort_key);
 }
 
+/* Takes the row of @entry out of its section and forgets it, so an app
+ * shown again gets a new row, not the one which slid shut */
+static void
+entry_drop_row (GsInstalledPage *self,
+		Entry           *entry)
+{
+	GsResultModel *model = self->models[entry->section];
+	g_autoptr(GPtrArray) without = g_ptr_array_new ();
+
+	for (guint i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (model)); i++) {
+		GRefString *k = gs_result_model_get_key (model, i);
+
+		if (k != entry->key)
+			g_ptr_array_add (without, k);
+	}
+	gs_result_model_set_keys (model, (GRefString **) without->pdata, without->len);
+	g_clear_object (&entry->row);
+}
+
+/* A row slid shut: its key leaves the page, or is shown again by a new
+ * row if its app came back meanwhile (9.6) */
 static void
 row_unrevealed_cb (GsAppRow        *row,
 		   GsInstalledPage *self)
@@ -294,14 +317,17 @@ row_unrevealed_cb (GsAppRow        *row,
 	GHashTableIter iter;
 	gpointer value;
 
+	if (self->section_keys == NULL)
+		return;
+
 	g_hash_table_iter_init (&iter, self->entries);
 	while (g_hash_table_iter_next (&iter, NULL, &value)) {
 		Entry *entry = value;
 
 		if (entry->row != GTK_WIDGET (row))
 			continue;
-		entry->leaving = FALSE;
-		entry->gone = TRUE;
+		gs_section_keys_row_gone (self->section_keys, entry->key, NULL);
+		entry_drop_row (self, entry);
 		break;
 	}
 	gs_installed_page_refresh (self);
@@ -384,7 +410,7 @@ entry_update (GsInstalledPage *self,
 	}
 
 	/* a leaving row keeps its place until it is gone */
-	if (entry->leaving)
+	if (gs_section_keys_is_leaving (self->section_keys, entry->key))
 		return;
 
 	job = gs_state_lookup_job_for_key (state, entry->key, &op);
@@ -403,9 +429,14 @@ gs_installed_page_refresh (GsInstalledPage *self)
 	const GsState *state = gs_store_get_state (self->store);
 	const GsResultSet *result = gs_query_view_get_result (self->view);
 	g_autoptr(GHashTable) wanted = g_hash_table_new (g_direct_hash, g_direct_equal);
+	g_autoptr(GPtrArray) current = g_ptr_array_new ();
+	g_autoptr(GPtrArray) current_keys = g_ptr_array_new ();
+	g_autoptr(GPtrArray) leaving = g_ptr_array_new ();
 	GPtrArray *sections[GS_UPDATE_LIST_SECTION_LAST];
+	GRefString **shown;
+	guint n_shown;
 	GHashTableIter iter;
-	gpointer key, value;
+	gpointer key;
 	gboolean is_loading;
 	GsResultStatus status = gs_query_view_get_status (self->view);
 
@@ -428,21 +459,6 @@ gs_installed_page_refresh (GsInstalledPage *self)
 	/* apps being installed or removed are shown, installed or not */
 	gs_state_collect_job_keys (state, (1u << GS_JOB_KIND_INSTALL) | (1u << GS_JOB_KIND_UNINSTALL), wanted);
 
-	/* apps which left: their rows are unrevealed first */
-	g_hash_table_iter_init (&iter, self->entries);
-	while (g_hash_table_iter_next (&iter, &key, &value)) {
-		Entry *entry = value;
-
-		if (g_hash_table_contains (wanted, key) || entry->leaving || entry->gone)
-			continue;
-		if (entry->placed && entry->row != NULL && gtk_widget_get_parent (entry->row) != NULL) {
-			entry->leaving = TRUE;
-			gs_app_row_unreveal (GS_APP_ROW (entry->row));
-		} else {
-			entry->gone = TRUE;
-		}
-	}
-
 	g_hash_table_iter_init (&iter, wanted);
 	while (g_hash_table_iter_next (&iter, &key, NULL)) {
 		Entry *entry = g_hash_table_lookup (self->entries, key);
@@ -453,23 +469,38 @@ gs_installed_page_refresh (GsInstalledPage *self)
 			g_hash_table_insert (self->entries, entry->key, entry);
 		}
 		entry_update (self, entry, state);
+		if (entry->shown)
+			g_ptr_array_add (current, entry);
 	}
 
-	/* the sections, sorted */
+	/* the apps shown, sorted by section; the rows of the apps which left
+	 * slide shut, and keep their sections and places until they are gone */
+	g_ptr_array_sort (current, entry_compare);
+	for (guint i = 0; i < current->len; i++)
+		g_ptr_array_add (current_keys, ((Entry *) g_ptr_array_index (current, i))->key);
+	gs_section_keys_set (self->section_keys, (GRefString **) current_keys->pdata, current_keys->len, leaving);
+	for (guint i = 0; i < leaving->len; i++) {
+		Entry *entry = g_hash_table_lookup (self->entries, g_ptr_array_index (leaving, i));
+
+		if (entry->row != NULL && gtk_widget_get_parent (entry->row) != NULL) {
+			gs_app_row_unreveal (GS_APP_ROW (entry->row));
+		} else {
+			gs_section_keys_row_gone (self->section_keys, entry->key, NULL);
+			g_clear_object (&entry->row);
+		}
+	}
+
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++)
 		sections[i] = g_ptr_array_new ();
-	g_hash_table_iter_init (&iter, self->entries);
-	while (g_hash_table_iter_next (&iter, &key, &value)) {
-		Entry *entry = value;
+	shown = gs_section_keys_get_shown (self->section_keys, &n_shown);
+	for (guint i = 0; i < n_shown; i++) {
+		Entry *entry = g_hash_table_lookup (self->entries, shown[i]);
 
-		entry->placed = entry->leaving || (!entry->gone && entry->shown);
-		if (entry->placed)
-			g_ptr_array_add (sections[entry->section], entry);
+		g_ptr_array_add (sections[entry->section], entry->key);
 	}
 
 	/* keys leave their old sections before they enter new ones, so a
-	 * moved row is free to be put into its new list box; a gone row is
-	 * taken out, and a new one made if its app came back */
+	 * moved row is free to be put into its new list box */
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
 		GsResultModel *model = self->models[i];
 		g_autoptr(GPtrArray) kept = g_ptr_array_new ();
@@ -478,41 +509,35 @@ gs_installed_page_refresh (GsInstalledPage *self)
 			GRefString *k = gs_result_model_get_key (model, j);
 			Entry *entry = g_hash_table_lookup (self->entries, k);
 
-			if (entry != NULL && entry->placed && entry->section == i)
+			if (entry != NULL && entry->section == i &&
+			    gs_section_keys_is_shown (self->section_keys, k))
 				g_ptr_array_add (kept, k);
 		}
 		gs_result_model_set_keys (model, (GRefString **) kept->pdata, kept->len);
 	}
 
 	g_hash_table_iter_init (&iter, self->entries);
-	while (g_hash_table_iter_next (&iter, &key, &value)) {
-		Entry *entry = value;
-
-		if (!entry->gone)
-			continue;
-		if (g_hash_table_contains (wanted, key)) {
-			/* back after its row went: it gets a new one */
-			entry->gone = FALSE;
-			g_clear_object (&entry->row);
-			entry->placed = entry->shown;
-			if (entry->placed)
-				g_ptr_array_add (sections[entry->section], entry);
-			continue;
-		}
-		g_hash_table_iter_remove (&iter);
+	while (g_hash_table_iter_next (&iter, &key, NULL)) {
+		if (!g_hash_table_contains (wanted, key) &&
+		    !gs_section_keys_is_shown (self->section_keys, key))
+			g_hash_table_iter_remove (&iter);
 	}
 	gs_sort_keys_prune (self->sort_keys, self->entries);
 
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++) {
-		g_autoptr(GPtrArray) keys = g_ptr_array_sized_new (sections[i]->len);
-
-		g_ptr_array_sort (sections[i], entry_compare);
-		for (guint j = 0; j < sections[i]->len; j++)
-			g_ptr_array_add (keys, ((Entry *) g_ptr_array_index (sections[i], j))->key);
-		gs_result_model_set_keys (self->models[i], (GRefString **) keys->pdata, keys->len);
-		gtk_widget_set_visible (gs_installed_page_get_group (self, i), keys->len > 0);
+		gs_result_model_set_keys (self->models[i], (GRefString **) sections[i]->pdata, sections[i]->len);
+		gtk_widget_set_visible (gs_installed_page_get_group (self, i), sections[i]->len > 0);
 		g_ptr_array_unref (sections[i]);
 	}
+
+#ifdef ENABLE_UI_TRACE
+	{
+		g_autofree gchar *problem = NULL;
+
+		if (!gs_section_keys_check (self->section_keys, &problem))
+			g_critical ("Installed page keys: %s", problem);
+	}
+#endif
 }
 
 static void
@@ -716,6 +741,7 @@ gs_installed_page_dispose (GObject *object)
 	g_clear_object (&self->store);
 	g_clear_pointer (&self->entries, g_hash_table_unref);
 	g_clear_pointer (&self->sort_keys, gs_sort_keys_free);
+	g_clear_pointer (&self->section_keys, gs_section_keys_free);
 	for (guint i = 0; i < GS_UPDATE_LIST_SECTION_LAST; i++)
 		g_clear_object (&self->models[i]);
 
@@ -788,6 +814,7 @@ gs_installed_page_init (GsInstalledPage *self)
 	self->sizegroup_button_label = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
 	self->sizegroup_button_image = gtk_size_group_new (GTK_SIZE_GROUP_HORIZONTAL);
 	self->sort_keys = gs_sort_keys_new ();
+	self->section_keys = gs_section_keys_new ();
 
 	self->settings = g_settings_new ("org.gnome.software");
 	self->entries = g_hash_table_new_full (g_direct_hash, g_direct_equal,
