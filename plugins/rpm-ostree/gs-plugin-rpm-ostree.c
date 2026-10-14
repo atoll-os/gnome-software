@@ -2599,14 +2599,25 @@ is_dropped_from_lists (GsApp               *app,
 /* Asks rpm-ostreed which of the names of @lookup are available, filling in
  * its found packages. Returns whether the daemon answered. */
 static gboolean
-run_package_lookup (GsRPMOSTreeOS *os_proxy,
-		    PackageLookup *lookup,
-		    gboolean       interactive)
+run_package_lookup (GsRPMOSTreeOS      *os_proxy,
+		    GsRPMOSTreeSysroot *sysroot_proxy,
+		    PackageLookup      *lookup,
+		    gboolean            interactive,
+		    GCancellable       *cancellable)
 {
 	g_autofree gpointer *names = g_hash_table_get_keys_as_array (lookup->names, NULL);
 	g_autoptr(GVariant) var_packages = NULL;
 	g_autoptr(GError) local_error = NULL;
 	gsize n_children;
+
+	/* The daemon aborts when GetPackages() loads the repositories while a
+	 * transaction, such as the refresh, reports its own progress:
+	 * rpm-ostree 2026.3 panics with "Overwriting task", and the
+	 * transaction dies with it. */
+	if (!gs_rpmostree_wait_for_ongoing_transaction_end (sysroot_proxy, cancellable, &local_error)) {
+		g_debug ("Not asking for packages: %s", local_error->message);
+		return FALSE;
+	}
 
 	/* not cancellable: other refines wait for its answer */
 	if (!gs_rpmostree_os_call_get_packages_sync (os_proxy,
@@ -2667,6 +2678,7 @@ run_package_lookup (GsRPMOSTreeOS *os_proxy,
 static GHashTable *
 lookup_available_packages (GsPluginRpmOstree  *self,
 			   GsRPMOSTreeOS      *os_proxy,
+			   GsRPMOSTreeSysroot *sysroot_proxy,
 			   GPtrArray          *names,
 			   gboolean            interactive,
 			   GCancellable       *cancellable,
@@ -2705,7 +2717,7 @@ lookup_available_packages (GsPluginRpmOstree  *self,
 			self->lookup_running = TRUE;
 			g_clear_pointer (&locker, g_mutex_locker_free);
 
-			answered = run_package_lookup (os_proxy, lookup, interactive);
+			answered = run_package_lookup (os_proxy, sysroot_proxy, lookup, interactive, cancellable);
 
 			locker = g_mutex_locker_new (&self->lookup_mutex);
 			/* not an answer from before the repositories changed */
@@ -2964,7 +2976,7 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 		GHashTableIter iter;
 		gpointer key, value;
 
-		available = lookup_available_packages (self, os_proxy, names, interactive, cancellable, error);
+		available = lookup_available_packages (self, os_proxy, sysroot_proxy, names, interactive, cancellable, error);
 		if (available == NULL)
 			return FALSE;
 
