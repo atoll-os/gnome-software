@@ -198,6 +198,7 @@ get_app_section (GsApp *app)
 		break;
 	case GS_APP_STATE_UPDATABLE:
 	case GS_APP_STATE_UPDATABLE_LIVE:
+	case GS_APP_STATE_DOWNLOADING:
 		if (is_downgrade (gs_app_get_version (app),
 		                  gs_app_get_update_version (app)))
 			section = GS_OS_UPDATE_PAGE_SECTION_DOWNGRADES;
