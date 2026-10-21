@@ -814,16 +814,24 @@ on_transaction_progress (GDBusProxy *proxy,
 		if (tp->app != NULL)
 			gs_app_set_progress (tp->app, (guint) percentage);
 	} else if (g_strcmp0 (signal_name, "DownloadProgress") == 0) {
-		guint32 percentage = 0;
+		guint percentage = GS_APP_PROGRESS_UNKNOWN;
+		guint32 scanned, metadata_fetched, outstanding_metadata;
+		guint32 delta_parts, delta_fetched, delta_superblocks;
+		guint64 delta_size;
 		guint32 fetched, requested;
 		g_autofree gchar *params = g_variant_print (parameters, TRUE);
 
-		/* "content" arg */
+		g_variant_get_child (parameters, 2, "(uuu)", &scanned, &metadata_fetched, &outstanding_metadata);
+		g_variant_get_child (parameters, 3, "(uuut)", &delta_parts, &delta_fetched, &delta_superblocks, &delta_size);
 		g_variant_get_child (parameters, 4, "(uu)", &fetched, &requested);
-		if (requested > 0) {
-			gdouble percentage_dbl = ((gdouble) fetched) * 100.0 / requested;
-			percentage = (guint32) percentage_dbl;
-		}
+
+		/* As ostree’s console progress does: a static delta counts its
+		 * parts; otherwise the requested content grows while metadata
+		 * is still being fetched, so the total is unknown until then. */
+		if (delta_parts > 0)
+			percentage = (guint) (((gdouble) delta_fetched) * 100.0 / delta_parts);
+		else if (outstanding_metadata == 0 && requested > 0)
+			percentage = (guint) (((gdouble) fetched) * 100.0 / requested);
 		g_debug ("%s: %s", signal_name, params);
 
 		if (tp->app != NULL)
