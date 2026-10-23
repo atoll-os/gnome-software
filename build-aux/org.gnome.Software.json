@@ -304,7 +304,8 @@
                 "-Dtests=false",
                 "-Ddocs=disabled",
                 "-Dintrospection=disabled",
-                "-Dman=false"
+                "-Dman=false",
+                "-Dsystemd=disabled"
             ],
             "sources": [
                 {
@@ -335,6 +336,10 @@
                     "type": "dir",
                     "path": "../"
                 }
+            ],
+            "cleanup": [
+                "/lib/gnome-software/plugins-*/libgs_plugin_dummy.so",
+                "/lib/gnome-software/plugins-*/libgs_plugin_dummy-catalog.so"
             ]
         }
     ]
