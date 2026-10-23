@@ -15,14 +15,19 @@
 #include <gio/gunixfdlist.h>
 #include <glib/gstdio.h>
 #include <glib/gi18n-lib.h>
+#ifdef HAVE_RPM_OSTREE_LIBS
 #include <ostree.h>
 #include <rpm/rpmdb.h>
 #include <rpm/rpmlib.h>
 #include <rpm/rpmts.h>
 #include <rpmostree.h>
+#endif
 
 #include "gs-plugin-private.h"
 #include "gs-plugin-rpm-ostree.h"
+#ifndef HAVE_RPM_OSTREE_LIBS
+#include "gs-rpm-ostree-host.h"
+#endif
 #include "gs-rpm-ostree-utils.h"
 #include "gs-rpmostree-generated.h"
 
@@ -64,9 +69,24 @@
  */
 #define INACTIVE_TIMEOUT_SECONDS 60
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 G_DEFINE_AUTO_CLEANUP_FREE_FUNC(Header, headerFree, NULL)
 G_DEFINE_AUTO_CLEANUP_FREE_FUNC(rpmts, rpmtsFree, NULL);
 G_DEFINE_AUTO_CLEANUP_FREE_FUNC(rpmdbMatchIterator, rpmdbFreeIterator, NULL);
+
+/* a package of a deployment */
+typedef RpmOstreePackage Package;
+#define package_get_name(p) rpm_ostree_package_get_name (p)
+#define package_get_evr(p) rpm_ostree_package_get_evr (p)
+#define package_get_nevra(p) rpm_ostree_package_get_nevra (p)
+#else
+/* Without librpm and librpm-ostree, as in the Flatpak, the databases are
+ * read by the tools of the host, see gs-rpm-ostree-host.c */
+typedef GsRpmOstreeHostPackage Package;
+#define package_get_name(p) ((p)->name)
+#define package_get_evr(p) ((p)->evr)
+#define package_get_nevra(p) ((p)->nevra)
+#endif
 
 /* What rpm-ostreed's GetPackages() answered for a package which is available
  * in the enabled repositories; reference counted with g_rc_box */
@@ -96,10 +116,12 @@ struct _GsPluginRpmOstree {
 	GMutex			 mutex;
 	GsRPMOSTreeOS		*os_proxy;
 	GsRPMOSTreeSysroot	*sysroot_proxy;
+#ifdef HAVE_RPM_OSTREE_LIBS
 	OstreeRepo		*ot_repo;
 	OstreeSysroot		*ot_sysroot;
+#endif
 	gchar			*pkglist_checksum;  /* (owned) (nullable) */
-	GPtrArray		*pkglist;  /* (owned) (nullable) (element-type RpmOstreePackage); packages of pkglist_checksum */
+	GPtrArray		*pkglist;  /* (owned) (nullable) (element-type Package); packages of pkglist_checksum */
 	gboolean		 update_triggered;
 	guint			 inactive_timeout_id;
 
@@ -216,8 +238,10 @@ gs_plugin_rpm_ostree_dispose (GObject *object)
 	g_clear_handle_id (&self->inactive_timeout_id, g_source_remove);
 	g_clear_object (&self->os_proxy);
 	g_clear_object (&self->sysroot_proxy);
+#ifdef HAVE_RPM_OSTREE_LIBS
 	g_clear_object (&self->ot_sysroot);
 	g_clear_object (&self->ot_repo);
+#endif
 	g_clear_object (&self->worker);
 	g_clear_object (&self->long_running_worker);
 	g_clear_pointer (&self->pkglist, g_ptr_array_unref);
@@ -254,6 +278,32 @@ gs_plugin_rpm_ostree_finalize (GObject *object)
 	G_OBJECT_CLASS (gs_plugin_rpm_ostree_parent_class)->finalize (object);
 }
 
+/* Whether the host booted an rpm-ostree deployment. In a Flatpak sandbox,
+ * /run/ostree-booted of the host cannot be seen, so check the ostree= kernel
+ * argument it is made from, and that the host has the rpm-ostree daemon, as
+ * other OSTree systems such as Endless OS do not. */
+static gboolean
+is_ostree_booted (void)
+{
+	g_autofree gchar *cmdline = NULL;
+	g_auto(GStrv) args = NULL;
+
+	if (!gs_utils_is_sandboxed ())
+		return g_file_test ("/run/ostree-booted", G_FILE_TEST_EXISTS);
+
+	if (!gs_utils_host_has_system_service ("org.projectatomic.rpmostree1") ||
+	    !g_file_get_contents ("/proc/cmdline", &cmdline, NULL, NULL))
+		return FALSE;
+
+	args = g_strsplit_set (cmdline, " \n", -1);
+	for (gsize i = 0; args[i] != NULL; i++) {
+		if (g_str_has_prefix (args[i], "ostree="))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
 static void
 gs_plugin_rpm_ostree_init (GsPluginRpmOstree *self)
 {
@@ -265,13 +315,15 @@ gs_plugin_rpm_ostree_init (GsPluginRpmOstree *self)
 							  (GDestroyNotify) available_package_unref);
 
 	/* only works on OSTree */
-	if (!g_file_test ("/run/ostree-booted", G_FILE_TEST_EXISTS)) {
+	if (!is_ostree_booted ()) {
 		gs_plugin_set_enabled (GS_PLUGIN (self), FALSE);
 		return;
 	}
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 	/* open transaction */
 	rpmReadConfigFiles (NULL, NULL);
+#endif
 
 	/* rpm-ostree is already a daemon with a DBus API; hence it makes
 	 * more sense to use a custom plugin instead of using PackageKit.
@@ -445,8 +497,10 @@ gs_rpmostree_inactive_timeout_cb (gpointer user_data)
 
 		g_clear_object (&self->os_proxy);
 		g_clear_object (&self->sysroot_proxy);
+#ifdef HAVE_RPM_OSTREE_LIBS
 		g_clear_object (&self->ot_sysroot);
 		g_clear_object (&self->ot_repo);
+#endif
 		self->inactive_timeout_id = 0;
 
 		g_clear_pointer (&locker, g_mutex_locker_free);
@@ -548,6 +602,7 @@ gs_rpmostree_ref_proxies_locked (GsPluginRpmOstree *self,
 		}
 	}
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 	/* Load ostree sysroot and repo */
 	if (self->ot_sysroot == NULL) {
 		g_autofree gchar *sysroot_path = NULL;
@@ -573,6 +628,7 @@ gs_rpmostree_ref_proxies_locked (GsPluginRpmOstree *self,
 			return FALSE;
 		}
 	}
+#endif
 
 	self->inactive_timeout_id = g_timeout_add_seconds (INACTIVE_TIMEOUT_SECONDS,
 		gs_rpmostree_inactive_timeout_cb, self);
@@ -621,7 +677,9 @@ gs_plugin_rpm_ostree_setup_async (GsPlugin            *plugin,
 	GsPluginRpmOstree *self = GS_PLUGIN_RPM_OSTREE (plugin);
 	g_autoptr(GTask) task = NULL;
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 	g_debug ("rpm-ostree version: %s", RPM_OSTREE_VERSION_S);
+#endif
 
 	task = g_task_new (plugin, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_plugin_rpm_ostree_setup_async);
@@ -2469,7 +2527,7 @@ resolve_installed_packages_app (GsPlugin *plugin,
                                 GHashTable *layered_local_packages,
                                 GsApp *app)
 {
-	RpmOstreePackage *pkg;
+	Package *pkg;
 
 	if (!gs_app_get_default_source (app))
 		return FALSE;
@@ -2477,8 +2535,8 @@ resolve_installed_packages_app (GsPlugin *plugin,
 	pkg = g_hash_table_lookup (packages, gs_app_get_default_source (app));
 
 	if (pkg) {
-		gs_app_set_version (app, rpm_ostree_package_get_evr (pkg));
-		gs_app_set_metadata (app, "GnomeSoftware::packagename-value", rpm_ostree_package_get_nevra (pkg));
+		gs_app_set_version (app, package_get_evr (pkg));
+		gs_app_set_metadata (app, "GnomeSoftware::packagename-value", package_get_nevra (pkg));
 		if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN) {
 			/* Kind of hack, pending installs do not have available the desktop file */
 			if (gs_app_get_kind (app) != AS_COMPONENT_KIND_DESKTOP_APP || gs_rpm_ostree_has_launchable (app))
@@ -2486,10 +2544,10 @@ resolve_installed_packages_app (GsPlugin *plugin,
 			else
 				gs_app_set_state (app, GS_APP_STATE_PENDING_INSTALL);
 		}
-		if ((rpm_ostree_package_get_name (pkg) &&
-		     g_hash_table_contains (layered_packages, rpm_ostree_package_get_name (pkg))) ||
-		    (rpm_ostree_package_get_nevra (pkg) &&
-		     g_hash_table_contains (layered_local_packages, rpm_ostree_package_get_nevra (pkg)))) {
+		if ((package_get_name (pkg) &&
+		     g_hash_table_contains (layered_packages, package_get_name (pkg))) ||
+		    (package_get_nevra (pkg) &&
+		     g_hash_table_contains (layered_local_packages, package_get_nevra (pkg)))) {
 			/* layered packages can always be removed */
 			gs_app_remove_quirk (app, GS_APP_QUIRK_COMPULSORY);
 		} else {
@@ -2499,13 +2557,14 @@ resolve_installed_packages_app (GsPlugin *plugin,
 		if (gs_app_get_origin (app) == NULL)
 			gs_app_set_origin (app, "rpm-ostree");
 		if (gs_app_get_name (app) == NULL)
-			gs_app_set_name (app, GS_APP_QUALITY_LOWEST, rpm_ostree_package_get_name (pkg));
+			gs_app_set_name (app, GS_APP_QUALITY_LOWEST, package_get_name (pkg));
 		return TRUE /* found */;
 	}
 
 	return FALSE /* not found */;
 }
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 static gboolean
 resolve_appstream_source_file_to_package_name (GsPlugin                    *plugin,
                                                GsApp                       *app,
@@ -2566,6 +2625,86 @@ resolve_appstream_source_file_to_package_name (GsPlugin                    *plug
 
 	return TRUE;
 }
+#else
+/* Whether @app is a system app without a package, whose package is then
+ * found from the file AppStream read it from */
+static gboolean
+needs_source_file_resolved (GsPlugin *plugin,
+			    GsApp    *app)
+{
+	return gs_app_has_management_plugin (app, NULL) &&
+	       gs_app_get_bundle_kind (app) == AS_BUNDLE_KIND_UNKNOWN &&
+	       gs_app_get_scope (app) == AS_COMPONENT_SCOPE_SYSTEM &&
+	       gs_app_get_default_source (app) == NULL &&
+	       gs_app_get_metadata_item (app, "appstream::source-file") != NULL;
+}
+
+/* The packages owning the source files of the apps of @list which need it,
+ * found with one call on the host.
+ * Returns: (element-type utf8 GsRpmOstreeHostPackage): by path on the host */
+static GHashTable *
+find_source_file_owners (GsPlugin      *plugin,
+			 GsAppList     *list,
+			 GCancellable  *cancellable,
+			 GError       **error)
+{
+	g_autoptr(GPtrArray) filenames = g_ptr_array_new_with_free_func (g_free);
+
+	for (guint i = 0; i < gs_app_list_length (list); i++) {
+		GsApp *app = gs_app_list_index (list, i);
+		gchar *host_fn;
+
+		if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD) ||
+		    !needs_source_file_resolved (plugin, app))
+			continue;
+		host_fn = gs_utils_get_host_path (gs_app_get_metadata_item (app, "appstream::source-file"));
+		if (host_fn != NULL)
+			g_ptr_array_add (filenames, host_fn);
+	}
+
+	if (filenames->len == 0)
+		return g_hash_table_new (g_str_hash, g_str_equal);
+
+	return gs_rpm_ostree_host_find_file_owners (filenames, cancellable, error);
+}
+
+static gboolean
+resolve_appstream_source_file_to_package_name (GsPlugin                    *plugin,
+                                               GsApp                       *app,
+                                               GsPluginRefineRequireFlags   require_flags,
+                                               GHashTable                  *owners,
+                                               GCancellable                *cancellable,
+                                               GError                     **error)
+{
+	g_autofree gchar *host_fn = NULL;
+	GsRpmOstreeHostPackage *owner;
+	const gchar *fn;
+
+	/* look for a specific file */
+	fn = gs_app_get_metadata_item (app, "appstream::source-file");
+	if (fn == NULL)
+		return TRUE;
+	host_fn = gs_utils_get_host_path (fn);
+	owner = (host_fn != NULL) ? g_hash_table_lookup (owners, host_fn) : NULL;
+	if (owner == NULL) {
+		g_debug ("rpm: no search results for %s", fn);
+		return TRUE;
+	}
+
+	/* add default source */
+	if (gs_app_get_default_source (app) == NULL) {
+		g_debug ("rpm: setting source to '%s' with nevra '%s'", owner->name, owner->nevra);
+		gs_app_add_source (app, owner->name);
+		gs_app_set_metadata (app, "GnomeSoftware::packagename-value", owner->nevra);
+		gs_app_set_management_plugin (app, plugin);
+		gs_app_add_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT);
+		app_set_rpm_ostree_packaging_format (app);
+		gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_PACKAGE);
+	}
+
+	return TRUE;
+}
+#endif
 
 /* Whether @app, when it is not installed, is hidden from the lists of apps
  * (%GS_APP_QUIRK_HIDE_FROM_SEARCH): results for non-installed desktop apps
@@ -2797,17 +2936,27 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	g_autoptr(GVariant) default_deployment = NULL;
 	g_autoptr(GsRPMOSTreeOS) os_proxy = NULL;
 	g_autoptr(GsRPMOSTreeSysroot) sysroot_proxy = NULL;
+#ifdef HAVE_RPM_OSTREE_LIBS
 	g_autoptr(OstreeRepo) ot_repo = NULL;
+	g_auto(rpmts) ts = NULL;
+#else
+	g_autoptr(GHashTable) owners = NULL;
+#endif
 	g_autoptr(GsAppList) todo_apps = gs_app_list_new ();
 	g_autoptr(GHashTable) looked_up = NULL;  /* (element-type GsApp) */
 	g_auto(GStrv) layered_packages_strv = NULL;
 	g_auto(GStrv) layered_local_packages_strv = NULL;
-	g_auto(rpmts) ts = NULL;
 	g_autofree gchar *checksum = NULL;
 	gboolean interactive = (job_flags & GS_PLUGIN_REFINE_FLAGS_INTERACTIVE) != 0;
 	gboolean sysroot_changed = FALSE;
 	gboolean deployment_changed;
 	guint read_at;
+
+#ifndef HAVE_RPM_OSTREE_LIBS
+	owners = find_source_file_owners (plugin, list, cancellable, error);
+	if (owners == NULL)
+		return FALSE;
+#endif
 
 	/* first check whether there's any rpm-ostree-related app, to not run the proxy for nothing */
 	for (guint i = 0; i < gs_app_list_length (list); i++) {
@@ -2833,7 +2982,11 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 		    gs_app_get_bundle_kind (app) == AS_BUNDLE_KIND_UNKNOWN &&
 		    gs_app_get_scope (app) == AS_COMPONENT_SCOPE_SYSTEM &&
 		    gs_app_get_default_source (app) == NULL) {
+#ifdef HAVE_RPM_OSTREE_LIBS
 			if (!resolve_appstream_source_file_to_package_name (plugin, app, require_flags, &ts, cancellable, error))
+#else
+			if (!resolve_appstream_source_file_to_package_name (plugin, app, require_flags, owners, cancellable, error))
+#endif
 				return FALSE;
 		}
 		if (!gs_app_has_management_plugin (app, plugin))
@@ -2855,6 +3008,7 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	if (!gs_rpmostree_ref_proxies_locked (self, interactive, &os_proxy, &sysroot_proxy, cancellable, error))
 		return FALSE;
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 	ot_repo = g_object_ref (self->ot_repo);
 
 	/* The daemon updates its D-Bus properties after its transactions,
@@ -2868,6 +3022,9 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 		gs_rpmostree_error_convert (error);
 		return FALSE;
 	}
+#endif
+	/* Without libostree, a change made without the daemon is seen after
+	 * the daemon reloads by itself, as on its next transaction. */
 
 	g_clear_pointer (&locker, g_mutex_locker_free);
 
@@ -2910,7 +3067,11 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	read_at = gs_app_state_clock_now ();
 
 	if (pkglist == NULL) {
+#ifdef HAVE_RPM_OSTREE_LIBS
 		pkglist = rpm_ostree_db_query_all (ot_repo, checksum, cancellable, error);
+#else
+		pkglist = gs_rpm_ostree_host_list_packages (checksum, cancellable, error);
+#endif
 		if (pkglist == NULL) {
 			gs_rpmostree_error_convert (error);
 			return FALSE;
@@ -2929,9 +3090,9 @@ gs_rpm_ostree_refine_apps (GsPlugin                    *plugin,
 	layered_local_packages = g_hash_table_new (g_str_hash, g_str_equal);
 
 	for (guint ii = 0; ii < pkglist->len; ii++) {
-		RpmOstreePackage *pkg = g_ptr_array_index (pkglist, ii);
-		if (rpm_ostree_package_get_name (pkg))
-			g_hash_table_replace (packages, (gpointer) rpm_ostree_package_get_name (pkg), pkg);
+		Package *pkg = g_ptr_array_index (pkglist, ii);
+		if (package_get_name (pkg))
+			g_hash_table_replace (packages, (gpointer) package_get_name (pkg), pkg);
 	}
 
 	for (guint ii = 0; layered_packages_strv && layered_packages_strv[ii]; ii++) {
@@ -3285,6 +3446,7 @@ add_quirks_from_package_name (GsApp *app, const gchar *package_name)
 		gs_app_add_quirk (app, GS_APP_QUIRK_LOCAL_HAS_REPOSITORY);
 }
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 static gboolean
 gs_plugin_rpm_ostree_file_to_app_sync (GsPlugin *plugin,
 				       GFile *file,
@@ -3421,6 +3583,80 @@ out:
 		(void) Fclose (rpmfd);
 	return ret;
 }
+#else
+static gboolean
+gs_plugin_rpm_ostree_file_to_app_sync (GsPlugin *plugin,
+				       GFile *file,
+				       GsAppList *list,
+				       GCancellable *cancellable,
+				       GError **error)
+{
+	g_autofree gchar *filename = NULL;
+	g_autofree gchar *host_filename = NULL;
+	g_autoptr(GsRpmOstreeHostRpmFile) rpm_file = NULL;
+	g_autoptr(GsApp) app = NULL;
+	g_autoptr(GsAppList) tmp_list = NULL;
+
+	filename = g_file_get_path (file);
+	if (filename == NULL || !g_str_has_suffix (filename, ".rpm"))
+		return TRUE;
+
+	/* rpm of the host reads the file, by its path on the host */
+	host_filename = gs_utils_get_host_path (filename);
+	if (host_filename == NULL) {
+		g_set_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NOT_SUPPORTED,
+			     "Opening %s failed: not accessible from the host", filename);
+		return FALSE;
+	}
+	rpm_file = gs_rpm_ostree_host_read_rpm_file (host_filename, cancellable, error);
+	if (rpm_file == NULL)
+		return FALSE;
+
+	app = gs_app_new (NULL);
+	gs_app_set_metadata (app, "GnomeSoftware::Creator", gs_plugin_get_name (plugin));
+	gs_app_set_management_plugin (app, plugin);
+	gs_app_set_local_file (app, file);
+	gs_app_set_name (app, GS_APP_QUALITY_HIGHEST, rpm_file->name);
+	if (*rpm_file->summary != '\0')
+		gs_app_set_summary (app, GS_APP_QUALITY_HIGHEST, rpm_file->summary);
+	if (*rpm_file->description != '\0')
+		gs_app_set_description (app, GS_APP_QUALITY_HIGHEST, rpm_file->description);
+	if (*rpm_file->nevra != '\0')
+		gs_app_set_metadata (app, "GnomeSoftware::packagename-value", rpm_file->nevra);
+	gs_app_add_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT);
+	app_set_rpm_ostree_packaging_format (app);
+	gs_app_set_kind (app, AS_COMPONENT_KIND_GENERIC);
+	gs_app_set_bundle_kind (app, AS_BUNDLE_KIND_PACKAGE);
+	gs_app_set_scope (app, AS_COMPONENT_SCOPE_SYSTEM);
+
+	g_debug ("rpm: setting source to %s", rpm_file->name);
+	gs_app_add_source (app, rpm_file->name);
+	g_debug ("rpm: setting version to %s", rpm_file->evr);
+	gs_app_set_version (app, rpm_file->evr);
+	gs_app_set_size_installed (app, GS_SIZE_TYPE_VALID, rpm_file->size);
+
+	/* rpm prints (none) for a missing tag */
+	if (*rpm_file->license != '\0' && g_strcmp0 (rpm_file->license, "(none)") != 0) {
+		g_autofree gchar *license_spdx = as_license_to_spdx_id (rpm_file->license);
+		gs_app_set_license (app, GS_APP_QUALITY_NORMAL, license_spdx);
+		g_debug ("rpm: setting license to %s", license_spdx);
+	}
+
+	add_quirks_from_package_name (app, rpm_file->name);
+
+	tmp_list = gs_app_list_new ();
+	gs_app_list_add (tmp_list, app);
+
+	if (!gs_rpm_ostree_refine_apps (plugin, tmp_list, GS_PLUGIN_REFINE_FLAGS_NONE, GS_PLUGIN_REFINE_REQUIRE_FLAGS_NONE, cancellable, error))
+		return FALSE;
+	if (gs_app_get_state (app) == GS_APP_STATE_UNKNOWN)
+		gs_app_set_state (app, GS_APP_STATE_AVAILABLE_LOCAL);
+
+	gs_app_list_add (list, app);
+
+	return TRUE;
+}
+#endif
 
 /* Run in @worker. */
 static void

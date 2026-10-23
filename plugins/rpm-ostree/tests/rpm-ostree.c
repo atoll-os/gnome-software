@@ -10,6 +10,7 @@
 #include <locale.h>
 
 #include "gnome-software-private.h"
+#include "../gs-rpm-ostree-host.h"
 #include "../gs-rpm-ostree-utils.h"
 #include "gs-test.h"
 
@@ -422,10 +423,92 @@ gs_rpm_ostree_split_changelogs_mix (void)
 		NULL);
 }
 
+static void
+gs_rpm_ostree_host_package_list (void)
+{
+	/* as printed by rpm-ostree db list of Fedora 45 */
+	const gchar *output =
+		"ostree commit: d1a5ddcde1178d8cec929ef68f6d091b5b385d325160a814133f06dab9df2af9\n"
+		" 7zip-26.03-1.fc45.x86_64\n"
+		" ImageMagick-1:7.1.2.32-2.fc45.x86_64\n"
+		" gnome-software-rpm-ostree-51.0-55.next.fc45.x86_64\n"
+		" not-a-package\n"
+		" python3-libdnf5-5.4.6.0-3.fc45.noarch\n";
+	g_autoptr(GPtrArray) packages = gs_rpm_ostree_host_parse_package_list (output);
+	GsRpmOstreeHostPackage *package;
+
+	g_assert_cmpuint (packages->len, ==, 4);
+
+	package = g_ptr_array_index (packages, 0);
+	g_assert_cmpstr (package->name, ==, "7zip");
+	g_assert_cmpstr (package->evr, ==, "26.03-1.fc45");
+	g_assert_cmpstr (package->nevra, ==, "7zip-26.03-1.fc45.x86_64");
+
+	package = g_ptr_array_index (packages, 1);
+	g_assert_cmpstr (package->name, ==, "ImageMagick");
+	g_assert_cmpstr (package->evr, ==, "1:7.1.2.32-2.fc45");
+
+	package = g_ptr_array_index (packages, 2);
+	g_assert_cmpstr (package->name, ==, "gnome-software-rpm-ostree");
+	g_assert_cmpstr (package->evr, ==, "51.0-55.next.fc45");
+
+	package = g_ptr_array_index (packages, 3);
+	g_assert_cmpstr (package->name, ==, "python3-libdnf5");
+	g_assert_cmpstr (package->nevra, ==, "python3-libdnf5-5.4.6.0-3.fc45.noarch");
+}
+
+static void
+gs_rpm_ostree_host_file_owners (void)
+{
+	const gchar *output =
+		"/usr/share/applications/org.gnome.Nautilus.desktop\tnautilus\tnautilus-51.0.1-1.fc45.x86_64\n"
+		"/usr/share/metainfo/nope.xml\t\n"
+		"/usr/share/applications/org.gnome.Ptyxis.desktop\tptyxis\tptyxis-50.1-6.fc45.x86_64\n";
+	g_autoptr(GHashTable) owners = gs_rpm_ostree_host_parse_file_owners (output);
+	GsRpmOstreeHostPackage *package;
+
+	g_assert_cmpuint (g_hash_table_size (owners), ==, 2);
+	package = g_hash_table_lookup (owners, "/usr/share/applications/org.gnome.Nautilus.desktop");
+	g_assert_nonnull (package);
+	g_assert_cmpstr (package->name, ==, "nautilus");
+	g_assert_cmpstr (package->nevra, ==, "nautilus-51.0.1-1.fc45.x86_64");
+	g_assert_null (g_hash_table_lookup (owners, "/usr/share/metainfo/nope.xml"));
+}
+
+static void
+gs_rpm_ostree_host_rpm_file (void)
+{
+	const gchar *output =
+		"NetworkManager\n"
+		"Network connection manager and user applications\n"
+		"NetworkManager-1:1.58.1-3.fc45.x86_64\n"
+		"1:1.58.1-3.fc45\n"
+		"6453959\n"
+		"GPL-2.0-or-later AND LGPL-2.1-or-later\n"
+		"NetworkManager is a system service that manages network interfaces and\n"
+		"connections based on user or automatic configuration.";
+	g_autoptr(GsRpmOstreeHostRpmFile) rpm_file = gs_rpm_ostree_host_parse_rpm_file (output);
+
+	g_assert_nonnull (rpm_file);
+	g_assert_cmpstr (rpm_file->name, ==, "NetworkManager");
+	g_assert_cmpstr (rpm_file->evr, ==, "1:1.58.1-3.fc45");
+	g_assert_cmpuint (rpm_file->size, ==, 6453959);
+	g_assert_cmpstr (rpm_file->license, ==, "GPL-2.0-or-later AND LGPL-2.1-or-later");
+	g_assert_cmpstr (rpm_file->description, ==,
+			 "NetworkManager is a system service that manages network interfaces and\n"
+			 "connections based on user or automatic configuration.");
+
+	g_assert_null (gs_rpm_ostree_host_parse_rpm_file (""));
+}
+
 int
 main (int argc, char **argv)
 {
 	gs_test_init (&argc, &argv);
+
+	g_test_add_func ("/rpm-ostree/host/package-list", gs_rpm_ostree_host_package_list);
+	g_test_add_func ("/rpm-ostree/host/file-owners", gs_rpm_ostree_host_file_owners);
+	g_test_add_func ("/rpm-ostree/host/rpm-file", gs_rpm_ostree_host_rpm_file);
 
 	g_test_add_func ("/rpm-ostree/split-changelogs/add", gs_rpm_ostree_split_changelogs_add);
 	g_test_add_func ("/rpm-ostree/split-changelogs/upgrade-en_US", gs_rpm_ostree_split_changelogs_upgrade_en_us);
