@@ -430,6 +430,7 @@ typedef struct {
 	GError *saved_install_error;  /* (owned) (nullable) */
 	GsAppList *remote_apps_to_install;  /* (owned) (nullable) */
 	GsAppList *local_apps_to_install;  /* (owned) (nullable) */
+	GPtrArray *stage_dirs;  /* (owned) (nullable) (element-type utf8) */
 	GsPackagekitHelper *progress_data;  /* (owned) (nullable) */
 } InstallAppsData;
 
@@ -440,6 +441,8 @@ install_apps_data_free (InstallAppsData *data)
 	g_clear_object (&data->remote_apps_to_install);
 	g_clear_object (&data->local_apps_to_install);
 	g_clear_object (&data->progress_data);
+	/* copies of the local files for the daemon */
+	g_clear_pointer (&data->stage_dirs, g_ptr_array_unref);
 
 	/* Error should have been propagated by now, and all pending ops completed. */
 	g_assert (data->saved_enable_repo_error == NULL);
@@ -760,8 +763,34 @@ finish_install_apps_enable_repo_op (GTask  *task,
 			package_ids = g_strsplit (local_filename, "\t", -1);
 
 			/* Add to the big array. */
-			for (gsize j = 0; package_ids[j] != NULL; j++)
-				g_ptr_array_add (overall_local_package_ids, g_steal_pointer (&package_ids[j]));
+			for (gsize j = 0; package_ids[j] != NULL; j++) {
+				g_autofree gchar *stage_dir = NULL;
+				gchar *daemon_path;
+
+				/* the daemon runs as root on the host and it cannot read
+				   the files of a sandbox or of the document portal */
+				daemon_path = gs_utils_stage_file_for_host (package_ids[j], &stage_dir, &local_error);
+				if (daemon_path == NULL) {
+					g_autoptr(GsPluginEvent) event = NULL;
+
+					event = gs_plugin_event_new ("error", local_error,
+								     "app", app,
+								     NULL);
+					if (interactive)
+						gs_plugin_event_add_flag (event, GS_PLUGIN_EVENT_FLAG_INTERACTIVE);
+					gs_plugin_event_add_flag (event, GS_PLUGIN_EVENT_FLAG_WARNING);
+					if (data->event_callback != NULL)
+						data->event_callback (GS_PLUGIN (self), event, data->event_user_data);
+					g_clear_error (&local_error);
+					continue;
+				}
+				if (stage_dir != NULL) {
+					if (data->stage_dirs == NULL)
+						data->stage_dirs = g_ptr_array_new_with_free_func (gs_utils_remove_stage_dir);
+					g_ptr_array_add (data->stage_dirs, g_steal_pointer (&stage_dir));
+				}
+				g_ptr_array_add (overall_local_package_ids, daemon_path);
+			}
 			gs_app_list_add (data->local_apps_to_install, app);
 
 			break;
@@ -3698,6 +3727,7 @@ typedef struct {
 	GsPluginFileToAppFlags flags;
 
 	GsApp *app;  /* (nullable) (owned) */
+	GPtrArray *stage_dirs;  /* (owned) (nullable) (element-type utf8) */
 } FileToAppData;
 
 static void
@@ -3705,6 +3735,8 @@ file_to_app_data_free (FileToAppData *data)
 {
 	g_clear_object (&data->file);
 	g_clear_object (&data->app);
+	/* copies of the local files for the daemon */
+	g_clear_pointer (&data->stage_dirs, g_ptr_array_unref);
 	g_free (data);
 }
 
@@ -3790,6 +3822,25 @@ file_to_app_get_content_type_cb (GObject      *source_object,
 	/* get details */
 	filename = g_file_get_path (file);
 	files = g_strsplit (filename, "\t", -1);
+
+	/* the daemon runs as root on the host and it cannot read the files of
+	   a sandbox or of the document portal */
+	for (guint i = 0; files[i] != NULL; i++) {
+		g_autofree gchar *stage_dir = NULL;
+		gchar *daemon_path = gs_utils_stage_file_for_host (files[i], &stage_dir, &local_error);
+
+		if (daemon_path == NULL) {
+			g_task_return_error (task, g_steal_pointer (&local_error));
+			return;
+		}
+		g_free (files[i]);
+		files[i] = daemon_path;
+		if (stage_dir != NULL) {
+			if (data->stage_dirs == NULL)
+				data->stage_dirs = g_ptr_array_new_with_free_func (gs_utils_remove_stage_dir);
+			g_ptr_array_add (data->stage_dirs, g_steal_pointer (&stage_dir));
+		}
+	}
 
 	task_local = gs_packagekit_task_new (plugin);
 	helper = gs_packagekit_helper_new (plugin);

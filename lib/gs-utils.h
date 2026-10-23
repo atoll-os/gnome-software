@@ -169,5 +169,9 @@ gchar		*gs_utils_get_host_path		(const gchar		*path);
 gboolean	 gs_utils_spawn_on_host		(const gchar * const	*argv,
 						 const gchar		*activation_token,
 						 GError			**error);
+gchar		*gs_utils_stage_file_for_host	(const gchar		*path,
+						 gchar			**out_stage_dir,
+						 GError			**error);
+void		 gs_utils_remove_stage_dir	(gpointer		 stage_dir);
 
 G_END_DECLS

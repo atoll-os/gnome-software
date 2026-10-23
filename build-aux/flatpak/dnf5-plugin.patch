@@ -616,7 +616,7 @@ diff -ruN a/plugins/dnf5/gs-dnf5-progress-helper.h b/plugins/dnf5/gs-dnf5-progre
 diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 --- a/plugins/dnf5/gs-plugin-dnf5.c	1970-01-01 01:00:00.000000000 +0100
 +++ b/plugins/dnf5/gs-plugin-dnf5.c	2026-10-23 20:07:18.452575253 +0200
-@@ -0,0 +1,5302 @@
+@@ -0,0 +1,5340 @@
 +/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
 + * vi:set noexpandtab tabstop=8 shiftwidth=8:
 + *
@@ -4233,6 +4233,30 @@ diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 +	}
 +}
 +
++static gchar *
++gs_dnf5_stage_local_file (GFile *file,
++			  GPtrArray *stage_dirs,
++			  GError **error)
++{
++	g_autofree gchar *path = g_file_get_path (file);
++	g_autofree gchar *stage_dir = NULL;
++	gchar *daemon_path;
++
++	if (path == NULL) {
++		g_autofree gchar *uri = g_file_get_uri (file);
++		g_set_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NOT_SUPPORTED,
++			     "'%s' is not a local file", uri);
++		return NULL;
++	}
++
++	/* dnf5daemon runs as root on the host and it cannot read the files of
++	   a sandbox or of the document portal */
++	daemon_path = gs_utils_stage_file_for_host (path, &stage_dir, error);
++	if (daemon_path != NULL && stage_dir != NULL)
++		g_ptr_array_add (stage_dirs, g_steal_pointer (&stage_dir));
++	return daemon_path;
++}
++
 +static gboolean
 +gs_dnf5_install_update (GsPlugin *plugin,
 +			GsAppList *list,
@@ -4247,6 +4271,7 @@ diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 +	GsPluginDnf5 *self = GS_PLUGIN_DNF5 (plugin);
 +	g_autofree gchar *session_path = NULL;
 +	g_autoptr(GPtrArray) packages = NULL;
++	g_autoptr(GPtrArray) stage_dirs = g_ptr_array_new_with_free_func (gs_utils_remove_stage_dir);
 +	g_autoptr(GsAppList) used_apps = NULL;
 +	g_autoptr(GsDnf5SessionManager) session_manager = NULL;
 +	g_autoptr(GsDnf5RpmRpm) rpm_proxy = NULL;
@@ -4282,9 +4307,14 @@ diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 +			const gchar *source = gs_app_get_default_source (app);
 +			if (source != NULL) {
 +				GFile *local_file = gs_app_get_local_file (app);
-+				if (local_file != NULL)
-+					g_ptr_array_add (packages, g_file_get_uri (local_file));
-+				else
++				if (local_file != NULL) {
++					g_autofree gchar *daemon_path = gs_dnf5_stage_local_file (local_file, stage_dirs, error);
++					if (daemon_path == NULL) {
++						gs_dnf5_report_error (self, event_callback, event_user_data, app, *error, interactive);
++						return FALSE;
++					}
++					g_ptr_array_add (packages, g_filename_to_uri (daemon_path, NULL, NULL));
++				} else
 +					g_ptr_array_add (packages, g_strdup (source));
 +				gs_app_list_add (used_apps, app);
 +				if (progress_list == NULL && progress_app == NULL)
@@ -4304,9 +4334,14 @@ diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 +					const gchar *source = gs_app_get_default_source (rel_app);
 +					if (source != NULL) {
 +						GFile *local_file = gs_app_get_local_file (rel_app);
-+						if (local_file != NULL)
-+							g_ptr_array_add (packages, g_file_get_uri (local_file));
-+						else
++						if (local_file != NULL) {
++							g_autofree gchar *daemon_path = gs_dnf5_stage_local_file (local_file, stage_dirs, error);
++							if (daemon_path == NULL) {
++								gs_dnf5_report_error (self, event_callback, event_user_data, rel_app, *error, interactive);
++								return FALSE;
++							}
++							g_ptr_array_add (packages, g_filename_to_uri (daemon_path, NULL, NULL));
++						} else
 +							g_ptr_array_add (packages, g_strdup (source));
 +						gs_app_list_add (used_apps, rel_app);
 +					}
@@ -5084,6 +5119,8 @@ diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 +{
 +	g_autofree gchar *content_type = NULL;
 +	g_autofree gchar *session_path = NULL;
++	g_autofree gchar *file_path = NULL;
++	g_autoptr(GPtrArray) stage_dirs = g_ptr_array_new_with_free_func (gs_utils_remove_stage_dir);
 +	g_autoptr(GsDnf5SessionManager) session_manager = NULL;
 +	g_autoptr(GsDnf5RpmRpm) rpm_proxy = NULL;
 +	gboolean success = TRUE;
@@ -5102,6 +5139,10 @@ diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 +	if (!g_strv_contains (mimetypes, content_type))
 +		return TRUE;
 +
++	file_path = gs_dnf5_stage_local_file (file, stage_dirs, error);
++	if (file_path == NULL)
++		return FALSE;
++
 +	session_path = gs_dnf5_open_session (self, GS_DNF5_RELEASEVER_DEFAULT, interactive, &session_manager, cancellable, error);
 +	if (session_path == NULL) {
 +		gs_dnf5_convert_error (error);
@@ -5115,14 +5156,11 @@ diff -ruN a/plugins/dnf5/gs-plugin-dnf5.c b/plugins/dnf5/gs-plugin-dnf5.c
 +		g_autoptr(GVariantBuilder) options_builder = NULL;
 +		g_autoptr(GVariantBuilder) patterns_builder = NULL;
 +		g_autoptr(GVariant) result = NULL;
-+		g_autofree gchar *file_uri = NULL;
-+
-+		file_uri = g_file_get_path (file);
 +
 +		g_dbus_proxy_set_default_timeout (G_DBUS_PROXY (rpm_proxy), G_MAXINT);
 +
 +		patterns_builder = g_variant_builder_new (G_VARIANT_TYPE ("as"));
-+		g_variant_builder_add (patterns_builder, "s", file_uri);
++		g_variant_builder_add (patterns_builder, "s", file_path);
 +
 +		options_builder = g_variant_builder_new (G_VARIANT_TYPE ("a{sv}"));
 +		g_variant_builder_add (options_builder, "{sv}", "patterns",

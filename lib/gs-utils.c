@@ -1921,3 +1921,99 @@ gs_utils_spawn_on_host (const gchar * const  *argv,
 	return g_spawn_async (NULL, (gchar **) host_argv->pdata, envp,
 			      G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, error);
 }
+
+/**
+ * gs_utils_stage_file_for_host:
+ * @path: an absolute path of a file, as it can be opened from here
+ * @out_stage_dir: (out) (optional) (nullable) (transfer full): where to store
+ *    the directory to remove with gs_utils_remove_stage_dir() when done
+ * @error: a #GError, or %NULL
+ *
+ * Gets a path of the file which the root daemons of the host (like dnf5daemon,
+ * PackageKit or rpm-ostreed) can read. The path of the host, as returned by
+ * gs_utils_get_host_path(), is used when possible. Files of the document
+ * portal (as passed to a Flatpak by an open request) and files only visible
+ * in the sandbox are copied into a new private directory under `/var/tmp`,
+ * which the Flatpak shares with the host, and @out_stage_dir is set to it.
+ * Outside of a sandbox the @path is returned as is.
+ *
+ * Returns: (transfer full): the path to give to the daemon, or %NULL on error
+ *
+ * Since: 51
+ **/
+gchar *
+gs_utils_stage_file_for_host (const gchar *path,
+			      gchar **out_stage_dir,
+			      GError **error)
+{
+	g_autofree gchar *host_path = NULL;
+	g_autofree gchar *stage_dir = NULL;
+	g_autofree gchar *staged_path = NULL;
+	g_autofree gchar *basename = NULL;
+	g_autofree gchar *contents = NULL;
+	g_autofree gchar *portal_prefix = NULL;
+	gsize length = 0;
+
+	g_return_val_if_fail (path != NULL, NULL);
+
+	if (out_stage_dir != NULL)
+		*out_stage_dir = NULL;
+
+	if (!gs_utils_is_sandboxed ())
+		return g_strdup (path);
+
+	host_path = gs_utils_get_host_path (path);
+	portal_prefix = g_strdup_printf ("%s/doc/", g_get_user_runtime_dir ());
+	if (host_path != NULL && !g_str_has_prefix (host_path, portal_prefix))
+		return g_steal_pointer (&host_path);
+
+	stage_dir = g_build_filename ("/var/tmp", "gnome-software-XXXXXX", NULL);
+	if (g_mkdtemp_full (stage_dir, 0700) == NULL) {
+		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+			     "Failed to create a directory in /var/tmp: %s", g_strerror (errno));
+		return NULL;
+	}
+
+	/* the name is kept, because the daemons derive the type from it */
+	basename = g_path_get_basename (path);
+	staged_path = g_build_filename (stage_dir, basename, NULL);
+	if (!g_file_get_contents (path, &contents, &length, error) ||
+	    !g_file_set_contents (staged_path, contents, length, error)) {
+		gs_utils_remove_stage_dir (g_steal_pointer (&stage_dir));
+		return NULL;
+	}
+
+	if (out_stage_dir != NULL)
+		*out_stage_dir = g_steal_pointer (&stage_dir);
+	else
+		gs_utils_remove_stage_dir (g_steal_pointer (&stage_dir));
+	return g_steal_pointer (&staged_path);
+}
+
+/**
+ * gs_utils_remove_stage_dir:
+ * @stage_dir: (nullable): a directory returned in @out_stage_dir by
+ *    gs_utils_stage_file_for_host()
+ *
+ * Removes the directory with the copied file and frees @stage_dir. It does nothing for %NULL, thus
+ * it can be used as a free function for a #GPtrArray.
+ *
+ * Since: 51
+ **/
+void
+gs_utils_remove_stage_dir (gpointer stage_dir)
+{
+	g_autoptr(GDir) dir = NULL;
+	const gchar *name;
+
+	if (stage_dir == NULL)
+		return;
+
+	dir = g_dir_open (stage_dir, 0, NULL);
+	while (dir != NULL && (name = g_dir_read_name (dir)) != NULL) {
+		g_autofree gchar *filename = g_build_filename (stage_dir, name, NULL);
+		g_unlink (filename);
+	}
+	g_rmdir (stage_dir);
+	g_free (stage_dir);
+}
