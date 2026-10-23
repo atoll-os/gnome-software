@@ -209,6 +209,30 @@
             ]
         },
         {
+            "name": "polkit",
+            "buildsystem": "meson",
+            "cleanup": [
+                "/share/dbus-1"
+            ],
+            "config-opts": [
+                "-Dlibs-only=true",
+                "-Dauthfw=shadow",
+                "-Dintrospection=false",
+                "-Dtests=false",
+                "-Dexamples=false",
+                "-Dgtk_doc=false",
+                "-Dman=false"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://github.com/polkit-org/polkit.git",
+                    "tag": "127",
+                    "commit": "9e4894c969eecf26a3ba762f4f7a268aa0fb3e51"
+                }
+            ]
+        },
+        {
             "name": "flatpak",
             "buildsystem": "meson",
             "config-opts": [
