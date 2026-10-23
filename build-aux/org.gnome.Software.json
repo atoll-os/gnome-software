@@ -30,6 +30,10 @@
         "--filesystem=/var/cache/app-info:ro",
         "--system-talk-name=org.freedesktop.fwupd",
         "--system-talk-name=org.freedesktop.login1",
+        "--system-talk-name=org.rpm.dnf.v0",
+        "--system-talk-name=org.rpm.announce",
+        "--system-talk-name=org.projectatomic.rpmostree1",
+        "--system-talk-name=org.freedesktop.PackageKit",
         "--talk-name=org.gnome.SessionManager",
         "--talk-name=org.freedesktop.systemd1",
         "--talk-name=org.freedesktop.Flatpak",
@@ -318,12 +322,74 @@
             ]
         },
         {
+            "name": "jansson",
+            "buildsystem": "cmake-ninja",
+            "config-opts": [
+                "-DJANSSON_BUILD_SHARED_LIBS=ON",
+                "-DJANSSON_BUILD_DOCS=OFF",
+                "-DJANSSON_EXAMPLES=OFF",
+                "-DJANSSON_WITHOUT_TESTS=ON",
+                "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+            ],
+            "cleanup": [
+                "/include",
+                "/lib/cmake",
+                "/lib/pkgconfig"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://github.com/akheron/jansson.git",
+                    "tag": "v2.14"
+                }
+            ]
+        },
+        {
+            "name": "packagekit",
+            "buildsystem": "meson",
+            "config-opts": [
+                "-Dpackaging_backend=dummy",
+                "-Dsystemd=false",
+                "-Doffline_update=false",
+                "-Dgobject_introspection=false",
+                "-Dman_pages=false",
+                "-Dgtk_doc=false",
+                "-Dbash_completion=false",
+                "-Dbash_command_not_found=false",
+                "-Dgstreamer_plugin=false",
+                "-Dgtk_module=false",
+                "-Dcron=false",
+                "-Ddaemon_tests=false",
+                "-Dpython_backend=false"
+            ],
+            "cleanup": [
+                "/bin",
+                "/etc",
+                "/libexec",
+                "/lib/packagekit-backend",
+                "/share/PackageKit",
+                "/share/dbus-1",
+                "/share/polkit-1",
+                "/var"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://www.freedesktop.org/software/PackageKit/releases/PackageKit-1.4.0.tar.xz",
+                    "sha256": "09164faec92ad38dcec248339f7fc83c7a74e484e0a4105ebce3a3a41b172364"
+                }
+            ]
+        },
+        {
             "buildsystem": "meson",
             "builddir": true,
             "name": "gnome-software",
             "config-opts": [
                 "--libdir=/app/lib",
-                "-Dpackagekit=false",
+                "-Dpackagekit=true",
+                "-Ddnf5=true",
+                "-Drpm_ostree=true",
+                "-Drpm_ostree_libs=false",
                 "-Dpackagekit_autoremove=false",
                 "-Dpolkit=true",
                 "-Dfwupd=true",
@@ -337,6 +403,10 @@
                 {
                     "type": "dir",
                     "path": "../"
+                },
+                {
+                    "type": "patch",
+                    "path": "flatpak/dnf5-plugin.patch"
                 }
             ],
             "cleanup": [

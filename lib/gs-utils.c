@@ -1753,6 +1753,90 @@ gs_utils_get_host_datadir (void)
 }
 
 /**
+ * gs_utils_host_has_system_service:
+ * @bus_name: a well-known name on the system bus
+ *
+ * Gets whether the host can start a service with @bus_name on the system
+ * bus, from its D-Bus service file. Unlike asking the bus, this does not
+ * block, so plugins can use it when they are created to tell whether the
+ * daemon they talk to is there, as in a Flatpak sandbox, where one build
+ * of gnome-software runs on hosts with different package managers.
+ *
+ * Returns: %TRUE if the host has a service file for @bus_name
+ *
+ * Since: 51
+ **/
+gboolean
+gs_utils_host_has_system_service (const gchar *bus_name)
+{
+	g_autofree gchar *basename = NULL;
+	g_autofree gchar *filename = NULL;
+
+	g_return_val_if_fail (bus_name != NULL, FALSE);
+
+	basename = g_strconcat (bus_name, ".service", NULL);
+	filename = g_build_filename (gs_utils_get_host_datadir (), "dbus-1", "system-services", basename, NULL);
+
+	return g_file_test (filename, G_FILE_TEST_EXISTS);
+}
+
+/**
+ * gs_utils_run_on_host_sync:
+ * @argv: (array zero-terminated=1): the command and its arguments
+ * @cancellable: a #GCancellable, or %NULL
+ * @error: a #GError, or %NULL
+ *
+ * Runs a command on the host and waits for it, from a worker thread. In a
+ * Flatpak sandbox this is done with `flatpak-spawn --host`, so the app needs
+ * to be allowed to talk to `org.freedesktop.Flatpak`; this lets plugins use
+ * the tools of the host, which match its databases, instead of copies of
+ * their libraries.
+ *
+ * Returns: (transfer full): the standard output of the command, or %NULL
+ *    with @error set if it could not be run or exited with an error
+ *
+ * Since: 51
+ **/
+gchar *
+gs_utils_run_on_host_sync (const gchar * const  *argv,
+			   GCancellable         *cancellable,
+			   GError              **error)
+{
+	g_autoptr(GPtrArray) host_argv = g_ptr_array_new ();
+	g_autoptr(GSubprocess) subprocess = NULL;
+	g_autofree gchar *stdout_buf = NULL;
+	g_autofree gchar *stderr_buf = NULL;
+
+	g_return_val_if_fail (argv != NULL && argv[0] != NULL, NULL);
+
+	if (gs_utils_is_sandboxed ()) {
+		g_ptr_array_add (host_argv, (gpointer) "flatpak-spawn");
+		g_ptr_array_add (host_argv, (gpointer) "--host");
+		g_ptr_array_add (host_argv, (gpointer) "--watch-bus");
+	}
+	for (gsize i = 0; argv[i] != NULL; i++)
+		g_ptr_array_add (host_argv, (gpointer) argv[i]);
+	g_ptr_array_add (host_argv, NULL);
+
+	subprocess = g_subprocess_newv ((const gchar * const *) host_argv->pdata,
+					G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+					error);
+	if (subprocess == NULL)
+		return NULL;
+	if (!g_subprocess_communicate_utf8 (subprocess, NULL, cancellable, &stdout_buf, &stderr_buf, error))
+		return NULL;
+	if (!g_subprocess_get_if_exited (subprocess) ||
+	    g_subprocess_get_exit_status (subprocess) != 0) {
+		g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+			     "%s failed: %s", argv[0],
+			     stderr_buf != NULL ? g_strstrip (stderr_buf) : "");
+		return NULL;
+	}
+
+	return g_steal_pointer (&stdout_buf);
+}
+
+/**
  * gs_utils_get_host_path:
  * @path: an absolute path, as it can be opened from here
  *

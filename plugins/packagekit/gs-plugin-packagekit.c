@@ -212,6 +212,11 @@ gs_plugin_packagekit_init (GsPluginPackagekit *self)
 
 	/* generic updates happen after PackageKit offline updates */
 	gs_plugin_add_rule (plugin, GS_PLUGIN_RULE_RUN_BEFORE, "generic-updates");
+
+	/* a Flatpak of gnome-software runs on hosts without PackageKit too */
+	if (gs_utils_is_sandboxed () &&
+	    !gs_utils_host_has_system_service ("org.freedesktop.PackageKit"))
+		gs_plugin_set_enabled (plugin, FALSE);
 }
 
 static void
@@ -2470,8 +2475,10 @@ gs_plugin_packagekit_refine_async (GsPlugin                   *plugin,
 		g_autoptr(GsPackagekitHelper) helper = NULL;
 		for (guint i = 0; i < gs_app_list_length (list); i++) {
 			g_autofree gchar *fn = NULL;
+			g_autofree gchar *host_fn = NULL;
 			GsApp *app = gs_app_list_index (list, i);
 			GPtrArray *sources;
+			const gchar *datadir = gs_utils_get_host_datadir ();
 			const gchar *tmp;
 
 			if (gs_app_has_quirk (app, GS_APP_QUIRK_IS_WILDCARD))
@@ -2489,13 +2496,13 @@ gs_plugin_packagekit_refine_async (GsPlugin                   *plugin,
 				continue;
 			switch (gs_app_get_kind (app)) {
 			case AS_COMPONENT_KIND_DESKTOP_APP:
-				fn = g_strdup_printf ("/usr/share/applications/%s", tmp);
+				fn = g_strdup_printf ("%s/applications/%s", datadir, tmp);
 				break;
 			case AS_COMPONENT_KIND_ADDON:
-				fn = g_strdup_printf ("/usr/share/metainfo/%s.metainfo.xml", tmp);
+				fn = g_strdup_printf ("%s/metainfo/%s.metainfo.xml", datadir, tmp);
 				if (!g_file_test (fn, G_FILE_TEST_EXISTS)) {
 					g_free (fn);
-					fn = g_strdup_printf ("/usr/share/appdata/%s.metainfo.xml", tmp);
+					fn = g_strdup_printf ("%s/appdata/%s.metainfo.xml", datadir, tmp);
 				}
 				break;
 			default:
@@ -2508,10 +2515,15 @@ gs_plugin_packagekit_refine_async (GsPlugin                   *plugin,
 				continue;
 			}
 
+			/* the daemon looks the file up on the host */
+			host_fn = gs_utils_get_host_path (fn);
+			if (host_fn == NULL)
+				continue;
+
 			sources = gs_app_get_sources (app);
 			if (!is_pk_apt_backend_broken && sources->len > 0) {
 				/* do a batch query and match by the source (aka package name), if available */
-				g_ptr_array_add (to_array, g_strdup (fn));
+				g_ptr_array_add (to_array, g_strdup (host_fn));
 				if (helper == NULL)
 					helper = gs_packagekit_helper_new (plugin);
 				gs_packagekit_helper_add_app (helper, app);
@@ -2524,7 +2536,7 @@ gs_plugin_packagekit_refine_async (GsPlugin                   *plugin,
 				/* otherwise do a query with a single file only */
 				const gchar *single_array[] = { NULL, NULL };
 				g_autoptr(GsPackagekitHelper) single_helper = NULL;
-				single_array[0] = fn;
+				single_array[0] = host_fn;
 				single_helper = gs_packagekit_helper_new (plugin);
 				gs_packagekit_helper_add_app (single_helper, app);
 				pk_client_search_files_async (data_unowned->client_refine,
