@@ -1359,6 +1359,17 @@ gs_application_startup (GApplication *application)
 
 	gs_application_add_wrapper_actions (application);
 
+	/* in a Flatpak, the icons of the apps of the host, which are looked
+	 * up by name, are only in the host's /usr */
+	if (gs_utils_is_sandboxed ()) {
+		GtkIconTheme *theme = gtk_icon_theme_get_for_display (gdk_display_get_default ());
+		g_autofree gchar *icons = g_build_filename (gs_utils_get_host_datadir (), "icons", NULL);
+		g_autofree gchar *pixmaps = g_build_filename (gs_utils_get_host_datadir (), "pixmaps", NULL);
+
+		gtk_icon_theme_add_search_path (theme, icons);
+		gtk_icon_theme_add_search_path (theme, pixmaps);
+	}
+
 	g_action_map_add_action_entries (G_ACTION_MAP (application),
 					 actions, G_N_ELEMENTS (actions),
 					 application);
