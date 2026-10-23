@@ -1456,8 +1456,12 @@ gs_application_startup (GApplication *application)
 							    app);
 #endif
 
-	gs_shell_search_provider_setup (app->search_provider, app->plugin_loader);
-	gs_software_offline_updates_provider_setup (app->offline_updates_provider, app->plugin_loader);
+	/* The providers are created in dbus_register(), which is not run
+	 * when there is no session bus */
+	if (app->search_provider != NULL)
+		gs_shell_search_provider_setup (app->search_provider, app->plugin_loader);
+	if (app->offline_updates_provider != NULL)
+		gs_software_offline_updates_provider_setup (app->offline_updates_provider, app->plugin_loader);
 
 	app->dbus_helper = gs_dbus_helper_new (g_application_get_dbus_connection (application));
 
