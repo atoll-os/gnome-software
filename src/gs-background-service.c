@@ -5,23 +5,25 @@
  */
 
 /*
- * The Software of the system starts with every login, from the user unit
- * gnome-software.service of gnome-session-services.target, to look for
- * updates and to answer gnome-shell's searches as org.gnome.Software.
+ * The Software of the system starts with every login to look for updates
+ * and to answer gnome-shell's searches as org.gnome.Software: since GNOME 49
+ * from the user unit gnome-software.service of gnome-session-services.target,
+ * before that from /etc/xdg/autostart/org.gnome.Software.desktop.
  *
  * Software installed as a Flatpak takes its place with a unit of the same
  * name in the user's ~/.config/systemd/user, which systemd prefers to the
- * one of the system. The target, D-Bus activation through SystemdService=
- * and the restart rules then all apply to the Flatpak. Removing the unit
- * gives the place back; nothing of the system is changed.
+ * one of the system, so the target, the restart rules and units asking for
+ * it all apply to the Flatpak. Before GNOME 49, an autostart file of the same
+ * name in ~/.config/autostart, which takes the place of the one of the
+ * system, starts that unit. Removing the files gives the place back; nothing
+ * of the system is changed.
  */
 
 #include "config.h"
 
 #include <errno.h>
-#include <glib/gstdio.h>
-
 #include <glib/gi18n.h>
+#include <glib/gstdio.h>
 
 #include "gnome-software-private.h"
 #include "gs-background-service.h"
@@ -29,8 +31,10 @@
 
 #define UNIT_NAME	"gnome-software.service"
 #define UNIT_MARKER	"# Created by Software installed as a Flatpak"
+#define AUTOSTART_NAME	APPLICATION_ID ".desktop"
 
-/* how long to wait for the new service to own org.gnome.Software */
+/* how long to wait for the Software of the system to quit, and for the new
+ * service to own the name */
 #define HANDOVER_TIMEOUT_SECONDS 30
 
 static const gchar unit_contents[] =
@@ -53,16 +57,47 @@ static const gchar unit_contents[] =
 	"RestartForceExitStatus=42\n"
 	"Slice=app.slice\n";
 
+static const gchar autostart_contents[] =
+	"[Desktop Entry]\n"
+	"Type=Application\n"
+	"Name=GNOME Software\n"
+	"Comment=" UNIT_MARKER "\n"
+	"Exec=/usr/bin/systemctl --user start " UNIT_NAME "\n"
+	"OnlyShowIn=GNOME;Unity;\n"
+	"NoDisplay=true\n";
+
 /* The user configuration directory of the host: in the sandbox,
  * $XDG_CONFIG_HOME is the one of the app. */
 static gchar *
-get_unit_path (void)
+get_host_config_path (const gchar *first_element,
+		      const gchar *second_element)
 {
 	const gchar *config_dir = g_getenv ("HOST_XDG_CONFIG_HOME");
 
 	if (config_dir != NULL && *config_dir != '\0')
-		return g_build_filename (config_dir, "systemd", "user", UNIT_NAME, NULL);
-	return g_build_filename (g_get_home_dir (), ".config", "systemd", "user", UNIT_NAME, NULL);
+		return g_build_filename (config_dir, first_element, second_element, NULL);
+	return g_build_filename (g_get_home_dir (), ".config", first_element, second_element, NULL);
+}
+
+static gchar *
+get_unit_path (void)
+{
+	return get_host_config_path ("systemd/user", UNIT_NAME);
+}
+
+static gchar *
+get_autostart_path (void)
+{
+	return get_host_config_path ("autostart", AUTOSTART_NAME);
+}
+
+/* Before GNOME 49, gnome-session starts services from autostart files. */
+static gboolean
+host_uses_autostart (void)
+{
+	g_autofree gchar *target = g_build_filename (gs_utils_is_sandboxed () ? "/run/host" : "/",
+						     "usr/lib/systemd/user/gnome-session-services.target", NULL);
+	return !g_file_test (target, G_FILE_TEST_EXISTS);
 }
 
 /**
@@ -95,6 +130,43 @@ gs_background_service_is_installed (void)
 }
 
 static gboolean
+write_file (const gchar  *path,
+	    const gchar  *contents,
+	    GError      **error)
+{
+	g_autofree gchar *dir = g_path_get_dirname (path);
+
+	if (g_mkdir_with_parents (dir, 0755) != 0) {
+		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+			     "Failed to create %s: %s", dir, g_strerror (errno));
+		return FALSE;
+	}
+	return g_file_set_contents (path, contents, -1, error);
+}
+
+static gboolean
+remove_file (const gchar  *path,
+	     GError      **error)
+{
+	if (g_unlink (path) != 0 && errno != ENOENT) {
+		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+			     "Failed to remove %s: %s", path, g_strerror (errno));
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+remove_files (void)
+{
+	g_autofree gchar *unit_path = get_unit_path ();
+	g_autofree gchar *autostart_path = get_autostart_path ();
+
+	remove_file (unit_path, NULL);
+	remove_file (autostart_path, NULL);
+}
+
+static gboolean
 call_systemd (GDBusConnection  *connection,
 	      const gchar      *method,
 	      GVariant         *parameters,
@@ -112,30 +184,11 @@ call_systemd (GDBusConnection  *connection,
 	return reply != NULL;
 }
 
-/* Restarts gnome-software.service with whichever unit is now in place, which
- * also stops the instance that runs. Without a unit of the system, after
- * our unit was removed, there is nothing to start, only to stop. */
-static gboolean
-restart_service (GDBusConnection  *connection,
-		 GError          **error)
-{
-	g_autoptr(GError) error_local = NULL;
-
-	if (!call_systemd (connection, "Reload", NULL, error))
-		return FALSE;
-	if (call_systemd (connection, "RestartUnit",
-			  g_variant_new ("(ss)", UNIT_NAME, "replace"), &error_local))
-		return TRUE;
-
-	g_debug ("Failed to restart %s, stopping it: %s", UNIT_NAME, error_local->message);
-	return call_systemd (connection, "StopUnit",
-			     g_variant_new ("(ss)", UNIT_NAME, "replace"), error);
-}
-
 typedef struct {
 	GDBusConnection *connection;  /* (owned) */
 	gchar *activation_token;  /* (owned) (nullable) */
 	gchar *old_owner;  /* (owned) (nullable) */
+	gboolean started;
 	guint watch_id;
 	guint timeout_id;
 } InstallData;
@@ -151,7 +204,46 @@ install_data_free (InstallData *data)
 	g_free (data);
 }
 
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (InstallData, install_data_free)
+/* Finishes the task, and drops the reference the watch and the timeout
+ * shared. */
+static void
+install_return (GTask  *task,
+		GError *error)
+{
+	InstallData *data = g_task_get_task_data (task);
+
+	g_clear_handle_id (&data->watch_id, g_bus_unwatch_name);
+	g_clear_handle_id (&data->timeout_id, g_source_remove);
+
+	if (error != NULL) {
+		remove_files ();
+		call_systemd (data->connection, "Reload", NULL, NULL);
+		g_task_return_error (task, error);
+	} else {
+		g_task_return_boolean (task, TRUE);
+	}
+	g_object_unref (task);
+}
+
+static void
+activate_new_service (InstallData *data,
+		      const gchar *name_owner)
+{
+	GVariantBuilder platform_data;
+
+	g_variant_builder_init (&platform_data, G_VARIANT_TYPE_VARDICT);
+	if (data->activation_token != NULL) {
+		g_variant_builder_add (&platform_data, "{sv}", "activation-token",
+				       g_variant_new_string (data->activation_token));
+		g_variant_builder_add (&platform_data, "{sv}", "desktop-startup-id",
+				       g_variant_new_string (data->activation_token));
+	}
+	g_dbus_connection_call (data->connection, name_owner,
+				"/org/gnome/Software",
+				"org.freedesktop.Application", "Activate",
+				g_variant_new ("(a{sv})", &platform_data),
+				NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+}
 
 static void
 name_appeared_cb (GDBusConnection *connection,
@@ -161,31 +253,32 @@ name_appeared_cb (GDBusConnection *connection,
 {
 	GTask *task = G_TASK (user_data);
 	InstallData *data = g_task_get_task_data (task);
-	GVariantBuilder platform_data;
 
-	/* the Software of the system, still to be stopped */
-	if (g_strcmp0 (name_owner, data->old_owner) == 0)
+	/* the Software of the system, still to quit */
+	if (!data->started)
 		return;
 
-	g_clear_handle_id (&data->watch_id, g_bus_unwatch_name);
-	g_clear_handle_id (&data->timeout_id, g_source_remove);
+	activate_new_service (data, name_owner);
+	install_return (task, NULL);
+}
 
-	/* show the window of the new service */
-	g_variant_builder_init (&platform_data, G_VARIANT_TYPE_VARDICT);
-	if (data->activation_token != NULL) {
-		g_variant_builder_add (&platform_data, "{sv}", "activation-token",
-				       g_variant_new_string (data->activation_token));
-		g_variant_builder_add (&platform_data, "{sv}", "desktop-startup-id",
-				       g_variant_new_string (data->activation_token));
-	}
-	g_dbus_connection_call (connection, name_owner,
-				"/org/gnome/Software",
-				"org.freedesktop.Application", "Activate",
-				g_variant_new ("(a{sv})", &platform_data),
-				NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+static void
+name_vanished_cb (GDBusConnection *connection,
+		  const gchar     *name,
+		  gpointer         user_data)
+{
+	GTask *task = G_TASK (user_data);
+	InstallData *data = g_task_get_task_data (task);
+	GError *error = NULL;
 
-	g_task_return_boolean (task, TRUE);
-	g_object_unref (task);
+	if (data->started)
+		return;
+
+	/* the name is free: start the new service, whose name then appears */
+	data->started = TRUE;
+	if (!call_systemd (connection, "StartUnit",
+			   g_variant_new ("(ss)", UNIT_NAME, "replace"), &error))
+		install_return (task, error);
 }
 
 static gboolean
@@ -195,13 +288,11 @@ handover_timeout_cb (gpointer user_data)
 	InstallData *data = g_task_get_task_data (task);
 
 	data->timeout_id = 0;
-	g_clear_handle_id (&data->watch_id, g_bus_unwatch_name);
-
-	g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
-				 "Software did not start in the background within %u seconds",
-				 (guint) HANDOVER_TIMEOUT_SECONDS);
-	g_object_unref (task);
-
+	install_return (task, g_error_new (G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+					   data->started ?
+					   "Software did not start in the background within %u seconds" :
+					   "The Software of the system did not quit within %u seconds",
+					   (guint) HANDOVER_TIMEOUT_SECONDS));
 	return G_SOURCE_REMOVE;
 }
 
@@ -215,8 +306,9 @@ handover_timeout_cb (gpointer user_data)
  *    window, after which this process can quit
  * @user_data: data for @callback
  *
- * Installs the user unit that starts this Software in the background in
- * place of the Software of the system, and restarts the service with it.
+ * Installs the files that start this Software in the background in place of
+ * the Software of the system, asks that one to quit and starts the new
+ * service.
  */
 void
 gs_background_service_install_async (GDBusConnection     *connection,
@@ -226,54 +318,50 @@ gs_background_service_install_async (GDBusConnection     *connection,
 				     gpointer             user_data)
 {
 	g_autoptr(GTask) task = NULL;
-	g_autoptr(InstallData) data = NULL;
-	g_autoptr(GError) error_local = NULL;
+	InstallData *data;
+	GError *error = NULL;
 	g_autoptr(GVariant) owner = NULL;
-	g_autofree gchar *path = get_unit_path ();
-	g_autofree gchar *dir = g_path_get_dirname (path);
+	g_autofree gchar *unit_path = get_unit_path ();
+	g_autofree gchar *autostart_path = get_autostart_path ();
 
 	task = g_task_new (NULL, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_background_service_install_async);
 
-	if (g_mkdir_with_parents (dir, 0755) != 0) {
-		g_task_return_new_error (task, G_IO_ERROR, g_io_error_from_errno (errno),
-					 "Failed to create %s: %s", dir, g_strerror (errno));
-		return;
-	}
-	if (!g_file_set_contents (path, unit_contents, -1, &error_local)) {
-		g_task_return_error (task, g_steal_pointer (&error_local));
-		return;
-	}
-
 	data = g_new0 (InstallData, 1);
 	data->connection = g_object_ref (connection);
 	data->activation_token = g_strdup (activation_token);
+	g_task_set_task_data (task, data, (GDestroyNotify) install_data_free);
 
-	/* the service of the system, if it runs */
+	if (!write_file (unit_path, unit_contents, &error) ||
+	    (host_uses_autostart () && !write_file (autostart_path, autostart_contents, &error)) ||
+	    !call_systemd (connection, "Reload", NULL, &error)) {
+		install_return (g_steal_pointer (&task), error);
+		return;
+	}
+
+	/* the Software of the system, if it runs */
 	owner = g_dbus_connection_call_sync (connection,
 					     "org.freedesktop.DBus", "/org/freedesktop/DBus",
 					     "org.freedesktop.DBus", "GetNameOwner",
 					     g_variant_new ("(s)", APPLICATION_ID),
 					     G_VARIANT_TYPE ("(s)"), G_DBUS_CALL_FLAGS_NONE,
 					     -1, NULL, NULL);
-	if (owner != NULL)
+	if (owner != NULL) {
 		g_variant_get (owner, "(s)", &data->old_owner);
-
-	if (!restart_service (connection, &error_local)) {
-		g_unlink (path);
-		g_task_return_error (task, g_steal_pointer (&error_local));
-		return;
+		g_dbus_connection_call (connection, data->old_owner,
+					"/org/gnome/Software",
+					"org.gtk.Actions", "Activate",
+					g_variant_new ("(sava{sv})", "shutdown", NULL, NULL),
+					NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
 	}
 
-	g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) install_data_free);
-	data = g_task_get_task_data (task);
-
 	/* the reference of the task is dropped by whichever of the two
-	 * finishes first, which removes the other */
+	 * finishes first, which removes the other; the watch first reports
+	 * the name as vanished if nobody owns it */
 	data->timeout_id = g_timeout_add_seconds (HANDOVER_TIMEOUT_SECONDS, handover_timeout_cb, task);
 	data->watch_id = g_bus_watch_name_on_connection (connection, APPLICATION_ID,
 							 G_BUS_NAME_WATCHER_FLAGS_NONE,
-							 name_appeared_cb, NULL,
+							 name_appeared_cb, name_vanished_cb,
 							 task, NULL);
 	g_steal_pointer (&task);
 }
@@ -312,7 +400,7 @@ take_over_cb (GObject      *source_object,
  * gs_background_service_take_over:
  * @parent: the widget to show errors on
  *
- * Installs the user unit and quits once the new service shows its window.
+ * Installs the files and quits once the new service shows its window.
  */
 void
 gs_background_service_take_over (GtkWidget *parent)
@@ -342,9 +430,10 @@ gs_background_service_take_over (GtkWidget *parent)
  * @connection: the session bus
  * @error: a #GError, or %NULL
  *
- * Removes the user unit, so the Software of the system runs in the
- * background again, and restarts the service with it. If this process is
- * the service, systemd stops it.
+ * Removes the files, so the Software of the system runs in the background
+ * again, and restarts the service with the unit of the system. If this
+ * process is the service, systemd stops it. Before GNOME 49 there is no such
+ * unit, and the Software of the system starts with the next login.
  *
  * Returns: %TRUE on success
  */
@@ -352,15 +441,22 @@ gboolean
 gs_background_service_uninstall (GDBusConnection  *connection,
 				 GError          **error)
 {
-	g_autofree gchar *path = get_unit_path ();
+	g_autofree gchar *unit_path = get_unit_path ();
+	g_autofree gchar *autostart_path = get_autostart_path ();
+	g_autoptr(GError) error_local = NULL;
 
 	if (!gs_background_service_is_installed ())
 		return TRUE;
-	if (g_unlink (path) != 0) {
-		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
-			     "Failed to remove %s: %s", path, g_strerror (errno));
+	if (!remove_file (autostart_path, error) ||
+	    !remove_file (unit_path, error) ||
+	    !call_systemd (connection, "Reload", NULL, error))
 		return FALSE;
-	}
 
-	return restart_service (connection, error);
+	if (call_systemd (connection, "RestartUnit",
+			  g_variant_new ("(ss)", UNIT_NAME, "replace"), &error_local))
+		return TRUE;
+
+	g_debug ("Failed to restart %s, stopping it: %s", UNIT_NAME, error_local->message);
+	return call_systemd (connection, "StopUnit",
+			     g_variant_new ("(ss)", UNIT_NAME, "replace"), error);
 }

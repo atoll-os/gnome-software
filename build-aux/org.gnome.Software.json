@@ -33,7 +33,8 @@
         "--talk-name=org.gnome.SessionManager",
         "--talk-name=org.freedesktop.systemd1",
         "--talk-name=org.freedesktop.Flatpak",
-        "--filesystem=xdg-config/systemd/user:create"
+        "--filesystem=xdg-config/systemd/user:create",
+        "--filesystem=xdg-config/autostart:create"
     ],
     "build-options": {
         "env": {
