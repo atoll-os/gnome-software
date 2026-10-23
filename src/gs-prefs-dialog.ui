@@ -82,6 +82,19 @@
           </object>
         </child>
         <child>
+          <object class="AdwPreferencesGroup" id="background_service_group">
+            <property name="visible">False</property>
+            <child>
+              <object class="AdwSwitchRow" id="background_service_row">
+                <property name="title" translatable="yes">Run in the _Background</property>
+                <property name="subtitle" translatable="yes">Check for updates and find apps in searches in place of the Software of the system</property>
+                <property name="use-underline">True</property>
+                <property name="use-markup">False</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
           <object class="AdwPreferencesGroup">
             <property name="title" translatable="yes">Content Filters</property>
             <child>

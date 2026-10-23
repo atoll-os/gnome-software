@@ -20,6 +20,7 @@
 
 #include "gs-dbus-helper.h"
 
+#include "gs-background-service.h"
 #include "gs-build-ident.h"
 #include "gs-common.h"
 #include "gs-debug.h"
@@ -223,6 +224,48 @@ gs_application_shutdown (GApplication *application)
 }
 
 static void
+background_service_response_cb (AdwAlertDialog *dialog,
+				const gchar    *response,
+				GsApplication  *app)
+{
+	g_settings_set_boolean (app->settings, "background-service-asked", TRUE);
+	if (g_strcmp0 (response, "background") == 0)
+		gs_background_service_take_over (GTK_WIDGET (app->shell));
+}
+
+/* Ask once whether Software installed as a Flatpak should run in the
+ * background in place of the Software of the system. */
+static void
+gs_application_ask_background_service (GsApplication *app)
+{
+	AdwDialog *dialog;
+
+	if (!gs_background_service_is_supported () ||
+	    gs_background_service_is_installed () ||
+	    g_settings_get_boolean (app->settings, "background-service-asked") ||
+	    !gtk_widget_get_visible (GTK_WIDGET (app->shell)))
+		return;
+
+	/* TRANSLATORS: Heading of a dialog shown once by Software installed as a Flatpak */
+	dialog = adw_alert_dialog_new (_("Run Software in the Background?"),
+				       _("The Software of the system starts with every login to check for updates and to "
+					 "find apps in searches. This Software can do that in its place. Nothing of the "
+					 "system is removed, and you can change this in Preferences."));
+	adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog),
+					/* TRANSLATORS: button to keep the Software of the system in the background */
+					"not-now", _("_Not Now"),
+					/* TRANSLATORS: button to run this Software in the background */
+					"background", _("_Run in Background"),
+					NULL);
+	adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "background",
+						  ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_default_response (ADW_ALERT_DIALOG (dialog), "background");
+	g_signal_connect (dialog, "response",
+			  G_CALLBACK (background_service_response_cb), app);
+	adw_dialog_present (dialog, GTK_WIDGET (app->shell));
+}
+
+static void
 gs_application_shell_loaded_cb (GsShell *shell, GsApplication *app)
 {
 	g_signal_handler_disconnect (app->shell, app->shell_loaded_handler_id);
@@ -231,6 +274,8 @@ gs_application_shell_loaded_cb (GsShell *shell, GsApplication *app)
 	/* Check if we need to restore the window after a restart */
 	if (gs_shell_get_and_clear_restore_after_restart (app->shell))
 		g_application_activate (G_APPLICATION (app));
+
+	gs_application_ask_background_service (app);
 }
 
 static gboolean
@@ -1544,6 +1589,14 @@ gs_application_handle_local_options (GApplication *app, GVariantDict *options)
 		g_print ("gnome-software %s\n", get_version());
 		return 0;
 	}
+
+	/* As a Flatpak, until it runs in the background in place of the
+	 * Software of the system, that one owns the name: run beside it,
+	 * instead of only asking it to show its window. */
+	if (gs_background_service_is_supported () &&
+	    !(g_application_get_flags (app) & G_APPLICATION_IS_SERVICE) &&
+	    !gs_background_service_is_installed ())
+		g_application_set_flags (app, g_application_get_flags (app) | G_APPLICATION_NON_UNIQUE);
 
 	if (!g_application_register (app, NULL, &error)) {
 		g_printerr ("%s\n", error->message);

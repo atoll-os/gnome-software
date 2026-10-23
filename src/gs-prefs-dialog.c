@@ -11,6 +11,7 @@
 #include "gs-prefs-dialog.h"
 
 #include "gnome-software-private.h"
+#include "gs-background-service.h"
 #include "gs-common.h"
 #include "gs-os-release.h"
 #include "gs-repo-row.h"
@@ -31,6 +32,8 @@ struct _GsPrefsDialog
 	AdwActionRow		*automatic_update_notifications_row;
 	AdwActionRow		*show_only_free_apps_row;
 	AdwActionRow		*show_only_verified_apps_row;
+	AdwPreferencesGroup	*background_service_group;
+	AdwSwitchRow		*background_service_row;
 };
 
 G_DEFINE_TYPE (GsPrefsDialog, gs_prefs_dialog, ADW_TYPE_PREFERENCES_DIALOG)
@@ -55,6 +58,33 @@ gs_prefs_dialog_automatic_updates_to_radio_cb (GValue *value,
 		gtk_check_button_set_active (GTK_CHECK_BUTTON (self->manual_updates_radio), TRUE);
 	g_value_set_boolean (value, g_variant_get_boolean (variant));
 	return TRUE;
+}
+
+static void
+background_service_row_notify_active_cb (GsPrefsDialog *self)
+{
+	gboolean active = adw_switch_row_get_active (self->background_service_row);
+	g_autoptr(GDBusConnection) connection = NULL;
+	g_autoptr(GError) local_error = NULL;
+
+	if (active == gs_background_service_is_installed ())
+		return;
+
+	if (active) {
+		gs_background_service_take_over (GTK_WIDGET (self));
+		return;
+	}
+
+	/* when this is the service, systemd stops it now */
+	connection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &local_error);
+	if (connection == NULL ||
+	    !gs_background_service_uninstall (connection, &local_error)) {
+		adw_switch_row_set_active (self->background_service_row, TRUE);
+		gs_utils_show_error_dialog (GTK_WIDGET (self),
+					    _("Software Could Not Stop Running in the Background"),
+					    _("This Software keeps running in the background."),
+					    local_error->message);
+	}
 }
 
 static void
@@ -100,6 +130,14 @@ gs_prefs_dialog_init (GsPrefsDialog *dialog)
 			 dialog->show_only_verified_apps_row,
 			 "active",
 			 G_SETTINGS_BIND_DEFAULT);
+
+	if (gs_background_service_is_supported ()) {
+		gtk_widget_set_visible (GTK_WIDGET (dialog->background_service_group), TRUE);
+		adw_switch_row_set_active (dialog->background_service_row,
+					   gs_background_service_is_installed ());
+		g_signal_connect_swapped (dialog->background_service_row, "notify::active",
+					  G_CALLBACK (background_service_row_notify_active_cb), dialog);
+	}
 }
 
 static void
@@ -119,6 +157,8 @@ gs_prefs_dialog_class_init (GsPrefsDialogClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsPrefsDialog, automatic_update_notifications_row);
 	gtk_widget_class_bind_template_child (widget_class, GsPrefsDialog, show_only_free_apps_row);
 	gtk_widget_class_bind_template_child (widget_class, GsPrefsDialog, show_only_verified_apps_row);
+	gtk_widget_class_bind_template_child (widget_class, GsPrefsDialog, background_service_group);
+	gtk_widget_class_bind_template_child (widget_class, GsPrefsDialog, background_service_row);
 
     	gtk_widget_class_bind_template_callback (widget_class, popover_show_cb);
 }

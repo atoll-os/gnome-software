@@ -30,6 +30,7 @@ src/gs-app-translation-dialog.ui
 src/gs-app-update-details-dialog.c
 src/gs-app-update-details-dialog.ui
 lib/gs-appstream.c
+src/gs-background-service.c
 src/gs-basic-auth-dialog.c
 src/gs-basic-auth-dialog.ui
 lib/gs-category.c
