@@ -1346,6 +1346,66 @@ static void startup_cb (GObject      *source_object,
                         GAsyncResult *result,
                         gpointer      user_data);
 
+/* As a Flatpak, Software starts with an empty cache of its own, and would
+ * download every icon again which the Software of the system has already
+ * downloaded. Copy those once, beside the downloads of the first start;
+ * icons which are already there are kept. */
+static void
+seed_icon_cache_thread_cb (GTask        *task,
+			   gpointer      source_object,
+			   gpointer      task_data,
+			   GCancellable *cancellable)
+{
+	const gchar *host_cache_dir = g_getenv ("HOST_XDG_CACHE_HOME");
+	g_autofree gchar *host_icons_dir = NULL;
+	g_autofree gchar *icons_dir = g_build_filename (g_get_user_cache_dir (), "gnome-software", "icons", NULL);
+	g_autofree gchar *stamp = g_build_filename (g_get_user_cache_dir (), "gnome-software", "icons-seeded", NULL);
+	g_autoptr(GDir) dir = NULL;
+	const gchar *name;
+	guint n_copied = 0;
+
+	if (g_file_test (stamp, G_FILE_TEST_EXISTS))
+		return;
+
+	if (host_cache_dir != NULL && *host_cache_dir != '\0')
+		host_icons_dir = g_build_filename (host_cache_dir, "gnome-software", "icons", NULL);
+	else
+		host_icons_dir = g_build_filename (g_get_home_dir (), ".cache", "gnome-software", "icons", NULL);
+
+	dir = g_dir_open (host_icons_dir, 0, NULL);
+	if (dir != NULL && g_mkdir_with_parents (icons_dir, 0755) == 0) {
+		while ((name = g_dir_read_name (dir)) != NULL) {
+			g_autofree gchar *source_path = g_build_filename (host_icons_dir, name, NULL);
+			g_autofree gchar *dest_path = g_build_filename (icons_dir, name, NULL);
+			g_autoptr(GFile) source = g_file_new_for_path (source_path);
+			g_autoptr(GFile) dest = g_file_new_for_path (dest_path);
+
+			if (g_cancellable_is_cancelled (cancellable))
+				return;
+			/* without G_FILE_COPY_OVERWRITE, downloaded icons stay */
+			if (g_file_copy (source, dest, G_FILE_COPY_ALL_METADATA, cancellable, NULL, NULL, NULL))
+				n_copied++;
+		}
+	}
+
+	g_debug ("Copied %u icons from %s", n_copied, host_icons_dir);
+	g_file_set_contents (stamp, "", 0, NULL);
+}
+
+static void
+gs_application_seed_icon_cache (GsApplication *app)
+{
+	g_autoptr(GTask) task = NULL;
+
+	if (!gs_utils_is_sandboxed ())
+		return;
+
+	task = g_task_new (app, app->cancellable, NULL, NULL);
+	g_task_set_source_tag (task, gs_application_seed_icon_cache);
+	g_task_set_priority (task, G_PRIORITY_LOW);
+	g_task_run_in_thread (task, seed_icon_cache_thread_cb);
+}
+
 static void
 gs_application_startup (GApplication *application)
 {
@@ -1410,6 +1470,8 @@ gs_application_startup (GApplication *application)
 	/* setup UI */
 	app->shell = gs_shell_new ();
 	app->cancellable = g_cancellable_new ();
+
+	gs_application_seed_icon_cache (app);
 
 	app->shell_loaded_handler_id = g_signal_connect (app->shell, "loaded",
 							 G_CALLBACK (gs_application_shell_loaded_cb),
