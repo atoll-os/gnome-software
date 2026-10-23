@@ -158,5 +158,11 @@ gint		 gs_utils_compare_versions	(const gchar		*ver1,
 						 const gchar		*ver2);
 GsAppList	*gs_utils_filter_apps_for_plugin(GsAppList		*list,
 						 GsPlugin		*plugin);
+gboolean	 gs_utils_is_sandboxed		(void);
+const gchar	*gs_utils_get_host_datadir	(void);
+gchar		*gs_utils_get_host_path		(const gchar		*path);
+gboolean	 gs_utils_spawn_on_host		(const gchar * const	*argv,
+						 const gchar		*activation_token,
+						 GError			**error);
 
 G_END_DECLS

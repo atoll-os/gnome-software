@@ -539,6 +539,12 @@ gs_utils_get_desktop_app_info (const gchar *id)
 	/* try to get the standard app-id */
 	app_info = g_desktop_app_info_new (id);
 
+	/* in a Flatpak sandbox, the system apps are the ones of the host */
+	if (app_info == NULL && gs_utils_is_sandboxed ()) {
+		g_autofree gchar *filename = g_build_filename (gs_utils_get_host_datadir (), "applications", id, NULL);
+		app_info = g_desktop_app_info_new_from_filename (filename);
+	}
+
 	/* KDE is a special project because it believes /usr/share/applications
 	 * isn't KDE enough. For this reason we support falling back to the
 	 * "kde4-" prefixed ID to avoid educating various self-righteous
@@ -1707,4 +1713,127 @@ gs_utils_filter_apps_for_plugin (GsAppList *list,
 	}
 
 	return new_list;
+}
+
+/**
+ * gs_utils_is_sandboxed:
+ *
+ * Gets whether gnome-software runs in a Flatpak sandbox, in which case the
+ * system it manages is the host, seen under `/run/host`.
+ *
+ * Returns: %TRUE if running in a Flatpak sandbox
+ *
+ * Since: 51
+ **/
+gboolean
+gs_utils_is_sandboxed (void)
+{
+	static gsize sandboxed = 0;
+
+	if (g_once_init_enter (&sandboxed))
+		g_once_init_leave (&sandboxed, g_file_test ("/.flatpak-info", G_FILE_TEST_EXISTS) ? 2 : 1);
+
+	return sandboxed == 2;
+}
+
+/**
+ * gs_utils_get_host_datadir:
+ *
+ * Gets the data directory of the system gnome-software manages, which is
+ * `/usr/share` of the host also when running in a Flatpak sandbox.
+ *
+ * Returns: the directory, as it can be opened from here
+ *
+ * Since: 51
+ **/
+const gchar *
+gs_utils_get_host_datadir (void)
+{
+	return gs_utils_is_sandboxed () ? "/run/host/usr/share" : "/usr/share";
+}
+
+/**
+ * gs_utils_get_host_path:
+ * @path: an absolute path, as it can be opened from here
+ *
+ * Gets the path of a file as other processes of the session see it, for
+ * example to pass it to gnome-shell. In a Flatpak sandbox, files of the host
+ * are under `/run/host`, and files of the app and its runtime cannot be
+ * opened by the host at all.
+ *
+ * Returns: (transfer full) (nullable): the path on the host, or %NULL if the
+ *    host cannot open the file
+ *
+ * Since: 51
+ **/
+gchar *
+gs_utils_get_host_path (const gchar *path)
+{
+	g_return_val_if_fail (path != NULL, NULL);
+
+	if (!gs_utils_is_sandboxed ())
+		return g_strdup (path);
+
+	/* the exports of the Flatpak installations, see flatpak-run.c */
+	if (g_str_has_prefix (path, "/run/host/share/"))
+		return g_build_filename (g_getenv ("FLATPAK_SYSTEM_DIR") != NULL ? g_getenv ("FLATPAK_SYSTEM_DIR") : "/var/lib/flatpak",
+					 "exports", path + strlen ("/run/host"), NULL);
+	if (g_str_has_prefix (path, "/run/host/user-share/"))
+		return g_build_filename (g_get_home_dir (), ".local", "share", "flatpak", "exports", "share",
+					 path + strlen ("/run/host/user-share"), NULL);
+
+	if (g_str_has_prefix (path, "/run/host/"))
+		return g_strdup (path + strlen ("/run/host"));
+	if (g_str_has_prefix (path, "/app/") ||
+	    g_str_has_prefix (path, "/usr/") ||
+	    g_str_has_prefix (path, "/etc/"))
+		return NULL;
+
+	return g_strdup (path);
+}
+
+/**
+ * gs_utils_spawn_on_host:
+ * @argv: (array zero-terminated=1): the command and its arguments
+ * @activation_token: (nullable): an XDG activation token for the started
+ *    process, or %NULL
+ * @error: a #GError, or %NULL
+ *
+ * Starts a command on the host, without waiting for it to finish. In a
+ * Flatpak sandbox this is done with `flatpak-spawn --host`, so the app needs
+ * to be allowed to talk to `org.freedesktop.Flatpak`.
+ *
+ * Returns: %TRUE if the command was started
+ *
+ * Since: 51
+ **/
+gboolean
+gs_utils_spawn_on_host (const gchar * const  *argv,
+			const gchar          *activation_token,
+			GError              **error)
+{
+	g_autoptr(GPtrArray) host_argv = g_ptr_array_new_with_free_func (g_free);
+	g_auto(GStrv) envp = g_get_environ ();
+
+	g_return_val_if_fail (argv != NULL && argv[0] != NULL, FALSE);
+
+	if (gs_utils_is_sandboxed ()) {
+		g_ptr_array_add (host_argv, g_strdup ("flatpak-spawn"));
+		g_ptr_array_add (host_argv, g_strdup ("--host"));
+		if (activation_token != NULL) {
+			g_ptr_array_add (host_argv, g_strdup_printf ("--env=XDG_ACTIVATION_TOKEN=%s", activation_token));
+			g_ptr_array_add (host_argv, g_strdup_printf ("--env=DESKTOP_STARTUP_ID=%s", activation_token));
+		}
+	}
+	for (gsize i = 0; argv[i] != NULL; i++)
+		g_ptr_array_add (host_argv, g_strdup (argv[i]));
+	g_ptr_array_add (host_argv, NULL);
+
+	if (activation_token != NULL && !gs_utils_is_sandboxed ()) {
+		envp = g_environ_setenv (envp, "XDG_ACTIVATION_TOKEN", activation_token, TRUE);
+		envp = g_environ_setenv (envp, "DESKTOP_STARTUP_ID", activation_token, TRUE);
+	}
+
+	return g_spawn_async (NULL, (gchar **) host_argv->pdata, envp,
+			      G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, error);
 }

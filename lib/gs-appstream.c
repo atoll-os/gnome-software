@@ -2932,10 +2932,10 @@ gs_appstream_get_appstream_data_dirs (void)
 
 	/* Add the normal system directories if the installation prefix
 	 * is different from normal — typically this happens when doing
-	 * development builds. It’s useful to still list the system apps
-	 * during development. */
-	if (g_strcmp0 (DATADIR, "/usr/share") != 0)
-		gs_add_appstream_catalog_location (appstream_data_dirs, "/usr/share");
+	 * development builds, or in a Flatpak, where they are the ones of
+	 * the host. It’s useful to still list the system apps then. */
+	if (g_strcmp0 (DATADIR, gs_utils_get_host_datadir ()) != 0)
+		gs_add_appstream_catalog_location (appstream_data_dirs, gs_utils_get_host_datadir ());
 	if (g_strcmp0 (LOCALSTATEDIR, "/var") != 0) {
 		gs_add_appstream_catalog_location (appstream_data_dirs, "/var/cache");
 		gs_add_appstream_catalog_location (appstream_data_dirs, "/var/lib");

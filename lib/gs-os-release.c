@@ -23,6 +23,7 @@
 #include <glib.h>
 
 #include "gs-os-release.h"
+#include "gs-utils.h"
 
 struct _GsOsRelease
 {
@@ -73,7 +74,10 @@ gs_os_release_initable_init (GInitable *initable,
 
 	/* get contents */
 	filename = g_getenv ("GS_TEST_OS_RELEASE_FILENAME");
-	if (filename == NULL) {
+	if (filename == NULL && gs_utils_is_sandboxed ()) {
+		/* the OS is the one of the host, not the Flatpak runtime */
+		filename = "/run/host/os-release";
+	} else if (filename == NULL) {
 		filename = "/etc/os-release";
 		if (!g_file_test (filename, G_FILE_TEST_EXISTS))
 			filename = "/usr/lib/os-release";
