@@ -21,6 +21,7 @@
         "--filesystem=~/.var/app",
         "--system-talk-name=org.freedesktop.Flatpak.SystemHelper",
         "--system-talk-name=org.freedesktop.Accounts",
+        "--system-talk-name=org.freedesktop.PolicyKit1",
         "--filesystem=host-os:ro",
         "--filesystem=host-etc:ro",
         "--filesystem=/var/lib/swcatalog:ro",
