@@ -218,6 +218,16 @@ install_return (GTask  *task,
 	if (error != NULL) {
 		remove_files ();
 		call_systemd (data->connection, "Reload", NULL, NULL);
+
+		/* bring back the Software of the system, which was asked to
+		 * quit: from its unit, or before GNOME 49, by itself */
+		if (data->old_owner != NULL &&
+		    !call_systemd (data->connection, "StartUnit",
+				   g_variant_new ("(ss)", UNIT_NAME, "replace"), NULL)) {
+			const gchar *argv[] = { "gnome-software", "--gapplication-service", NULL };
+			gs_utils_spawn_on_host (argv, NULL, NULL);
+		}
+
 		g_task_return_error (task, error);
 	} else {
 		g_task_return_boolean (task, TRUE);
