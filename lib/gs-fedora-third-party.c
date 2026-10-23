@@ -10,6 +10,7 @@
 #include <gio/gio.h>
 
 #include "gs-fedora-third-party.h"
+#include "gs-utils.h"
 
 struct _GsFedoraThirdParty
 {
@@ -80,12 +81,39 @@ gs_fedora_third_party_new (GsPluginLoader *plugin_loader)
 	return self;
 }
 
+/* In a Flatpak, fedora-third-party and pkexec are the ones of the host and
+ * run there; flatpak-spawn exits with the status of the command. */
+static gboolean
+spawn_sync (const gchar * const *args,
+	    gchar **out_stdout,
+	    gint *out_wait_status,
+	    GError **error)
+{
+	g_autoptr(GPtrArray) argv = g_ptr_array_new ();
+
+	if (gs_utils_is_sandboxed ()) {
+		g_ptr_array_add (argv, (gpointer) "flatpak-spawn");
+		g_ptr_array_add (argv, (gpointer) "--host");
+	}
+	for (gsize i = 0; args[i] != NULL; i++)
+		g_ptr_array_add (argv, (gpointer) args[i]);
+	g_ptr_array_add (argv, NULL);
+
+	return g_spawn_sync (NULL, (gchar **) argv->pdata, NULL, G_SPAWN_SEARCH_PATH,
+			     NULL, NULL, out_stdout, NULL, out_wait_status, error);
+}
+
 static gchar *
 gs_fedora_third_party_ensure_executable_locked (GsFedoraThirdParty *self,
 						GError **error)
 {
-	if (self->executable == NULL)
+	if (self->executable == NULL && gs_utils_is_sandboxed ()) {
+		g_autofree gchar *host_path = g_build_filename (gs_utils_get_host_datadir (), "..", "bin", "fedora-third-party", NULL);
+		if (g_file_test (host_path, G_FILE_TEST_IS_EXECUTABLE))
+			self->executable = g_strdup ("/usr/bin/fedora-third-party");
+	} else if (self->executable == NULL) {
 		self->executable = g_find_program_in_path ("fedora-third-party");
+	}
 
 	if (self->executable == NULL) {
 		g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "File 'fedora-third-party' not found");
@@ -223,7 +251,7 @@ gs_fedora_third_party_query_sync (GsFedoraThirdParty *self,
 		return FALSE;
 
 	args[0] = executable;
-	success = g_spawn_sync (NULL, (gchar **) args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &wait_status, error);
+	success = spawn_sync (args, NULL, &wait_status, error);
 	if (success) {
 		GsFedoraThirdPartyState state = GS_FEDORA_THIRD_PARTY_STATE_UNKNOWN;
 		/* See https://pagure.io/fedora-third-party/blob/main/f/doc/fedora-third-party.1.md */
@@ -317,7 +345,7 @@ gs_fedora_third_party_switch_sync (GsFedoraThirdParty *self,
 	args[1] = executable;
 	args[2] = enable ? "enable" : "disable";
 	args[3] = config_only ? "--config-only" : NULL;
-	return g_spawn_sync (NULL, (gchar **) args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &wait_status, error) &&
+	return spawn_sync (args, NULL, &wait_status, error) &&
 			     g_spawn_check_wait_status (wait_status, error);
 }
 
@@ -382,7 +410,7 @@ gs_fedora_third_party_opt_out_sync (GsFedoraThirdParty *self,
 	executable = gs_fedora_third_party_ensure_executable_locked (self, error);
 	g_mutex_unlock (&self->lock);
 
-	return g_spawn_sync (NULL, (gchar **) args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &wait_status, error) &&
+	return spawn_sync (args, NULL, &wait_status, error) &&
 			     g_spawn_check_wait_status (wait_status, error);
 }
 
@@ -461,7 +489,7 @@ gs_fedora_third_party_list_sync (GsFedoraThirdParty *self,
 			gint wait_status = -1;
 			g_autofree gchar *stdoutput = NULL;
 			args[0] = executable;
-			if (g_spawn_sync (NULL, (gchar **) args, NULL, G_SPAWN_DEFAULT, NULL, NULL, &stdoutput, NULL, &wait_status, error) &&
+			if (spawn_sync (args, &stdoutput, &wait_status, error) &&
 			    g_spawn_check_wait_status (wait_status, error)) {
 				g_auto(GStrv) lines = NULL;
 
