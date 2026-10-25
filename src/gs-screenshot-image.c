@@ -10,13 +10,22 @@
 
 #include "config.h"
 
+#include <adwaita.h>
 #include <glib/gi18n.h>
+#include <math.h>
 
 #include "gs-download-utils.h"
 #include "gs-screenshot-image.h"
 #include "gs-common.h"
 
 #define SPINNER_TIMEOUT_SECS 2
+
+/* zoom of a zoomable image: the largest, a step of the buttons and the
+ * keys, and the one a double click goes to */
+#define ZOOM_MAX		5.0
+#define ZOOM_STEP		1.25
+#define ZOOM_DOUBLE_CLICK	2.5
+#define ZOOM_ANIMATION_MS	200
 
 struct _GsScreenshotImage
 {
@@ -44,6 +53,21 @@ struct _GsScreenshotImage
 	gboolean	 showing_image;
 	gboolean	 decode;
 	gboolean	 texture_pending;  /* the cache file is not decoded, as @decode is unset */
+
+	/* the image is drawn @zoom times as large as it fits, its centre
+	 * moved by @pan_x, @pan_y from the centre of the widget */
+	gboolean	 zoomable;
+	gdouble		 zoom;
+	gdouble		 pan_x;
+	gdouble		 pan_y;
+	gdouble		 pointer_x;
+	gdouble		 pointer_y;
+	gdouble		 gesture_zoom;  /* at the start of a pinch */
+	gdouble		 drag_pan_x;  /* at the start of a drag */
+	gdouble		 drag_pan_y;
+	AdwAnimation	*zoom_animation;  /* (owned) (nullable) */
+	gdouble		 animation_from[3];  /* zoom, pan_x, pan_y */
+	gdouble		 animation_to[3];
 };
 
 G_DEFINE_TYPE (GsScreenshotImage, gs_screenshot_image, GTK_TYPE_WIDGET)
@@ -52,6 +76,14 @@ enum {
 	SIGNAL_CLICKED,
 	SIGNAL_LAST
 };
+
+typedef enum {
+	PROP_ZOOM = 1,
+} GsScreenshotImageProperty;
+
+static GParamSpec *obj_props[PROP_ZOOM + 1] = { NULL, };
+
+static void gs_screenshot_image_toggle_zoom (GsScreenshotImage *ssimg, gdouble x, gdouble y);
 
 static guint signals [SIGNAL_LAST] = { 0 };
 
@@ -65,6 +97,8 @@ gs_screenshot_image_clicked_cb (GtkGestureClick *gesture,
 	GsScreenshotImage *self = user_data;
 	if (n_press == 1)
 		g_signal_emit (self, signals[SIGNAL_CLICKED], 0);
+	else if (n_press == 2 && self->zoomable)
+		gs_screenshot_image_toggle_zoom (self, x, y);
 }
 
 static void
@@ -937,6 +971,9 @@ gs_screenshot_image_describe_ui (GsScreenshotImage *ssimg,
 	json_builder_add_boolean_value (builder, ssimg->showing_image);
 	json_builder_set_member_name (builder, "width");
 	json_builder_add_int_value (builder, (paintable != NULL) ? gdk_paintable_get_intrinsic_width (paintable) : 0);
+	/* in percent */
+	json_builder_set_member_name (builder, "zoom");
+	json_builder_add_int_value (builder, (gint64) round (ssimg->zoom * 100.0));
 }
 #endif  /* ENABLE_UI_TRACE */
 
@@ -952,10 +989,421 @@ gs_screenshot_image_set_description (GsScreenshotImage *ssimg,
 					-1);
 }
 
+/* The size the image is drawn at when it is not zoomed: as large as it fits
+ * in the widget */
+static void
+gs_screenshot_image_get_fit_size (GsScreenshotImage *ssimg,
+				  gdouble           *out_width,
+				  gdouble           *out_height)
+{
+	gdouble width = gtk_widget_get_width (GTK_WIDGET (ssimg));
+	gdouble height = gtk_widget_get_height (GTK_WIDGET (ssimg));
+	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+	GdkPaintable *paintable = NULL;
+	gdouble ratio = 0.0;
+
+	if (GTK_IS_PICTURE (child))
+		paintable = gtk_picture_get_paintable (GTK_PICTURE (child));
+	if (paintable != NULL)
+		ratio = gdk_paintable_get_intrinsic_aspect_ratio (paintable);
+
+	*out_width = width;
+	*out_height = height;
+	if (ratio <= 0.0 || width <= 0.0 || height <= 0.0)
+		return;
+	if (width / height > ratio)
+		*out_width = height * ratio;
+	else
+		*out_height = width / ratio;
+}
+
+/* Keeps a zoomed image over the whole widget where it is larger than the
+ * widget, and centred where it is not */
+static void
+gs_screenshot_image_clamp_pan (GsScreenshotImage *ssimg)
+{
+	gdouble fit_width, fit_height, max_x, max_y;
+
+	gs_screenshot_image_get_fit_size (ssimg, &fit_width, &fit_height);
+	max_x = MAX (0.0, (fit_width * ssimg->zoom - gtk_widget_get_width (GTK_WIDGET (ssimg))) / 2.0);
+	max_y = MAX (0.0, (fit_height * ssimg->zoom - gtk_widget_get_height (GTK_WIDGET (ssimg))) / 2.0);
+	ssimg->pan_x = CLAMP (ssimg->pan_x, -max_x, max_x);
+	ssimg->pan_y = CLAMP (ssimg->pan_y, -max_y, max_y);
+}
+
+static void
+gs_screenshot_image_set_view (GsScreenshotImage *ssimg,
+			      gdouble            zoom,
+			      gdouble            pan_x,
+			      gdouble            pan_y)
+{
+	gdouble old_zoom = ssimg->zoom;
+
+	ssimg->zoom = CLAMP (zoom, 1.0, ZOOM_MAX);
+	ssimg->pan_x = pan_x;
+	ssimg->pan_y = pan_y;
+	gs_screenshot_image_clamp_pan (ssimg);
+	gtk_widget_queue_allocate (GTK_WIDGET (ssimg));
+
+	if (ssimg->zoom != old_zoom)
+		g_object_notify_by_pspec (G_OBJECT (ssimg), obj_props[PROP_ZOOM]);
+}
+
+/* The pan which keeps the point of the image at @x, @y where it is when
+ * the image is zoomed to @zoom */
+static void
+gs_screenshot_image_get_pan_at (GsScreenshotImage *ssimg,
+				gdouble            zoom,
+				gdouble            x,
+				gdouble            y,
+				gdouble           *out_pan_x,
+				gdouble           *out_pan_y)
+{
+	gdouble from_centre_x = x - gtk_widget_get_width (GTK_WIDGET (ssimg)) / 2.0;
+	gdouble from_centre_y = y - gtk_widget_get_height (GTK_WIDGET (ssimg)) / 2.0;
+	gdouble ratio = CLAMP (zoom, 1.0, ZOOM_MAX) / ssimg->zoom;
+
+	*out_pan_x = from_centre_x - (from_centre_x - ssimg->pan_x) * ratio;
+	*out_pan_y = from_centre_y - (from_centre_y - ssimg->pan_y) * ratio;
+}
+
+static void
+gs_screenshot_image_stop_zoom_animation (GsScreenshotImage *ssimg)
+{
+	if (ssimg->zoom_animation != NULL &&
+	    adw_animation_get_state (ssimg->zoom_animation) == ADW_ANIMATION_PLAYING)
+		adw_animation_pause (ssimg->zoom_animation);
+}
+
+static void
+gs_screenshot_image_zoom_at (GsScreenshotImage *ssimg,
+			     gdouble            zoom,
+			     gdouble            x,
+			     gdouble            y)
+{
+	gdouble pan_x, pan_y;
+
+	gs_screenshot_image_stop_zoom_animation (ssimg);
+	gs_screenshot_image_get_pan_at (ssimg, zoom, x, y, &pan_x, &pan_y);
+	gs_screenshot_image_set_view (ssimg, zoom, pan_x, pan_y);
+}
+
+static void
+gs_screenshot_image_zoom_animation_cb (gdouble            value,
+				       GsScreenshotImage *ssimg)
+{
+	gs_screenshot_image_set_view (ssimg,
+				      ssimg->animation_from[0] + (ssimg->animation_to[0] - ssimg->animation_from[0]) * value,
+				      ssimg->animation_from[1] + (ssimg->animation_to[1] - ssimg->animation_from[1]) * value,
+				      ssimg->animation_from[2] + (ssimg->animation_to[2] - ssimg->animation_from[2]) * value);
+}
+
+static void
+gs_screenshot_image_animate_view (GsScreenshotImage *ssimg,
+				  gdouble            zoom,
+				  gdouble            pan_x,
+				  gdouble            pan_y)
+{
+	if (ssimg->zoom_animation == NULL) {
+		AdwAnimationTarget *target;
+
+		target = adw_callback_animation_target_new ((AdwAnimationTargetFunc) gs_screenshot_image_zoom_animation_cb,
+							    ssimg, NULL);
+		ssimg->zoom_animation = adw_timed_animation_new (GTK_WIDGET (ssimg), 0.0, 1.0,
+								 ZOOM_ANIMATION_MS, target);
+		adw_timed_animation_set_easing (ADW_TIMED_ANIMATION (ssimg->zoom_animation), ADW_EASE_OUT_CUBIC);
+	}
+
+	gs_screenshot_image_stop_zoom_animation (ssimg);
+	ssimg->animation_from[0] = ssimg->zoom;
+	ssimg->animation_from[1] = ssimg->pan_x;
+	ssimg->animation_from[2] = ssimg->pan_y;
+	ssimg->animation_to[0] = zoom;
+	ssimg->animation_to[1] = pan_x;
+	ssimg->animation_to[2] = pan_y;
+	adw_animation_reset (ssimg->zoom_animation);
+	adw_animation_play (ssimg->zoom_animation);
+}
+
+static void
+gs_screenshot_image_toggle_zoom (GsScreenshotImage *ssimg,
+				 gdouble            x,
+				 gdouble            y)
+{
+	gdouble pan_x, pan_y;
+
+	if (ssimg->zoom > 1.0) {
+		gs_screenshot_image_animate_view (ssimg, 1.0, 0.0, 0.0);
+		return;
+	}
+
+	gs_screenshot_image_get_pan_at (ssimg, ZOOM_DOUBLE_CLICK, x, y, &pan_x, &pan_y);
+	gs_screenshot_image_animate_view (ssimg, ZOOM_DOUBLE_CLICK, pan_x, pan_y);
+}
+
+static void
+gs_screenshot_image_motion_cb (GtkEventControllerMotion *controller,
+			       gdouble                   x,
+			       gdouble                   y,
+			       GsScreenshotImage        *ssimg)
+{
+	ssimg->pointer_x = x;
+	ssimg->pointer_y = y;
+}
+
+/* A mouse wheel zooms at the pointer, as in image viewers, and so does a
+ * touchpad with Ctrl; a touchpad pans a zoomed image, and else swipes
+ * between the screenshots */
+static gboolean
+gs_screenshot_image_scroll_cb (GtkEventControllerScroll *controller,
+			       gdouble                   dx,
+			       gdouble                   dy,
+			       GsScreenshotImage        *ssimg)
+{
+	GdkModifierType state = gtk_event_controller_get_current_event_state (GTK_EVENT_CONTROLLER (controller));
+	gboolean wheel = gtk_event_controller_scroll_get_unit (controller) == GDK_SCROLL_UNIT_WHEEL;
+
+	if (wheel || (state & GDK_CONTROL_MASK) != 0) {
+		/* a wheel scrolls by steps, a touchpad by pixels */
+		gdouble steps = wheel ? dy : dy / 10.0;
+
+		if (dy == 0.0)
+			return GDK_EVENT_PROPAGATE;
+		gs_screenshot_image_zoom_at (ssimg, ssimg->zoom * pow (ZOOM_STEP, -steps),
+					     ssimg->pointer_x, ssimg->pointer_y);
+		return GDK_EVENT_STOP;
+	}
+
+	if (ssimg->zoom <= 1.0)
+		return GDK_EVENT_PROPAGATE;
+
+	gs_screenshot_image_stop_zoom_animation (ssimg);
+	gs_screenshot_image_set_view (ssimg, ssimg->zoom, ssimg->pan_x - dx, ssimg->pan_y - dy);
+	return GDK_EVENT_STOP;
+}
+
+static void
+gs_screenshot_image_zoom_begin_cb (GtkGesture        *gesture,
+				   GdkEventSequence  *sequence,
+				   GsScreenshotImage *ssimg)
+{
+	gs_screenshot_image_stop_zoom_animation (ssimg);
+	ssimg->gesture_zoom = ssimg->zoom;
+}
+
+static void
+gs_screenshot_image_zoom_scale_changed_cb (GtkGestureZoom    *gesture,
+					   gdouble            scale,
+					   GsScreenshotImage *ssimg)
+{
+	gdouble x, y;
+
+	if (!gtk_gesture_get_bounding_box_center (GTK_GESTURE (gesture), &x, &y))
+		return;
+	gs_screenshot_image_zoom_at (ssimg, ssimg->gesture_zoom * scale, x, y);
+}
+
+/* Only a zoomed image is dragged; otherwise the drag swipes between the
+ * screenshots */
+static void
+gs_screenshot_image_drag_begin_cb (GtkGestureDrag    *gesture,
+				   gdouble            x,
+				   gdouble            y,
+				   GsScreenshotImage *ssimg)
+{
+	if (ssimg->zoom <= 1.0) {
+		gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_DENIED);
+		return;
+	}
+
+	gs_screenshot_image_stop_zoom_animation (ssimg);
+	ssimg->drag_pan_x = ssimg->pan_x;
+	ssimg->drag_pan_y = ssimg->pan_y;
+}
+
+static void
+gs_screenshot_image_drag_update_cb (GtkGestureDrag    *gesture,
+				    gdouble            offset_x,
+				    gdouble            offset_y,
+				    GsScreenshotImage *ssimg)
+{
+	gs_screenshot_image_set_view (ssimg, ssimg->zoom,
+				      ssimg->drag_pan_x + offset_x,
+				      ssimg->drag_pan_y + offset_y);
+}
+
+/**
+ * gs_screenshot_image_set_zoomable:
+ * @ssimg: a #GsScreenshotImage
+ *
+ * Lets the user zoom into the image with the mouse wheel, Ctrl and a
+ * touchpad, a pinch or a double click, and move the zoomed image around by
+ * dragging it or with the touchpad.
+ */
+void
+gs_screenshot_image_set_zoomable (GsScreenshotImage *ssimg)
+{
+	GtkGesture *gesture;
+	GtkEventController *controller;
+
+	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
+
+	if (ssimg->zoomable)
+		return;
+	ssimg->zoomable = TRUE;
+
+	/* the zoomed image is drawn larger than the widget */
+	gtk_widget_set_overflow (GTK_WIDGET (ssimg), GTK_OVERFLOW_HIDDEN);
+
+	controller = gtk_event_controller_motion_new ();
+	g_signal_connect_object (controller, "enter", G_CALLBACK (gs_screenshot_image_motion_cb), ssimg, 0);
+	g_signal_connect_object (controller, "motion", G_CALLBACK (gs_screenshot_image_motion_cb), ssimg, 0);
+	gtk_widget_add_controller (GTK_WIDGET (ssimg), controller);
+
+	controller = gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+	g_signal_connect_object (controller, "scroll", G_CALLBACK (gs_screenshot_image_scroll_cb), ssimg, 0);
+	gtk_widget_add_controller (GTK_WIDGET (ssimg), controller);
+
+	gesture = gtk_gesture_zoom_new ();
+	g_signal_connect_object (gesture, "begin", G_CALLBACK (gs_screenshot_image_zoom_begin_cb), ssimg, 0);
+	g_signal_connect_object (gesture, "scale-changed", G_CALLBACK (gs_screenshot_image_zoom_scale_changed_cb), ssimg, 0);
+	gtk_widget_add_controller (GTK_WIDGET (ssimg), GTK_EVENT_CONTROLLER (gesture));
+
+	gesture = gtk_gesture_drag_new ();
+	g_signal_connect_object (gesture, "drag-begin", G_CALLBACK (gs_screenshot_image_drag_begin_cb), ssimg, 0);
+	g_signal_connect_object (gesture, "drag-update", G_CALLBACK (gs_screenshot_image_drag_update_cb), ssimg, 0);
+	gtk_widget_add_controller (GTK_WIDGET (ssimg), GTK_EVENT_CONTROLLER (gesture));
+}
+
+/**
+ * gs_screenshot_image_get_zoom:
+ * @ssimg: a #GsScreenshotImage
+ *
+ * Returns: how many times as large as it fits the image is drawn, 1 when it
+ *   is not zoomed
+ */
+gdouble
+gs_screenshot_image_get_zoom (GsScreenshotImage *ssimg)
+{
+	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), 1.0);
+
+	return ssimg->zoom;
+}
+
+/**
+ * gs_screenshot_image_zoom_by:
+ * @ssimg: a #GsScreenshotImage
+ * @steps: how many steps to zoom in, or out when negative
+ *
+ * Zooms the image in or out at the centre of the widget, with an animation.
+ */
+void
+gs_screenshot_image_zoom_by (GsScreenshotImage *ssimg,
+			     gint               steps)
+{
+	gdouble zoom, pan_x, pan_y;
+
+	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
+
+	zoom = CLAMP (ssimg->zoom * pow (ZOOM_STEP, steps), 1.0, ZOOM_MAX);
+	gs_screenshot_image_get_pan_at (ssimg, zoom,
+					gtk_widget_get_width (GTK_WIDGET (ssimg)) / 2.0,
+					gtk_widget_get_height (GTK_WIDGET (ssimg)) / 2.0,
+					&pan_x, &pan_y);
+	gs_screenshot_image_animate_view (ssimg, zoom, pan_x, pan_y);
+}
+
+/**
+ * gs_screenshot_image_reset_zoom:
+ * @ssimg: a #GsScreenshotImage
+ * @animate: whether to animate the change
+ *
+ * Shows the whole image again.
+ */
+void
+gs_screenshot_image_reset_zoom (GsScreenshotImage *ssimg,
+				gboolean           animate)
+{
+	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
+
+	if (animate) {
+		gs_screenshot_image_animate_view (ssimg, 1.0, 0.0, 0.0);
+		return;
+	}
+
+	gs_screenshot_image_stop_zoom_animation (ssimg);
+	gs_screenshot_image_set_view (ssimg, 1.0, 0.0, 0.0);
+}
+
+static void
+gs_screenshot_image_measure (GtkWidget      *widget,
+			     GtkOrientation  orientation,
+			     gint            for_size,
+			     gint           *minimum,
+			     gint           *natural,
+			     gint           *minimum_baseline,
+			     gint           *natural_baseline)
+{
+	GtkWidget *child = gtk_widget_get_first_child (widget);
+
+	*minimum = *natural = 0;
+	if (child != NULL)
+		gtk_widget_measure (child, orientation, for_size, minimum, natural, NULL, NULL);
+}
+
+/* The child is as large as the widget, times the zoom, and moved by the pan */
+static void
+gs_screenshot_image_size_allocate (GtkWidget *widget,
+				   gint       width,
+				   gint       height,
+				   gint       baseline)
+{
+	GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (widget);
+	GtkWidget *child = gtk_widget_get_first_child (widget);
+	GskTransform *transform = NULL;
+	gint child_width, child_height;
+
+	if (child == NULL)
+		return;
+
+	if (ssimg->zoom <= 1.0) {
+		gtk_widget_allocate (child, width, height, -1, NULL);
+		return;
+	}
+
+	gs_screenshot_image_clamp_pan (ssimg);
+	child_width = (gint) round (width * ssimg->zoom);
+	child_height = (gint) round (height * ssimg->zoom);
+	transform = gsk_transform_translate (NULL,
+					     &GRAPHENE_POINT_INIT ((width - child_width) / 2.0 + ssimg->pan_x,
+								   (height - child_height) / 2.0 + ssimg->pan_y));
+	gtk_widget_allocate (child, child_width, child_height, -1, transform);
+}
+
+static void
+gs_screenshot_image_get_property (GObject    *object,
+				  guint       prop_id,
+				  GValue     *value,
+				  GParamSpec *pspec)
+{
+	GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (object);
+
+	switch ((GsScreenshotImageProperty) prop_id) {
+	case PROP_ZOOM:
+		g_value_set_double (value, ssimg->zoom);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+		break;
+	}
+}
+
 static void
 gs_screenshot_image_dispose (GObject *object)
 {
 	GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (object);
+
+	g_clear_object (&ssimg->zoom_animation);
 
 	if (ssimg->load_timeout_id) {
 		g_source_remove (ssimg->load_timeout_id);
@@ -993,6 +1441,7 @@ gs_screenshot_image_init (GsScreenshotImage *ssimg)
 	ssimg->settings = g_settings_new ("org.gnome.software");
 	ssimg->showing_image = FALSE;
 	ssimg->decode = TRUE;
+	ssimg->zoom = 1.0;
 
 	gtk_widget_init_template (GTK_WIDGET (ssimg));
 
@@ -1013,10 +1462,26 @@ gs_screenshot_image_class_init (GsScreenshotImageClass *klass)
 	GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
 
 	object_class->dispose = gs_screenshot_image_dispose;
+	object_class->get_property = gs_screenshot_image_get_property;
+
+	widget_class->measure = gs_screenshot_image_measure;
+	widget_class->size_allocate = gs_screenshot_image_size_allocate;
+
+	/**
+	 * GsScreenshotImage:zoom:
+	 *
+	 * How many times as large as it fits the image is drawn, 1 when it is
+	 * not zoomed. See gs_screenshot_image_set_zoomable().
+	 */
+	obj_props[PROP_ZOOM] =
+		g_param_spec_double ("zoom", NULL, NULL,
+				     1.0, ZOOM_MAX, 1.0,
+				     G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+
+	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 
 	gtk_widget_class_set_template_from_resource (widget_class,
 						     "/org/gnome/Software/gs-screenshot-image.ui");
-	gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 	gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_IMG);
 
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotImage, spinner);

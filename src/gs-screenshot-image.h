@@ -42,6 +42,12 @@ void		 gs_screenshot_image_load_async		(GsScreenshotImage	*ssimg,
 void		 gs_screenshot_image_set_decode		(GsScreenshotImage	*ssimg,
 							 gboolean		 decode);
 AsScreenshot	*gs_screenshot_image_get_screenshot	(GsScreenshotImage	*ssimg);
+void		 gs_screenshot_image_set_zoomable	(GsScreenshotImage	*ssimg);
+gdouble		 gs_screenshot_image_get_zoom		(GsScreenshotImage	*ssimg);
+void		 gs_screenshot_image_zoom_by		(GsScreenshotImage	*ssimg,
+							 gint			 steps);
+void		 gs_screenshot_image_reset_zoom		(GsScreenshotImage	*ssimg,
+							 gboolean		 animate);
 gboolean	 gs_screenshot_image_is_showing		(GsScreenshotImage	*ssimg);
 void		 gs_screenshot_image_set_description	(GsScreenshotImage	*ssimg,
 							 const gchar		*description);

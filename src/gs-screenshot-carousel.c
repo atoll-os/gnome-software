@@ -48,6 +48,7 @@ struct _GsScreenshotCarousel
 	gboolean		 has_screenshots;
 	gchar			*screenshots_key;  /* (owned) (nullable) */
 	gboolean		 full_size;
+	gboolean		 zoomed;
 	guint			 page;
 	guint			 pending_page;  /* G_MAXUINT unless a scroll waits for the allocation */
 	guint			 pending_tick_id;
@@ -67,9 +68,10 @@ typedef enum {
 	PROP_HAS_SCREENSHOTS = 1,
 	PROP_FULL_SIZE,
 	PROP_PAGE,
+	PROP_ZOOMED,
 } GsScreenshotCarouselProperty;
 
-static GParamSpec *obj_props[PROP_PAGE + 1] = { NULL, };
+static GParamSpec *obj_props[PROP_ZOOMED + 1] = { NULL, };
 
 G_DEFINE_TYPE (GsScreenshotCarousel, gs_screenshot_carousel, GTK_TYPE_WIDGET)
 
@@ -78,7 +80,8 @@ _set_state (GsScreenshotCarousel *self, guint length, gboolean allow_fallback, g
 {
 	gboolean has_screenshots;
 
-	gtk_widget_set_visible (self->carousel_indicator, length > 1);
+	/* the viewer shows the caption there instead */
+	gtk_widget_set_visible (self->carousel_indicator, length > 1 && !self->full_size);
 	gtk_stack_set_visible_child_name (self->stack, length > 0 ? "carousel" : "fallback");
 
 	has_screenshots = length > 0 || (allow_fallback && is_online);
@@ -115,6 +118,24 @@ gs_screenshot_carousel_pending_page_tick_cb (GtkWidget     *carousel,
 					adw_carousel_get_nth_page (ADW_CAROUSEL (carousel), self->pending_page),
 					FALSE);
 	return G_SOURCE_CONTINUE;
+}
+
+/* While the screenshot shown is zoomed, a swipe moves it rather than going
+ * to the next one */
+static void
+gs_screenshot_carousel_update_zoomed (GsScreenshotCarousel *self)
+{
+	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
+	gboolean zoomed = FALSE;
+
+	if (self->page < adw_carousel_get_n_pages (carousel))
+		zoomed = gs_screenshot_image_get_zoom (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page))) > 1.0;
+	if (zoomed == self->zoomed)
+		return;
+
+	self->zoomed = zoomed;
+	adw_carousel_set_interactive (carousel, !zoomed);
+	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_ZOOMED]);
 }
 
 /* Opens the screenshots shown, in the order shown, in a viewer at the
@@ -360,9 +381,13 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self,
 		gtk_widget_set_focusable (ssimg, !self->full_size && num_screenshots_loaded == 0);
 		gtk_widget_set_tooltip_text (ssimg, as_screenshot_get_caption (ss));
 		gs_screenshot_image_set_screenshot (GS_SCREENSHOT_IMAGE (ssimg), ss);
-		if (self->full_size)
+		if (self->full_size) {
 			gs_screenshot_image_set_size (GS_SCREENSHOT_IMAGE (ssimg), G_MAXUINT, G_MAXUINT);
-		else
+			gs_screenshot_image_set_zoomable (GS_SCREENSHOT_IMAGE (ssimg));
+			g_signal_connect_object (ssimg, "notify::zoom",
+						 G_CALLBACK (gs_screenshot_carousel_update_zoomed), self,
+						 G_CONNECT_SWAPPED);
+		} else
 			gs_screenshot_image_set_size (GS_SCREENSHOT_IMAGE (ssimg),
 						      GS_IMAGE_NORMAL_WIDTH,
 						      GS_IMAGE_NORMAL_HEIGHT);
@@ -464,6 +489,44 @@ gs_screenshot_carousel_set_page (GsScreenshotCarousel *self,
 }
 
 /**
+ * gs_screenshot_carousel_get_image:
+ * @self: a #GsScreenshotCarousel
+ *
+ * Get the widget of the screenshot shown.
+ *
+ * Returns: (transfer none) (nullable): the #GsScreenshotImage of the page
+ *   shown, or %NULL if there is none
+ */
+GtkWidget *
+gs_screenshot_carousel_get_image (GsScreenshotCarousel *self)
+{
+	AdwCarousel *carousel;
+
+	g_return_val_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self), NULL);
+
+	carousel = ADW_CAROUSEL (self->carousel);
+	if (self->page >= adw_carousel_get_n_pages (carousel))
+		return NULL;
+	return adw_carousel_get_nth_page (carousel, self->page);
+}
+
+/**
+ * gs_screenshot_carousel_get_zoomed:
+ * @self: a #GsScreenshotCarousel
+ *
+ * Get whether the screenshot shown is zoomed, in a full size carousel.
+ *
+ * Returns: %TRUE if it is zoomed
+ */
+gboolean
+gs_screenshot_carousel_get_zoomed (GsScreenshotCarousel *self)
+{
+	g_return_val_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self), FALSE);
+
+	return self->zoomed;
+}
+
+/**
  * gs_screenshot_carousel_get_screenshot:
  * @self: a #GsScreenshotCarousel
  *
@@ -561,8 +624,13 @@ gs_screenshot_carousel_update_page (GsScreenshotCarousel *self)
 		}
 	}
 
+	/* the screenshot left is shown whole when it comes back */
+	if (self->full_size && self->page < n_pages)
+		gs_screenshot_image_reset_zoom (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page)), FALSE);
+
 	self->page = page;
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_PAGE]);
+	gs_screenshot_carousel_update_zoomed (self);
 }
 
 static void
@@ -670,6 +738,9 @@ gs_screenshot_carousel_get_property (GObject *object, guint prop_id, GValue *val
 	case PROP_PAGE:
 		g_value_set_uint (value, self->page);
 		break;
+	case PROP_ZOOMED:
+		g_value_set_boolean (value, self->zoomed);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
 		break;
@@ -683,6 +754,7 @@ gs_screenshot_carousel_set_property (GObject *object, guint prop_id, const GValu
 
 	switch ((GsScreenshotCarouselProperty) prop_id) {
 	case PROP_HAS_SCREENSHOTS:
+	case PROP_ZOOMED:
 		/* Read only */
 		g_assert_not_reached ();
 		break;
@@ -757,11 +829,11 @@ gs_screenshot_carousel_constructed (GObject *object)
 
 	G_OBJECT_CLASS (gs_screenshot_carousel_parent_class)->constructed (object);
 
-	/* the viewer shows nothing else, so the screenshots can take the
-	 * whole of it and the scroll wheel */
+	/* the viewer shows nothing else, so the screenshots take the whole of
+	 * it, on its background */
 	if (self->full_size) {
 		gtk_widget_remove_css_class (self->box_carousel, "frame");
-		adw_carousel_set_allow_scroll_wheel (ADW_CAROUSEL (self->carousel), TRUE);
+		gtk_widget_remove_css_class (self->box_carousel, "view");
 	}
 }
 
@@ -830,6 +902,18 @@ gs_screenshot_carousel_class_init (GsScreenshotCarouselClass *klass)
 		g_param_spec_uint ("page", NULL, NULL,
 				   0, G_MAXUINT, 0,
 				   G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+
+	/**
+	 * GsScreenshotCarousel:zoomed:
+	 *
+	 * Whether the screenshot shown is zoomed, in a full size carousel.
+	 * Swipes move the zoomed screenshot then, rather than going to the
+	 * next one.
+	 */
+	obj_props[PROP_ZOOMED] =
+		g_param_spec_boolean ("zoomed", NULL, NULL,
+				      FALSE,
+				      G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
 	g_object_class_install_properties (object_class, G_N_ELEMENTS (obj_props), obj_props);
 
