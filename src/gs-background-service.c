@@ -283,13 +283,19 @@ name_vanished_cb (GDBusConnection *connection,
 	GTask *task = G_TASK (user_data);
 	InstallData *data = g_task_get_task_data (task);
 	GError *error = NULL;
+	g_autofree gchar *unit_path = get_unit_path ();
+	g_autofree gchar *autostart_path = get_autostart_path ();
 
 	if (data->started)
 		return;
 
-	/* the name is free: start the new service, whose name then appears */
+	/* the name is free: install the files and start the new service,
+	 * whose name then appears */
 	data->started = TRUE;
-	if (!call_systemd (connection, "StartUnit",
+	if (!write_file (unit_path, unit_contents, &error) ||
+	    (host_uses_autostart () && !write_file (autostart_path, autostart_contents, &error)) ||
+	    !call_systemd (connection, "Reload", NULL, &error) ||
+	    !call_systemd (connection, "StartUnit",
 			   g_variant_new ("(ss)", UNIT_NAME, "replace"), &error))
 		install_return (task, error);
 }
@@ -332,10 +338,7 @@ gs_background_service_install_async (GDBusConnection     *connection,
 {
 	g_autoptr(GTask) task = NULL;
 	InstallData *data;
-	GError *error = NULL;
 	g_autoptr(GVariant) owner = NULL;
-	g_autofree gchar *unit_path = get_unit_path ();
-	g_autofree gchar *autostart_path = get_autostart_path ();
 
 	task = g_task_new (NULL, cancellable, callback, user_data);
 	g_task_set_source_tag (task, gs_background_service_install_async);
@@ -345,14 +348,9 @@ gs_background_service_install_async (GDBusConnection     *connection,
 	data->activation_token = g_strdup (activation_token);
 	g_task_set_task_data (task, data, (GDestroyNotify) install_data_free);
 
-	if (!write_file (unit_path, unit_contents, &error) ||
-	    (host_uses_autostart () && !write_file (autostart_path, autostart_contents, &error)) ||
-	    !call_systemd (connection, "Reload", NULL, &error)) {
-		install_return (g_steal_pointer (&task), error);
-		return;
-	}
-
-	/* the Software of the system, if it runs */
+	/* The Software of the system, if it runs, quits first, and the files
+	 * are installed only then: the unit it runs from would otherwise
+	 * already be ours, and stopping it would kill this Software. */
 	owner = g_dbus_connection_call_sync (connection,
 					     "org.freedesktop.DBus", "/org/freedesktop/DBus",
 					     "org.freedesktop.DBus", "GetNameOwner",
