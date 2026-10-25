@@ -78,9 +78,10 @@ Preferences turns this off again.
 It is not sandboxed in any meaningful way: to manage your system, it reads the
 host's `/usr` and `/etc`, talks to the services that install software
 (Flatpak, fwupd, rpm-ostreed, dnf5daemon, PackageKit) and starts programs on
-the host. It has been tried on Fedora Silverblue 45 only; the system packages
-of Fedora Workstation (dnf5) and Debian or Ubuntu (PackageKit) are built in but
-untried there.
+the host. It has been tried on Fedora Silverblue 45 only, where it downloads
+the system update and updates Flatpaks; the system packages of Fedora
+Workstation (dnf5) and Debian or Ubuntu (PackageKit) are built in but untried
+there.
 
 To go back, turn off "Run in the Background" in Preferences, then:
 
