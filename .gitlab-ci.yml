@@ -203,6 +203,8 @@ flatpak repository build:
     - FLATPAK_BUILDER_STATE="$CI_PROJECT_DIR/.flatpak-builder" .gitlab-ci/build-flatpak-repo.sh _flatpak_repo x86_64
     - tar -cf flatpak-repo.tar _flatpak_repo
   rules:
+    # pushed with -o ci.variable="FLATPAK_PUBLISH=1": build and publish
+    - if: $CI_COMMIT_BRANCH == "next" && $FLATPAK_REPO_TAR_URL == null && $FLATPAK_PUBLISH == "1"
     - if: $CI_COMMIT_BRANCH == "next" && $FLATPAK_REPO_TAR_URL == null
       when: manual
       allow_failure: true
@@ -232,7 +234,8 @@ flatpak repository upload:
 
 # The Flatpak repository with the build of "flatpak repository build", signed
 # and published on the project's GitLab Pages next to the apt repository
-# (see publish-flatpak-repo.sh); manual, like "apt repository". It is signed
+# (see publish-flatpak-repo.sh); manual, like "apt repository", or with its
+# build when next is pushed with -o ci.variable="FLATPAK_PUBLISH=1". It is signed
 # with the key of the apt repository, APT_SIGNING_KEY_B64, so the whole site
 # has one key.
 flatpak repository:
@@ -259,6 +262,7 @@ flatpak repository:
     paths:
       - "public"
   rules:
+    - if: $CI_COMMIT_BRANCH == "next" && $APT_SIGNING_KEY_B64 && $FLATPAK_PUBLISH == "1"
     - if: $CI_COMMIT_BRANCH == "next" && $APT_SIGNING_KEY_B64
       when: manual
       allow_failure: true
