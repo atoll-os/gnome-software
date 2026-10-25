@@ -34,6 +34,7 @@
 #include "gs-extras-page.h"
 #include "gs-repos-dialog.h"
 #include "gs-prefs-dialog.h"
+#include "gs-screenshot-viewer.h"
 #include "gs-toast.h"
 #include "gs-ui-trace.h"
 #include "gs-update-monitor.h"
@@ -88,6 +89,8 @@ struct _GsShell
 	AdwLeaflet		*main_leaflet;
 	AdwLeaflet		*details_leaflet;
 	AdwViewStack		*stack_loading;
+	GtkOverlay		*overlay_viewer;
+	GtkWidget		*screenshot_viewer;  /* (nullable) (unowned), in overlay_viewer */
 	AdwViewStack		*stack_main;
 	AdwViewStack		*stack_sub;
 	GsPage			*page;
@@ -757,6 +760,10 @@ gs_shell_change_mode (GsShell *shell,
 	GsPage *page;
 	gboolean mode_is_main = gs_shell_get_mode_is_main (mode);
 
+	/* another page is shown, from a notification for example */
+	if (shell->screenshot_viewer != NULL && mode != gs_shell_get_mode (shell))
+		gs_screenshot_viewer_close (GS_SCREENSHOT_VIEWER (shell->screenshot_viewer));
+
 	if (gs_shell_get_mode (shell) == mode &&
 	    (mode != GS_SHELL_MODE_DETAILS ||
 	     data == gs_details_page_get_app (GS_DETAILS_PAGE (shell->pages[mode])))) {
@@ -951,6 +958,12 @@ gs_shell_go_back (GsShell *shell)
 {
 	BackEntry *entry;
 
+	/* going back from the screenshot viewer closes it */
+	if (shell->screenshot_viewer != NULL) {
+		gs_screenshot_viewer_close (GS_SCREENSHOT_VIEWER (shell->screenshot_viewer));
+		return;
+	}
+
 	/* nothing to do */
 	if (g_queue_is_empty (shell->back_entry_stack)) {
 		g_debug ("no back stack, showing overview");
@@ -1089,6 +1102,10 @@ window_keypress_handler (GtkEventControllerKey *key_controller,
                          GsShell               *shell)
 {
 	GdkModifierType modifiers = state & GDK_MODIFIER_MASK;
+
+	/* the screenshot viewer is over the search bar */
+	if (shell->screenshot_viewer != NULL)
+		return GDK_EVENT_PROPAGATE;
 
 	/* handle ctrl+f shortcut */
 	if ((modifiers == GDK_CONTROL_MASK && keyval == GDK_KEY_f) ||
@@ -3122,6 +3139,7 @@ gs_shell_class_init (GsShellClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsShell, details_header);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, details_leaflet);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, stack_loading);
+	gtk_widget_class_bind_template_child (widget_class, GsShell, overlay_viewer);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, stack_main);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, stack_sub);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, updates_paused_banner);
@@ -3224,6 +3242,64 @@ gs_shell_get_query_developer_verified_type (GsShell *self)
 	if (g_settings_get_boolean (self->settings, "show-only-verified-apps"))
 		return GS_APP_QUERY_DEVELOPER_VERIFIED_ONLY;
 	return GS_APP_QUERY_DEVELOPER_VERIFIED_ANY;
+}
+
+static void
+screenshot_viewer_closed_cb (GtkWidget *viewer,
+			     GsShell   *shell)
+{
+	if (viewer != shell->screenshot_viewer)
+		return;
+
+	shell->screenshot_viewer = NULL;
+	gtk_widget_set_can_focus (GTK_WIDGET (shell->stack_loading), TRUE);
+	gtk_widget_set_can_target (GTK_WIDGET (shell->stack_loading), TRUE);
+	gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (shell->search_bar), GTK_WIDGET (shell));
+	gtk_overlay_remove_overlay (shell->overlay_viewer, viewer);
+}
+
+/**
+ * gs_shell_show_screenshot_viewer:
+ * @shell: a #GsShell
+ * @viewer: a #GsScreenshotViewer
+ *
+ * Shows @viewer over the whole window, until it is closed. The pages below
+ * take no input meanwhile, and going back closes the viewer.
+ */
+void
+gs_shell_show_screenshot_viewer (GsShell   *shell,
+				 GtkWidget *viewer)
+{
+	g_return_if_fail (GS_IS_SHELL (shell));
+	g_return_if_fail (GS_IS_SCREENSHOT_VIEWER (viewer));
+
+	if (shell->screenshot_viewer != NULL)
+		screenshot_viewer_closed_cb (shell->screenshot_viewer, shell);
+
+	shell->screenshot_viewer = viewer;
+	gtk_overlay_add_overlay (shell->overlay_viewer, viewer);
+	g_signal_connect_object (viewer, "closed",
+				 G_CALLBACK (screenshot_viewer_closed_cb), shell, 0);
+
+	/* typing would search the page below */
+	gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (shell->search_bar), NULL);
+	gtk_widget_set_can_focus (GTK_WIDGET (shell->stack_loading), FALSE);
+	gtk_widget_set_can_target (GTK_WIDGET (shell->stack_loading), FALSE);
+}
+
+/**
+ * gs_shell_get_screenshot_viewer:
+ * @shell: a #GsShell
+ *
+ * Returns: (transfer none) (nullable): the screenshot viewer shown over the
+ *   window, if there is one
+ */
+GtkWidget *
+gs_shell_get_screenshot_viewer (GsShell *shell)
+{
+	g_return_val_if_fail (GS_IS_SHELL (shell), NULL);
+
+	return shell->screenshot_viewer;
 }
 
 #ifdef ENABLE_UI_TRACE

@@ -115,6 +115,7 @@ typedef struct {
 	gchar		*repository;  /* (nullable) */
 	gboolean	 repository_off;
 	gchar		**addons;  /* (nullable), the IDs of its addons */
+	gchar		**screenshots;  /* (nullable), the file:// URLs of its screenshots */
 	gchar		*version;  /* (nullable) */
 	gboolean	 offline;  /* its update is installed offline */
 	gboolean	 needs_reboot;  /* its update needs a reboot (GS_APP_QUIRK_NEEDS_REBOOT) */
@@ -176,6 +177,7 @@ catalog_entry_free (CatalogEntry *entry)
 	g_strfreev (entry->provides);
 	g_free (entry->repository);
 	g_strfreev (entry->addons);
+	g_strfreev (entry->screenshots);
 	g_free (entry->version);
 	g_free (entry);
 }
@@ -332,6 +334,34 @@ catalog_generate (GsPluginDummyCatalog *self,
 	}
 }
 
+/* Reads the screenshots of an app group as file:// URLs. A relative path is
+ * one from the directory of the flow file, GS_TEST_DUMMY_CATALOG_DIR, as
+ * run.sh hands over a copy of the catalogue */
+static gchar **
+catalog_get_screenshots (GKeyFile    *key_file,
+                         const gchar *group,
+                         const gchar *filename)
+{
+	g_auto(GStrv) paths = g_key_file_get_string_list (key_file, group, "screenshots", NULL, NULL);
+	g_autofree gchar *dir = NULL;
+	g_autoptr(GStrvBuilder) urls = NULL;
+
+	if (paths == NULL)
+		return NULL;
+
+	dir = (g_getenv ("GS_TEST_DUMMY_CATALOG_DIR") != NULL) ?
+		g_strdup (g_getenv ("GS_TEST_DUMMY_CATALOG_DIR")) : g_path_get_dirname (filename);
+	urls = g_strv_builder_new ();
+	for (guint i = 0; paths[i] != NULL; i++) {
+		g_autofree gchar *path = g_path_is_absolute (paths[i]) ?
+			g_strdup (paths[i]) : g_build_filename (dir, paths[i], NULL);
+		g_autoptr(GFile) file = g_file_new_for_path (path);
+
+		g_strv_builder_take (urls, g_file_get_uri (file));
+	}
+	return g_strv_builder_end (urls);
+}
+
 static gboolean
 catalog_load (GsPluginDummyCatalog  *self,
               const gchar           *filename,
@@ -417,6 +447,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 		entry->provides = g_key_file_get_string_list (key_file, groups[i], "provides", NULL, NULL);
 		entry->repository = g_key_file_get_string (key_file, groups[i], "repository", NULL);
 		entry->addons = g_key_file_get_string_list (key_file, groups[i], "addons", NULL, NULL);
+		entry->screenshots = catalog_get_screenshots (key_file, groups[i], filename);
 		entry->version = g_key_file_get_string (key_file, groups[i], "version", NULL);
 		entry->offline = g_key_file_get_boolean (key_file, groups[i], "offline", NULL);
 		entry->needs_reboot = g_key_file_get_boolean (key_file, groups[i], "needs_reboot", NULL);
@@ -474,6 +505,34 @@ set_branch (GsPluginDummyCatalog *self,
 			   self->branch_when_installed : NULL);
 }
 
+/* Gives @app a screenshot for each file of its entry, as Flathub's
+ * catalogue does: a thumbnail at the size of the details page and the
+ * source image, here with no size, as metainfo files often have it */
+static void
+add_screenshots (GsApp        *app,
+                 CatalogEntry *entry)
+{
+	for (guint i = 0; entry->screenshots != NULL && entry->screenshots[i] != NULL; i++) {
+		g_autoptr(AsScreenshot) ss = as_screenshot_new ();
+		g_autoptr(AsImage) thumbnail = as_image_new ();
+		g_autoptr(AsImage) source = as_image_new ();
+		/* one word, so that a rule can name it */
+		g_autofree gchar *caption = g_strdup_printf ("%s-%u", entry->name, i + 1);
+
+		as_screenshot_set_kind (ss, (i == 0) ? AS_SCREENSHOT_KIND_DEFAULT : AS_SCREENSHOT_KIND_EXTRA);
+		as_screenshot_set_caption (ss, caption, NULL);
+		as_image_set_kind (thumbnail, AS_IMAGE_KIND_THUMBNAIL);
+		as_image_set_url (thumbnail, entry->screenshots[i]);
+		as_image_set_width (thumbnail, 624);
+		as_image_set_height (thumbnail, 351);
+		as_screenshot_add_image (ss, thumbnail);
+		as_image_set_kind (source, AS_IMAGE_KIND_SOURCE);
+		as_image_set_url (source, entry->screenshots[i]);
+		as_screenshot_add_image (ss, source);
+		gs_app_add_screenshot (app, ss);
+	}
+}
+
 /* Returns the plugin's object for the app, creating it when the cache has
  * none, as the Flatpak plugin does */
 static GsApp *
@@ -518,6 +577,7 @@ get_app (GsPluginDummyCatalog *self,
 	if (entry->featured)
 		gs_icon_set_width (icon, 128);
 	gs_app_add_icon (app, icon);
+	add_screenshots (app, entry);
 	if (entry->released_days_ago >= 0)
 		gs_app_set_release_date (app, (guint64) (g_get_real_time () / G_USEC_PER_SEC) -
 					 (guint64) entry->released_days_ago * 24 * 60 * 60);

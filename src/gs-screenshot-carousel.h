@@ -8,8 +8,13 @@
 
 #pragma once
 
+#include <adwaita.h>
 #include <appstream.h>
 #include <gtk/gtk.h>
+
+#ifdef ENABLE_UI_TRACE
+#include <json-glib/json-glib.h>
+#endif
 
 G_BEGIN_DECLS
 
@@ -23,5 +28,20 @@ void			 gs_screenshot_carousel_load_screenshots	(GsScreenshotCarousel *self,
 									 gboolean              is_online,
 									 GCancellable         *cancellable);
 gboolean		 gs_screenshot_carousel_get_has_screenshots	(GsScreenshotCarousel *self);
+guint			 gs_screenshot_carousel_get_page		(GsScreenshotCarousel *self);
+void			 gs_screenshot_carousel_set_page		(GsScreenshotCarousel *self,
+									 guint                 page);
+AsScreenshot		*gs_screenshot_carousel_get_screenshot		(GsScreenshotCarousel *self);
+GtkWidget		*gs_screenshot_carousel_get_image		(GsScreenshotCarousel *self);
+gboolean		 gs_screenshot_carousel_get_zoomed		(GsScreenshotCarousel *self);
+void			 gs_screenshot_carousel_navigate		(GsScreenshotCarousel   *self,
+									 AdwNavigationDirection  direction);
+
+#ifdef ENABLE_UI_TRACE
+void			 gs_screenshot_carousel_describe_ui		(GsScreenshotCarousel *self,
+									 JsonBuilder          *builder);
+gboolean		 gs_screenshot_carousel_click_ui		(GsScreenshotCarousel *self,
+									 const gchar          *button);
+#endif
 
 G_END_DECLS

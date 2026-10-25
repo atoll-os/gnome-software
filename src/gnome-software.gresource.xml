@@ -42,6 +42,7 @@
   <file preprocess="xml-stripblanks">gs-safety-context-dialog.ui</file>
   <file preprocess="xml-stripblanks">gs-screenshot-carousel.ui</file>
   <file preprocess="xml-stripblanks">gs-screenshot-image.ui</file>
+  <file preprocess="xml-stripblanks">gs-screenshot-viewer.ui</file>
   <file preprocess="xml-stripblanks">gs-search-page.ui</file>
   <file preprocess="xml-stripblanks">gs-shell.ui</file>
   <file preprocess="xml-stripblanks" alias="shortcuts-dialog.ui">gs-shortcuts-dialog.ui</file>

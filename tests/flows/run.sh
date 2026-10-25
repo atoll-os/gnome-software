@@ -132,9 +132,13 @@ run_one () {
 			return 0
 		}
 	else
-		# The catalogue is the part of the flow file from [catalog] on.
+		# The catalogue is the part of the flow file from [catalog] on;
+		# its files, such as screenshots, are named from the flow's
+		# directory.
 		sed -n '/^\[catalog\]/,$p' "$flow" >"$tmp/catalog.ini"
 		export GS_TEST_DUMMY_CATALOG=$tmp/catalog.ini
+		GS_TEST_DUMMY_CATALOG_DIR=$(dirname "$(readlink -f "$flow")")
+		export GS_TEST_DUMMY_CATALOG_DIR
 		export GNOME_SOFTWARE_PLUGINS_ALLOWLIST=appstream,dummy-catalog,generic-updates,hardcoded-blocklist,os-release,provenance,provenance-license
 	fi
 	export GS_UI_TRACE=$log/$name.jsonl GS_UI_SCRIPT=$flow

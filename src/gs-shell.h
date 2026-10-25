@@ -72,6 +72,9 @@ void		 gs_shell_show_category		(GsShell	*shell,
 						 GsCategory	*category);
 void		 gs_shell_show_search		(GsShell	*shell,
 						 const gchar	*search);
+void		 gs_shell_show_screenshot_viewer(GsShell	*shell,
+						 GtkWidget	*viewer);
+GtkWidget	*gs_shell_get_screenshot_viewer	(GsShell	*shell);
 void		 gs_shell_show_local_file	(GsShell	*shell,
 						 GFile		*file);
 void		 gs_shell_show_search_result	(GsShell	*shell,
