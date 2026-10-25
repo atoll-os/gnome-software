@@ -53,6 +53,9 @@ static const gchar unit_contents[] =
 	"Type=dbus\n"
 	"BusName=" APPLICATION_ID "\n"
 	"ExecStart=/usr/bin/flatpak run --command=gnome-software " APPLICATION_ID " --gapplication-service\n"
+	/* flatpak run moves the app into a scope of its own, which stopping
+	 * the unit leaves running */
+	"ExecStop=/usr/bin/flatpak kill " APPLICATION_ID "\n"
 	"Restart=on-failure\n"
 	"RestartForceExitStatus=42\n"
 	"Slice=app.slice\n";
@@ -435,6 +438,36 @@ gs_background_service_take_over (GtkWidget *parent)
 					     take_over_cb, g_object_ref (parent));
 }
 
+/* Rewrites the files an earlier version of this Software installed when
+ * they differ from the current ones, which the next start of the unit
+ * then uses. */
+static void
+update_installed_files (GDBusConnection *connection)
+{
+	g_autofree gchar *unit_path = get_unit_path ();
+	g_autofree gchar *autostart_path = get_autostart_path ();
+	g_autofree gchar *unit = NULL;
+	g_autofree gchar *autostart = NULL;
+	gboolean changed = FALSE;
+	g_autoptr(GError) local_error = NULL;
+
+	if (g_file_get_contents (unit_path, &unit, NULL, NULL) &&
+	    g_strcmp0 (unit, unit_contents) != 0) {
+		if (!write_file (unit_path, unit_contents, &local_error)) {
+			g_warning ("Failed to update %s: %s", unit_path, local_error->message);
+			return;
+		}
+		changed = TRUE;
+	}
+	if (g_file_get_contents (autostart_path, &autostart, NULL, NULL) &&
+	    g_strcmp0 (autostart, autostart_contents) != 0 &&
+	    write_file (autostart_path, autostart_contents, NULL))
+		changed = TRUE;
+
+	if (changed && !call_systemd (connection, "Reload", NULL, &local_error))
+		g_warning ("Failed to reload the units: %s", local_error->message);
+}
+
 static void
 redirect_name_appeared_cb (GDBusConnection *connection,
 			   const gchar     *name,
@@ -461,6 +494,8 @@ redirect_timeout_cb (gpointer user_data)
  * systemd, start the unit instead and wait until its service owns the name,
  * which also answers the activation.
  *
+ * Files installed by an earlier version are brought up to date first.
+ *
  * Returns: %TRUE if the unit was started and this process should exit
  */
 gboolean
@@ -472,13 +507,20 @@ gs_background_service_redirect_activation (void)
 	guint watch_id, timeout_id;
 
 	if (!gs_background_service_is_supported () ||
-	    !gs_background_service_is_installed () ||
-	    g_getenv ("INVOCATION_ID") != NULL)
+	    !gs_background_service_is_installed ())
 		return FALSE;
 
 	connection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &local_error);
-	if (connection == NULL ||
-	    !call_systemd (connection, "StartUnit",
+	if (connection == NULL) {
+		g_debug ("Running without the unit: %s", local_error->message);
+		return FALSE;
+	}
+
+	update_installed_files (connection);
+	if (g_getenv ("INVOCATION_ID") != NULL)
+		return FALSE;
+
+	if (!call_systemd (connection, "StartUnit",
 			   g_variant_new ("(ss)", UNIT_NAME, "replace"), &local_error)) {
 		g_debug ("Running without the unit: %s", local_error->message);
 		return FALSE;
