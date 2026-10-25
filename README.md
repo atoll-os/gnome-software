@@ -54,6 +54,40 @@ app that installs and removes software on your system. The changes compared
 with upstream are listed by `git log main..next`, and every commit explains
 what it does and why.
 
+### As a Flatpak, on any distribution
+
+This needs no change to the system and works on releases older than Fedora 45
+too, as the Flatpak brings its own GNOME 51 runtime:
+
+```
+flatpak install --user https://gnome-software-next-855abc.pages.gitlab.gnome.org/flatpak/org.gnome.Software.flatpakref
+```
+
+This adds the project's Flatpak repository (signed with the same key as the
+apt repository) and gets the GNOME 51 runtime from Flathub. New builds come
+with your normal Flatpak updates.
+
+On its first start, it asks whether it should run in the background in place
+of the Software of your system, which looks for updates after you log in and
+finds apps in Shell searches. If you agree, it writes
+`~/.config/systemd/user/gnome-software.service`, and on GNOME 48 and older
+`~/.config/autostart/org.gnome.Software.desktop` too, which start the Flatpak
+instead; nothing of the system is changed. "Run in the Background" in
+Preferences turns this off again.
+
+It is not sandboxed in any meaningful way: to manage your system, it reads the
+host's `/usr` and `/etc`, talks to the services that install software
+(Flatpak, fwupd, rpm-ostreed, dnf5daemon, PackageKit) and starts programs on
+the host. It has been tried on Fedora Silverblue 45 only; the system packages
+of Fedora Workstation (dnf5) and Debian or Ubuntu (PackageKit) are built in but
+untried there.
+
+To go back, turn off "Run in the Background" in Preferences, then:
+
+```
+flatpak uninstall --user org.gnome.Software
+```
+
 ### Fedora 45 Workstation
 
 This is barely tested: the fork is used on Silverblue. On Workstation, RPMs
