@@ -53,6 +53,9 @@ static const gchar unit_contents[] =
 	"Type=dbus\n"
 	"BusName=" APPLICATION_ID "\n"
 	"ExecStart=/usr/bin/flatpak run --command=gnome-software " APPLICATION_ID " --gapplication-service\n"
+	/* flatpak run moves the app into a scope of its own, which stopping
+	 * the unit leaves running */
+	"ExecStop=/usr/bin/flatpak kill " APPLICATION_ID "\n"
 	"Restart=on-failure\n"
 	"RestartForceExitStatus=42\n"
 	"Slice=app.slice\n";
@@ -433,6 +436,107 @@ gs_background_service_take_over (GtkWidget *parent)
 	token = g_app_launch_context_get_startup_notify_id (G_APP_LAUNCH_CONTEXT (context), NULL, NULL);
 	gs_background_service_install_async (connection, token, NULL,
 					     take_over_cb, g_object_ref (parent));
+}
+
+/* Rewrites the files an earlier version of this Software installed when
+ * they differ from the current ones, which the next start of the unit
+ * then uses. */
+static void
+update_installed_files (GDBusConnection *connection)
+{
+	g_autofree gchar *unit_path = get_unit_path ();
+	g_autofree gchar *autostart_path = get_autostart_path ();
+	g_autofree gchar *unit = NULL;
+	g_autofree gchar *autostart = NULL;
+	gboolean changed = FALSE;
+	g_autoptr(GError) local_error = NULL;
+
+	if (g_file_get_contents (unit_path, &unit, NULL, NULL) &&
+	    g_strcmp0 (unit, unit_contents) != 0) {
+		if (!write_file (unit_path, unit_contents, &local_error)) {
+			g_warning ("Failed to update %s: %s", unit_path, local_error->message);
+			return;
+		}
+		changed = TRUE;
+	}
+	if (g_file_get_contents (autostart_path, &autostart, NULL, NULL) &&
+	    g_strcmp0 (autostart, autostart_contents) != 0 &&
+	    write_file (autostart_path, autostart_contents, NULL))
+		changed = TRUE;
+
+	if (changed && !call_systemd (connection, "Reload", NULL, &local_error))
+		g_warning ("Failed to reload the units: %s", local_error->message);
+}
+
+static void
+redirect_name_appeared_cb (GDBusConnection *connection,
+			   const gchar     *name,
+			   const gchar     *name_owner,
+			   gpointer         user_data)
+{
+	g_main_loop_quit (user_data);
+}
+
+static gboolean
+redirect_timeout_cb (gpointer user_data)
+{
+	g_main_loop_quit (user_data);
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * gs_background_service_redirect_activation:
+ *
+ * Exported by Flatpak, the D-Bus service file of the app loses
+ * SystemdService=, so D-Bus activation starts the service by itself, beside
+ * the user unit. It then owns the name, and the unit fails to start until
+ * it quits. When the unit is installed and this service was not started by
+ * systemd, start the unit instead and wait until its service owns the name,
+ * which also answers the activation.
+ *
+ * Files installed by an earlier version are brought up to date first.
+ *
+ * Returns: %TRUE if the unit was started and this process should exit
+ */
+gboolean
+gs_background_service_redirect_activation (void)
+{
+	g_autoptr(GDBusConnection) connection = NULL;
+	g_autoptr(GMainLoop) loop = NULL;
+	g_autoptr(GError) local_error = NULL;
+	guint watch_id, timeout_id;
+
+	if (!gs_background_service_is_supported () ||
+	    !gs_background_service_is_installed ())
+		return FALSE;
+
+	connection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &local_error);
+	if (connection == NULL) {
+		g_debug ("Running without the unit: %s", local_error->message);
+		return FALSE;
+	}
+
+	update_installed_files (connection);
+	if (g_getenv ("INVOCATION_ID") != NULL)
+		return FALSE;
+
+	if (!call_systemd (connection, "StartUnit",
+			   g_variant_new ("(ss)", UNIT_NAME, "replace"), &local_error)) {
+		g_debug ("Running without the unit: %s", local_error->message);
+		return FALSE;
+	}
+
+	loop = g_main_loop_new (NULL, FALSE);
+	timeout_id = g_timeout_add_seconds (HANDOVER_TIMEOUT_SECONDS, redirect_timeout_cb, loop);
+	watch_id = g_bus_watch_name_on_connection (connection, APPLICATION_ID,
+						   G_BUS_NAME_WATCHER_FLAGS_NONE,
+						   redirect_name_appeared_cb, NULL,
+						   loop, NULL);
+	g_main_loop_run (loop);
+	g_bus_unwatch_name (watch_id);
+	g_clear_handle_id (&timeout_id, g_source_remove);
+
+	return TRUE;
 }
 
 /**

@@ -39,7 +39,7 @@
         "--talk-name=org.freedesktop.Flatpak",
         "--filesystem=xdg-config/systemd/user:create",
         "--filesystem=xdg-config/autostart:create",
-        "--filesystem=xdg-cache/gnome-software:ro"
+        "--filesystem=~/.cache/gnome-software:ro"
     ],
     "build-options": {
         "env": {

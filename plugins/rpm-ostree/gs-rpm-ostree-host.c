@@ -215,3 +215,62 @@ gs_rpm_ostree_host_read_rpm_file (const gchar   *filename,
 
 	return rpm_file;
 }
+
+/* The files of this app as the host sees them, where flatpak-spawn --host
+ * can run them, from the app-path of /.flatpak-info. */
+static gchar *
+get_host_app_path (GError **error)
+{
+	g_autoptr(GKeyFile) key_file = g_key_file_new ();
+
+	if (!g_key_file_load_from_file (key_file, "/.flatpak-info", G_KEY_FILE_NONE, error))
+		return NULL;
+	return g_key_file_get_string (key_file, "Instance", "app-path", error);
+}
+
+/* A D-Bus connection to the transaction rpm-ostreed listens for at
+ * @address. In a Flatpak, a socket in /run of the host cannot be reached,
+ * so connect through gnome-software-host-relay run on the host; the relay
+ * quits when the connection closes its pipes. */
+GDBusConnection *
+gs_rpm_ostree_host_connect_transaction (const gchar   *address,
+					GCancellable  *cancellable,
+					GError       **error)
+{
+	g_autofree gchar *app_path = NULL;
+	g_autofree gchar *relay = NULL;
+	g_autoptr(GSubprocess) subprocess = NULL;
+	g_autoptr(GIOStream) stream = NULL;
+	GDBusConnection *connection;
+
+	if (!gs_utils_is_sandboxed () || !g_str_has_prefix (address, "unix:path=") ||
+	    strchr (address, ',') != NULL)
+		return g_dbus_connection_new_for_address_sync (address,
+							       G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
+							       NULL, cancellable, error);
+
+	app_path = get_host_app_path (error);
+	if (app_path == NULL)
+		return NULL;
+	relay = g_build_filename (app_path, "libexec", "gnome-software-host-relay", NULL);
+	subprocess = g_subprocess_new (G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
+				       error,
+				       "flatpak-spawn", "--host", "--watch-bus",
+				       relay, address + strlen ("unix:path="), NULL);
+	if (subprocess == NULL)
+		return NULL;
+
+	stream = g_simple_io_stream_new (g_subprocess_get_stdout_pipe (subprocess),
+					 g_subprocess_get_stdin_pipe (subprocess));
+	connection = g_dbus_connection_new_sync (stream, NULL,
+						 G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
+						 NULL, cancellable, error);
+	if (connection == NULL) {
+		g_subprocess_force_exit (subprocess);
+		return NULL;
+	}
+	g_object_set_data_full (G_OBJECT (connection), "gs-host-relay",
+				g_steal_pointer (&subprocess), g_object_unref);
+
+	return connection;
+}

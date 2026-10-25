@@ -20,6 +20,14 @@ if get_option('rpm_ostree_libs')
   rpm_ostree_rpath = join_paths(rpm_ostree.get_variable('libdir'), 'rpm-ostree')
 else
   rpm_ostree_sources += [ 'gs-rpm-ostree-host.c' ]
+
+  # run on the host by the plugin in a Flatpak, so only the C library
+  executable(
+    'gnome-software-host-relay',
+    sources : 'gs-host-socket-relay.c',
+    install : true,
+    install_dir : get_option('libexecdir'),
+  )
 endif
 
 gs_plugin_rpm_ostree = shared_module(

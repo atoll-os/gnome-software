@@ -1667,6 +1667,12 @@ gs_application_handle_local_options (GApplication *app, GVariantDict *options)
 		return 0;
 	}
 
+	/* As a Flatpak started by D-Bus activation, let the user unit run the
+	 * service, so that it does not fail on a name owned outside it. */
+	if ((g_application_get_flags (app) & G_APPLICATION_IS_SERVICE) &&
+	    gs_background_service_redirect_activation ())
+		return 0;
+
 	/* As a Flatpak, until it runs in the background in place of the
 	 * Software of the system, that one owns the name: run beside it,
 	 * instead of only asking it to show its window. */
