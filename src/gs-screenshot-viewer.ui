@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="adwaita" version="1.0"/>
+  <template class="GsScreenshotViewer" parent="AdwDialog">
+    <property name="title" translatable="yes" comments="Translators: The title of the window showing the screenshots of an app enlarged, when a screenshot has no caption.">Screenshots</property>
+    <property name="child">
+      <object class="AdwToolbarView">
+        <child type="top">
+          <object class="AdwHeaderBar"/>
+        </child>
+        <property name="content">
+          <object class="GsScreenshotCarousel" id="carousel">
+            <property name="full-size">True</property>
+            <property name="vexpand">True</property>
+            <signal name="notify::page" handler="gs_screenshot_viewer_notify_page_cb" swapped="yes"/>
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+</interface>

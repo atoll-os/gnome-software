@@ -1,0 +1,56 @@
+# F50: click the screenshot the details page shows, which opens it large in
+# the screenshot viewer (fork issue #70). The viewer opens at that
+# screenshot, draws its source image rather than the thumbnail the page
+# shows, has the caption as its title and moves through all of them. Closing
+# it goes back to the page, which still shows the screenshot it showed.
+mark open
+details org.flows.Shots
+wait details.stack=ready
+wait details.carousel.width=624
+mark carousel-next
+click details.screenshot-next
+wait details.carousel.page=1
+sleep 500
+mark viewer
+click details.screenshot
+wait details.viewer.page=1
+wait details.viewer.width=1322
+sleep 300
+mark viewer-next
+click details.viewer-next
+wait details.viewer.page=2
+wait details.viewer.width=1322
+sleep 500
+mark viewer-back
+click details.viewer-previous
+wait details.viewer.page=1
+sleep 500
+click details.viewer-previous
+wait details.viewer.page=0
+wait details.viewer.width=1322
+sleep 300
+mark close
+click details.viewer-close
+wait dialog=false
+sleep 300
+quit
+
+[expect]
+eventually details.carousel.pages=3 @open
+never dialog=true @open
+never dialog=true @carousel-next
+eventually details.viewer.pages=3 @viewer
+eventually details.viewer.title=Shots-2 @viewer
+never details.viewer.page=0&details.viewer.visible=true @viewer
+never details.viewer.width=624 @viewer
+eventually details.viewer.title=Shots-3 @viewer-next
+never details.viewer.width=624 @viewer-next
+eventually details.viewer.title=Shots-1 @viewer-back
+never details.viewer.width=624 @viewer-back
+sequence details.carousel.page @close 1
+
+[catalog]
+
+[app org.flows.Shots]
+name=Shots
+screenshots=../../data/metainfo/ss-overview.png;../../data/metainfo/ss-details.png;../../data/metainfo/ss-updates.png

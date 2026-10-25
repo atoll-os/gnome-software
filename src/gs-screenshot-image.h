@@ -15,6 +15,10 @@
 
 #include "gnome-software-private.h"
 
+#ifdef ENABLE_UI_TRACE
+#include <json-glib/json-glib.h>
+#endif
+
 G_BEGIN_DECLS
 
 #define GS_TYPE_SCREENSHOT_IMAGE (gs_screenshot_image_get_type ())
@@ -37,8 +41,14 @@ void		 gs_screenshot_image_load_async		(GsScreenshotImage	*ssimg,
 							 GCancellable		*cancellable);
 void		 gs_screenshot_image_set_decode		(GsScreenshotImage	*ssimg,
 							 gboolean		 decode);
+AsScreenshot	*gs_screenshot_image_get_screenshot	(GsScreenshotImage	*ssimg);
 gboolean	 gs_screenshot_image_is_showing		(GsScreenshotImage	*ssimg);
 void		 gs_screenshot_image_set_description	(GsScreenshotImage	*ssimg,
 							 const gchar		*description);
+
+#ifdef ENABLE_UI_TRACE
+void		 gs_screenshot_image_describe_ui	(GsScreenshotImage	*ssimg,
+							 JsonBuilder		*builder);
+#endif
 
 G_END_DECLS

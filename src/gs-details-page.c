@@ -37,6 +37,7 @@
 #include "gs-origin-popover-row.h"
 #include "gs-progress-button.h"
 #include "gs-screenshot-carousel.h"
+#include "gs-screenshot-viewer.h"
 #include "gs-star-widget.h"
 #include "gs-summary-tile.h"
 #include "gs-review-histogram.h"
@@ -3904,6 +3905,19 @@ gs_details_page_click_addon_ui (GsDetailsPage *self,
 	return FALSE;
 }
 
+/* The screenshot viewer, while it is the dialog shown over the window */
+static GsScreenshotViewer *
+gs_details_page_get_viewer_ui (GsDetailsPage *self)
+{
+	GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (self));
+	AdwDialog *dialog;
+
+	if (!ADW_IS_APPLICATION_WINDOW (root))
+		return NULL;
+	dialog = adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (root));
+	return GS_IS_SCREENSHOT_VIEWER (dialog) ? GS_SCREENSHOT_VIEWER (dialog) : NULL;
+}
+
 /* Adds what the page shows to the object being built, for the UI trace of
  * the flow tests: the stack, the header buttons in the order they appear,
  * the progress, the jobs pending for the app and the rows of its addons */
@@ -3911,6 +3925,8 @@ void
 gs_details_page_describe_ui (GsDetailsPage *self,
                              JsonBuilder   *builder)
 {
+	GsScreenshotViewer *viewer;
+
 	json_builder_set_member_name (builder, "stack");
 	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_details)));
 	if (self->app != NULL && gs_app_handle_is_known (self->handle)) {
@@ -3946,6 +3962,22 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 	/* a screenshot shows its image */
 	json_builder_set_member_name (builder, "screenshot");
 	json_builder_add_boolean_value (builder, gs_ui_trace_screenshot_shown (self->screenshot_carousel));
+
+	json_builder_set_member_name (builder, "carousel");
+	json_builder_begin_object (builder);
+	gs_screenshot_carousel_describe_ui (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel), builder);
+	json_builder_end_object (builder);
+
+	/* the screenshot viewer opened from the page, if it is open */
+	json_builder_set_member_name (builder, "viewer");
+	viewer = gs_details_page_get_viewer_ui (self);
+	if (viewer != NULL) {
+		json_builder_begin_object (builder);
+		gs_screenshot_viewer_describe_ui (viewer, builder);
+		json_builder_end_object (builder);
+	} else {
+		json_builder_add_null_value (builder);
+	}
 
 	json_builder_set_member_name (builder, "buttons");
 	json_builder_begin_array (builder);
@@ -3987,6 +4019,22 @@ gs_details_page_click_ui (GsDetailsPage *self,
 		return gs_ui_trace_click (GTK_WIDGET (self->button_cancel));
 	if (g_strcmp0 (button, "open") == 0)
 		return gs_ui_trace_click (self->button_details_launch);
+
+	/* screenshot, screenshot-previous, screenshot-next: the screenshot
+	 * shown in the carousel, which opens the viewer, and its buttons */
+	if (g_strcmp0 (button, "screenshot") == 0)
+		return gs_screenshot_carousel_click_ui (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel), button);
+	if (g_str_has_prefix (button, "screenshot-"))
+		return gs_screenshot_carousel_click_ui (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel),
+							button + strlen ("screenshot-"));
+
+	/* viewer-previous, viewer-next, viewer-close: the buttons of the
+	 * screenshot viewer */
+	if (g_str_has_prefix (button, "viewer-")) {
+		GsScreenshotViewer *viewer = gs_details_page_get_viewer_ui (self);
+
+		return viewer != NULL && gs_screenshot_viewer_click_ui (viewer, button + strlen ("viewer-"));
+	}
 
 	/* source:ORIGIN[:SCOPE]: pick that source in the origin popover, as
 	 * clicking its row does */

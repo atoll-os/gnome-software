@@ -11,7 +11,7 @@
           <object class="GtkStackPage">
             <property name="name">carousel</property>
             <property name="child">
-              <object class="GtkBox">
+              <object class="GtkBox" id="box_carousel">
                 <property name="orientation">vertical</property>
                 <style>
                   <class name="frame"/>

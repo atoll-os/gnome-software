@@ -77,6 +77,7 @@ gnome_software_sources = [
   'gs-safety-context-dialog.c',
   'gs-screenshot-carousel.c',
   'gs-screenshot-image.c',
+  'gs-screenshot-viewer.c',
   'gs-search-page.c',
   'gs-shell.c',
   'gs-shell-search-provider.c',

@@ -92,6 +92,14 @@ gs_screenshot_image_set_error (GsScreenshotImage *ssimg, const gchar *message)
 	gs_screenshot_image_stop_spinner (ssimg);
 }
 
+/* Whether the image is shown as large as the space it is given, from the
+ * largest file there is, rather than at the size it was given */
+static gboolean
+gs_screenshot_image_is_full_size (GsScreenshotImage *ssimg)
+{
+	return ssimg->width == G_MAXUINT || ssimg->height == G_MAXUINT;
+}
+
 /* The texture is kept at the size it was downloaded at. This returns a
  * paintable of the requested size which draws it scaled to fit, so the
  * widget is as large as before and the scaling is done when rendering. */
@@ -104,7 +112,7 @@ gs_screenshot_image_fit_texture (GsScreenshotImage *ssimg,
 	float texture_height = (float) gdk_texture_get_height (texture);
 	float width, height, scale;
 
-	if (ssimg->width == G_MAXUINT || ssimg->height == G_MAXUINT)
+	if (gs_screenshot_image_is_full_size (ssimg))
 		return GDK_PAINTABLE (g_object_ref (texture));
 
 	width = (float) ssimg->width;
@@ -388,7 +396,7 @@ gs_screenshot_image_load_texture (GsScreenshotImage *ssimg,
 	data->filename = g_strdup (ssimg->filename);
 	if (bytes != NULL)
 		data->bytes = g_bytes_ref (bytes);
-	if (ssimg->width != G_MAXUINT && ssimg->height != G_MAXUINT) {
+	if (!gs_screenshot_image_is_full_size (ssimg)) {
 		data->max_width = ssimg->width * ssimg->scale;
 		data->max_height = ssimg->height * ssimg->scale;
 	}
@@ -522,14 +530,24 @@ void
 gs_screenshot_image_set_size (GsScreenshotImage *ssimg,
 			      guint width, guint height)
 {
+	GtkAlign align;
+
 	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
 	g_return_if_fail (width != 0);
 	g_return_if_fail (height != 0);
 
+	align = (width == G_MAXUINT || height == G_MAXUINT) ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER;
 	ssimg->width = width;
 	ssimg->height = height;
 	/* Reset the width request, thus the image shrinks when the window width is small */
 	gtk_widget_set_size_request (ssimg->stack, -1, (gint) height);
+
+	/* a full size image is scaled to the space it is given, also up when
+	 * there is no larger file */
+	gtk_widget_set_halign (ssimg->image1, align);
+	gtk_widget_set_valign (ssimg->image1, align);
+	gtk_widget_set_halign (ssimg->image2, align);
+	gtk_widget_set_valign (ssimg->image2, align);
 }
 
 static gchar *
@@ -591,14 +609,19 @@ gs_screenshot_image_get_url (GsScreenshotImage *ssimg)
 		GPtrArray *videos;
 		AsVideo *best_video = NULL;
 		gint64 best_size = G_MAXINT64;
-		gint64 wh = (gint64) ssimg->width * ssimg->scale * ssimg->height * ssimg->scale;
+		gint64 wh = 0;
+
+		/* a full size video is the largest one */
+		if (!gs_screenshot_image_is_full_size (ssimg))
+			wh = (gint64) ssimg->width * ssimg->scale * ssimg->height * ssimg->scale;
 
 		videos = as_screenshot_get_videos (ssimg->screenshot);
 		for (guint i = 0; videos != NULL && i < videos->len; i++) {
 			AsVideo *adept = g_ptr_array_index (videos, i);
+			gint64 area = (gint64) as_video_get_width (adept) * as_video_get_height (adept);
 			gint64 tmp;
 
-			tmp = ABS (wh - (gint64) (as_video_get_width (adept) * as_video_get_height (adept)));
+			tmp = (wh > 0) ? ABS (wh - area) : G_MAXINT64 - area;
 			if (tmp < best_size) {
 				best_size = tmp;
 				best_video = adept;
@@ -609,6 +632,31 @@ gs_screenshot_image_get_url (GsScreenshotImage *ssimg)
 
 		if (best_video)
 			url = as_video_get_url (best_video);
+	} else if (as_screenshot_get_media_kind (ssimg->screenshot) == AS_SCREENSHOT_MEDIA_KIND_IMAGE &&
+		   gs_screenshot_image_is_full_size (ssimg)) {
+		GPtrArray *images = as_screenshot_get_images (ssimg->screenshot);
+		AsImage *im = NULL;
+		guint64 best_area = 0;
+
+		/* the source image, which often has no size given, else the
+		 * largest thumbnail; asking appstream for the one closest to
+		 * G_MAXUINT×G_MAXUINT overflows its sum and gives the smallest */
+		for (guint i = 0; images != NULL && i < images->len; i++) {
+			AsImage *adept = g_ptr_array_index (images, i);
+			guint64 area = (guint64) as_image_get_width (adept) * as_image_get_height (adept);
+
+			if (as_image_get_kind (adept) == AS_IMAGE_KIND_SOURCE) {
+				im = adept;
+				break;
+			}
+			if (im == NULL || area > best_area) {
+				im = adept;
+				best_area = area;
+			}
+		}
+
+		if (im)
+			url = as_image_get_url (im);
 	} else if (as_screenshot_get_media_kind (ssimg->screenshot) == AS_SCREENSHOT_MEDIA_KIND_IMAGE) {
 		AsImage *im;
 
@@ -706,7 +754,7 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 	}
 
 	basename = gs_screenshot_get_cachefn_for_url (url);
-	if (ssimg->width == G_MAXUINT || ssimg->height == G_MAXUINT) {
+	if (gs_screenshot_image_is_full_size (ssimg)) {
 		sizedir = g_strdup ("unknown");
 	} else {
 		sizedir = g_strdup_printf ("%ux%u", ssimg->width * ssimg->scale, ssimg->height * ssimg->scale);
@@ -857,11 +905,40 @@ gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
 	}
 }
 
+AsScreenshot *
+gs_screenshot_image_get_screenshot (GsScreenshotImage *ssimg)
+{
+	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), NULL);
+
+	return ssimg->screenshot;
+}
+
 gboolean
 gs_screenshot_image_is_showing (GsScreenshotImage *ssimg)
 {
 	return ssimg->showing_image;
 }
+
+#ifdef ENABLE_UI_TRACE
+/* Adds whether the screenshot shows its image, and the width of the image
+ * drawn, for the UI trace of the flow tests: a full size one is drawn as
+ * large as its file, any other one at the size it was given */
+void
+gs_screenshot_image_describe_ui (GsScreenshotImage *ssimg,
+				 JsonBuilder       *builder)
+{
+	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+	GdkPaintable *paintable = NULL;
+
+	if (GTK_IS_PICTURE (child))
+		paintable = gtk_picture_get_paintable (GTK_PICTURE (child));
+
+	json_builder_set_member_name (builder, "shown");
+	json_builder_add_boolean_value (builder, ssimg->showing_image);
+	json_builder_set_member_name (builder, "width");
+	json_builder_add_int_value (builder, (paintable != NULL) ? gdk_paintable_get_intrinsic_width (paintable) : 0);
+}
+#endif  /* ENABLE_UI_TRACE */
 
 void
 gs_screenshot_image_set_description (GsScreenshotImage *ssimg,
@@ -953,16 +1030,22 @@ gs_screenshot_image_class_init (GsScreenshotImageClass *klass)
 	/**
 	 * GsScreenshotImage::clicked:
 	 *
-	 * Emitted when the screenshot is clicked.
+	 * Emitted when the screenshot is clicked, or activated with the
+	 * keyboard while it has the focus.
 	 *
 	 * Since: 43
 	 */
 	signals [SIGNAL_CLICKED] =
 		g_signal_new ("clicked",
-			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST,
+			      G_TYPE_FROM_CLASS (object_class), G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
 			      0,
 			      NULL, NULL, g_cclosure_marshal_VOID__VOID,
 			      G_TYPE_NONE, 0);
+
+	gtk_widget_class_add_binding_signal (widget_class, GDK_KEY_Return, 0, "clicked", NULL);
+	gtk_widget_class_add_binding_signal (widget_class, GDK_KEY_KP_Enter, 0, "clicked", NULL);
+	gtk_widget_class_add_binding_signal (widget_class, GDK_KEY_space, 0, "clicked", NULL);
+	gtk_widget_class_add_binding_signal (widget_class, GDK_KEY_KP_Space, 0, "clicked", NULL);
 }
 
 GtkWidget *
