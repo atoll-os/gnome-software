@@ -735,6 +735,23 @@ launch_app_info (GAppInfo *appinfo,
 	display = gdk_display_get_default ();
 	context = G_APP_LAUNCH_CONTEXT (gdk_display_get_app_launch_context (display));
 
+	/* apps of the host cannot be started from the Flatpak sandbox, so
+	 * let the host start them from the same .desktop file */
+	if (gs_utils_is_sandboxed () && G_IS_DESKTOP_APP_INFO (appinfo)) {
+		const gchar *filename = g_desktop_app_info_get_filename (G_DESKTOP_APP_INFO (appinfo));
+		g_autofree gchar *host_filename = NULL;
+		g_autofree gchar *token = NULL;
+
+		if (filename != NULL)
+			host_filename = gs_utils_get_host_path (filename);
+		if (host_filename != NULL) {
+			const gchar *argv[] = { "gio", "launch", host_filename, NULL };
+
+			token = g_app_launch_context_get_startup_notify_id (context, appinfo, NULL);
+			return gs_utils_spawn_on_host (argv, token, error);
+		}
+	}
+
 	return g_app_info_launch (appinfo, NULL, context, error);
 }
 
@@ -942,6 +959,11 @@ launch_filtered_thread (GTask *task,
 		for (guint i = 0; dirs[i] && appinfo == NULL; i++) {
 			appinfo = check_directory_for_desktop_file (plugin, data->app, data->cb, data->cb_user_data, desktop_id, dirs[i]);
 		}
+	}
+
+	if (appinfo == NULL && gs_utils_is_sandboxed ()) {
+		/* Last, the system apps of the host when in a Flatpak sandbox */
+		appinfo = check_directory_for_desktop_file (plugin, data->app, data->cb, data->cb_user_data, desktop_id, gs_utils_get_host_datadir ());
 	}
 
 	if (appinfo == NULL) {

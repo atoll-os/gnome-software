@@ -167,10 +167,93 @@ apt repository:
   interruptible: false
   script:
     - apt-get update -qq
-    - apt-get install --no-install-recommends -qq -y apt-utils gnupg xz-utils
+    - apt-get install --no-install-recommends -qq -y apt-utils gnupg xz-utils ca-certificates curl ostree
     - echo "$APT_SIGNING_KEY_B64" | base64 -d > "$CI_BUILDS_DIR/apt-signing-key.asc"
     - APT_SIGNING_KEY="$CI_BUILDS_DIR/apt-signing-key.asc" .gitlab-ci/build-apt-repo.sh _debs public "$CI_PAGES_URL"
+    # the deployment replaces the whole site: keep the Flatpak repository,
+    # with its static deltas, signed with the same key
+    - apt-get install --no-install-recommends -qq -y flatpak
+    - FLATPAK_SIGNING_KEY="$CI_BUILDS_DIR/apt-signing-key.asc" .gitlab-ci/publish-flatpak-repo.sh - public "$CI_PAGES_URL"
     - rm "$CI_BUILDS_DIR/apt-signing-key.asc"
+    - .gitlab-ci/build-pages-index.sh public "$CI_PAGES_URL"
+  pages: true
+  artifacts:
+    paths:
+      - "public"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "next" && $APT_SIGNING_KEY_B64
+      when: manual
+      allow_failure: true
+
+# Software as a Flatpak from build-aux/org.gnome.Software.json, unsigned,
+# for the "flatpak repository" job (see build-flatpak-repo.sh). Manual, as
+# it builds flatpak, ostree and fwupd too: run it only for a commit to
+# publish.
+flatpak repository build:
+  extends: .submodule_workaround
+  image: "quay.io/gnome_infrastructure/gnome-runtime-images:gnome-51"
+  stage: build
+  tags:
+    - flatpak
+  needs: []
+  variables:
+    # flatpak-builder's output is long enough without debug messages
+    G_MESSAGES_DEBUG: ""
+  script:
+    - FLATPAK_BUILDER_STATE="$CI_PROJECT_DIR/.flatpak-builder" .gitlab-ci/build-flatpak-repo.sh _flatpak_repo x86_64
+    - tar -cf flatpak-repo.tar _flatpak_repo
+  rules:
+    - if: $CI_COMMIT_BRANCH == "next" && $FLATPAK_REPO_TAR_URL == null
+      when: manual
+      allow_failure: true
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - "flatpak-repo.tar"
+
+# In place of "flatpak repository build" in a pipeline run with
+# FLATPAK_REPO_TAR_URL: the same tarball, built elsewhere (gsn-tools'
+# flatpak/publish-local.sh --tarball) and uploaded, so that the shared
+# runners only sign and publish it.
+flatpak repository upload:
+  image: "debian:testing"
+  stage: build
+  needs: []
+  script:
+    - apt-get update -qq
+    - apt-get install --no-install-recommends -qq -y ca-certificates curl
+    - curl -fsSL -o flatpak-repo.tar "$FLATPAK_REPO_TAR_URL"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "next" && $FLATPAK_REPO_TAR_URL
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - "flatpak-repo.tar"
+
+# The Flatpak repository with the build of "flatpak repository build", signed
+# and published on the project's GitLab Pages next to the apt repository
+# (see publish-flatpak-repo.sh); manual, like "apt repository". It is signed
+# with the key of the apt repository, APT_SIGNING_KEY_B64, so the whole site
+# has one key.
+flatpak repository:
+  image: "debian:testing"
+  stage: pages
+  needs:
+    - job: 'flatpak repository build'
+      optional: true
+    - job: 'flatpak repository upload'
+      optional: true
+  interruptible: false
+  script:
+    - apt-get update -qq
+    - apt-get install --no-install-recommends -qq -y gnupg ca-certificates curl ostree flatpak
+    - tar -xf flatpak-repo.tar
+    - echo "$APT_SIGNING_KEY_B64" | base64 -d > "$CI_BUILDS_DIR/signing-key.asc"
+    - FLATPAK_SIGNING_KEY="$CI_BUILDS_DIR/signing-key.asc" .gitlab-ci/publish-flatpak-repo.sh _flatpak_repo public "$CI_PAGES_URL"
+    - rm "$CI_BUILDS_DIR/signing-key.asc"
+    # the deployment replaces the whole site: keep the apt repository
+    - .gitlab-ci/mirror-pages.sh "$CI_PAGES_URL" public apt
+    - .gitlab-ci/build-pages-index.sh public "$CI_PAGES_URL"
   pages: true
   artifacts:
     paths:

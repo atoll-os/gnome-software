@@ -38,6 +38,7 @@ gnome_software_sources = [
   'gs-app-row.c',
   'gs-app-tile.c',
   'gs-app-translation-dialog.c',
+  'gs-background-service.c',
   'gs-basic-auth-dialog.c',
   'gs-category-page.c',
   'gs-category-tile.c',

@@ -158,5 +158,20 @@ gint		 gs_utils_compare_versions	(const gchar		*ver1,
 						 const gchar		*ver2);
 GsAppList	*gs_utils_filter_apps_for_plugin(GsAppList		*list,
 						 GsPlugin		*plugin);
+gboolean	 gs_utils_is_sandboxed		(void);
+const gchar	*gs_utils_get_host_datadir	(void);
+gboolean	 gs_utils_host_has_system_service
+						(const gchar		*bus_name);
+gchar		*gs_utils_run_on_host_sync	(const gchar * const	*argv,
+						 GCancellable		*cancellable,
+						 GError			**error);
+gchar		*gs_utils_get_host_path		(const gchar		*path);
+gboolean	 gs_utils_spawn_on_host		(const gchar * const	*argv,
+						 const gchar		*activation_token,
+						 GError			**error);
+gchar		*gs_utils_stage_file_for_host	(const gchar		*path,
+						 gchar			**out_stage_dir,
+						 GError			**error);
+void		 gs_utils_remove_stage_dir	(gpointer		 stage_dir);
 
 G_END_DECLS

@@ -1,0 +1,217 @@
+/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
+ * vi:set noexpandtab tabstop=8 shiftwidth=8:
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+/* Reading the package databases of the host with its own rpm and rpm-ostree,
+ * for a build of the plugin without librpm and librpm-ostree, as the one in
+ * the Flatpak of gnome-software. Like ptyxis-agent, the work that needs the
+ * host is done on the host: copies of the libraries in the Flatpak would
+ * have to match the versions of the databases on every host, and building
+ * rpm-ostree needs its whole Rust toolchain. */
+
+#include <config.h>
+
+#include <gnome-software.h>
+
+#include "gs-rpm-ostree-host.h"
+
+void
+gs_rpm_ostree_host_package_free (GsRpmOstreeHostPackage *package)
+{
+	g_free (package->name);
+	g_free (package->evr);
+	g_free (package->nevra);
+	g_free (package);
+}
+
+void
+gs_rpm_ostree_host_rpm_file_free (GsRpmOstreeHostRpmFile *rpm_file)
+{
+	g_free (rpm_file->name);
+	g_free (rpm_file->summary);
+	g_free (rpm_file->description);
+	g_free (rpm_file->nevra);
+	g_free (rpm_file->evr);
+	g_free (rpm_file->license);
+	g_free (rpm_file);
+}
+
+/* Splits name-[epoch:]version-release.arch, as rpm-ostree prints packages.
+ * Returns %NULL if @nevra has not that form. */
+GsRpmOstreeHostPackage *
+gs_rpm_ostree_host_package_new_from_nevra (const gchar *nevra)
+{
+	g_autoptr(GsRpmOstreeHostPackage) package = NULL;
+	const gchar *arch;
+	const gchar *release;
+	const gchar *version;
+
+	arch = strrchr (nevra, '.');
+	if (arch == NULL || arch == nevra)
+		return NULL;
+
+	/* the release and the version are the last two parts before the
+	 * architecture split by '-'; the name may contain '-' too */
+	release = g_strrstr_len (nevra, arch - nevra, "-");
+	if (release == NULL || release == nevra)
+		return NULL;
+	version = g_strrstr_len (nevra, release - nevra, "-");
+	if (version == NULL || version == nevra)
+		return NULL;
+
+	package = g_new0 (GsRpmOstreeHostPackage, 1);
+	package->name = g_strndup (nevra, version - nevra);
+	package->evr = g_strndup (version + 1, arch - version - 1);
+	package->nevra = g_strdup (nevra);
+
+	return g_steal_pointer (&package);
+}
+
+/* Parses the output of `rpm-ostree db list`: a line with the commit, then
+ * one package per line, indented by a space. */
+GPtrArray *
+gs_rpm_ostree_host_parse_package_list (const gchar *output)
+{
+	g_autoptr(GPtrArray) packages = g_ptr_array_new_with_free_func ((GDestroyNotify) gs_rpm_ostree_host_package_free);
+	g_auto(GStrv) lines = g_strsplit (output, "\n", -1);
+
+	for (gsize i = 0; lines[i] != NULL; i++) {
+		GsRpmOstreeHostPackage *package;
+
+		if (lines[i][0] != ' ')
+			continue;
+		package = gs_rpm_ostree_host_package_new_from_nevra (g_strstrip (lines[i]));
+		if (package != NULL)
+			g_ptr_array_add (packages, package);
+		else
+			g_debug ("Ignoring package '%s' of rpm-ostree db list", lines[i]);
+	}
+
+	return g_steal_pointer (&packages);
+}
+
+/* Parses lines of the file, its package name and NEVRA, split by tabs, with
+ * empty fields for a file no package owns. */
+GHashTable *
+gs_rpm_ostree_host_parse_file_owners (const gchar *output)
+{
+	g_autoptr(GHashTable) owners = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+							       (GDestroyNotify) gs_rpm_ostree_host_package_free);
+	g_auto(GStrv) lines = g_strsplit (output, "\n", -1);
+
+	for (gsize i = 0; lines[i] != NULL; i++) {
+		g_auto(GStrv) fields = g_strsplit (lines[i], "\t", 3);
+		GsRpmOstreeHostPackage *package;
+
+		if (g_strv_length (fields) != 3 || *fields[1] == '\0' || *fields[2] == '\0')
+			continue;
+
+		package = g_new0 (GsRpmOstreeHostPackage, 1);
+		package->name = g_strdup (fields[1]);
+		package->nevra = g_strdup (fields[2]);
+		g_hash_table_replace (owners, g_strdup (fields[0]), package);
+	}
+
+	return g_steal_pointer (&owners);
+}
+
+/* The query format of gs_rpm_ostree_host_read_rpm_file(): one field per
+ * line, the description, which can have several lines, last */
+#define RPM_FILE_QUERY_FORMAT \
+	"%{NAME}\\n%{SUMMARY}\\n%{NEVRA}\\n%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n%{SIZE}\\n%{LICENSE}\\n%{DESCRIPTION}"
+
+GsRpmOstreeHostRpmFile *
+gs_rpm_ostree_host_parse_rpm_file (const gchar *output)
+{
+	g_autoptr(GsRpmOstreeHostRpmFile) rpm_file = NULL;
+	g_auto(GStrv) fields = g_strsplit (output, "\n", 7);
+
+	if (g_strv_length (fields) != 7 || *fields[0] == '\0')
+		return NULL;
+
+	rpm_file = g_new0 (GsRpmOstreeHostRpmFile, 1);
+	rpm_file->name = g_strdup (fields[0]);
+	rpm_file->summary = g_strdup (fields[1]);
+	rpm_file->nevra = g_strdup (fields[2]);
+	rpm_file->evr = g_strdup (fields[3]);
+	rpm_file->size = g_ascii_strtoull (fields[4], NULL, 10);
+	rpm_file->license = g_strdup (fields[5]);
+	rpm_file->description = g_strdup (fields[6]);
+
+	return g_steal_pointer (&rpm_file);
+}
+
+/* The packages of the deployment with the ostree commit @checksum.
+ * Returns: (element-type GsRpmOstreeHostPackage) */
+GPtrArray *
+gs_rpm_ostree_host_list_packages (const gchar   *checksum,
+				  GCancellable  *cancellable,
+				  GError       **error)
+{
+	const gchar *argv[] = { "rpm-ostree", "db", "list", checksum, NULL };
+	g_autofree gchar *output = NULL;
+
+	output = gs_utils_run_on_host_sync (argv, cancellable, error);
+	if (output == NULL)
+		return NULL;
+
+	return gs_rpm_ostree_host_parse_package_list (output);
+}
+
+/* The packages owning @filenames, paths of the host, from the rpm database of
+ * the booted deployment, all in one call: starting a process on the host
+ * through flatpak-spawn costs more than the query. A file several packages
+ * own gets the first of them, as librpm's iterator gives it.
+ * Returns: (element-type utf8 GsRpmOstreeHostPackage): only the files with
+ *    an owner */
+GHashTable *
+gs_rpm_ostree_host_find_file_owners (GPtrArray     *filenames,
+				     GCancellable  *cancellable,
+				     GError       **error)
+{
+	g_autoptr(GPtrArray) argv = g_ptr_array_new ();
+	g_autofree gchar *output = NULL;
+
+	g_ptr_array_add (argv, (gpointer) "sh");
+	g_ptr_array_add (argv, (gpointer) "-c");
+	g_ptr_array_add (argv, (gpointer)
+			 "for f; do "
+			 "o=$(rpm -qf --qf '%{NAME}\\t%{NEVRA}\\n' -- \"$f\" 2>/dev/null | head -n 1); "
+			 "printf '%s\\t%s\\n' \"$f\" \"$o\"; "
+			 "done");
+	g_ptr_array_add (argv, (gpointer) "sh");
+	for (guint i = 0; i < filenames->len; i++)
+		g_ptr_array_add (argv, g_ptr_array_index (filenames, i));
+	g_ptr_array_add (argv, NULL);
+
+	output = gs_utils_run_on_host_sync ((const gchar * const *) argv->pdata, cancellable, error);
+	if (output == NULL)
+		return NULL;
+
+	return gs_rpm_ostree_host_parse_file_owners (output);
+}
+
+/* The header of the .rpm file at @filename, a path of the host, without
+ * checking its signature, as the library build does. */
+GsRpmOstreeHostRpmFile *
+gs_rpm_ostree_host_read_rpm_file (const gchar   *filename,
+				  GCancellable  *cancellable,
+				  GError       **error)
+{
+	const gchar *argv[] = { "rpm", "-qp", "--nosignature", "--qf", RPM_FILE_QUERY_FORMAT, "--", filename, NULL };
+	g_autofree gchar *output = NULL;
+	GsRpmOstreeHostRpmFile *rpm_file;
+
+	output = gs_utils_run_on_host_sync (argv, cancellable, error);
+	if (output == NULL)
+		return NULL;
+
+	rpm_file = gs_rpm_ostree_host_parse_rpm_file (output);
+	if (rpm_file == NULL)
+		g_set_error (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_FAILED,
+			     "Reading %s failed", filename);
+
+	return rpm_file;
+}

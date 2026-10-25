@@ -76,6 +76,17 @@ gs_external_appstream_utils_get_system_dir (void)
 	return APPSTREAM_SYSTEM_DIR;
 }
 
+/* Installing system-wide runs a helper of this Software as root with pkexec,
+ * which in a Flatpak is neither on the host nor safe to run as root from an
+ * installation the user can write to. The setting is shared with the
+ * Software of the system, so ignore it there. */
+gboolean
+gs_external_appstream_utils_is_system_wide (GSettings *settings)
+{
+	return !gs_utils_is_sandboxed () &&
+	       g_settings_get_boolean (settings, "external-appstream-system-wide");
+}
+
 static gboolean
 gs_external_appstream_check (GFile   *appstream_file,
                              guint64  cache_age_secs)
@@ -203,7 +214,7 @@ refresh_url_async (GSettings            *settings,
 	basename = g_strdup_printf ("%s-%s", hash, basename_url);
 
 	/* Are we downloading for a given cache kind, the user, or the system? */
-	system_wide = cache_kind == NULL && g_settings_get_boolean (settings, "external-appstream-system-wide");
+	system_wide = cache_kind == NULL && gs_external_appstream_utils_is_system_wide (settings);
 
 	/* Check cache file age. */
 	if (cache_kind != NULL) {

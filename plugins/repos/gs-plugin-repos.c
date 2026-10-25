@@ -64,7 +64,9 @@ gs_plugin_repos_init (GsPluginRepos *self)
 
 	/* for debugging and the tests */
 	self->reposdir = g_strdup (g_getenv ("GS_TEST_REPOS_DIR"));
-	if (self->reposdir == NULL)
+	if (self->reposdir == NULL && gs_utils_is_sandboxed ())
+		self->reposdir = g_strdup ("/run/host/etc/yum.repos.d");
+	else if (self->reposdir == NULL)
 		self->reposdir = g_strdup ("/etc/yum.repos.d");
 
 	/* plugin only makes sense if this exists at startup */

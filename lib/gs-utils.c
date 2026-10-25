@@ -539,6 +539,12 @@ gs_utils_get_desktop_app_info (const gchar *id)
 	/* try to get the standard app-id */
 	app_info = g_desktop_app_info_new (id);
 
+	/* in a Flatpak sandbox, the system apps are the ones of the host */
+	if (app_info == NULL && gs_utils_is_sandboxed ()) {
+		g_autofree gchar *filename = g_build_filename (gs_utils_get_host_datadir (), "applications", id, NULL);
+		app_info = g_desktop_app_info_new_from_filename (filename);
+	}
+
 	/* KDE is a special project because it believes /usr/share/applications
 	 * isn't KDE enough. For this reason we support falling back to the
 	 * "kde4-" prefixed ID to avoid educating various self-righteous
@@ -1707,4 +1713,307 @@ gs_utils_filter_apps_for_plugin (GsAppList *list,
 	}
 
 	return new_list;
+}
+
+/**
+ * gs_utils_is_sandboxed:
+ *
+ * Gets whether gnome-software runs in a Flatpak sandbox, in which case the
+ * system it manages is the host, seen under `/run/host`.
+ *
+ * Returns: %TRUE if running in a Flatpak sandbox
+ *
+ * Since: 51
+ **/
+gboolean
+gs_utils_is_sandboxed (void)
+{
+	static gsize sandboxed = 0;
+
+	if (g_once_init_enter (&sandboxed))
+		g_once_init_leave (&sandboxed, g_file_test ("/.flatpak-info", G_FILE_TEST_EXISTS) ? 2 : 1);
+
+	return sandboxed == 2;
+}
+
+/**
+ * gs_utils_get_host_datadir:
+ *
+ * Gets the data directory of the system gnome-software manages, which is
+ * `/usr/share` of the host also when running in a Flatpak sandbox.
+ *
+ * Returns: the directory, as it can be opened from here
+ *
+ * Since: 51
+ **/
+const gchar *
+gs_utils_get_host_datadir (void)
+{
+	return gs_utils_is_sandboxed () ? "/run/host/usr/share" : "/usr/share";
+}
+
+/**
+ * gs_utils_host_has_system_service:
+ * @bus_name: a well-known name on the system bus
+ *
+ * Gets whether the host can start a service with @bus_name on the system
+ * bus, from its D-Bus service file. Unlike asking the bus, this does not
+ * block, so plugins can use it when they are created to tell whether the
+ * daemon they talk to is there, as in a Flatpak sandbox, where one build
+ * of gnome-software runs on hosts with different package managers.
+ *
+ * Returns: %TRUE if the host has a service file for @bus_name
+ *
+ * Since: 51
+ **/
+gboolean
+gs_utils_host_has_system_service (const gchar *bus_name)
+{
+	g_autofree gchar *basename = NULL;
+	g_autofree gchar *filename = NULL;
+
+	g_return_val_if_fail (bus_name != NULL, FALSE);
+
+	basename = g_strconcat (bus_name, ".service", NULL);
+	filename = g_build_filename (gs_utils_get_host_datadir (), "dbus-1", "system-services", basename, NULL);
+
+	return g_file_test (filename, G_FILE_TEST_EXISTS);
+}
+
+/**
+ * gs_utils_run_on_host_sync:
+ * @argv: (array zero-terminated=1): the command and its arguments
+ * @cancellable: a #GCancellable, or %NULL
+ * @error: a #GError, or %NULL
+ *
+ * Runs a command on the host and waits for it, from a worker thread. In a
+ * Flatpak sandbox this is done with `flatpak-spawn --host`, so the app needs
+ * to be allowed to talk to `org.freedesktop.Flatpak`; this lets plugins use
+ * the tools of the host, which match its databases, instead of copies of
+ * their libraries.
+ *
+ * Returns: (transfer full): the standard output of the command, or %NULL
+ *    with @error set if it could not be run or exited with an error
+ *
+ * Since: 51
+ **/
+gchar *
+gs_utils_run_on_host_sync (const gchar * const  *argv,
+			   GCancellable         *cancellable,
+			   GError              **error)
+{
+	g_autoptr(GPtrArray) host_argv = g_ptr_array_new ();
+	g_autoptr(GSubprocess) subprocess = NULL;
+	g_autofree gchar *stdout_buf = NULL;
+	g_autofree gchar *stderr_buf = NULL;
+
+	g_return_val_if_fail (argv != NULL && argv[0] != NULL, NULL);
+
+	if (gs_utils_is_sandboxed ()) {
+		g_ptr_array_add (host_argv, (gpointer) "flatpak-spawn");
+		g_ptr_array_add (host_argv, (gpointer) "--host");
+		g_ptr_array_add (host_argv, (gpointer) "--watch-bus");
+	}
+	for (gsize i = 0; argv[i] != NULL; i++)
+		g_ptr_array_add (host_argv, (gpointer) argv[i]);
+	g_ptr_array_add (host_argv, NULL);
+
+	subprocess = g_subprocess_newv ((const gchar * const *) host_argv->pdata,
+					G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+					error);
+	if (subprocess == NULL)
+		return NULL;
+	if (!g_subprocess_communicate_utf8 (subprocess, NULL, cancellable, &stdout_buf, &stderr_buf, error))
+		return NULL;
+	if (!g_subprocess_get_if_exited (subprocess) ||
+	    g_subprocess_get_exit_status (subprocess) != 0) {
+		g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+			     "%s failed: %s", argv[0],
+			     stderr_buf != NULL ? g_strstrip (stderr_buf) : "");
+		return NULL;
+	}
+
+	return g_steal_pointer (&stdout_buf);
+}
+
+/**
+ * gs_utils_get_host_path:
+ * @path: an absolute path, as it can be opened from here
+ *
+ * Gets the path of a file as other processes of the session see it, for
+ * example to pass it to gnome-shell. In a Flatpak sandbox, files of the host
+ * are under `/run/host`, and files of the app and its runtime cannot be
+ * opened by the host at all.
+ *
+ * Returns: (transfer full) (nullable): the path on the host, or %NULL if the
+ *    host cannot open the file
+ *
+ * Since: 51
+ **/
+gchar *
+gs_utils_get_host_path (const gchar *path)
+{
+	g_return_val_if_fail (path != NULL, NULL);
+
+	if (!gs_utils_is_sandboxed ())
+		return g_strdup (path);
+
+	/* the exports of the Flatpak installations, see flatpak-run.c */
+	if (g_str_has_prefix (path, "/run/host/share/"))
+		return g_build_filename (g_getenv ("FLATPAK_SYSTEM_DIR") != NULL ? g_getenv ("FLATPAK_SYSTEM_DIR") : "/var/lib/flatpak",
+					 "exports", path + strlen ("/run/host"), NULL);
+	if (g_str_has_prefix (path, "/run/host/user-share/"))
+		return g_build_filename (g_get_home_dir (), ".local", "share", "flatpak", "exports", "share",
+					 path + strlen ("/run/host/user-share"), NULL);
+
+	if (g_str_has_prefix (path, "/run/host/"))
+		return g_strdup (path + strlen ("/run/host"));
+	if (g_str_has_prefix (path, "/app/") ||
+	    g_str_has_prefix (path, "/usr/") ||
+	    g_str_has_prefix (path, "/etc/"))
+		return NULL;
+
+	return g_strdup (path);
+}
+
+/**
+ * gs_utils_spawn_on_host:
+ * @argv: (array zero-terminated=1): the command and its arguments
+ * @activation_token: (nullable): an XDG activation token for the started
+ *    process, or %NULL
+ * @error: a #GError, or %NULL
+ *
+ * Starts a command on the host, without waiting for it to finish. In a
+ * Flatpak sandbox this is done with `flatpak-spawn --host`, so the app needs
+ * to be allowed to talk to `org.freedesktop.Flatpak`.
+ *
+ * Returns: %TRUE if the command was started
+ *
+ * Since: 51
+ **/
+gboolean
+gs_utils_spawn_on_host (const gchar * const  *argv,
+			const gchar          *activation_token,
+			GError              **error)
+{
+	g_autoptr(GPtrArray) host_argv = g_ptr_array_new_with_free_func (g_free);
+	g_auto(GStrv) envp = g_get_environ ();
+
+	g_return_val_if_fail (argv != NULL && argv[0] != NULL, FALSE);
+
+	if (gs_utils_is_sandboxed ()) {
+		g_ptr_array_add (host_argv, g_strdup ("flatpak-spawn"));
+		g_ptr_array_add (host_argv, g_strdup ("--host"));
+		if (activation_token != NULL) {
+			g_ptr_array_add (host_argv, g_strdup_printf ("--env=XDG_ACTIVATION_TOKEN=%s", activation_token));
+			g_ptr_array_add (host_argv, g_strdup_printf ("--env=DESKTOP_STARTUP_ID=%s", activation_token));
+		}
+	}
+	for (gsize i = 0; argv[i] != NULL; i++)
+		g_ptr_array_add (host_argv, g_strdup (argv[i]));
+	g_ptr_array_add (host_argv, NULL);
+
+	if (activation_token != NULL && !gs_utils_is_sandboxed ()) {
+		envp = g_environ_setenv (envp, "XDG_ACTIVATION_TOKEN", activation_token, TRUE);
+		envp = g_environ_setenv (envp, "DESKTOP_STARTUP_ID", activation_token, TRUE);
+	}
+
+	return g_spawn_async (NULL, (gchar **) host_argv->pdata, envp,
+			      G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, error);
+}
+
+/**
+ * gs_utils_stage_file_for_host:
+ * @path: an absolute path of a file, as it can be opened from here
+ * @out_stage_dir: (out) (optional) (nullable) (transfer full): where to store
+ *    the directory to remove with gs_utils_remove_stage_dir() when done
+ * @error: a #GError, or %NULL
+ *
+ * Gets a path of the file which the root daemons of the host (like dnf5daemon,
+ * PackageKit or rpm-ostreed) can read. The path of the host, as returned by
+ * gs_utils_get_host_path(), is used when possible. Files of the document
+ * portal (as passed to a Flatpak by an open request) and files only visible
+ * in the sandbox are copied into a new private directory under `/var/tmp`,
+ * which the Flatpak shares with the host, and @out_stage_dir is set to it.
+ * Outside of a sandbox the @path is returned as is.
+ *
+ * Returns: (transfer full): the path to give to the daemon, or %NULL on error
+ *
+ * Since: 51
+ **/
+gchar *
+gs_utils_stage_file_for_host (const gchar *path,
+			      gchar **out_stage_dir,
+			      GError **error)
+{
+	g_autofree gchar *host_path = NULL;
+	g_autofree gchar *stage_dir = NULL;
+	g_autofree gchar *staged_path = NULL;
+	g_autofree gchar *basename = NULL;
+	g_autofree gchar *contents = NULL;
+	g_autofree gchar *portal_prefix = NULL;
+	gsize length = 0;
+
+	g_return_val_if_fail (path != NULL, NULL);
+
+	if (out_stage_dir != NULL)
+		*out_stage_dir = NULL;
+
+	if (!gs_utils_is_sandboxed ())
+		return g_strdup (path);
+
+	host_path = gs_utils_get_host_path (path);
+	portal_prefix = g_strdup_printf ("%s/doc/", g_get_user_runtime_dir ());
+	if (host_path != NULL && !g_str_has_prefix (host_path, portal_prefix))
+		return g_steal_pointer (&host_path);
+
+	stage_dir = g_build_filename ("/var/tmp", "gnome-software-XXXXXX", NULL);
+	if (g_mkdtemp_full (stage_dir, 0700) == NULL) {
+		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+			     "Failed to create a directory in /var/tmp: %s", g_strerror (errno));
+		return NULL;
+	}
+
+	/* the name is kept, because the daemons derive the type from it */
+	basename = g_path_get_basename (path);
+	staged_path = g_build_filename (stage_dir, basename, NULL);
+	if (!g_file_get_contents (path, &contents, &length, error) ||
+	    !g_file_set_contents (staged_path, contents, length, error)) {
+		gs_utils_remove_stage_dir (g_steal_pointer (&stage_dir));
+		return NULL;
+	}
+
+	if (out_stage_dir != NULL)
+		*out_stage_dir = g_steal_pointer (&stage_dir);
+	else
+		gs_utils_remove_stage_dir (g_steal_pointer (&stage_dir));
+	return g_steal_pointer (&staged_path);
+}
+
+/**
+ * gs_utils_remove_stage_dir:
+ * @stage_dir: (nullable): a directory returned in @out_stage_dir by
+ *    gs_utils_stage_file_for_host()
+ *
+ * Removes the directory with the copied file and frees @stage_dir. It does nothing for %NULL, thus
+ * it can be used as a free function for a #GPtrArray.
+ *
+ * Since: 51
+ **/
+void
+gs_utils_remove_stage_dir (gpointer stage_dir)
+{
+	g_autoptr(GDir) dir = NULL;
+	const gchar *name;
+
+	if (stage_dir == NULL)
+		return;
+
+	dir = g_dir_open (stage_dir, 0, NULL);
+	while (dir != NULL && (name = g_dir_read_name (dir)) != NULL) {
+		g_autofree gchar *filename = g_build_filename (stage_dir, name, NULL);
+		g_unlink (filename);
+	}
+	g_rmdir (stage_dir);
+	g_free (stage_dir);
 }

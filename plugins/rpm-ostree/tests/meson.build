@@ -6,6 +6,7 @@ rpm_ostree_tests = {
   'rpm-ostree': {
     'source': [
       'rpm-ostree.c',
+      '../gs-rpm-ostree-host.c',
       '../gs-rpm-ostree-utils.c',
     ],
   },

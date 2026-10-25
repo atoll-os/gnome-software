@@ -492,7 +492,7 @@ gs_plugin_appstream_load_appstream (GsPluginAppstream  *self,
 #ifdef ENABLE_EXTERNAL_APPSTREAM
 		/* Ignore our own system-installed files when
 		   external-appstream-system-wide is FALSE */
-		if (!g_settings_get_boolean (self->settings, "external-appstream-system-wide") &&
+		if (!gs_external_appstream_utils_is_system_wide (self->settings) &&
 		    g_strcmp0 (path, gs_external_appstream_utils_get_system_dir ()) == 0 &&
 		    g_str_has_prefix (fn, EXTERNAL_APPSTREAM_PREFIX))
 			continue;
@@ -584,11 +584,12 @@ gs_plugin_appstream_build_silo (GsSiloWrapper *silo_wrapper,
 		/* Nothing to watch in the tests */
 		parent_appstream = g_ptr_array_new_with_free_func (g_free);
 	} else {
-		g_autoptr(GPtrArray) parent_desktop = g_ptr_array_new ();
+		g_autoptr(GPtrArray) parent_desktop = g_ptr_array_new_with_free_func (g_free);
+		const gchar *host_datadir = gs_utils_get_host_datadir ();
 
-		g_ptr_array_add (parent_desktop, (gpointer) DATADIR "/applications");
-		if (g_strcmp0 (DATADIR, "/usr/share") != 0)
-			g_ptr_array_add (parent_desktop, (gpointer) "/usr/share/applications");
+		g_ptr_array_add (parent_desktop, g_strdup (DATADIR "/applications"));
+		if (g_strcmp0 (DATADIR, host_datadir) != 0)
+			g_ptr_array_add (parent_desktop, g_build_filename (host_datadir, "applications", NULL));
 
 		/* add search paths */
 		parent_appstream = gs_appstream_get_appstream_data_dirs ();
@@ -596,10 +597,10 @@ gs_plugin_appstream_build_silo (GsSiloWrapper *silo_wrapper,
 
 		/* Add the normal system directories if the installation prefix
 		 * is different from normal — typically this happens when doing
-		 * development builds. It’s useful to still list the system apps
-		 * during development. */
-		if (g_strcmp0 (DATADIR, "/usr/share") != 0)
-			gs_add_appstream_metainfo_location (parent_appdata, "/usr/share");
+		 * development builds, or in a Flatpak, where they are the ones
+		 * of the host. It’s useful to still list the system apps then. */
+		if (g_strcmp0 (DATADIR, host_datadir) != 0)
+			gs_add_appstream_metainfo_location (parent_appdata, host_datadir);
 
 		/* import all files */
 		for (guint i = 0; i < parent_appstream->len; i++) {

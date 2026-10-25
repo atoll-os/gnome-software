@@ -2895,7 +2895,7 @@ gs_appstream_get_appstream_data_dirs (void)
 
 #ifdef ENABLE_EXTERNAL_APPSTREAM
 	/* check for the corresponding setting */
-	if (!g_settings_get_boolean (settings, "external-appstream-system-wide")) {
+	if (!gs_external_appstream_utils_is_system_wide (settings)) {
 		g_autofree gchar *user_catalog_path = NULL;
 		g_autofree gchar *user_catalog_old_path = NULL;
 
@@ -2932,10 +2932,10 @@ gs_appstream_get_appstream_data_dirs (void)
 
 	/* Add the normal system directories if the installation prefix
 	 * is different from normal — typically this happens when doing
-	 * development builds. It’s useful to still list the system apps
-	 * during development. */
-	if (g_strcmp0 (DATADIR, "/usr/share") != 0)
-		gs_add_appstream_catalog_location (appstream_data_dirs, "/usr/share");
+	 * development builds, or in a Flatpak, where they are the ones of
+	 * the host. It’s useful to still list the system apps then. */
+	if (g_strcmp0 (DATADIR, gs_utils_get_host_datadir ()) != 0)
+		gs_add_appstream_catalog_location (appstream_data_dirs, gs_utils_get_host_datadir ());
 	if (g_strcmp0 (LOCALSTATEDIR, "/var") != 0) {
 		gs_add_appstream_catalog_location (appstream_data_dirs, "/var/cache");
 		gs_add_appstream_catalog_location (appstream_data_dirs, "/var/lib");
@@ -3089,7 +3089,7 @@ gs_appstream_load_appstream_dir (XbBuilder *builder,
 	g_autoptr(GDir) dir = NULL;
 #ifdef ENABLE_EXTERNAL_APPSTREAM
 	g_autoptr(GSettings) settings = g_settings_new ("org.gnome.software");
-	gboolean external_appstream_system_wide = g_settings_get_boolean (settings, "external-appstream-system-wide");
+	gboolean external_appstream_system_wide = gs_external_appstream_utils_is_system_wide (settings);
 #endif
 
 	dir = g_dir_open (path, 0, NULL);

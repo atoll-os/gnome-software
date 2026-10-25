@@ -20,6 +20,7 @@
 
 #include "gs-dbus-helper.h"
 
+#include "gs-background-service.h"
 #include "gs-build-ident.h"
 #include "gs-common.h"
 #include "gs-debug.h"
@@ -223,6 +224,48 @@ gs_application_shutdown (GApplication *application)
 }
 
 static void
+background_service_response_cb (AdwAlertDialog *dialog,
+				const gchar    *response,
+				GsApplication  *app)
+{
+	g_settings_set_boolean (app->settings, "background-service-asked", TRUE);
+	if (g_strcmp0 (response, "background") == 0)
+		gs_background_service_take_over (GTK_WIDGET (app->shell));
+}
+
+/* Ask once whether Software installed as a Flatpak should run in the
+ * background in place of the Software of the system. */
+static void
+gs_application_ask_background_service (GsApplication *app)
+{
+	AdwDialog *dialog;
+
+	if (!gs_background_service_is_supported () ||
+	    gs_background_service_is_installed () ||
+	    g_settings_get_boolean (app->settings, "background-service-asked") ||
+	    !gtk_widget_get_visible (GTK_WIDGET (app->shell)))
+		return;
+
+	/* TRANSLATORS: Heading of a dialog shown once by Software installed as a Flatpak */
+	dialog = adw_alert_dialog_new (_("Run Software in the Background?"),
+				       _("The Software of the system starts with every login to check for updates and to "
+					 "find apps in searches. This Software can do that in its place. Nothing of the "
+					 "system is removed, and you can change this in Preferences."));
+	adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog),
+					/* TRANSLATORS: button to keep the Software of the system in the background */
+					"not-now", _("_Not Now"),
+					/* TRANSLATORS: button to run this Software in the background */
+					"background", _("_Run in Background"),
+					NULL);
+	adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "background",
+						  ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_default_response (ADW_ALERT_DIALOG (dialog), "background");
+	g_signal_connect (dialog, "response",
+			  G_CALLBACK (background_service_response_cb), app);
+	adw_dialog_present (dialog, GTK_WIDGET (app->shell));
+}
+
+static void
 gs_application_shell_loaded_cb (GsShell *shell, GsApplication *app)
 {
 	g_signal_handler_disconnect (app->shell, app->shell_loaded_handler_id);
@@ -231,6 +274,8 @@ gs_application_shell_loaded_cb (GsShell *shell, GsApplication *app)
 	/* Check if we need to restore the window after a restart */
 	if (gs_shell_get_and_clear_restore_after_restart (app->shell))
 		g_application_activate (G_APPLICATION (app));
+
+	gs_application_ask_background_service (app);
 }
 
 static gboolean
@@ -1301,6 +1346,66 @@ static void startup_cb (GObject      *source_object,
                         GAsyncResult *result,
                         gpointer      user_data);
 
+/* As a Flatpak, Software starts with an empty cache of its own, and would
+ * download every icon again which the Software of the system has already
+ * downloaded. Copy those once, beside the downloads of the first start;
+ * icons which are already there are kept. */
+static void
+seed_icon_cache_thread_cb (GTask        *task,
+			   gpointer      source_object,
+			   gpointer      task_data,
+			   GCancellable *cancellable)
+{
+	const gchar *host_cache_dir = g_getenv ("HOST_XDG_CACHE_HOME");
+	g_autofree gchar *host_icons_dir = NULL;
+	g_autofree gchar *icons_dir = g_build_filename (g_get_user_cache_dir (), "gnome-software", "icons", NULL);
+	g_autofree gchar *stamp = g_build_filename (g_get_user_cache_dir (), "gnome-software", "icons-seeded", NULL);
+	g_autoptr(GDir) dir = NULL;
+	const gchar *name;
+	guint n_copied = 0;
+
+	if (g_file_test (stamp, G_FILE_TEST_EXISTS))
+		return;
+
+	if (host_cache_dir != NULL && *host_cache_dir != '\0')
+		host_icons_dir = g_build_filename (host_cache_dir, "gnome-software", "icons", NULL);
+	else
+		host_icons_dir = g_build_filename (g_get_home_dir (), ".cache", "gnome-software", "icons", NULL);
+
+	dir = g_dir_open (host_icons_dir, 0, NULL);
+	if (dir != NULL && g_mkdir_with_parents (icons_dir, 0755) == 0) {
+		while ((name = g_dir_read_name (dir)) != NULL) {
+			g_autofree gchar *source_path = g_build_filename (host_icons_dir, name, NULL);
+			g_autofree gchar *dest_path = g_build_filename (icons_dir, name, NULL);
+			g_autoptr(GFile) source = g_file_new_for_path (source_path);
+			g_autoptr(GFile) dest = g_file_new_for_path (dest_path);
+
+			if (g_cancellable_is_cancelled (cancellable))
+				return;
+			/* without G_FILE_COPY_OVERWRITE, downloaded icons stay */
+			if (g_file_copy (source, dest, G_FILE_COPY_ALL_METADATA, cancellable, NULL, NULL, NULL))
+				n_copied++;
+		}
+	}
+
+	g_debug ("Copied %u icons from %s", n_copied, host_icons_dir);
+	g_file_set_contents (stamp, "", 0, NULL);
+}
+
+static void
+gs_application_seed_icon_cache (GsApplication *app)
+{
+	g_autoptr(GTask) task = NULL;
+
+	if (!gs_utils_is_sandboxed ())
+		return;
+
+	task = g_task_new (app, app->cancellable, NULL, NULL);
+	g_task_set_source_tag (task, gs_application_seed_icon_cache);
+	g_task_set_priority (task, G_PRIORITY_LOW);
+	g_task_run_in_thread (task, seed_icon_cache_thread_cb);
+}
+
 static void
 gs_application_startup (GApplication *application)
 {
@@ -1313,6 +1418,17 @@ gs_application_startup (GApplication *application)
 	G_APPLICATION_CLASS (gs_application_parent_class)->startup (application);
 
 	gs_application_add_wrapper_actions (application);
+
+	/* in a Flatpak, the icons of the apps of the host, which are looked
+	 * up by name, are only in the host's /usr */
+	if (gs_utils_is_sandboxed ()) {
+		GtkIconTheme *theme = gtk_icon_theme_get_for_display (gdk_display_get_default ());
+		g_autofree gchar *icons = g_build_filename (gs_utils_get_host_datadir (), "icons", NULL);
+		g_autofree gchar *pixmaps = g_build_filename (gs_utils_get_host_datadir (), "pixmaps", NULL);
+
+		gtk_icon_theme_add_search_path (theme, icons);
+		gtk_icon_theme_add_search_path (theme, pixmaps);
+	}
 
 	g_action_map_add_action_entries (G_ACTION_MAP (application),
 					 actions, G_N_ELEMENTS (actions),
@@ -1340,8 +1456,12 @@ gs_application_startup (GApplication *application)
 							    app);
 #endif
 
-	gs_shell_search_provider_setup (app->search_provider, app->plugin_loader);
-	gs_software_offline_updates_provider_setup (app->offline_updates_provider, app->plugin_loader);
+	/* The providers are created in dbus_register(), which is not run
+	 * when there is no session bus */
+	if (app->search_provider != NULL)
+		gs_shell_search_provider_setup (app->search_provider, app->plugin_loader);
+	if (app->offline_updates_provider != NULL)
+		gs_software_offline_updates_provider_setup (app->offline_updates_provider, app->plugin_loader);
 
 	app->dbus_helper = gs_dbus_helper_new (g_application_get_dbus_connection (application));
 
@@ -1354,6 +1474,8 @@ gs_application_startup (GApplication *application)
 	/* setup UI */
 	app->shell = gs_shell_new ();
 	app->cancellable = g_cancellable_new ();
+
+	gs_application_seed_icon_cache (app);
 
 	app->shell_loaded_handler_id = g_signal_connect (app->shell, "loaded",
 							 G_CALLBACK (gs_application_shell_loaded_cb),
@@ -1544,6 +1666,14 @@ gs_application_handle_local_options (GApplication *app, GVariantDict *options)
 		g_print ("gnome-software %s\n", get_version());
 		return 0;
 	}
+
+	/* As a Flatpak, until it runs in the background in place of the
+	 * Software of the system, that one owns the name: run beside it,
+	 * instead of only asking it to show its window. */
+	if (gs_background_service_is_supported () &&
+	    !(g_application_get_flags (app) & G_APPLICATION_IS_SERVICE) &&
+	    !gs_background_service_is_installed ())
+		g_application_set_flags (app, g_application_get_flags (app) | G_APPLICATION_NON_UNIQUE);
 
 	if (!g_application_register (app, NULL, &error)) {
 		g_printerr ("%s\n", error->message);

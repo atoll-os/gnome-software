@@ -4590,6 +4590,34 @@ gs_flatpak_launch (GsFlatpak *self,
 		   GCancellable *cancellable,
 		   GError **error)
 {
+	/* libflatpak would start the app in a sandbox within the sandbox of
+	 * gnome-software, which fails; let flatpak of the host start it */
+	if (gs_utils_is_sandboxed ()) {
+		FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
+		const gchar *id = flatpak_installation_get_id (installation);
+		g_autofree gchar *where = NULL;
+		g_autofree gchar *branch = g_strdup_printf ("--branch=%s", gs_app_get_branch (app));
+		g_autofree gchar *arch = g_strdup_printf ("--arch=%s", gs_flatpak_app_get_ref_arch (app));
+		const gchar *argv[7];
+
+		if (flatpak_installation_get_is_user (installation))
+			where = g_strdup ("--user");
+		else if (g_strcmp0 (id, "default") == 0)
+			where = g_strdup ("--system");
+		else
+			where = g_strdup_printf ("--installation=%s", id);
+
+		argv[0] = "flatpak";
+		argv[1] = "run";
+		argv[2] = where;
+		argv[3] = branch;
+		argv[4] = arch;
+		argv[5] = gs_flatpak_app_get_ref_name (app);
+		argv[6] = NULL;
+
+		return gs_utils_spawn_on_host (argv, NULL, error);
+	}
+
 	/* launch the app */
 	if (!flatpak_installation_launch (gs_flatpak_get_installation (self, interactive),
 					  gs_flatpak_app_get_ref_name (app),

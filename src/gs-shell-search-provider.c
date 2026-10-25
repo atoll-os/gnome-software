@@ -207,6 +207,37 @@ handle_get_subsearch_result_set (GsShellSearchProvider2	*skeleton,
 	return TRUE;
 }
 
+/* gnome-shell runs on the host, so in a Flatpak sandbox it cannot open the
+ * files of the app or its runtime, and sees the files of the host without the
+ * /run/host prefix. Pass those icons by path on the host or by contents. */
+static GIcon *
+get_icon_for_host (GIcon *icon)
+{
+	GFile *file;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *host_path = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+
+	if (!G_IS_FILE_ICON (icon))
+		return g_object_ref (icon);
+	file = g_file_icon_get_file (G_FILE_ICON (icon));
+	path = g_file_get_path (file);
+	if (path == NULL)
+		return g_object_ref (icon);
+	host_path = gs_utils_get_host_path (path);
+	if (g_strcmp0 (host_path, path) == 0)
+		return g_object_ref (icon);
+	if (host_path != NULL) {
+		g_autoptr(GFile) host_file = g_file_new_for_path (host_path);
+		return g_file_icon_new (host_file);
+	}
+
+	bytes = g_file_load_bytes (file, NULL, NULL, NULL);
+	if (bytes == NULL)
+		return NULL;
+	return g_bytes_icon_new (bytes);
+}
+
 static gboolean
 handle_get_result_metas (GsShellSearchProvider2	*skeleton,
 			 GDBusMethodInvocation	 *invocation,
@@ -243,6 +274,10 @@ handle_get_result_metas (GsShellSearchProvider2	*skeleton,
 
 		/* ICON_SIZE is defined as 24px in js/ui/search.js in gnome-shell */
 		icon = gs_app_get_icon_for_size (app, 24, 1, NULL);
+		if (icon != NULL) {
+			g_autoptr(GIcon) app_icon = g_steal_pointer (&icon);
+			icon = get_icon_for_host (app_icon);
+		}
 		if (icon != NULL) {
 			g_autofree gchar *icon_str = g_icon_to_string (icon);
 			if (icon_str != NULL) {

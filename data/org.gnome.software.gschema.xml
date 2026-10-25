@@ -146,6 +146,10 @@
       <default>false</default>
       <summary>Set to 'true' to show only apps from developers whose identity has been verified.</summary>
     </key>
+    <key name="background-service-asked" type="b">
+      <default>false</default>
+      <summary>Whether Software installed as a Flatpak asked to run in the background in place of the Software of the system</summary>
+    </key>
     <key name="packagekit-historical-updates-timestamp" type="t">
       <default>0</default>
       <summary>The timestamp of the last received historical updates.</summary>
