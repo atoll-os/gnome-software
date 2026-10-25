@@ -13,7 +13,10 @@
 
 #include <config.h>
 
+#include <errno.h>
 #include <gnome-software.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "gs-rpm-ostree-host.h"
 
@@ -230,8 +233,9 @@ get_host_app_path (GError **error)
 
 /* A D-Bus connection to the transaction rpm-ostreed listens for at
  * @address. In a Flatpak, a socket in /run of the host cannot be reached,
- * so connect through gnome-software-host-relay run on the host; the relay
- * quits when the connection closes its pipes. */
+ * so connect through gnome-software-host-relay run on the host, over a
+ * socket pair: GDBus authenticates with the daemon only over a Unix socket.
+ * The relay quits when the connection closes its end. */
 GDBusConnection *
 gs_rpm_ostree_host_connect_transaction (const gchar   *address,
 					GCancellable  *cancellable,
@@ -239,30 +243,50 @@ gs_rpm_ostree_host_connect_transaction (const gchar   *address,
 {
 	g_autofree gchar *app_path = NULL;
 	g_autofree gchar *relay = NULL;
+	g_autofree gchar *path = NULL;
+	g_autoptr(GSubprocessLauncher) launcher = NULL;
 	g_autoptr(GSubprocess) subprocess = NULL;
-	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GSocket) socket = NULL;
+	g_autoptr(GSocketConnection) stream = NULL;
 	GDBusConnection *connection;
+	int fds[2];
 
-	if (!gs_utils_is_sandboxed () || !g_str_has_prefix (address, "unix:path=") ||
-	    strchr (address, ',') != NULL)
+	if (!gs_utils_is_sandboxed () || !g_str_has_prefix (address, "unix:path="))
 		return g_dbus_connection_new_for_address_sync (address,
 							       G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
 							       NULL, cancellable, error);
+
+	/* the address is "unix:path=SOCKET,guid=…"; the guid is not needed */
+	path = g_strndup (address + strlen ("unix:path="),
+			  strcspn (address + strlen ("unix:path="), ","));
 
 	app_path = get_host_app_path (error);
 	if (app_path == NULL)
 		return NULL;
 	relay = g_build_filename (app_path, "libexec", "gnome-software-host-relay", NULL);
-	subprocess = g_subprocess_new (G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
-				       error,
-				       "flatpak-spawn", "--host", "--watch-bus",
-				       relay, address + strlen ("unix:path="), NULL);
+
+	if (socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) {
+		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+			     "Failed to create a socket pair: %s", g_strerror (errno));
+		return NULL;
+	}
+	socket = g_socket_new_from_fd (fds[0], error);
+	if (socket == NULL) {
+		close (fds[0]);
+		close (fds[1]);
+		return NULL;
+	}
+
+	launcher = g_subprocess_launcher_new (G_SUBPROCESS_FLAGS_NONE);
+	g_subprocess_launcher_take_fd (launcher, fds[1], 3);
+	subprocess = g_subprocess_launcher_spawn (launcher, error,
+						  "flatpak-spawn", "--host", "--watch-bus",
+						  "--forward-fd=3", relay, path, NULL);
 	if (subprocess == NULL)
 		return NULL;
 
-	stream = g_simple_io_stream_new (g_subprocess_get_stdout_pipe (subprocess),
-					 g_subprocess_get_stdin_pipe (subprocess));
-	connection = g_dbus_connection_new_sync (stream, NULL,
+	stream = g_socket_connection_factory_create_connection (socket);
+	connection = g_dbus_connection_new_sync (G_IO_STREAM (stream), NULL,
 						 G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
 						 NULL, cancellable, error);
 	if (connection == NULL) {
