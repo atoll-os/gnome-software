@@ -170,18 +170,11 @@ apt repository:
     - apt-get install --no-install-recommends -qq -y apt-utils gnupg xz-utils ca-certificates curl ostree
     - echo "$APT_SIGNING_KEY_B64" | base64 -d > "$CI_BUILDS_DIR/apt-signing-key.asc"
     - APT_SIGNING_KEY="$CI_BUILDS_DIR/apt-signing-key.asc" .gitlab-ci/build-apt-repo.sh _debs public "$CI_PAGES_URL"
-    - rm "$CI_BUILDS_DIR/apt-signing-key.asc"
     # the deployment replaces the whole site: keep the Flatpak repository,
-    # with its static deltas when its key is there to sign their summary
-    - |
-      if [ -n "${FLATPAK_SIGNING_KEY_B64:-}" ]; then
-        apt-get install --no-install-recommends -qq -y flatpak
-        echo "$FLATPAK_SIGNING_KEY_B64" | base64 -d > "$CI_BUILDS_DIR/flatpak-signing-key.asc"
-        FLATPAK_SIGNING_KEY="$CI_BUILDS_DIR/flatpak-signing-key.asc" .gitlab-ci/publish-flatpak-repo.sh - public "$CI_PAGES_URL"
-        rm "$CI_BUILDS_DIR/flatpak-signing-key.asc"
-      else
-        .gitlab-ci/mirror-pages.sh "$CI_PAGES_URL" public flatpak
-      fi
+    # with its static deltas, signed with the same key
+    - apt-get install --no-install-recommends -qq -y flatpak
+    - FLATPAK_SIGNING_KEY="$CI_BUILDS_DIR/apt-signing-key.asc" .gitlab-ci/publish-flatpak-repo.sh - public "$CI_PAGES_URL"
+    - rm "$CI_BUILDS_DIR/apt-signing-key.asc"
     - .gitlab-ci/build-pages-index.sh public "$CI_PAGES_URL"
   pages: true
   artifacts:
@@ -239,9 +232,9 @@ flatpak repository upload:
 
 # The Flatpak repository with the build of "flatpak repository build", signed
 # and published on the project's GitLab Pages next to the apt repository
-# (see publish-flatpak-repo.sh); manual, like "apt repository".
-# FLATPAK_SIGNING_KEY_B64 is the armored secret key, base64 encoded on one
-# line so that it can be a masked variable.
+# (see publish-flatpak-repo.sh); manual, like "apt repository". It is signed
+# with the key of the apt repository, APT_SIGNING_KEY_B64, so the whole site
+# has one key.
 flatpak repository:
   image: "debian:testing"
   stage: pages
@@ -255,9 +248,9 @@ flatpak repository:
     - apt-get update -qq
     - apt-get install --no-install-recommends -qq -y gnupg ca-certificates curl ostree flatpak
     - tar -xf flatpak-repo.tar
-    - echo "$FLATPAK_SIGNING_KEY_B64" | base64 -d > "$CI_BUILDS_DIR/flatpak-signing-key.asc"
-    - FLATPAK_SIGNING_KEY="$CI_BUILDS_DIR/flatpak-signing-key.asc" .gitlab-ci/publish-flatpak-repo.sh _flatpak_repo public "$CI_PAGES_URL"
-    - rm "$CI_BUILDS_DIR/flatpak-signing-key.asc"
+    - echo "$APT_SIGNING_KEY_B64" | base64 -d > "$CI_BUILDS_DIR/signing-key.asc"
+    - FLATPAK_SIGNING_KEY="$CI_BUILDS_DIR/signing-key.asc" .gitlab-ci/publish-flatpak-repo.sh _flatpak_repo public "$CI_PAGES_URL"
+    - rm "$CI_BUILDS_DIR/signing-key.asc"
     # the deployment replaces the whole site: keep the apt repository
     - .gitlab-ci/mirror-pages.sh "$CI_PAGES_URL" public apt
     - .gitlab-ci/build-pages-index.sh public "$CI_PAGES_URL"
@@ -266,7 +259,7 @@ flatpak repository:
     paths:
       - "public"
   rules:
-    - if: $CI_COMMIT_BRANCH == "next" && $FLATPAK_SIGNING_KEY_B64
+    - if: $CI_COMMIT_BRANCH == "next" && $APT_SIGNING_KEY_B64
       when: manual
       allow_failure: true
 
