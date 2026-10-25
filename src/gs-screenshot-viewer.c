@@ -630,6 +630,22 @@ gs_screenshot_viewer_new (GPtrArray *screenshots,
 	return GTK_WIDGET (self);
 }
 
+/* Whether the user asked for less motion, so that the viewer only fades in
+ * and out; GTK knows since 4.22 */
+static gboolean
+gs_screenshot_viewer_get_reduce_motion (GtkWidget *widget)
+{
+#if GTK_CHECK_VERSION(4, 22, 0)
+	GtkReducedMotion reduced_motion = GTK_REDUCED_MOTION_NO_PREFERENCE;
+
+	g_object_get (gtk_widget_get_settings (widget),
+		      "gtk-interface-reduced-motion", &reduced_motion, NULL);
+	return reduced_motion == GTK_REDUCED_MOTION_REDUCE;
+#else
+	return FALSE;
+#endif
+}
+
 /**
  * gs_screenshot_viewer_present:
  * @self: a #GsScreenshotViewer
@@ -643,7 +659,6 @@ gs_screenshot_viewer_present (GsScreenshotViewer   *self,
 			      GsScreenshotCarousel *from)
 {
 	GtkRoot *root;
-	GtkReducedMotion reduced_motion = GTK_REDUCED_MOTION_NO_PREFERENCE;
 
 	g_return_if_fail (GS_IS_SCREENSHOT_VIEWER (self));
 	g_return_if_fail (GS_IS_SCREENSHOT_CAROUSEL (from));
@@ -655,9 +670,7 @@ gs_screenshot_viewer_present (GsScreenshotViewer   *self,
 	self->from = from;
 	g_object_add_weak_pointer (G_OBJECT (from), (gpointer *) &self->from);
 
-	g_object_get (gtk_widget_get_settings (GTK_WIDGET (from)),
-		      "gtk-interface-reduced-motion", &reduced_motion, NULL);
-	self->reduce_motion = reduced_motion == GTK_REDUCED_MOTION_REDUCE;
+	self->reduce_motion = gs_screenshot_viewer_get_reduce_motion (GTK_WIDGET (from));
 
 	gs_shell_show_screenshot_viewer (GS_SHELL (root), GTK_WIDGET (self));
 	gs_screenshot_viewer_take_source (self, from);
