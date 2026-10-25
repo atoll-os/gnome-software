@@ -18,6 +18,7 @@
         "--filesystem=xdg-data/flatpak",
         "--filesystem=/var/tmp",
         "--env=FLATPAK_SYSTEM_DIR=/var/lib/flatpak",
+        "--env=FLATPAK_BINARY=/usr/bin/flatpak",
         "--filesystem=~/.var/app",
         "--system-talk-name=org.freedesktop.Flatpak.SystemHelper",
         "--system-talk-name=org.freedesktop.Accounts",
