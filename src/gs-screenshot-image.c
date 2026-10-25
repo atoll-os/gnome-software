@@ -939,6 +939,28 @@ gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
 	}
 }
 
+/**
+ * gs_screenshot_image_get_picture:
+ * @ssimg: a #GsScreenshotImage
+ *
+ * Get the picture which shows the image, as large as the image is drawn.
+ *
+ * Returns: (transfer none) (nullable): the picture, or %NULL while no image
+ *   is shown
+ */
+GtkWidget *
+gs_screenshot_image_get_picture (GsScreenshotImage *ssimg)
+{
+	GtkWidget *child;
+
+	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), NULL);
+
+	child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+	if (!GTK_IS_PICTURE (child) || gtk_picture_get_paintable (GTK_PICTURE (child)) == NULL)
+		return NULL;
+	return child;
+}
+
 AsScreenshot *
 gs_screenshot_image_get_screenshot (GsScreenshotImage *ssimg)
 {

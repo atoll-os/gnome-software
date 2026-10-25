@@ -25,6 +25,31 @@ screenshot-carousel button,
 	font-size: smaller;
 }
 
+/* The screenshot viewer draws its dark background itself, as it fades in
+ * while the screenshot grows */
+.screenshot-viewer {
+	color: white;
+}
+
+/* a header bar draws its buttons flat, which a light screenshot hides */
+.screenshot-viewer headerbar button.osd {
+	background-color: alpha(black, 0.65);
+	color: white;
+}
+
+.screenshot-viewer headerbar button.osd:hover {
+	background-color: alpha(black, 0.8);
+}
+
+.screenshot-viewer .screenshot-viewer-box {
+	border-radius: 12px;
+	padding: 3px;
+}
+
+.screenshot-viewer label.screenshot-viewer-box {
+	padding: 6px 12px;
+}
+
 .screenshot-image-main .image1, .screenshot-image-main .image2 {
 	margin-top: 6px;
 	margin-bottom: 12px;

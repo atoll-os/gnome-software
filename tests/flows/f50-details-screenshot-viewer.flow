@@ -1,8 +1,10 @@
-# F50: click the screenshot the details page shows, which opens it large in
-# the screenshot viewer (fork issue #70). The viewer opens at that
-# screenshot, draws its source image rather than the thumbnail the page
-# shows, has the caption as its title and moves through all of them. Closing
-# it goes back to the page, which still shows the screenshot it showed.
+# F50: click the screenshot the details page shows, which opens the
+# screenshot viewer over the window (fork issue #70, upstream #313). The
+# screenshot grows from its place on the page, which is hidden meanwhile,
+# into the source image rather than the thumbnail, with its caption below.
+# The viewer moves through all of them, zooms in, and shows a screenshot
+# whole again when it is left. Going back closes the viewer rather than the
+# page, and the page then shows the screenshot the viewer showed last.
 mark open
 details org.flows.Shots
 wait details.stack=ready
@@ -13,6 +15,7 @@ wait details.carousel.page=1
 sleep 500
 mark viewer
 click details.screenshot
+wait details.viewer.progress=100
 wait details.viewer.page=1
 wait details.viewer.width=1322
 sleep 300
@@ -20,6 +23,24 @@ mark viewer-next
 click details.viewer-next
 wait details.viewer.page=2
 wait details.viewer.width=1322
+sleep 500
+mark zoom
+click details.viewer-zoom-in
+wait details.viewer.zoom=125
+click details.viewer-zoom-in
+wait details.viewer.zoom=156
+sleep 300
+click details.viewer-zoom-reset
+wait details.viewer.zoom=100
+click details.viewer-zoom-in
+wait details.viewer.zoom=125
+sleep 300
+click details.viewer-previous
+wait details.viewer.page=1
+sleep 500
+click details.viewer-next
+wait details.viewer.page=2
+mark zoom-back
 sleep 500
 mark viewer-back
 click details.viewer-previous
@@ -30,24 +51,29 @@ wait details.viewer.page=0
 wait details.viewer.width=1322
 sleep 300
 mark close
-click details.viewer-close
-wait dialog=false
-sleep 300
+back
+wait details.viewer.open=false
+sleep 500
 quit
 
 [expect]
 eventually details.carousel.pages=3 @open
-never dialog=true @open
-never dialog=true @carousel-next
+never details.viewer.open=true @open
+never details.viewer.open=true @carousel-next
+eventually details.viewer.source_hidden=true @viewer
 eventually details.viewer.pages=3 @viewer
-eventually details.viewer.title=Shots-2 @viewer
+eventually details.viewer.caption=Shots-2 @viewer
 never details.viewer.page=0&details.viewer.visible=true @viewer
 never details.viewer.width=624 @viewer
-eventually details.viewer.title=Shots-3 @viewer-next
+eventually details.viewer.caption=Shots-3 @viewer-next
 never details.viewer.width=624 @viewer-next
-eventually details.viewer.title=Shots-1 @viewer-back
+eventually details.viewer.zoom=156 @zoom
+never details.viewer.zoom!=100 @zoom-back
+eventually details.viewer.caption=Shots-1 @viewer-back
 never details.viewer.width=624 @viewer-back
-sequence details.carousel.page @close 1
+eventually details.viewer.closing=true @close
+sequence details.carousel.page @close (1 )?0
+sequence mode @close details
 
 [catalog]
 

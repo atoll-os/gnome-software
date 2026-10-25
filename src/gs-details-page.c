@@ -3905,17 +3905,13 @@ gs_details_page_click_addon_ui (GsDetailsPage *self,
 	return FALSE;
 }
 
-/* The screenshot viewer, while it is the dialog shown over the window */
+/* The screenshot viewer, while it is shown over the window */
 static GsScreenshotViewer *
 gs_details_page_get_viewer_ui (GsDetailsPage *self)
 {
-	GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (self));
-	AdwDialog *dialog;
+	GtkWidget *viewer = gs_shell_get_screenshot_viewer (self->shell);
 
-	if (!ADW_IS_APPLICATION_WINDOW (root))
-		return NULL;
-	dialog = adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (root));
-	return GS_IS_SCREENSHOT_VIEWER (dialog) ? GS_SCREENSHOT_VIEWER (dialog) : NULL;
+	return (viewer != NULL) ? GS_SCREENSHOT_VIEWER (viewer) : NULL;
 }
 
 /* Adds what the page shows to the object being built, for the UI trace of
@@ -3970,14 +3966,15 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 
 	/* the screenshot viewer opened from the page, if it is open */
 	json_builder_set_member_name (builder, "viewer");
+	json_builder_begin_object (builder);
 	viewer = gs_details_page_get_viewer_ui (self);
 	if (viewer != NULL) {
-		json_builder_begin_object (builder);
 		gs_screenshot_viewer_describe_ui (viewer, builder);
-		json_builder_end_object (builder);
 	} else {
-		json_builder_add_null_value (builder);
+		json_builder_set_member_name (builder, "open");
+		json_builder_add_boolean_value (builder, FALSE);
 	}
+	json_builder_end_object (builder);
 
 	json_builder_set_member_name (builder, "buttons");
 	json_builder_begin_array (builder);
@@ -4028,8 +4025,9 @@ gs_details_page_click_ui (GsDetailsPage *self,
 		return gs_screenshot_carousel_click_ui (GS_SCREENSHOT_CAROUSEL (self->screenshot_carousel),
 							button + strlen ("screenshot-"));
 
-	/* viewer-previous, viewer-next, viewer-close: the buttons of the
-	 * screenshot viewer */
+	/* viewer-previous, viewer-next, viewer-back, viewer-zoom-in,
+	 * viewer-zoom-out, viewer-zoom-reset: the buttons of the screenshot
+	 * viewer */
 	if (g_str_has_prefix (button, "viewer-")) {
 		GsScreenshotViewer *viewer = gs_details_page_get_viewer_ui (self);
 

@@ -145,7 +145,7 @@ gs_screenshot_carousel_show_viewer (GsScreenshotCarousel *self)
 {
 	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
 	g_autoptr(GPtrArray) screenshots = g_ptr_array_new_with_free_func (g_object_unref);
-	GtkWidget *viewer;
+	g_autoptr(GtkWidget) viewer = NULL;
 
 	for (guint i = 0; i < adw_carousel_get_n_pages (carousel); i++) {
 		GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, i));
@@ -153,8 +153,8 @@ gs_screenshot_carousel_show_viewer (GsScreenshotCarousel *self)
 		g_ptr_array_add (screenshots, g_object_ref (gs_screenshot_image_get_screenshot (ssimg)));
 	}
 
-	viewer = gs_screenshot_viewer_new (screenshots, self->page);
-	gs_screenshot_viewer_present (GS_SCREENSHOT_VIEWER (viewer), GTK_WIDGET (self));
+	viewer = g_object_ref_sink (gs_screenshot_viewer_new (screenshots, self->page));
+	gs_screenshot_viewer_present (GS_SCREENSHOT_VIEWER (viewer), self);
 }
 
 static void

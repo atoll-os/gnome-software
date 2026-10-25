@@ -104,7 +104,7 @@ Steps:
 | `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.download` (the Download of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page), `details.screenshot` (the screenshot the carousel shows, which opens the screenshot viewer), `details.screenshot-previous` and `details.screenshot-next` (the carousel's arrows), `details.viewer-previous`, `details.viewer-next` and `details.viewer-close` (those of the screenshot viewer, and closing it) |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.download` (the Download of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page), `details.screenshot` (the screenshot the carousel shows, which opens the screenshot viewer), `details.screenshot-previous` and `details.screenshot-next` (the carousel's arrows), `details.viewer-previous`, `details.viewer-next`, `details.viewer-back`, `details.viewer-zoom-in`, `details.viewer-zoom-out` and `details.viewer-zoom-reset` (the buttons of the screenshot viewer); the step `back` closes an open viewer |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
@@ -135,10 +135,13 @@ shown), `details.addons` (the addon rows: `id`, `label`, the state label
 or none, `button`, `install` or `remove`, `(off)` while it cannot be
 pressed, and `progress`, `none`, `unknown` or a percentage),
 `details.carousel` (the screenshot carousel: `page`, the index of the one
-shown, `pages`, `visible`, `shown`, whether that one shows its image, and
-`width`, the width the image is drawn at, 0 while there is none),
-`details.viewer` (the screenshot viewer while it is open, else none: the
-same members and `title`), `dialog` (a dialog is open),
+shown, `pages`, `visible`, `shown`, whether that one shows its image,
+`width`, the width the image is drawn at, 0 while there is none, and
+`zoom`, in percent), `details.viewer` (the screenshot viewer over the
+window: `open`, and while it is open `closing`, `progress`, in percent from
+the screenshot in its place to the viewer, `source_hidden`, the screenshot
+in its place is hidden, `caption` and the members of a carousel), `dialog`
+(a dialog is open),
 `installed.stack`, `updates.n_rows`, `updates.sections` (the sections
 offline-firmware, offline, online and online-firmware, each with `kind`,
 `visible`, `button`, which is `update`, `download` or `cancel`, `progress`,
