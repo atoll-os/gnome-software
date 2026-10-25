@@ -265,6 +265,20 @@ gs_rpm_ostree_host_connect_transaction (const gchar   *address,
 		return NULL;
 	relay = g_build_filename (app_path, "libexec", "gnome-software-host-relay", NULL);
 
+	/* An update of the Flatpak removes the files this one runs from once
+	 * it is deployed; the relay of the update, through the active link
+	 * next to them, speaks the same. */
+	if (!g_file_test (relay, G_FILE_TEST_IS_EXECUTABLE)) {
+		/* app_path is …/<branch>/<commit>/files */
+		g_autofree gchar *commit_path = g_path_get_dirname (app_path);
+		g_autofree gchar *branch_path = g_path_get_dirname (commit_path);
+
+		g_debug ("%s is gone, using the active deployment", relay);
+		g_free (relay);
+		relay = g_build_filename (branch_path, "active", "files", "libexec",
+					  "gnome-software-host-relay", NULL);
+	}
+
 	if (socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) {
 		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
 			     "Failed to create a socket pair: %s", g_strerror (errno));
