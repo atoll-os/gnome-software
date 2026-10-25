@@ -518,11 +518,10 @@ gs_utils_sort_strcmp (const gchar *str1, const gchar *str2)
  * @filename: the path of a .desktop file
  *
  * Like g_desktop_app_info_new_from_filename(), but in a Flatpak sandbox it
- * also loads the launchers of Flatpak apps, which GLib refuses there as
- * their program, /usr/bin/flatpak of the host, is not in the sandbox. The
- * app info then runs the flatpak of the sandbox, so it must not be launched
- * from here: launch the file of gs_utils_desktop_app_info_get_filename() on
- * the host instead.
+ * also loads the launchers of the host, which GLib refuses there as their
+ * program, /usr/bin/flatpak or an app of the system, is not in the sandbox.
+ * Such an app info must not be launched from here: launch the file of
+ * gs_utils_desktop_app_info_get_filename() on the host instead.
  *
  * Returns: (transfer full) (nullable): a #GDesktopAppInfo, or %NULL
  *
@@ -543,11 +542,15 @@ gs_utils_desktop_app_info_new_from_filename (const gchar *filename)
 	if (!g_key_file_load_from_file (key_file, filename, G_KEY_FILE_KEEP_TRANSLATIONS, NULL))
 		return NULL;
 	exec = g_key_file_get_string (key_file, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_EXEC, NULL);
-	if (exec == NULL || !g_str_has_prefix (exec, "/usr/bin/flatpak "))
+	if (exec == NULL)
 		return NULL;
 
+	/* The programs of the host, flatpak or the apps of the system, are
+	 * not in the sandbox; the app info only stands for the file, which
+	 * the host launches, so any program that is here will do. */
 	g_key_file_set_string (key_file, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_EXEC,
-			       exec + strlen ("/usr/bin/"));
+			       g_str_has_prefix (exec, "/usr/bin/flatpak ") ? exec + strlen ("/usr/bin/") : "true");
+	g_key_file_remove_key (key_file, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_TRY_EXEC, NULL);
 	app_info = g_desktop_app_info_new_from_keyfile (key_file);
 	if (app_info != NULL)
 		g_object_set_data_full (G_OBJECT (app_info), "gs-filename", g_strdup (filename), g_free);
