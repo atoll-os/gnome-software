@@ -12,6 +12,7 @@ G_BEGIN_DECLS
 
 gboolean	 gs_background_service_is_supported	(void);
 gboolean	 gs_background_service_is_installed	(void);
+gboolean	 gs_background_service_redirect_activation (void);
 
 void		 gs_background_service_install_async	(GDBusConnection	*connection,
 							 const gchar		*activation_token,

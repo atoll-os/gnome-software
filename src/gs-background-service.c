@@ -435,6 +435,68 @@ gs_background_service_take_over (GtkWidget *parent)
 					     take_over_cb, g_object_ref (parent));
 }
 
+static void
+redirect_name_appeared_cb (GDBusConnection *connection,
+			   const gchar     *name,
+			   const gchar     *name_owner,
+			   gpointer         user_data)
+{
+	g_main_loop_quit (user_data);
+}
+
+static gboolean
+redirect_timeout_cb (gpointer user_data)
+{
+	g_main_loop_quit (user_data);
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * gs_background_service_redirect_activation:
+ *
+ * Exported by Flatpak, the D-Bus service file of the app loses
+ * SystemdService=, so D-Bus activation starts the service by itself, beside
+ * the user unit. It then owns the name, and the unit fails to start until
+ * it quits. When the unit is installed and this service was not started by
+ * systemd, start the unit instead and wait until its service owns the name,
+ * which also answers the activation.
+ *
+ * Returns: %TRUE if the unit was started and this process should exit
+ */
+gboolean
+gs_background_service_redirect_activation (void)
+{
+	g_autoptr(GDBusConnection) connection = NULL;
+	g_autoptr(GMainLoop) loop = NULL;
+	g_autoptr(GError) local_error = NULL;
+	guint watch_id, timeout_id;
+
+	if (!gs_background_service_is_supported () ||
+	    !gs_background_service_is_installed () ||
+	    g_getenv ("INVOCATION_ID") != NULL)
+		return FALSE;
+
+	connection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &local_error);
+	if (connection == NULL ||
+	    !call_systemd (connection, "StartUnit",
+			   g_variant_new ("(ss)", UNIT_NAME, "replace"), &local_error)) {
+		g_debug ("Running without the unit: %s", local_error->message);
+		return FALSE;
+	}
+
+	loop = g_main_loop_new (NULL, FALSE);
+	timeout_id = g_timeout_add_seconds (HANDOVER_TIMEOUT_SECONDS, redirect_timeout_cb, loop);
+	watch_id = g_bus_watch_name_on_connection (connection, APPLICATION_ID,
+						   G_BUS_NAME_WATCHER_FLAGS_NONE,
+						   redirect_name_appeared_cb, NULL,
+						   loop, NULL);
+	g_main_loop_run (loop);
+	g_bus_unwatch_name (watch_id);
+	g_clear_handle_id (&timeout_id, g_source_remove);
+
+	return TRUE;
+}
+
 /**
  * gs_background_service_uninstall:
  * @connection: the session bus
