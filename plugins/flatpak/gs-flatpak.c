@@ -4600,9 +4600,11 @@ gs_flatpak_launch (GsFlatpak *self,
 		g_autofree gchar *arch = g_strdup_printf ("--arch=%s", gs_flatpak_app_get_ref_arch (app));
 		const gchar *argv[7];
 
+		/* an installation opened by its path, as the system one is
+		 * in the sandbox, has no ID */
 		if (flatpak_installation_get_is_user (installation))
 			where = g_strdup ("--user");
-		else if (g_strcmp0 (id, "default") == 0)
+		else if (id == NULL || g_strcmp0 (id, "default") == 0)
 			where = g_strdup ("--system");
 		else
 			where = g_strdup_printf ("--installation=%s", id);
