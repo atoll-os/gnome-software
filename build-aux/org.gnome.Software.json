@@ -421,6 +421,9 @@
             "cleanup": [
                 "/lib/gnome-software/plugins-*/libgs_plugin_dummy.so",
                 "/lib/gnome-software/plugins-*/libgs_plugin_dummy-catalog.so"
+            ],
+            "post-install": [
+                "sed -i '/^DBusActivatable=/d' /app/share/applications/org.gnome.Software.desktop"
             ]
         }
     ]
