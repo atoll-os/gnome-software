@@ -191,6 +191,7 @@ typedef struct {
 	GDBusConnection *connection;  /* (owned) */
 	gchar *activation_token;  /* (owned) (nullable) */
 	gchar *old_owner;  /* (owned) (nullable) */
+	guint32 old_pid;  /* 0 if unknown */
 	gboolean started;
 	guint watch_id;
 	guint timeout_id;
@@ -233,6 +234,20 @@ install_return (GTask  *task,
 
 		g_task_return_error (task, error);
 	} else {
+		/* Software 48 and older, started from autostart, gives up its
+		 * name on the shutdown action but keeps running, looking for
+		 * updates beside the new service until the session ends. If
+		 * it still runs a while later, end it; the check of its
+		 * command line keeps a reused PID safe. */
+		if (data->old_pid != 0) {
+			g_autofree gchar *pid = g_strdup_printf ("%" G_GUINT32_FORMAT, data->old_pid);
+			const gchar *argv[] = {
+				"sh", "-c",
+				"sleep 10; grep -qa gnome-software \"/proc/$0/cmdline\" && kill \"$0\"",
+				pid, NULL
+			};
+			gs_utils_spawn_on_host (argv, NULL, NULL);
+		}
 		g_task_return_boolean (task, TRUE);
 	}
 	g_object_unref (task);
@@ -358,7 +373,18 @@ gs_background_service_install_async (GDBusConnection     *connection,
 					     G_VARIANT_TYPE ("(s)"), G_DBUS_CALL_FLAGS_NONE,
 					     -1, NULL, NULL);
 	if (owner != NULL) {
+		g_autoptr(GVariant) pid = NULL;
+
 		g_variant_get (owner, "(s)", &data->old_owner);
+		pid = g_dbus_connection_call_sync (connection,
+						   "org.freedesktop.DBus", "/org/freedesktop/DBus",
+						   "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+						   g_variant_new ("(s)", data->old_owner),
+						   G_VARIANT_TYPE ("(u)"), G_DBUS_CALL_FLAGS_NONE,
+						   -1, NULL, NULL);
+		if (pid != NULL)
+			g_variant_get (pid, "(u)", &data->old_pid);
+
 		g_dbus_connection_call (connection, data->old_owner,
 					"/org/gnome/Software",
 					"org.gtk.Actions", "Activate",
