@@ -738,7 +738,7 @@ launch_app_info (GAppInfo *appinfo,
 	/* apps of the host cannot be started from the Flatpak sandbox, so
 	 * let the host start them from the same .desktop file */
 	if (gs_utils_is_sandboxed () && G_IS_DESKTOP_APP_INFO (appinfo)) {
-		const gchar *filename = g_desktop_app_info_get_filename (G_DESKTOP_APP_INFO (appinfo));
+		const gchar *filename = gs_utils_desktop_app_info_get_filename (G_DESKTOP_APP_INFO (appinfo));
 		g_autofree gchar *host_filename = NULL;
 		g_autofree gchar *token = NULL;
 
@@ -870,7 +870,7 @@ check_directory_for_desktop_file (GsPlugin *plugin,
 		g_autoptr(GDesktopAppInfo) appinfo = NULL;
 		g_debug ("Found '%s' for app '%s' and picked it", filename, desktop_id);
 		/* use the filename, not the key_file, to enable bus activation from the .desktop file */
-		appinfo = g_desktop_app_info_new_from_filename (filename);
+		appinfo = gs_utils_desktop_app_info_new_from_filename (filename);
 		if (appinfo != NULL)
 			return g_steal_pointer (&appinfo);
 		g_debug ("Failed to load '%s' as a GDesktopAppInfo", filename);
@@ -887,7 +887,7 @@ check_directory_for_desktop_file (GsPlugin *plugin,
 			g_autoptr(GDesktopAppInfo) appinfo = NULL;
 			g_debug ("Found '%s' for app '%s' and picked it", desktop_filename, desktop_id);
 			/* use the filename, not the key_file, to enable bus activation from the .desktop file */
-			appinfo = g_desktop_app_info_new_from_filename (desktop_filename);
+			appinfo = gs_utils_desktop_app_info_new_from_filename (desktop_filename);
 			if (appinfo != NULL)
 				return g_steal_pointer (&appinfo);
 			g_debug ("Failed to load '%s' as a GDesktopAppInfo", desktop_filename);

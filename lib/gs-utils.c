@@ -514,6 +514,67 @@ gs_utils_sort_strcmp (const gchar *str1, const gchar *str2)
 }
 
 /**
+ * gs_utils_desktop_app_info_new_from_filename:
+ * @filename: the path of a .desktop file
+ *
+ * Like g_desktop_app_info_new_from_filename(), but in a Flatpak sandbox it
+ * also loads the launchers of Flatpak apps, which GLib refuses there as
+ * their program, /usr/bin/flatpak of the host, is not in the sandbox. The
+ * app info then runs the flatpak of the sandbox, so it must not be launched
+ * from here: launch the file of gs_utils_desktop_app_info_get_filename() on
+ * the host instead.
+ *
+ * Returns: (transfer full) (nullable): a #GDesktopAppInfo, or %NULL
+ *
+ * Since: 51
+ **/
+GDesktopAppInfo *
+gs_utils_desktop_app_info_new_from_filename (const gchar *filename)
+{
+	GDesktopAppInfo *app_info;
+	g_autoptr(GKeyFile) key_file = NULL;
+	g_autofree gchar *exec = NULL;
+
+	app_info = g_desktop_app_info_new_from_filename (filename);
+	if (app_info != NULL || !gs_utils_is_sandboxed ())
+		return app_info;
+
+	key_file = g_key_file_new ();
+	if (!g_key_file_load_from_file (key_file, filename, G_KEY_FILE_KEEP_TRANSLATIONS, NULL))
+		return NULL;
+	exec = g_key_file_get_string (key_file, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_EXEC, NULL);
+	if (exec == NULL || !g_str_has_prefix (exec, "/usr/bin/flatpak "))
+		return NULL;
+
+	g_key_file_set_string (key_file, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_EXEC,
+			       exec + strlen ("/usr/bin/"));
+	app_info = g_desktop_app_info_new_from_keyfile (key_file);
+	if (app_info != NULL)
+		g_object_set_data_full (G_OBJECT (app_info), "gs-filename", g_strdup (filename), g_free);
+
+	return app_info;
+}
+
+/**
+ * gs_utils_desktop_app_info_get_filename:
+ * @app_info: a #GDesktopAppInfo
+ *
+ * Gets the .desktop file of @app_info, also for one of
+ * gs_utils_desktop_app_info_new_from_filename().
+ *
+ * Returns: (nullable): the path of the file, or %NULL
+ *
+ * Since: 51
+ **/
+const gchar *
+gs_utils_desktop_app_info_get_filename (GDesktopAppInfo *app_info)
+{
+	const gchar *filename = g_object_get_data (G_OBJECT (app_info), "gs-filename");
+
+	return filename != NULL ? filename : g_desktop_app_info_get_filename (app_info);
+}
+
+/**
  * gs_utils_get_desktop_app_info:
  * @id: A desktop ID, e.g. "gimp.desktop"
  *
@@ -539,10 +600,23 @@ gs_utils_get_desktop_app_info (const gchar *id)
 	/* try to get the standard app-id */
 	app_info = g_desktop_app_info_new (id);
 
-	/* in a Flatpak sandbox, the system apps are the ones of the host */
+	/* in a Flatpak sandbox, the launchers of Flatpak apps are refused, see
+	 * gs_utils_desktop_app_info_new_from_filename(), and the system apps
+	 * are the ones of the host */
 	if (app_info == NULL && gs_utils_is_sandboxed ()) {
-		g_autofree gchar *filename = g_build_filename (gs_utils_get_host_datadir (), "applications", id, NULL);
-		app_info = g_desktop_app_info_new_from_filename (filename);
+		g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func (g_free);
+		const gchar * const *system_dirs = g_get_system_data_dirs ();
+
+		g_ptr_array_add (dirs, g_strdup (g_get_user_data_dir ()));
+		for (gsize i = 0; system_dirs[i] != NULL; i++)
+			g_ptr_array_add (dirs, g_strdup (system_dirs[i]));
+		g_ptr_array_add (dirs, g_strdup (gs_utils_get_host_datadir ()));
+
+		for (guint i = 0; i < dirs->len && app_info == NULL; i++) {
+			g_autofree gchar *filename = g_build_filename (g_ptr_array_index (dirs, i), "applications", id, NULL);
+			if (g_file_test (filename, G_FILE_TEST_EXISTS))
+				app_info = gs_utils_desktop_app_info_new_from_filename (filename);
+		}
 	}
 
 	/* KDE is a special project because it believes /usr/share/applications
