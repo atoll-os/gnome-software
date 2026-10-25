@@ -71,6 +71,10 @@ gchar           *gs_utils_sort_key		(const gchar    *str);
 gint             gs_utils_sort_strcmp		(const gchar    *str1,
 						 const gchar	*str2);
 GDesktopAppInfo *gs_utils_get_desktop_app_info	(const gchar	*id);
+GDesktopAppInfo *gs_utils_desktop_app_info_new_from_filename
+						(const gchar	*filename);
+const gchar	*gs_utils_desktop_app_info_get_filename
+						(GDesktopAppInfo *app_info);
 gboolean	 gs_utils_rmtree		(const gchar	*directory,
 						 GError		**error);
 unsigned int	 gs_utils_estimate_average_rating_score	(const uint64_t *score_values,
