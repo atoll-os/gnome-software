@@ -492,7 +492,7 @@ gs_plugin_appstream_load_appstream (GsPluginAppstream  *self,
 #ifdef ENABLE_EXTERNAL_APPSTREAM
 		/* Ignore our own system-installed files when
 		   external-appstream-system-wide is FALSE */
-		if (!g_settings_get_boolean (self->settings, "external-appstream-system-wide") &&
+		if (!gs_external_appstream_utils_is_system_wide (self->settings) &&
 		    g_strcmp0 (path, gs_external_appstream_utils_get_system_dir ()) == 0 &&
 		    g_str_has_prefix (fn, EXTERNAL_APPSTREAM_PREFIX))
 			continue;
