@@ -607,9 +607,16 @@ gs_utils_get_desktop_app_info (const gchar *id)
 		g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func (g_free);
 		const gchar * const *system_dirs = g_get_system_data_dirs ();
 
+		const gchar *flatpak_system_dir = g_getenv ("FLATPAK_SYSTEM_DIR");
+
 		g_ptr_array_add (dirs, g_strdup (g_get_user_data_dir ()));
 		for (gsize i = 0; system_dirs[i] != NULL; i++)
 			g_ptr_array_add (dirs, g_strdup (system_dirs[i]));
+		/* the exports of the Flatpak installations of the host, which
+		 * the sandbox does not have under /run/host */
+		g_ptr_array_add (dirs, g_build_filename (g_get_home_dir (), ".local", "share", "flatpak", "exports", "share", NULL));
+		g_ptr_array_add (dirs, g_build_filename (flatpak_system_dir != NULL ? flatpak_system_dir : "/var/lib/flatpak",
+							 "exports", "share", NULL));
 		g_ptr_array_add (dirs, g_strdup (gs_utils_get_host_datadir ()));
 
 		for (guint i = 0; i < dirs->len && app_info == NULL; i++) {
