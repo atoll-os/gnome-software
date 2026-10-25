@@ -52,5 +52,8 @@ GsRpmOstreeHostRpmFile *gs_rpm_ostree_host_read_rpm_file
 							(const gchar		*filename,
 							 GCancellable		*cancellable,
 							 GError			**error);
+GDBusConnection	*gs_rpm_ostree_host_connect_transaction	(const gchar		*address,
+							 GCancellable		*cancellable,
+							 GError			**error);
 
 G_END_DECLS

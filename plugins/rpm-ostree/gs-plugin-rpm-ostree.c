@@ -963,11 +963,17 @@ gs_rpmostree_transaction_get_response_sync (GsRPMOSTreeSysroot *sysroot_proxy,
 	gboolean success = FALSE;
 	gboolean just_started = FALSE;
 
+#ifdef HAVE_RPM_OSTREE_LIBS
 	peer_connection = g_dbus_connection_new_for_address_sync (transaction_address,
 	                                                          G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
 	                                                          NULL,
 	                                                          cancellable,
 	                                                          error);
+#else
+	peer_connection = gs_rpm_ostree_host_connect_transaction (transaction_address,
+	                                                          cancellable,
+	                                                          error);
+#endif
 
 	if (peer_connection == NULL)
 		goto out;
