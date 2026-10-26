@@ -33,9 +33,6 @@
 #define SWIPE_CANCEL_MS		400
 /* the progress at which the source has faded out, as in Tuba */
 #define CROSS_FADE_END		0.3f
-/* the page shows through on a large window; on a small one the screenshot
- * covers most of it anyway */
-#define BACKGROUND_ALPHA	0.85
 
 struct _GsScreenshotViewer
 {
@@ -319,8 +316,7 @@ gs_screenshot_viewer_snapshot (GtkWidget   *widget,
 	gfloat height = gtk_widget_get_height (widget);
 	gfloat progress = (gfloat) CLAMP (self->progress, 0.0, 1.0);
 	gfloat swipe = (gfloat) self->swipe_progress;
-	gboolean opaque = adw_breakpoint_bin_get_current_breakpoint (ADW_BREAKPOINT_BIN (widget)) != NULL;
-	gfloat alpha = (opaque ? 1.0f : BACKGROUND_ALPHA) * progress * (1.0f - fabsf (swipe));
+	gfloat alpha = progress * (1.0f - fabsf (swipe));
 	gfloat fade = progress / CROSS_FADE_END;
 	graphene_rect_t source_bounds, target, now;
 	gfloat scale;
