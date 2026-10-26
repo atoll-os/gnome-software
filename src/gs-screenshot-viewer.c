@@ -27,6 +27,7 @@
 #include "gs-screenshot-image.h"
 #include "gs-screenshot-viewer.h"
 #include "gs-shell.h"
+#include "gs-ui-trace.h"
 
 #define ANIMATION_MS		250
 #define SWIPE_CANCEL_MS		400
@@ -43,12 +44,11 @@ struct _GsScreenshotViewer
 	GtkWidget		*button_back;
 	GtkWidget		*button_zoom_in;
 	GtkWidget		*button_zoom_out;
+	GtkWidget		*button_zoom_reset;
 	GtkWidget		*caption_label;
 	GtkWidget		*caption_revealer;
 	GtkWidget		*carousel;
 	GtkWidget		*zoom_reset_revealer;
-
-	gboolean		 opaque;
 
 	/* the carousel the viewer was opened from, and the picture there it
 	 * grows from and goes back to, hidden meanwhile */
@@ -56,7 +56,6 @@ struct _GsScreenshotViewer
 	GtkWidget		*source;  /* (nullable) (weak) */
 	GdkTexture		*source_texture;  /* (owned) (nullable) */
 	graphene_rect_t		 source_bounds;  /* last known */
-	gboolean		 reduce_motion;
 
 	/* 0 shows the source, 1 the viewer */
 	AdwAnimation		*animation;  /* (owned) (nullable) */
@@ -112,45 +111,38 @@ gs_screenshot_viewer_notify_zoomed_cb (GsScreenshotViewer *self)
 	adw_swipe_tracker_set_enabled (self->swipe_tracker, !zoomed && !self->closing);
 }
 
+/* Zooms the screenshot shown in by @steps, out if negative, or shows the
+ * whole of it for 0 */
 static void
-gs_screenshot_viewer_zoom_in_cb (GsScreenshotViewer *self)
+gs_screenshot_viewer_zoom (GsScreenshotViewer *self,
+			   gint                steps)
 {
 	GsScreenshotImage *image = gs_screenshot_viewer_get_image (self);
 
-	if (image != NULL)
-		gs_screenshot_image_zoom_by (image, 1);
+	if (image == NULL)
+		return;
+	if (steps == 0)
+		gs_screenshot_image_reset_zoom (image, TRUE);
+	else
+		gs_screenshot_image_zoom_by (image, steps);
+}
+
+static void
+gs_screenshot_viewer_zoom_in_cb (GsScreenshotViewer *self)
+{
+	gs_screenshot_viewer_zoom (self, 1);
 }
 
 static void
 gs_screenshot_viewer_zoom_out_cb (GsScreenshotViewer *self)
 {
-	GsScreenshotImage *image = gs_screenshot_viewer_get_image (self);
-
-	if (image != NULL)
-		gs_screenshot_image_zoom_by (image, -1);
+	gs_screenshot_viewer_zoom (self, -1);
 }
 
 static void
 gs_screenshot_viewer_zoom_reset_cb (GsScreenshotViewer *self)
 {
-	GsScreenshotImage *image = gs_screenshot_viewer_get_image (self);
-
-	if (image != NULL)
-		gs_screenshot_image_reset_zoom (image, TRUE);
-}
-
-static void
-gs_screenshot_viewer_breakpoint_apply_cb (GsScreenshotViewer *self)
-{
-	self->opaque = TRUE;
-	gtk_widget_queue_draw (GTK_WIDGET (self));
-}
-
-static void
-gs_screenshot_viewer_breakpoint_unapply_cb (GsScreenshotViewer *self)
-{
-	self->opaque = FALSE;
-	gtk_widget_queue_draw (GTK_WIDGET (self));
+	gs_screenshot_viewer_zoom (self, 0);
 }
 
 /* The source and the viewer */
@@ -162,13 +154,9 @@ gs_screenshot_viewer_set_source (GsScreenshotViewer *self,
 	if (self->source == source)
 		return;
 
-	if (self->source != NULL) {
-		gtk_widget_set_opacity (self->source, 1.0);
-		g_object_remove_weak_pointer (G_OBJECT (self->source), (gpointer *) &self->source);
-	}
-	self->source = source;
 	if (self->source != NULL)
-		g_object_add_weak_pointer (G_OBJECT (self->source), (gpointer *) &self->source);
+		gtk_widget_set_opacity (self->source, 1.0);
+	g_set_weak_pointer (&self->source, source);
 }
 
 /* What @widget draws, as a texture, to draw it where it moves to */
@@ -187,6 +175,22 @@ gs_screenshot_viewer_render_widget (GtkWidget *widget)
 	if (node == NULL || native == NULL)
 		return NULL;
 	return gsk_renderer_render_texture (gtk_native_get_renderer (native), node, NULL);
+}
+
+/* Whether the user asked for less motion, so that the viewer only fades in
+ * and out; GTK knows since 4.22 */
+static gboolean
+gs_screenshot_viewer_get_reduce_motion (GtkWidget *widget)
+{
+#if GTK_CHECK_VERSION(4, 22, 0)
+	GtkReducedMotion reduced_motion = GTK_REDUCED_MOTION_NO_PREFERENCE;
+
+	g_object_get (gtk_widget_get_settings (widget),
+		      "gtk-interface-reduced-motion", &reduced_motion, NULL);
+	return reduced_motion == GTK_REDUCED_MOTION_REDUCE;
+#else
+	return FALSE;
+#endif
 }
 
 /* Takes the picture which the screenshot shown in @from draws as the place
@@ -209,7 +213,7 @@ gs_screenshot_viewer_take_source (GsScreenshotViewer   *self,
 
 	if (!gtk_widget_compute_bounds (source, GTK_WIDGET (self), &self->source_bounds))
 		return;
-	if (!self->reduce_motion)
+	if (!gs_screenshot_viewer_get_reduce_motion (source))
 		self->source_texture = gs_screenshot_viewer_render_widget (source);
 	gtk_widget_set_opacity (source, 0.0);
 }
@@ -220,6 +224,13 @@ gs_screenshot_viewer_animation_cb (gdouble             value,
 {
 	self->progress = value;
 	gtk_widget_queue_draw (GTK_WIDGET (self));
+}
+
+/* The source is only drawn while the viewer grows; closing takes it again */
+static void
+gs_screenshot_viewer_opened_cb (GsScreenshotViewer *self)
+{
+	g_clear_object (&self->source_texture);
 }
 
 static void
@@ -250,10 +261,10 @@ gs_screenshot_viewer_animate (GsScreenshotViewer *self,
 						    self, NULL);
 	self->animation = adw_timed_animation_new (GTK_WIDGET (self), self->progress, to, ANIMATION_MS, target);
 	adw_timed_animation_set_easing (ADW_TIMED_ANIMATION (self->animation), ADW_EASE_OUT_QUART);
-	if (to == 0.0)
-		g_signal_connect_object (self->animation, "done",
-					 G_CALLBACK (gs_screenshot_viewer_closed_cb), self,
-					 G_CONNECT_SWAPPED);
+	g_signal_connect_object (self->animation, "done",
+				 (to == 0.0) ? G_CALLBACK (gs_screenshot_viewer_closed_cb) :
+					       G_CALLBACK (gs_screenshot_viewer_opened_cb),
+				 self, G_CONNECT_SWAPPED);
 	adw_animation_play (self->animation);
 }
 
@@ -314,7 +325,9 @@ gs_screenshot_viewer_snapshot (GtkWidget   *widget,
 	gfloat height = gtk_widget_get_height (widget);
 	gfloat progress = (gfloat) CLAMP (self->progress, 0.0, 1.0);
 	gfloat swipe = (gfloat) self->swipe_progress;
-	gfloat alpha = (self->opaque ? 1.0f : BACKGROUND_ALPHA) * progress * (1.0f - fabsf (swipe));
+	gboolean opaque = adw_breakpoint_bin_get_current_breakpoint (ADW_BREAKPOINT_BIN (widget)) != NULL;
+	gfloat alpha = (opaque ? 1.0f : BACKGROUND_ALPHA) * progress * (1.0f - fabsf (swipe));
+	gfloat fade = progress / CROSS_FADE_END;
 	graphene_rect_t source_bounds, target, now;
 	gfloat scale;
 
@@ -346,14 +359,15 @@ gs_screenshot_viewer_snapshot (GtkWidget   *widget,
 
 	/* the source is a thumbnail of another size ratio than the image the
 	 * viewer shows, so it is only seen at the start */
-	gtk_snapshot_push_cross_fade (snapshot, MIN (1.0f, progress / CROSS_FADE_END));
-
-	gtk_snapshot_save (snapshot);
-	gtk_snapshot_translate (snapshot, &now.origin);
-	gdk_paintable_snapshot (GDK_PAINTABLE (self->source_texture), snapshot,
-				now.size.width, now.size.height);
-	gtk_snapshot_restore (snapshot);
-	gtk_snapshot_pop (snapshot);
+	if (fade < 1.0f) {
+		gtk_snapshot_push_cross_fade (snapshot, fade);
+		gtk_snapshot_save (snapshot);
+		gtk_snapshot_translate (snapshot, &now.origin);
+		gdk_paintable_snapshot (GDK_PAINTABLE (self->source_texture), snapshot,
+					now.size.width, now.size.height);
+		gtk_snapshot_restore (snapshot);
+		gtk_snapshot_pop (snapshot);
+	}
 
 	gtk_snapshot_save (snapshot);
 	gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (now.origin.x - target.origin.x * scale,
@@ -361,7 +375,8 @@ gs_screenshot_viewer_snapshot (GtkWidget   *widget,
 	gtk_snapshot_scale (snapshot, scale, scale);
 	GTK_WIDGET_CLASS (gs_screenshot_viewer_parent_class)->snapshot (widget, snapshot);
 	gtk_snapshot_restore (snapshot);
-	gtk_snapshot_pop (snapshot);
+	if (fade < 1.0f)
+		gtk_snapshot_pop (snapshot);
 
 	gtk_snapshot_restore (snapshot);
 }
@@ -400,25 +415,12 @@ gs_screenshot_viewer_get_cancel_progress (AdwSwipeable *swipeable)
 }
 
 static void
-gs_screenshot_viewer_get_swipe_area (AdwSwipeable           *swipeable,
-				     AdwNavigationDirection  navigation_direction,
-				     gboolean                is_drag,
-				     GdkRectangle           *rect)
-{
-	rect->x = 0;
-	rect->y = 0;
-	rect->width = gtk_widget_get_width (GTK_WIDGET (swipeable));
-	rect->height = gtk_widget_get_height (GTK_WIDGET (swipeable));
-}
-
-static void
 gs_screenshot_viewer_swipeable_init (AdwSwipeableInterface *iface)
 {
 	iface->get_distance = gs_screenshot_viewer_get_distance;
 	iface->get_snap_points = gs_screenshot_viewer_get_snap_points;
 	iface->get_progress = gs_screenshot_viewer_get_progress;
 	iface->get_cancel_progress = gs_screenshot_viewer_get_cancel_progress;
-	iface->get_swipe_area = gs_screenshot_viewer_get_swipe_area;
 }
 
 static void
@@ -481,16 +483,7 @@ gs_screenshot_viewer_zoom_key_cb (GtkWidget *widget,
 				  GVariant  *args,
 				  gpointer   user_data)
 {
-	GsScreenshotViewer *self = GS_SCREENSHOT_VIEWER (widget);
-	GsScreenshotImage *image = gs_screenshot_viewer_get_image (self);
-	gint steps = g_variant_get_int32 (args);
-
-	if (image == NULL)
-		return TRUE;
-	if (steps == 0)
-		gs_screenshot_image_reset_zoom (image, TRUE);
-	else
-		gs_screenshot_image_zoom_by (image, steps);
+	gs_screenshot_viewer_zoom (GS_SCREENSHOT_VIEWER (widget), g_variant_get_int32 (args));
 	return TRUE;
 }
 
@@ -516,10 +509,7 @@ gs_screenshot_viewer_dispose (GObject *object)
 	GsScreenshotViewer *self = GS_SCREENSHOT_VIEWER (object);
 
 	gs_screenshot_viewer_set_source (self, NULL);
-	if (self->from != NULL) {
-		g_object_remove_weak_pointer (G_OBJECT (self->from), (gpointer *) &self->from);
-		self->from = NULL;
-	}
+	g_clear_weak_pointer (&self->from);
 	g_clear_object (&self->source_texture);
 	g_clear_object (&self->animation);
 	g_clear_object (&self->swipe_animation);
@@ -555,6 +545,7 @@ gs_screenshot_viewer_class_init (GsScreenshotViewerClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_back);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_zoom_in);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_zoom_out);
+	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_zoom_reset);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, caption_label);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, caption_revealer);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, carousel);
@@ -565,8 +556,6 @@ gs_screenshot_viewer_class_init (GsScreenshotViewerClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_zoom_in_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_zoom_out_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_zoom_reset_cb);
-	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_breakpoint_apply_cb);
-	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_breakpoint_unapply_cb);
 
 	gtk_widget_class_add_binding (widget_class, GDK_KEY_Escape, 0, gs_screenshot_viewer_escape_cb, NULL);
 	gtk_widget_class_add_binding (widget_class, GDK_KEY_Left, 0, gs_screenshot_viewer_navigate_cb, "b", FALSE);
@@ -630,22 +619,6 @@ gs_screenshot_viewer_new (GPtrArray *screenshots,
 	return GTK_WIDGET (self);
 }
 
-/* Whether the user asked for less motion, so that the viewer only fades in
- * and out; GTK knows since 4.22 */
-static gboolean
-gs_screenshot_viewer_get_reduce_motion (GtkWidget *widget)
-{
-#if GTK_CHECK_VERSION(4, 22, 0)
-	GtkReducedMotion reduced_motion = GTK_REDUCED_MOTION_NO_PREFERENCE;
-
-	g_object_get (gtk_widget_get_settings (widget),
-		      "gtk-interface-reduced-motion", &reduced_motion, NULL);
-	return reduced_motion == GTK_REDUCED_MOTION_REDUCE;
-#else
-	return FALSE;
-#endif
-}
-
 /**
  * gs_screenshot_viewer_present:
  * @self: a #GsScreenshotViewer
@@ -667,10 +640,7 @@ gs_screenshot_viewer_present (GsScreenshotViewer   *self,
 	if (!GS_IS_SHELL (root))
 		return;
 
-	self->from = from;
-	g_object_add_weak_pointer (G_OBJECT (from), (gpointer *) &self->from);
-
-	self->reduce_motion = gs_screenshot_viewer_get_reduce_motion (GTK_WIDGET (from));
+	g_set_weak_pointer (&self->from, from);
 
 	gs_shell_show_screenshot_viewer (GS_SHELL (root), GTK_WIDGET (self));
 	gs_screenshot_viewer_take_source (self, from);
@@ -714,15 +684,12 @@ gs_screenshot_viewer_click_ui (GsScreenshotViewer *self,
 		widget = self->button_zoom_in;
 	else if (g_strcmp0 (button, "zoom-out") == 0)
 		widget = self->button_zoom_out;
-	else if (g_strcmp0 (button, "zoom-reset") == 0)
-		widget = gtk_revealer_get_reveal_child (GTK_REVEALER (self->zoom_reset_revealer)) ?
-			 gtk_revealer_get_child (GTK_REVEALER (self->zoom_reset_revealer)) : NULL;
+	else if (g_strcmp0 (button, "zoom-reset") == 0 &&
+		 gtk_revealer_get_reveal_child (GTK_REVEALER (self->zoom_reset_revealer)))
+		widget = self->button_zoom_reset;
 	else
 		return gs_screenshot_carousel_click_ui (GS_SCREENSHOT_CAROUSEL (self->carousel), button);
 
-	if (widget == NULL || !gtk_widget_get_sensitive (widget))
-		return FALSE;
-	g_signal_emit_by_name (widget, "clicked");
-	return TRUE;
+	return widget != NULL && gs_ui_trace_click (widget);
 }
 #endif  /* ENABLE_UI_TRACE */

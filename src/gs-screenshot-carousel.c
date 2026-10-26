@@ -39,6 +39,7 @@
 #include "gs-screenshot-carousel.h"
 #include "gs-screenshot-image.h"
 #include "gs-screenshot-viewer.h"
+#include "gs-ui-trace.h"
 
 struct _GsScreenshotCarousel
 {
@@ -125,16 +126,14 @@ gs_screenshot_carousel_pending_page_tick_cb (GtkWidget     *carousel,
 static void
 gs_screenshot_carousel_update_zoomed (GsScreenshotCarousel *self)
 {
-	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
-	gboolean zoomed = FALSE;
+	GtkWidget *image = gs_screenshot_carousel_get_image (self);
+	gboolean zoomed = image != NULL && gs_screenshot_image_get_zoom (GS_SCREENSHOT_IMAGE (image)) > 1.0;
 
-	if (self->page < adw_carousel_get_n_pages (carousel))
-		zoomed = gs_screenshot_image_get_zoom (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page))) > 1.0;
 	if (zoomed == self->zoomed)
 		return;
 
 	self->zoomed = zoomed;
-	adw_carousel_set_interactive (carousel, !zoomed);
+	adw_carousel_set_interactive (ADW_CAROUSEL (self->carousel), !zoomed);
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_ZOOMED]);
 }
 
@@ -538,14 +537,12 @@ gs_screenshot_carousel_get_zoomed (GsScreenshotCarousel *self)
 AsScreenshot *
 gs_screenshot_carousel_get_screenshot (GsScreenshotCarousel *self)
 {
-	AdwCarousel *carousel;
+	GtkWidget *image;
 
 	g_return_val_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self), NULL);
 
-	carousel = ADW_CAROUSEL (self->carousel);
-	if (self->page >= adw_carousel_get_n_pages (carousel))
-		return NULL;
-	return gs_screenshot_image_get_screenshot (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page)));
+	image = gs_screenshot_carousel_get_image (self);
+	return (image != NULL) ? gs_screenshot_image_get_screenshot (GS_SCREENSHOT_IMAGE (image)) : NULL;
 }
 
 static void
@@ -778,19 +775,17 @@ void
 gs_screenshot_carousel_describe_ui (GsScreenshotCarousel *self,
 				    JsonBuilder          *builder)
 {
-	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
-	guint n_pages = adw_carousel_get_n_pages (carousel);
+	GtkWidget *image = gs_screenshot_carousel_get_image (self);
 
 	json_builder_set_member_name (builder, "page");
 	json_builder_add_int_value (builder, self->page);
 	json_builder_set_member_name (builder, "pages");
-	json_builder_add_int_value (builder, n_pages);
+	json_builder_add_int_value (builder, adw_carousel_get_n_pages (ADW_CAROUSEL (self->carousel)));
 	/* hidden while it waits to show the page it was asked to */
 	json_builder_set_member_name (builder, "visible");
 	json_builder_add_boolean_value (builder, gtk_widget_get_opacity (GTK_WIDGET (self->stack)) > 0.0);
-	if (self->page < n_pages)
-		gs_screenshot_image_describe_ui (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page)),
-						 builder);
+	if (image != NULL)
+		gs_screenshot_image_describe_ui (GS_SCREENSHOT_IMAGE (image), builder);
 }
 
 /* Clicks the screenshot shown, or the button to the previous or the next
@@ -799,13 +794,14 @@ gboolean
 gs_screenshot_carousel_click_ui (GsScreenshotCarousel *self,
 				 const gchar          *button)
 {
-	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
 	GtkWidget *revealer = NULL;
 
 	if (g_strcmp0 (button, "screenshot") == 0) {
-		if (!gtk_widget_get_mapped (GTK_WIDGET (self)) || self->page >= adw_carousel_get_n_pages (carousel))
+		GtkWidget *image = gs_screenshot_carousel_get_image (self);
+
+		if (!gtk_widget_get_mapped (GTK_WIDGET (self)) || image == NULL)
 			return FALSE;
-		g_signal_emit_by_name (adw_carousel_get_nth_page (carousel, self->page), "clicked");
+		g_signal_emit_by_name (image, "clicked");
 		return TRUE;
 	}
 
@@ -817,8 +813,7 @@ gs_screenshot_carousel_click_ui (GsScreenshotCarousel *self,
 	    !gtk_widget_get_mapped (GTK_WIDGET (self)) ||
 	    !gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)))
 		return FALSE;
-	g_signal_emit_by_name (gtk_revealer_get_child (GTK_REVEALER (revealer)), "clicked");
-	return TRUE;
+	return gs_ui_trace_click (gtk_revealer_get_child (GTK_REVEALER (revealer)));
 }
 #endif  /* ENABLE_UI_TRACE */
 

@@ -66,8 +66,9 @@ struct _GsScreenshotImage
 	gdouble		 drag_pan_x;  /* at the start of a drag */
 	gdouble		 drag_pan_y;
 	AdwAnimation	*zoom_animation;  /* (owned) (nullable) */
-	gdouble		 animation_from[3];  /* zoom, pan_x, pan_y */
-	gdouble		 animation_to[3];
+	struct {
+		gdouble	 zoom, pan_x, pan_y;
+	} animation_from, animation_to;
 };
 
 G_DEFINE_TYPE (GsScreenshotImage, gs_screenshot_image, GTK_TYPE_WIDGET)
@@ -570,9 +571,9 @@ gs_screenshot_image_set_size (GsScreenshotImage *ssimg,
 	g_return_if_fail (width != 0);
 	g_return_if_fail (height != 0);
 
-	align = (width == G_MAXUINT || height == G_MAXUINT) ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER;
 	ssimg->width = width;
 	ssimg->height = height;
+	align = gs_screenshot_image_is_full_size (ssimg) ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER;
 	/* Reset the width request, thus the image shrinks when the window width is small */
 	gtk_widget_set_size_request (ssimg->stack, -1, (gint) height);
 
@@ -939,6 +940,15 @@ gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
 	}
 }
 
+/* The image shown, or %NULL while there is none */
+static GdkPaintable *
+gs_screenshot_image_get_paintable (GsScreenshotImage *ssimg)
+{
+	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+
+	return GTK_IS_PICTURE (child) ? gtk_picture_get_paintable (GTK_PICTURE (child)) : NULL;
+}
+
 /**
  * gs_screenshot_image_get_picture:
  * @ssimg: a #GsScreenshotImage
@@ -951,14 +961,11 @@ gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
 GtkWidget *
 gs_screenshot_image_get_picture (GsScreenshotImage *ssimg)
 {
-	GtkWidget *child;
-
 	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), NULL);
 
-	child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
-	if (!GTK_IS_PICTURE (child) || gtk_picture_get_paintable (GTK_PICTURE (child)) == NULL)
+	if (gs_screenshot_image_get_paintable (ssimg) == NULL)
 		return NULL;
-	return child;
+	return gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
 }
 
 AsScreenshot *
@@ -983,11 +990,7 @@ void
 gs_screenshot_image_describe_ui (GsScreenshotImage *ssimg,
 				 JsonBuilder       *builder)
 {
-	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
-	GdkPaintable *paintable = NULL;
-
-	if (GTK_IS_PICTURE (child))
-		paintable = gtk_picture_get_paintable (GTK_PICTURE (child));
+	GdkPaintable *paintable = gs_screenshot_image_get_paintable (ssimg);
 
 	json_builder_set_member_name (builder, "shown");
 	json_builder_add_boolean_value (builder, ssimg->showing_image);
@@ -1020,12 +1023,9 @@ gs_screenshot_image_get_fit_size (GsScreenshotImage *ssimg,
 {
 	gdouble width = gtk_widget_get_width (GTK_WIDGET (ssimg));
 	gdouble height = gtk_widget_get_height (GTK_WIDGET (ssimg));
-	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
-	GdkPaintable *paintable = NULL;
+	GdkPaintable *paintable = gs_screenshot_image_get_paintable (ssimg);
 	gdouble ratio = 0.0;
 
-	if (GTK_IS_PICTURE (child))
-		paintable = gtk_picture_get_paintable (GTK_PICTURE (child));
 	if (paintable != NULL)
 		ratio = gdk_paintable_get_intrinsic_aspect_ratio (paintable);
 
@@ -1115,9 +1115,9 @@ gs_screenshot_image_zoom_animation_cb (gdouble            value,
 				       GsScreenshotImage *ssimg)
 {
 	gs_screenshot_image_set_view (ssimg,
-				      ssimg->animation_from[0] + (ssimg->animation_to[0] - ssimg->animation_from[0]) * value,
-				      ssimg->animation_from[1] + (ssimg->animation_to[1] - ssimg->animation_from[1]) * value,
-				      ssimg->animation_from[2] + (ssimg->animation_to[2] - ssimg->animation_from[2]) * value);
+				      adw_lerp (ssimg->animation_from.zoom, ssimg->animation_to.zoom, value),
+				      adw_lerp (ssimg->animation_from.pan_x, ssimg->animation_to.pan_x, value),
+				      adw_lerp (ssimg->animation_from.pan_y, ssimg->animation_to.pan_y, value));
 }
 
 static void
@@ -1137,12 +1137,12 @@ gs_screenshot_image_animate_view (GsScreenshotImage *ssimg,
 	}
 
 	gs_screenshot_image_stop_zoom_animation (ssimg);
-	ssimg->animation_from[0] = ssimg->zoom;
-	ssimg->animation_from[1] = ssimg->pan_x;
-	ssimg->animation_from[2] = ssimg->pan_y;
-	ssimg->animation_to[0] = zoom;
-	ssimg->animation_to[1] = pan_x;
-	ssimg->animation_to[2] = pan_y;
+	ssimg->animation_from.zoom = ssimg->zoom;
+	ssimg->animation_from.pan_x = ssimg->pan_x;
+	ssimg->animation_from.pan_y = ssimg->pan_y;
+	ssimg->animation_to.zoom = zoom;
+	ssimg->animation_to.pan_x = pan_x;
+	ssimg->animation_to.pan_y = pan_y;
 	adw_animation_reset (ssimg->zoom_animation);
 	adw_animation_play (ssimg->zoom_animation);
 }
@@ -1155,7 +1155,7 @@ gs_screenshot_image_toggle_zoom (GsScreenshotImage *ssimg,
 	gdouble pan_x, pan_y;
 
 	if (ssimg->zoom > 1.0) {
-		gs_screenshot_image_animate_view (ssimg, 1.0, 0.0, 0.0);
+		gs_screenshot_image_reset_zoom (ssimg, TRUE);
 		return;
 	}
 

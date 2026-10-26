@@ -14,8 +14,6 @@
     <child>
       <object class="AdwBreakpoint">
         <condition>max-width: 550sp</condition>
-        <signal name="apply" handler="gs_screenshot_viewer_breakpoint_apply_cb" swapped="yes"/>
-        <signal name="unapply" handler="gs_screenshot_viewer_breakpoint_unapply_cb" swapped="yes"/>
       </object>
     </child>
     <property name="child">
