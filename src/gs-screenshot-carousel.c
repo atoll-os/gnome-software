@@ -519,6 +519,22 @@ gs_screenshot_carousel_get_image (GsScreenshotCarousel *self)
 }
 
 /**
+ * gs_screenshot_carousel_get_n_pages:
+ * @self: a #GsScreenshotCarousel
+ *
+ * Get the number of screenshots shown.
+ *
+ * Returns: the number of pages
+ */
+guint
+gs_screenshot_carousel_get_n_pages (GsScreenshotCarousel *self)
+{
+	g_return_val_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self), 0);
+
+	return adw_carousel_get_n_pages (ADW_CAROUSEL (self->carousel));
+}
+
+/**
  * gs_screenshot_carousel_get_zoomed:
  * @self: a #GsScreenshotCarousel
  *
@@ -644,6 +660,11 @@ gs_screenshot_carousel_update_buttons (GsScreenshotCarousel *self)
 {
 	gdouble position = adw_carousel_get_position (ADW_CAROUSEL (self->carousel));
 	guint n_pages = adw_carousel_get_n_pages (ADW_CAROUSEL (self->carousel));
+
+	/* the viewer has buttons of its own, out of the way of the screenshot */
+	if (self->full_size)
+		return;
+
 	gtk_revealer_set_reveal_child (GTK_REVEALER (self->button_previous_revealer), position >= 0.5);
 	gtk_revealer_set_reveal_child (GTK_REVEALER (self->button_next_revealer), position < n_pages - 1.5);
 }

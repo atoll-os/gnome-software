@@ -39,12 +39,15 @@ struct _GsScreenshotViewer
 	AdwBreakpointBin	 parent_instance;
 
 	GtkWidget		*button_back;
+	GtkWidget		*button_next;
+	GtkWidget		*button_previous;
 	GtkWidget		*button_zoom_in;
 	GtkWidget		*button_zoom_out;
 	GtkWidget		*button_zoom_reset;
 	GtkWidget		*caption_label;
 	GtkWidget		*caption_revealer;
 	GtkWidget		*carousel;
+	GtkWidget		*navigation_box;
 	GtkWidget		*zoom_reset_revealer;
 
 	/* the downloads of the screenshots, which stop once it is closed */
@@ -100,10 +103,47 @@ gs_screenshot_viewer_show_caption (GsScreenshotViewer *self,
 	gtk_revealer_set_reveal_child (GTK_REVEALER (self->caption_revealer), has_caption);
 }
 
+/* The buttons go as far as there are screenshots from @page, and are not
+ * shown for only one */
+static void
+gs_screenshot_viewer_update_navigation (GsScreenshotViewer *self,
+					guint               page)
+{
+	guint n_pages = gs_screenshot_carousel_get_n_pages (GS_SCREENSHOT_CAROUSEL (self->carousel));
+	gboolean has_previous = page > 0;
+	gboolean has_next = page + 1 < n_pages;
+
+	gtk_widget_set_visible (self->navigation_box, n_pages > 1);
+
+	/* the focus goes to the other button when the one which has it can go
+	 * no further, rather than out of the viewer */
+	gtk_widget_set_sensitive (self->button_previous, TRUE);
+	gtk_widget_set_sensitive (self->button_next, TRUE);
+	if (!has_previous && gtk_widget_has_focus (self->button_previous))
+		gtk_widget_grab_focus (self->button_next);
+	if (!has_next && gtk_widget_has_focus (self->button_next))
+		gtk_widget_grab_focus (self->button_previous);
+	gtk_widget_set_sensitive (self->button_previous, has_previous);
+	gtk_widget_set_sensitive (self->button_next, has_next);
+}
+
 static void
 gs_screenshot_viewer_notify_page_cb (GsScreenshotViewer *self)
 {
 	gs_screenshot_viewer_show_caption (self, gs_screenshot_carousel_get_screenshot (GS_SCREENSHOT_CAROUSEL (self->carousel)));
+	gs_screenshot_viewer_update_navigation (self, gs_screenshot_carousel_get_page (GS_SCREENSHOT_CAROUSEL (self->carousel)));
+}
+
+static void
+gs_screenshot_viewer_previous_cb (GsScreenshotViewer *self)
+{
+	gs_screenshot_carousel_navigate (GS_SCREENSHOT_CAROUSEL (self->carousel), ADW_NAVIGATION_DIRECTION_BACK);
+}
+
+static void
+gs_screenshot_viewer_next_cb (GsScreenshotViewer *self)
+{
+	gs_screenshot_carousel_navigate (GS_SCREENSHOT_CAROUSEL (self->carousel), ADW_NAVIGATION_DIRECTION_FORWARD);
 }
 
 /* A zoomed screenshot is moved by a swipe, rather than closed */
@@ -535,15 +575,20 @@ gs_screenshot_viewer_class_init (GsScreenshotViewerClass *klass)
 
 	gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/Software/gs-screenshot-viewer.ui");
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_back);
+	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_next);
+	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_previous);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_zoom_in);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_zoom_out);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, button_zoom_reset);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, caption_label);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, caption_revealer);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, carousel);
+	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, navigation_box);
 	gtk_widget_class_bind_template_child (widget_class, GsScreenshotViewer, zoom_reset_revealer);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_close);
+	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_next_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_notify_page_cb);
+	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_previous_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_notify_zoomed_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_zoom_in_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_viewer_zoom_out_cb);
@@ -610,6 +655,7 @@ gs_screenshot_viewer_new (GPtrArray *screenshots,
 	/* the carousel shows @page only once it is placed */
 	if (page < screenshots->len)
 		gs_screenshot_viewer_show_caption (self, g_ptr_array_index (screenshots, page));
+	gs_screenshot_viewer_update_navigation (self, page);
 
 	return GTK_WIDGET (self);
 }
@@ -679,6 +725,10 @@ gs_screenshot_viewer_click_ui (GsScreenshotViewer *self,
 		return FALSE;
 	if (g_strcmp0 (button, "back") == 0)
 		widget = self->button_back;
+	else if (g_strcmp0 (button, "previous") == 0 && gtk_widget_get_visible (self->navigation_box))
+		widget = self->button_previous;
+	else if (g_strcmp0 (button, "next") == 0 && gtk_widget_get_visible (self->navigation_box))
+		widget = self->button_next;
 	else if (g_strcmp0 (button, "zoom-in") == 0)
 		widget = self->button_zoom_in;
 	else if (g_strcmp0 (button, "zoom-out") == 0)
