@@ -89,15 +89,21 @@ gs_screenshot_viewer_get_image (GsScreenshotViewer *self)
 
 /* The caption of the screenshot shown is shown below it */
 static void
-gs_screenshot_viewer_notify_page_cb (GsScreenshotViewer *self)
+gs_screenshot_viewer_show_caption (GsScreenshotViewer *self,
+				   AsScreenshot       *ss)
 {
-	AsScreenshot *ss = gs_screenshot_carousel_get_screenshot (GS_SCREENSHOT_CAROUSEL (self->carousel));
 	const gchar *caption = (ss != NULL) ? as_screenshot_get_caption (ss) : NULL;
 	gboolean has_caption = caption != NULL && *caption != '\0';
 
 	if (has_caption)
 		gtk_label_set_label (GTK_LABEL (self->caption_label), caption);
 	gtk_revealer_set_reveal_child (GTK_REVEALER (self->caption_revealer), has_caption);
+}
+
+static void
+gs_screenshot_viewer_notify_page_cb (GsScreenshotViewer *self)
+{
+	gs_screenshot_viewer_show_caption (self, gs_screenshot_carousel_get_screenshot (GS_SCREENSHOT_CAROUSEL (self->carousel)));
 }
 
 /* A zoomed screenshot is moved by a swipe, rather than closed */
@@ -614,7 +620,9 @@ gs_screenshot_viewer_new (GPtrArray *screenshots,
 						 AS_COMPONENT_KIND_DESKTOP_APP, TRUE, NULL);
 	gtk_widget_set_visible (self->carousel, TRUE);
 	gs_screenshot_carousel_set_page (GS_SCREENSHOT_CAROUSEL (self->carousel), page);
-	gs_screenshot_viewer_notify_page_cb (self);
+	/* the carousel shows @page only once it is placed */
+	if (page < screenshots->len)
+		gs_screenshot_viewer_show_caption (self, g_ptr_array_index (screenshots, page));
 
 	return GTK_WIDGET (self);
 }

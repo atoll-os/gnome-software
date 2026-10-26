@@ -477,7 +477,9 @@ gs_screenshot_carousel_set_page (GsScreenshotCarousel *self,
 
 	/* pages just added are not placed yet, so the carousel scrolls later,
 	 * after frames which show the first page; show nothing in them */
-	if (self->page != page) {
+	if (self->page == page) {
+		gs_screenshot_carousel_clear_pending_page (self);
+	} else {
 		self->pending_page = page;
 		gtk_widget_set_opacity (GTK_WIDGET (self->stack), 0.0);
 		if (self->pending_tick_id == 0)

@@ -63,6 +63,7 @@ never details.viewer.open=true @carousel-next
 eventually details.viewer.source_hidden=true @viewer
 eventually details.viewer.pages=3 @viewer
 eventually details.viewer.caption=Shots-2 @viewer
+never details.viewer.caption=Shots-1 @viewer
 never details.viewer.page=0&details.viewer.visible=true @viewer
 never details.viewer.width=624 @viewer
 eventually details.viewer.caption=Shots-3 @viewer-next
