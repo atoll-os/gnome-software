@@ -535,6 +535,34 @@ gs_screenshot_carousel_get_n_pages (GsScreenshotCarousel *self)
 }
 
 /**
+ * gs_screenshot_carousel_set_placeholders:
+ * @self: a #GsScreenshotCarousel
+ * @from: a carousel which shows the same screenshots
+ *
+ * Shows the images @from shows, which are smaller, until the screenshots of
+ * @self are loaded, so they are not blank meanwhile.
+ */
+void
+gs_screenshot_carousel_set_placeholders (GsScreenshotCarousel *self,
+					 GsScreenshotCarousel *from)
+{
+	AdwCarousel *carousel;
+	guint n_pages;
+
+	g_return_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self));
+	g_return_if_fail (GS_IS_SCREENSHOT_CAROUSEL (from));
+
+	carousel = ADW_CAROUSEL (self->carousel);
+	n_pages = MIN (adw_carousel_get_n_pages (carousel), adw_carousel_get_n_pages (ADW_CAROUSEL (from->carousel)));
+	for (guint i = 0; i < n_pages; i++) {
+		GsScreenshotImage *source = GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (ADW_CAROUSEL (from->carousel), i));
+
+		gs_screenshot_image_set_placeholder (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, i)),
+						     gs_screenshot_image_get_texture (source));
+	}
+}
+
+/**
  * gs_screenshot_carousel_get_zoomed:
  * @self: a #GsScreenshotCarousel
  *

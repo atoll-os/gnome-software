@@ -53,6 +53,8 @@ struct _GsScreenshotImage
 	gboolean	 showing_image;
 	gboolean	 decode;
 	gboolean	 texture_pending;  /* the cache file is not decoded, as @decode is unset */
+	GdkTexture	*texture;  /* (owned) (nullable) the image shown */
+	GdkTexture	*placeholder;  /* (owned) (nullable) shown until the image is */
 
 	/* the image is drawn @zoom times as large as it fits, its centre
 	 * moved by @pan_x, @pan_y from the centre of the widget */
@@ -163,6 +165,15 @@ gs_screenshot_image_fit_texture (GsScreenshotImage *ssimg,
 					       &GRAPHENE_SIZE_INIT (width, height));
 }
 
+/* The image shown, or %NULL while there is none */
+static GdkPaintable *
+gs_screenshot_image_get_paintable (GsScreenshotImage *ssimg)
+{
+	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+
+	return GTK_IS_PICTURE (child) ? gtk_picture_get_paintable (GTK_PICTURE (child)) : NULL;
+}
+
 /* The picture which is not shown keeps the previous image once the
  * crossfade to the other one finished, so it is dropped then. */
 static void
@@ -183,6 +194,8 @@ gs_screenshot_image_set_texture (GsScreenshotImage *ssimg,
 {
 	g_autoptr(GdkPaintable) paintable = gs_screenshot_image_fit_texture (ssimg, texture);
 
+	g_set_object (&ssimg->texture, texture);
+
 	/* switch between the two pictures, so the stack crossfades */
 	if (g_strcmp0 (ssimg->current_image, "image1") == 0) {
 		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), paintable);
@@ -196,6 +209,24 @@ gs_screenshot_image_set_texture (GsScreenshotImage *ssimg,
 	gtk_widget_set_visible (GTK_WIDGET (ssimg), TRUE);
 	gs_screenshot_image_stop_spinner (ssimg);
 	gs_screenshot_image_clear_hidden_picture (ssimg);
+}
+
+/* Shows the placeholder while a picture would show nothing */
+static void
+gs_screenshot_image_show_placeholder (GsScreenshotImage *ssimg)
+{
+	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+	gboolean spinning;
+
+	/* not over an error or a video */
+	if (ssimg->placeholder == NULL || !ssimg->decode ||
+	    !GTK_IS_PICTURE (child) || gtk_picture_get_paintable (GTK_PICTURE (child)) != NULL)
+		return;
+
+	/* the spinner says the image itself is still being downloaded */
+	spinning = gtk_widget_get_visible (ssimg->spinner);
+	gs_screenshot_image_set_texture (ssimg, ssimg->placeholder);
+	gtk_widget_set_visible (ssimg->spinner, spinning);
 }
 
 typedef struct {
@@ -924,27 +955,58 @@ gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
 	ssimg->decode = decode;
 
 	if (decode) {
+		gs_screenshot_image_show_placeholder (ssimg);
 		if (ssimg->texture_pending)
 			gs_screenshot_image_load_texture (ssimg, NULL);
 		return;
 	}
 
-	/* a running load drops its texture when it finishes */
+	/* a running load drops its texture when it finishes; the placeholder
+	 * is not loaded, but shown again */
 	if (gtk_picture_get_paintable (GTK_PICTURE (ssimg->image1)) != NULL ||
 	    gtk_picture_get_paintable (GTK_PICTURE (ssimg->image2)) != NULL) {
 		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image1), NULL);
 		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), NULL);
-		ssimg->texture_pending = TRUE;
+		if (ssimg->texture != ssimg->placeholder)
+			ssimg->texture_pending = TRUE;
 	}
+	g_clear_object (&ssimg->texture);
 }
 
-/* The image shown, or %NULL while there is none */
-static GdkPaintable *
-gs_screenshot_image_get_paintable (GsScreenshotImage *ssimg)
+/**
+ * gs_screenshot_image_get_texture:
+ * @ssimg: a #GsScreenshotImage
+ *
+ * Gets the image shown, at the size it was loaded at.
+ *
+ * Returns: (transfer none) (nullable): the image, or %NULL while none is
+ *   shown
+ */
+GdkTexture *
+gs_screenshot_image_get_texture (GsScreenshotImage *ssimg)
 {
-	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), NULL);
 
-	return GTK_IS_PICTURE (child) ? gtk_picture_get_paintable (GTK_PICTURE (child)) : NULL;
+	return (gs_screenshot_image_get_paintable (ssimg) != NULL) ? ssimg->texture : NULL;
+}
+
+/**
+ * gs_screenshot_image_set_placeholder:
+ * @ssimg: a #GsScreenshotImage
+ * @placeholder: (nullable): a smaller copy of the image
+ *
+ * Sets an image to show until the image itself is loaded, such as the one
+ * another #GsScreenshotImage shows of the same screenshot at a smaller size.
+ */
+void
+gs_screenshot_image_set_placeholder (GsScreenshotImage *ssimg,
+				     GdkTexture        *placeholder)
+{
+	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
+
+	if (!g_set_object (&ssimg->placeholder, placeholder))
+		return;
+	gs_screenshot_image_show_placeholder (ssimg);
 }
 
 /**
@@ -992,6 +1054,9 @@ gs_screenshot_image_describe_ui (GsScreenshotImage *ssimg,
 
 	json_builder_set_member_name (builder, "shown");
 	json_builder_add_boolean_value (builder, ssimg->showing_image);
+	/* the smaller image shown until the image is loaded */
+	json_builder_set_member_name (builder, "placeholder");
+	json_builder_add_boolean_value (builder, paintable != NULL && ssimg->texture == ssimg->placeholder);
 	json_builder_set_member_name (builder, "width");
 	json_builder_add_int_value (builder, (paintable != NULL) ? gdk_paintable_get_intrinsic_width (paintable) : 0);
 	/* in percent */
@@ -1434,6 +1499,8 @@ gs_screenshot_image_dispose (GObject *object)
 	GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (object);
 
 	g_clear_object (&ssimg->zoom_animation);
+	g_clear_object (&ssimg->texture);
+	g_clear_object (&ssimg->placeholder);
 
 	if (ssimg->load_timeout_id) {
 		g_source_remove (ssimg->load_timeout_id);

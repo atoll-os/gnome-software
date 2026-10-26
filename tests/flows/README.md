@@ -137,6 +137,8 @@ pressed, and `progress`, `none`, `unknown` or a percentage),
 `details.carousel` (the screenshot carousel: `page`, the index of the one
 shown, `pages`, `unloaded`, the pages not downloaded yet (only in the
 viewer), `visible`, `shown`, whether that one shows its image,
+`placeholder`, whether it shows the image of the carousel the viewer was
+opened from until its own is loaded,
 `width`, the width the image is drawn at, 0 while there is none, and
 `zoom`, in percent), `details.viewer` (the screenshot viewer over the
 window: `open`, and while it is open `closing`, `progress`, in percent from

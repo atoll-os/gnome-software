@@ -682,6 +682,7 @@ gs_screenshot_viewer_present (GsScreenshotViewer   *self,
 		return;
 
 	g_set_weak_pointer (&self->from, from);
+	gs_screenshot_carousel_set_placeholders (GS_SCREENSHOT_CAROUSEL (self->carousel), from);
 
 	gs_shell_show_screenshot_viewer (GS_SHELL (root), GTK_WIDGET (self));
 	gs_screenshot_viewer_take_source (self, from);
