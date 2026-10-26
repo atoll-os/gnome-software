@@ -50,6 +50,9 @@ struct _GsScreenshotViewer
 	GtkWidget		*carousel;
 	GtkWidget		*zoom_reset_revealer;
 
+	/* the downloads of the screenshots, which stop once it is closed */
+	GCancellable		*cancellable;  /* (owned) */
+
 	/* the carousel the viewer was opened from, and the picture there it
 	 * grows from and goes back to, hidden meanwhile */
 	GsScreenshotCarousel	*from;  /* (nullable) (weak) */
@@ -499,6 +502,8 @@ gs_screenshot_viewer_dispose (GObject *object)
 {
 	GsScreenshotViewer *self = GS_SCREENSHOT_VIEWER (object);
 
+	g_cancellable_cancel (self->cancellable);
+	g_clear_object (&self->cancellable);
 	gs_screenshot_viewer_set_source (self, NULL);
 	g_clear_weak_pointer (&self->from);
 	g_clear_object (&self->source_paintable);
@@ -567,6 +572,7 @@ static void
 gs_screenshot_viewer_init (GsScreenshotViewer *self)
 {
 	gtk_widget_init_template (GTK_WIDGET (self));
+	self->cancellable = g_cancellable_new ();
 
 	self->swipe_tracker = adw_swipe_tracker_new (ADW_SWIPEABLE (self));
 	gtk_orientable_set_orientation (GTK_ORIENTABLE (self->swipe_tracker), GTK_ORIENTATION_VERTICAL);
@@ -602,7 +608,7 @@ gs_screenshot_viewer_new (GPtrArray *screenshots,
 	/* as online, so that no screenshot is left out; one which cannot be
 	 * loaded says so, and the others keep their place */
 	gs_screenshot_carousel_load_screenshots (GS_SCREENSHOT_CAROUSEL (self->carousel), screenshots,
-						 AS_COMPONENT_KIND_DESKTOP_APP, TRUE, NULL);
+						 AS_COMPONENT_KIND_DESKTOP_APP, TRUE, self->cancellable);
 	gtk_widget_set_visible (self->carousel, TRUE);
 	gs_screenshot_carousel_set_page (GS_SCREENSHOT_CAROUSEL (self->carousel), page);
 	/* the carousel shows @page only once it is placed */
