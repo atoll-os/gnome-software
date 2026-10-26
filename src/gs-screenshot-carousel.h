@@ -33,6 +33,9 @@ void			 gs_screenshot_carousel_set_page		(GsScreenshotCarousel *self,
 									 guint                 page);
 AsScreenshot		*gs_screenshot_carousel_get_screenshot		(GsScreenshotCarousel *self);
 GtkWidget		*gs_screenshot_carousel_get_image		(GsScreenshotCarousel *self);
+guint			 gs_screenshot_carousel_get_n_pages		(GsScreenshotCarousel *self);
+void			 gs_screenshot_carousel_set_placeholders	(GsScreenshotCarousel *self,
+									 GsScreenshotCarousel *from);
 gboolean		 gs_screenshot_carousel_get_zoomed		(GsScreenshotCarousel *self);
 void			 gs_screenshot_carousel_navigate		(GsScreenshotCarousel   *self,
 									 AdwNavigationDirection  direction);

@@ -43,6 +43,9 @@ void		 gs_screenshot_image_set_decode		(GsScreenshotImage	*ssimg,
 							 gboolean		 decode);
 AsScreenshot	*gs_screenshot_image_get_screenshot	(GsScreenshotImage	*ssimg);
 GtkWidget	*gs_screenshot_image_get_picture	(GsScreenshotImage	*ssimg);
+GdkTexture	*gs_screenshot_image_get_texture	(GsScreenshotImage	*ssimg);
+void		 gs_screenshot_image_set_placeholder	(GsScreenshotImage	*ssimg,
+							 GdkTexture		*placeholder);
 void		 gs_screenshot_image_set_zoomable	(GsScreenshotImage	*ssimg);
 gdouble		 gs_screenshot_image_get_zoom		(GsScreenshotImage	*ssimg);
 void		 gs_screenshot_image_zoom_by		(GsScreenshotImage	*ssimg,

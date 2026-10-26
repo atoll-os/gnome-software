@@ -760,15 +760,15 @@ gs_shell_change_mode (GsShell *shell,
 	GsPage *page;
 	gboolean mode_is_main = gs_shell_get_mode_is_main (mode);
 
-	/* another page is shown, from a notification for example */
-	if (shell->screenshot_viewer != NULL && mode != gs_shell_get_mode (shell))
-		gs_screenshot_viewer_close (GS_SCREENSHOT_VIEWER (shell->screenshot_viewer));
-
 	if (gs_shell_get_mode (shell) == mode &&
 	    (mode != GS_SHELL_MODE_DETAILS ||
 	     data == gs_details_page_get_app (GS_DETAILS_PAGE (shell->pages[mode])))) {
 		return;
 	}
+
+	/* another page or app is shown, from a notification for example */
+	if (shell->screenshot_viewer != NULL)
+		gs_screenshot_viewer_close (GS_SCREENSHOT_VIEWER (shell->screenshot_viewer));
 
 	/* switch page */
 	if (mode == GS_SHELL_MODE_LOADING) {
@@ -3244,6 +3244,18 @@ gs_shell_get_query_developer_verified_type (GsShell *self)
 	return GS_APP_QUERY_DEVELOPER_VERIFIED_ANY;
 }
 
+/* The pages below the screenshot viewer take no input while it is shown;
+ * typing would search them */
+static void
+gs_shell_set_pages_sensitive (GsShell  *shell,
+			      gboolean  sensitive)
+{
+	gtk_widget_set_can_focus (GTK_WIDGET (shell->stack_loading), sensitive);
+	gtk_widget_set_can_target (GTK_WIDGET (shell->stack_loading), sensitive);
+	gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (shell->search_bar),
+					       sensitive ? GTK_WIDGET (shell) : NULL);
+}
+
 static void
 screenshot_viewer_closed_cb (GtkWidget *viewer,
 			     GsShell   *shell)
@@ -3252,9 +3264,7 @@ screenshot_viewer_closed_cb (GtkWidget *viewer,
 		return;
 
 	shell->screenshot_viewer = NULL;
-	gtk_widget_set_can_focus (GTK_WIDGET (shell->stack_loading), TRUE);
-	gtk_widget_set_can_target (GTK_WIDGET (shell->stack_loading), TRUE);
-	gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (shell->search_bar), GTK_WIDGET (shell));
+	gs_shell_set_pages_sensitive (shell, TRUE);
 	gtk_overlay_remove_overlay (shell->overlay_viewer, viewer);
 }
 
@@ -3280,11 +3290,7 @@ gs_shell_show_screenshot_viewer (GsShell   *shell,
 	gtk_overlay_add_overlay (shell->overlay_viewer, viewer);
 	g_signal_connect_object (viewer, "closed",
 				 G_CALLBACK (screenshot_viewer_closed_cb), shell, 0);
-
-	/* typing would search the page below */
-	gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (shell->search_bar), NULL);
-	gtk_widget_set_can_focus (GTK_WIDGET (shell->stack_loading), FALSE);
-	gtk_widget_set_can_target (GTK_WIDGET (shell->stack_loading), FALSE);
+	gs_shell_set_pages_sensitive (shell, FALSE);
 }
 
 /**

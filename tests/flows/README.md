@@ -135,11 +135,16 @@ shown), `details.addons` (the addon rows: `id`, `label`, the state label
 or none, `button`, `install` or `remove`, `(off)` while it cannot be
 pressed, and `progress`, `none`, `unknown` or a percentage),
 `details.carousel` (the screenshot carousel: `page`, the index of the one
-shown, `pages`, `visible`, `shown`, whether that one shows its image,
+shown, `pages`, `unloaded`, the pages not downloaded yet (only in the
+viewer), `visible`, `shown`, whether that one shows its image,
+`placeholder`, whether it shows the image of the carousel the viewer was
+opened from until its own is loaded,
 `width`, the width the image is drawn at, 0 while there is none, and
 `zoom`, in percent), `details.viewer` (the screenshot viewer over the
 window: `open`, and while it is open `closing`, `progress`, in percent from
-the screenshot in its place to the viewer, `source_hidden`, the screenshot
+the screenshot in its place to the viewer, `grows`, the screenshot is
+drawn growing or shrinking rather than the viewer only fading,
+`source_hidden`, the screenshot
 in its place is hidden, `caption` and the members of a carousel), `dialog`
 (a dialog is open),
 `installed.stack`, `updates.n_rows`, `updates.sections` (the sections

@@ -14,8 +14,10 @@
     <child>
       <object class="AdwBreakpoint">
         <condition>max-width: 550sp</condition>
-        <signal name="apply" handler="gs_screenshot_viewer_breakpoint_apply_cb" swapped="yes"/>
-        <signal name="unapply" handler="gs_screenshot_viewer_breakpoint_unapply_cb" swapped="yes"/>
+        <!-- the caption goes above the buttons, rather than between them -->
+        <setter object="caption_revealer" property="margin-start">18</setter>
+        <setter object="caption_revealer" property="margin-end">18</setter>
+        <setter object="caption_revealer" property="margin-bottom">72</setter>
       </object>
     </child>
     <property name="child">
@@ -54,7 +56,7 @@
               <object class="GtkRevealer" id="caption_revealer">
                 <property name="halign">center</property>
                 <property name="valign">end</property>
-                <property name="margin-start">80</property>
+                <property name="margin-start">160</property>
                 <property name="margin-end">160</property>
                 <property name="margin-bottom">18</property>
                 <property name="transition-type">crossfade</property>
@@ -71,6 +73,38 @@
                     </style>
                   </object>
                 </property>
+              </object>
+            </child>
+            <child type="overlay">
+              <object class="GtkBox" id="navigation_box">
+                <property name="halign">start</property>
+                <property name="valign">end</property>
+                <property name="margin-start">18</property>
+                <property name="margin-bottom">18</property>
+                <style>
+                  <class name="osd"/>
+                  <class name="screenshot-viewer-box"/>
+                </style>
+                <child>
+                  <object class="GtkButton" id="button_previous">
+                    <property name="icon-name">go-previous-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Previous Screenshot</property>
+                    <signal name="clicked" handler="gs_screenshot_viewer_previous_cb" swapped="yes"/>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="button_next">
+                    <property name="icon-name">go-next-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Next Screenshot</property>
+                    <signal name="clicked" handler="gs_screenshot_viewer_next_cb" swapped="yes"/>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
               </object>
             </child>
             <child type="overlay">

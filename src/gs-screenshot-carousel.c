@@ -39,12 +39,14 @@
 #include "gs-screenshot-carousel.h"
 #include "gs-screenshot-image.h"
 #include "gs-screenshot-viewer.h"
+#include "gs-ui-trace.h"
 
 struct _GsScreenshotCarousel
 {
 	GtkWidget		 parent_instance;
 
 	SoupSession		*session;  /* (owned) (not nullable) */
+	GCancellable		*load_cancellable;  /* (owned) (nullable), for the loads of a full size one */
 	gboolean		 has_screenshots;
 	gchar			*screenshots_key;  /* (owned) (nullable) */
 	gboolean		 full_size;
@@ -125,16 +127,14 @@ gs_screenshot_carousel_pending_page_tick_cb (GtkWidget     *carousel,
 static void
 gs_screenshot_carousel_update_zoomed (GsScreenshotCarousel *self)
 {
-	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
-	gboolean zoomed = FALSE;
+	GtkWidget *image = gs_screenshot_carousel_get_image (self);
+	gboolean zoomed = image != NULL && gs_screenshot_image_get_zoom (GS_SCREENSHOT_IMAGE (image)) > 1.0;
 
-	if (self->page < adw_carousel_get_n_pages (carousel))
-		zoomed = gs_screenshot_image_get_zoom (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page))) > 1.0;
 	if (zoomed == self->zoomed)
 		return;
 
 	self->zoomed = zoomed;
-	adw_carousel_set_interactive (carousel, !zoomed);
+	adw_carousel_set_interactive (ADW_CAROUSEL (self->carousel), !zoomed);
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_ZOOMED]);
 }
 
@@ -369,6 +369,7 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self,
 	self->screenshots_key = g_steal_pointer (&key);
 
 	/* reset screenshots */
+	g_set_object (&self->load_cancellable, cancellable);
 	gs_widget_remove_all (self->carousel, (GsRemoveFunc) adw_carousel_remove);
 	self->page = 0;
 	gs_screenshot_carousel_clear_pending_page (self);
@@ -396,12 +397,17 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self,
 		gs_screenshot_image_set_decode (GS_SCREENSHOT_IMAGE (ssimg),
 						num_screenshots_loaded <= (gtk_widget_get_mapped (GTK_WIDGET (self)) ? 1 : 0));
 		gtk_widget_add_css_class (ssimg, "screenshot-image-main");
-		gs_screenshot_image_load_async (GS_SCREENSHOT_IMAGE (ssimg), cancellable);
+		/* a full size screenshot is large, so it is downloaded only
+		 * once it comes near the one shown */
+		if (self->full_size)
+			g_object_set_data (G_OBJECT (ssimg), "load-pending", GINT_TO_POINTER (TRUE));
+		else
+			gs_screenshot_image_load_async (GS_SCREENSHOT_IMAGE (ssimg), cancellable);
 
 		/* when we're offline, the load will be immediate, so we
 		 * can check if it succeeded, and just skip it and its
 		 * thumbnails otherwise */
-		if (!is_online &&
+		if (!is_online && !self->full_size &&
 		    !gs_screenshot_image_is_showing (GS_SCREENSHOT_IMAGE (ssimg))) {
 			g_object_ref_sink (ssimg);
 			g_object_unref (ssimg);
@@ -478,7 +484,9 @@ gs_screenshot_carousel_set_page (GsScreenshotCarousel *self,
 
 	/* pages just added are not placed yet, so the carousel scrolls later,
 	 * after frames which show the first page; show nothing in them */
-	if (self->page != page) {
+	if (self->page == page) {
+		gs_screenshot_carousel_clear_pending_page (self);
+	} else {
 		self->pending_page = page;
 		gtk_widget_set_opacity (GTK_WIDGET (self->stack), 0.0);
 		if (self->pending_tick_id == 0)
@@ -511,6 +519,50 @@ gs_screenshot_carousel_get_image (GsScreenshotCarousel *self)
 }
 
 /**
+ * gs_screenshot_carousel_get_n_pages:
+ * @self: a #GsScreenshotCarousel
+ *
+ * Get the number of screenshots shown.
+ *
+ * Returns: the number of pages
+ */
+guint
+gs_screenshot_carousel_get_n_pages (GsScreenshotCarousel *self)
+{
+	g_return_val_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self), 0);
+
+	return adw_carousel_get_n_pages (ADW_CAROUSEL (self->carousel));
+}
+
+/**
+ * gs_screenshot_carousel_set_placeholders:
+ * @self: a #GsScreenshotCarousel
+ * @from: a carousel which shows the same screenshots
+ *
+ * Shows the images @from shows, which are smaller, until the screenshots of
+ * @self are loaded, so they are not blank meanwhile.
+ */
+void
+gs_screenshot_carousel_set_placeholders (GsScreenshotCarousel *self,
+					 GsScreenshotCarousel *from)
+{
+	AdwCarousel *carousel;
+	guint n_pages;
+
+	g_return_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self));
+	g_return_if_fail (GS_IS_SCREENSHOT_CAROUSEL (from));
+
+	carousel = ADW_CAROUSEL (self->carousel);
+	n_pages = MIN (adw_carousel_get_n_pages (carousel), adw_carousel_get_n_pages (ADW_CAROUSEL (from->carousel)));
+	for (guint i = 0; i < n_pages; i++) {
+		GsScreenshotImage *source = GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (ADW_CAROUSEL (from->carousel), i));
+
+		gs_screenshot_image_set_placeholder (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, i)),
+						     gs_screenshot_image_get_texture (source));
+	}
+}
+
+/**
  * gs_screenshot_carousel_get_zoomed:
  * @self: a #GsScreenshotCarousel
  *
@@ -538,14 +590,12 @@ gs_screenshot_carousel_get_zoomed (GsScreenshotCarousel *self)
 AsScreenshot *
 gs_screenshot_carousel_get_screenshot (GsScreenshotCarousel *self)
 {
-	AdwCarousel *carousel;
+	GtkWidget *image;
 
 	g_return_val_if_fail (GS_IS_SCREENSHOT_CAROUSEL (self), NULL);
 
-	carousel = ADW_CAROUSEL (self->carousel);
-	if (self->page >= adw_carousel_get_n_pages (carousel))
-		return NULL;
-	return gs_screenshot_image_get_screenshot (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page)));
+	image = gs_screenshot_carousel_get_image (self);
+	return (image != NULL) ? gs_screenshot_image_get_screenshot (GS_SCREENSHOT_IMAGE (image)) : NULL;
 }
 
 static void
@@ -638,18 +688,24 @@ gs_screenshot_carousel_update_buttons (GsScreenshotCarousel *self)
 {
 	gdouble position = adw_carousel_get_position (ADW_CAROUSEL (self->carousel));
 	guint n_pages = adw_carousel_get_n_pages (ADW_CAROUSEL (self->carousel));
+
+	/* the viewer has buttons of its own, out of the way of the screenshot */
+	if (self->full_size)
+		return;
+
 	gtk_revealer_set_reveal_child (GTK_REVEALER (self->button_previous_revealer), position >= 0.5);
 	gtk_revealer_set_reveal_child (GTK_REVEALER (self->button_next_revealer), position < n_pages - 1.5);
 }
 
 /* Decodes the shown screenshot and the ones next to it, so they are shown
  * straight away when swiping to them, and drops the others, which are
- * decoded again from the cache when they are next to the shown one. */
+ * decoded again from the cache when they are next to the shown one. A
+ * full size one also downloads them only then. */
 static void
 gs_screenshot_carousel_update_decoded (GsScreenshotCarousel *self)
 {
 	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
-	gdouble position = adw_carousel_get_position (carousel);
+	gdouble position = (self->pending_page != G_MAXUINT) ? self->pending_page : adw_carousel_get_position (carousel);
 	guint n_pages = adw_carousel_get_n_pages (carousel);
 
 	/* the textures are not needed while the page is not shown */
@@ -658,9 +714,13 @@ gs_screenshot_carousel_update_decoded (GsScreenshotCarousel *self)
 
 	for (guint i = 0; i < n_pages; i++) {
 		GtkWidget *ssimg = adw_carousel_get_nth_page (carousel, i);
+		gboolean near = i + 1 >= floor (position) && i <= ceil (position) + 1;
 
-		gs_screenshot_image_set_decode (GS_SCREENSHOT_IMAGE (ssimg),
-						i + 1 >= floor (position) && i <= ceil (position) + 1);
+		gs_screenshot_image_set_decode (GS_SCREENSHOT_IMAGE (ssimg), near);
+		if (near && g_object_get_data (G_OBJECT (ssimg), "load-pending") != NULL) {
+			g_object_set_data (G_OBJECT (ssimg), "load-pending", NULL);
+			gs_screenshot_image_load_async (GS_SCREENSHOT_IMAGE (ssimg), self->load_cancellable);
+		}
 	}
 }
 
@@ -778,19 +838,27 @@ void
 gs_screenshot_carousel_describe_ui (GsScreenshotCarousel *self,
 				    JsonBuilder          *builder)
 {
-	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
-	guint n_pages = adw_carousel_get_n_pages (carousel);
+	GtkWidget *image = gs_screenshot_carousel_get_image (self);
+	guint unloaded = 0;
+
+	for (GtkWidget *child = gtk_widget_get_first_child (self->carousel); child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		if (g_object_get_data (G_OBJECT (child), "load-pending") != NULL)
+			unloaded++;
+	}
 
 	json_builder_set_member_name (builder, "page");
 	json_builder_add_int_value (builder, self->page);
 	json_builder_set_member_name (builder, "pages");
-	json_builder_add_int_value (builder, n_pages);
+	json_builder_add_int_value (builder, adw_carousel_get_n_pages (ADW_CAROUSEL (self->carousel)));
+	/* the pages a full size carousel has not started to download yet */
+	json_builder_set_member_name (builder, "unloaded");
+	json_builder_add_int_value (builder, unloaded);
 	/* hidden while it waits to show the page it was asked to */
 	json_builder_set_member_name (builder, "visible");
 	json_builder_add_boolean_value (builder, gtk_widget_get_opacity (GTK_WIDGET (self->stack)) > 0.0);
-	if (self->page < n_pages)
-		gs_screenshot_image_describe_ui (GS_SCREENSHOT_IMAGE (adw_carousel_get_nth_page (carousel, self->page)),
-						 builder);
+	if (image != NULL)
+		gs_screenshot_image_describe_ui (GS_SCREENSHOT_IMAGE (image), builder);
 }
 
 /* Clicks the screenshot shown, or the button to the previous or the next
@@ -799,13 +867,14 @@ gboolean
 gs_screenshot_carousel_click_ui (GsScreenshotCarousel *self,
 				 const gchar          *button)
 {
-	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
 	GtkWidget *revealer = NULL;
 
 	if (g_strcmp0 (button, "screenshot") == 0) {
-		if (!gtk_widget_get_mapped (GTK_WIDGET (self)) || self->page >= adw_carousel_get_n_pages (carousel))
+		GtkWidget *image = gs_screenshot_carousel_get_image (self);
+
+		if (!gtk_widget_get_mapped (GTK_WIDGET (self)) || image == NULL)
 			return FALSE;
-		g_signal_emit_by_name (adw_carousel_get_nth_page (carousel, self->page), "clicked");
+		g_signal_emit_by_name (image, "clicked");
 		return TRUE;
 	}
 
@@ -817,8 +886,7 @@ gs_screenshot_carousel_click_ui (GsScreenshotCarousel *self,
 	    !gtk_widget_get_mapped (GTK_WIDGET (self)) ||
 	    !gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)))
 		return FALSE;
-	g_signal_emit_by_name (gtk_revealer_get_child (GTK_REVEALER (revealer)), "clicked");
-	return TRUE;
+	return gs_ui_trace_click (gtk_revealer_get_child (GTK_REVEALER (revealer)));
 }
 #endif  /* ENABLE_UI_TRACE */
 
@@ -849,6 +917,7 @@ gs_screenshot_carousel_dispose (GObject *object)
 	gs_widget_remove_all (GTK_WIDGET (self), NULL);
 
 	g_clear_object (&self->session);
+	g_clear_object (&self->load_cancellable);
 	g_clear_pointer (&self->screenshots_key, g_free);
 
 	G_OBJECT_CLASS (gs_screenshot_carousel_parent_class)->dispose (object);

@@ -53,6 +53,8 @@ struct _GsScreenshotImage
 	gboolean	 showing_image;
 	gboolean	 decode;
 	gboolean	 texture_pending;  /* the cache file is not decoded, as @decode is unset */
+	GdkTexture	*texture;  /* (owned) (nullable) the image shown */
+	GdkTexture	*placeholder;  /* (owned) (nullable) shown until the image is */
 
 	/* the image is drawn @zoom times as large as it fits, its centre
 	 * moved by @pan_x, @pan_y from the centre of the widget */
@@ -60,14 +62,13 @@ struct _GsScreenshotImage
 	gdouble		 zoom;
 	gdouble		 pan_x;
 	gdouble		 pan_y;
-	gdouble		 pointer_x;
-	gdouble		 pointer_y;
 	gdouble		 gesture_zoom;  /* at the start of a pinch */
 	gdouble		 drag_pan_x;  /* at the start of a drag */
 	gdouble		 drag_pan_y;
 	AdwAnimation	*zoom_animation;  /* (owned) (nullable) */
-	gdouble		 animation_from[3];  /* zoom, pan_x, pan_y */
-	gdouble		 animation_to[3];
+	struct {
+		gdouble	 zoom, pan_x, pan_y;
+	} animation_from, animation_to;
 };
 
 G_DEFINE_TYPE (GsScreenshotImage, gs_screenshot_image, GTK_TYPE_WIDGET)
@@ -164,6 +165,15 @@ gs_screenshot_image_fit_texture (GsScreenshotImage *ssimg,
 					       &GRAPHENE_SIZE_INIT (width, height));
 }
 
+/* The image shown, or %NULL while there is none */
+static GdkPaintable *
+gs_screenshot_image_get_paintable (GsScreenshotImage *ssimg)
+{
+	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+
+	return GTK_IS_PICTURE (child) ? gtk_picture_get_paintable (GTK_PICTURE (child)) : NULL;
+}
+
 /* The picture which is not shown keeps the previous image once the
  * crossfade to the other one finished, so it is dropped then. */
 static void
@@ -184,6 +194,8 @@ gs_screenshot_image_set_texture (GsScreenshotImage *ssimg,
 {
 	g_autoptr(GdkPaintable) paintable = gs_screenshot_image_fit_texture (ssimg, texture);
 
+	g_set_object (&ssimg->texture, texture);
+
 	/* switch between the two pictures, so the stack crossfades */
 	if (g_strcmp0 (ssimg->current_image, "image1") == 0) {
 		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), paintable);
@@ -197,6 +209,24 @@ gs_screenshot_image_set_texture (GsScreenshotImage *ssimg,
 	gtk_widget_set_visible (GTK_WIDGET (ssimg), TRUE);
 	gs_screenshot_image_stop_spinner (ssimg);
 	gs_screenshot_image_clear_hidden_picture (ssimg);
+}
+
+/* Shows the placeholder while a picture would show nothing */
+static void
+gs_screenshot_image_show_placeholder (GsScreenshotImage *ssimg)
+{
+	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
+	gboolean spinning;
+
+	/* not over an error or a video */
+	if (ssimg->placeholder == NULL || !ssimg->decode ||
+	    !GTK_IS_PICTURE (child) || gtk_picture_get_paintable (GTK_PICTURE (child)) != NULL)
+		return;
+
+	/* the spinner says the image itself is still being downloaded */
+	spinning = gtk_widget_get_visible (ssimg->spinner);
+	gs_screenshot_image_set_texture (ssimg, ssimg->placeholder);
+	gtk_widget_set_visible (ssimg->spinner, spinning);
 }
 
 typedef struct {
@@ -570,9 +600,9 @@ gs_screenshot_image_set_size (GsScreenshotImage *ssimg,
 	g_return_if_fail (width != 0);
 	g_return_if_fail (height != 0);
 
-	align = (width == G_MAXUINT || height == G_MAXUINT) ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER;
 	ssimg->width = width;
 	ssimg->height = height;
+	align = gs_screenshot_image_is_full_size (ssimg) ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER;
 	/* Reset the width request, thus the image shrinks when the window width is small */
 	gtk_widget_set_size_request (ssimg->stack, -1, (gint) height);
 
@@ -925,18 +955,58 @@ gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
 	ssimg->decode = decode;
 
 	if (decode) {
+		gs_screenshot_image_show_placeholder (ssimg);
 		if (ssimg->texture_pending)
 			gs_screenshot_image_load_texture (ssimg, NULL);
 		return;
 	}
 
-	/* a running load drops its texture when it finishes */
+	/* a running load drops its texture when it finishes; the placeholder
+	 * is not loaded, but shown again */
 	if (gtk_picture_get_paintable (GTK_PICTURE (ssimg->image1)) != NULL ||
 	    gtk_picture_get_paintable (GTK_PICTURE (ssimg->image2)) != NULL) {
 		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image1), NULL);
 		gtk_picture_set_paintable (GTK_PICTURE (ssimg->image2), NULL);
-		ssimg->texture_pending = TRUE;
+		if (ssimg->texture != ssimg->placeholder)
+			ssimg->texture_pending = TRUE;
 	}
+	g_clear_object (&ssimg->texture);
+}
+
+/**
+ * gs_screenshot_image_get_texture:
+ * @ssimg: a #GsScreenshotImage
+ *
+ * Gets the image shown, at the size it was loaded at.
+ *
+ * Returns: (transfer none) (nullable): the image, or %NULL while none is
+ *   shown
+ */
+GdkTexture *
+gs_screenshot_image_get_texture (GsScreenshotImage *ssimg)
+{
+	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), NULL);
+
+	return (gs_screenshot_image_get_paintable (ssimg) != NULL) ? ssimg->texture : NULL;
+}
+
+/**
+ * gs_screenshot_image_set_placeholder:
+ * @ssimg: a #GsScreenshotImage
+ * @placeholder: (nullable): a smaller copy of the image
+ *
+ * Sets an image to show until the image itself is loaded, such as the one
+ * another #GsScreenshotImage shows of the same screenshot at a smaller size.
+ */
+void
+gs_screenshot_image_set_placeholder (GsScreenshotImage *ssimg,
+				     GdkTexture        *placeholder)
+{
+	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
+
+	if (!g_set_object (&ssimg->placeholder, placeholder))
+		return;
+	gs_screenshot_image_show_placeholder (ssimg);
 }
 
 /**
@@ -951,14 +1021,11 @@ gs_screenshot_image_set_decode (GsScreenshotImage *ssimg,
 GtkWidget *
 gs_screenshot_image_get_picture (GsScreenshotImage *ssimg)
 {
-	GtkWidget *child;
-
 	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), NULL);
 
-	child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
-	if (!GTK_IS_PICTURE (child) || gtk_picture_get_paintable (GTK_PICTURE (child)) == NULL)
+	if (gs_screenshot_image_get_paintable (ssimg) == NULL)
 		return NULL;
-	return child;
+	return gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
 }
 
 AsScreenshot *
@@ -983,14 +1050,13 @@ void
 gs_screenshot_image_describe_ui (GsScreenshotImage *ssimg,
 				 JsonBuilder       *builder)
 {
-	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
-	GdkPaintable *paintable = NULL;
-
-	if (GTK_IS_PICTURE (child))
-		paintable = gtk_picture_get_paintable (GTK_PICTURE (child));
+	GdkPaintable *paintable = gs_screenshot_image_get_paintable (ssimg);
 
 	json_builder_set_member_name (builder, "shown");
 	json_builder_add_boolean_value (builder, ssimg->showing_image);
+	/* the smaller image shown until the image is loaded */
+	json_builder_set_member_name (builder, "placeholder");
+	json_builder_add_boolean_value (builder, paintable != NULL && ssimg->texture == ssimg->placeholder);
 	json_builder_set_member_name (builder, "width");
 	json_builder_add_int_value (builder, (paintable != NULL) ? gdk_paintable_get_intrinsic_width (paintable) : 0);
 	/* in percent */
@@ -1020,12 +1086,9 @@ gs_screenshot_image_get_fit_size (GsScreenshotImage *ssimg,
 {
 	gdouble width = gtk_widget_get_width (GTK_WIDGET (ssimg));
 	gdouble height = gtk_widget_get_height (GTK_WIDGET (ssimg));
-	GtkWidget *child = gtk_stack_get_visible_child (GTK_STACK (ssimg->stack));
-	GdkPaintable *paintable = NULL;
+	GdkPaintable *paintable = gs_screenshot_image_get_paintable (ssimg);
 	gdouble ratio = 0.0;
 
-	if (GTK_IS_PICTURE (child))
-		paintable = gtk_picture_get_paintable (GTK_PICTURE (child));
 	if (paintable != NULL)
 		ratio = gdk_paintable_get_intrinsic_aspect_ratio (paintable);
 
@@ -1115,9 +1178,9 @@ gs_screenshot_image_zoom_animation_cb (gdouble            value,
 				       GsScreenshotImage *ssimg)
 {
 	gs_screenshot_image_set_view (ssimg,
-				      ssimg->animation_from[0] + (ssimg->animation_to[0] - ssimg->animation_from[0]) * value,
-				      ssimg->animation_from[1] + (ssimg->animation_to[1] - ssimg->animation_from[1]) * value,
-				      ssimg->animation_from[2] + (ssimg->animation_to[2] - ssimg->animation_from[2]) * value);
+				      adw_lerp (ssimg->animation_from.zoom, ssimg->animation_to.zoom, value),
+				      adw_lerp (ssimg->animation_from.pan_x, ssimg->animation_to.pan_x, value),
+				      adw_lerp (ssimg->animation_from.pan_y, ssimg->animation_to.pan_y, value));
 }
 
 static void
@@ -1137,12 +1200,12 @@ gs_screenshot_image_animate_view (GsScreenshotImage *ssimg,
 	}
 
 	gs_screenshot_image_stop_zoom_animation (ssimg);
-	ssimg->animation_from[0] = ssimg->zoom;
-	ssimg->animation_from[1] = ssimg->pan_x;
-	ssimg->animation_from[2] = ssimg->pan_y;
-	ssimg->animation_to[0] = zoom;
-	ssimg->animation_to[1] = pan_x;
-	ssimg->animation_to[2] = pan_y;
+	ssimg->animation_from.zoom = ssimg->zoom;
+	ssimg->animation_from.pan_x = ssimg->pan_x;
+	ssimg->animation_from.pan_y = ssimg->pan_y;
+	ssimg->animation_to.zoom = zoom;
+	ssimg->animation_to.pan_x = pan_x;
+	ssimg->animation_to.pan_y = pan_y;
 	adw_animation_reset (ssimg->zoom_animation);
 	adw_animation_play (ssimg->zoom_animation);
 }
@@ -1155,7 +1218,7 @@ gs_screenshot_image_toggle_zoom (GsScreenshotImage *ssimg,
 	gdouble pan_x, pan_y;
 
 	if (ssimg->zoom > 1.0) {
-		gs_screenshot_image_animate_view (ssimg, 1.0, 0.0, 0.0);
+		gs_screenshot_image_reset_zoom (ssimg, TRUE);
 		return;
 	}
 
@@ -1163,14 +1226,28 @@ gs_screenshot_image_toggle_zoom (GsScreenshotImage *ssimg,
 	gs_screenshot_image_animate_view (ssimg, ZOOM_DOUBLE_CLICK, pan_x, pan_y);
 }
 
+/* Where the pointer is over @ssimg, from the event @controller handles;
+ * the middle of it if the event has no position */
 static void
-gs_screenshot_image_motion_cb (GtkEventControllerMotion *controller,
-			       gdouble                   x,
-			       gdouble                   y,
-			       GsScreenshotImage        *ssimg)
+gs_screenshot_image_get_event_point (GsScreenshotImage  *ssimg,
+				     GtkEventController *controller,
+				     graphene_point_t   *out_point)
 {
-	ssimg->pointer_x = x;
-	ssimg->pointer_y = y;
+	GtkWidget *widget = GTK_WIDGET (ssimg);
+	GdkEvent *event = gtk_event_controller_get_current_event (controller);
+	GtkNative *native = gtk_widget_get_native (widget);
+	gdouble x, y, surface_x, surface_y;
+
+	/* the position is in the surface, which may have a frame around the
+	 * native widget */
+	if (event != NULL && native != NULL && gdk_event_get_position (event, &x, &y)) {
+		gtk_native_get_surface_transform (native, &surface_x, &surface_y);
+		if (gtk_widget_compute_point (GTK_WIDGET (native), widget,
+					      &GRAPHENE_POINT_INIT (x - surface_x, y - surface_y), out_point))
+			return;
+	}
+
+	graphene_point_init (out_point, gtk_widget_get_width (widget) / 2.0f, gtk_widget_get_height (widget) / 2.0f);
 }
 
 /* A mouse wheel zooms at the pointer, as in image viewers, and so does a
@@ -1188,11 +1265,12 @@ gs_screenshot_image_scroll_cb (GtkEventControllerScroll *controller,
 	if (wheel || (state & GDK_CONTROL_MASK) != 0) {
 		/* a wheel scrolls by steps, a touchpad by pixels */
 		gdouble steps = wheel ? dy : dy / 10.0;
+		graphene_point_t point;
 
 		if (dy == 0.0)
 			return GDK_EVENT_PROPAGATE;
-		gs_screenshot_image_zoom_at (ssimg, ssimg->zoom * pow (ZOOM_STEP, -steps),
-					     ssimg->pointer_x, ssimg->pointer_y);
+		gs_screenshot_image_get_event_point (ssimg, GTK_EVENT_CONTROLLER (controller), &point);
+		gs_screenshot_image_zoom_at (ssimg, ssimg->zoom * pow (ZOOM_STEP, -steps), point.x, point.y);
 		return GDK_EVENT_STOP;
 	}
 
@@ -1276,11 +1354,6 @@ gs_screenshot_image_set_zoomable (GsScreenshotImage *ssimg)
 
 	/* the zoomed image is drawn larger than the widget */
 	gtk_widget_set_overflow (GTK_WIDGET (ssimg), GTK_OVERFLOW_HIDDEN);
-
-	controller = gtk_event_controller_motion_new ();
-	g_signal_connect_object (controller, "enter", G_CALLBACK (gs_screenshot_image_motion_cb), ssimg, 0);
-	g_signal_connect_object (controller, "motion", G_CALLBACK (gs_screenshot_image_motion_cb), ssimg, 0);
-	gtk_widget_add_controller (GTK_WIDGET (ssimg), controller);
 
 	controller = gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
 	g_signal_connect_object (controller, "scroll", G_CALLBACK (gs_screenshot_image_scroll_cb), ssimg, 0);
@@ -1426,6 +1499,8 @@ gs_screenshot_image_dispose (GObject *object)
 	GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (object);
 
 	g_clear_object (&ssimg->zoom_animation);
+	g_clear_object (&ssimg->texture);
+	g_clear_object (&ssimg->placeholder);
 
 	if (ssimg->load_timeout_id) {
 		g_source_remove (ssimg->load_timeout_id);

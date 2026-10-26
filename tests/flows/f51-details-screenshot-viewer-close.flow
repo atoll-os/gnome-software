@@ -1,0 +1,43 @@
+# F51: the screenshot viewer closes back into the screenshot it was opened
+# from. Closed on the screenshot it opened on, it shrinks into its place
+# rather than only fading out. Showing the details of another app, as a
+# notification or another application asks, closes it, so that it never
+# shows the screenshots of an app the page no longer shows.
+mark open
+details org.flows.Shots
+wait details.stack=ready
+wait details.carousel.pages=3
+sleep 500
+click details.screenshot
+wait details.viewer.progress=100
+sleep 300
+mark close
+back
+wait details.viewer.open=false
+sleep 500
+click details.screenshot
+wait details.viewer.progress=100
+sleep 300
+mark other
+details org.flows.Shot
+wait details.stack=ready
+wait details.carousel.pages=1
+wait details.viewer.open=false
+sleep 500
+quit
+
+[expect]
+eventually details.viewer.closing=true @close
+eventually details.viewer.closing=true&details.viewer.grows=true @close
+eventually details.viewer.open=false @other
+never details.viewer.closing=false&details.carousel.pages=1 @other
+
+[catalog]
+
+[app org.flows.Shots]
+name=Shots
+screenshots=../../data/metainfo/ss-overview.png;../../data/metainfo/ss-details.png;../../data/metainfo/ss-updates.png
+
+[app org.flows.Shot]
+name=Shot
+screenshots=../../data/metainfo/ss-overview.png

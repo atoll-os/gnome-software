@@ -1,7 +1,9 @@
 # F50: click the screenshot the details page shows, which opens the
 # screenshot viewer over the window (fork issue #70, upstream #313). The
 # screenshot grows from its place on the page, which is hidden meanwhile,
-# into the source image rather than the thumbnail, with its caption below.
+# into the source image rather than the thumbnail, with its caption below;
+# the thumbnail is only shown until the source image is loaded, rather than
+# nothing.
 # The viewer moves through all of them, zooms in, and shows a screenshot
 # whole again when it is left. Going back closes the viewer rather than the
 # page, and the page then shows the screenshot the viewer showed last.
@@ -63,14 +65,18 @@ never details.viewer.open=true @carousel-next
 eventually details.viewer.source_hidden=true @viewer
 eventually details.viewer.pages=3 @viewer
 eventually details.viewer.caption=Shots-2 @viewer
+never details.viewer.caption=Shots-1 @viewer
 never details.viewer.page=0&details.viewer.visible=true @viewer
-never details.viewer.width=624 @viewer
+never details.viewer.width=624&details.viewer.placeholder=false @viewer
+never details.viewer.width=0 @viewer
 eventually details.viewer.caption=Shots-3 @viewer-next
-never details.viewer.width=624 @viewer-next
+never details.viewer.width=624&details.viewer.placeholder=false @viewer-next
+never details.viewer.width=0 @viewer-next
 eventually details.viewer.zoom=156 @zoom
 never details.viewer.zoom!=100 @zoom-back
 eventually details.viewer.caption=Shots-1 @viewer-back
-never details.viewer.width=624 @viewer-back
+never details.viewer.width=624&details.viewer.placeholder=false @viewer-back
+never details.viewer.width=0 @viewer-back
 eventually details.viewer.closing=true @close
 sequence details.carousel.page @close (1 )?0
 sequence mode @close details

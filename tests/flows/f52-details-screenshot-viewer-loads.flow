@@ -1,0 +1,40 @@
+# F52: the screenshot viewer downloads the large image of a screenshot only
+# once it comes next to the one shown, rather than all of them when it
+# opens, which for an app with many screenshots is a lot of data that may
+# never be looked at.
+mark open
+details org.flows.ManyShots
+wait details.stack=ready
+wait details.carousel.pages=6
+sleep 500
+mark viewer
+click details.screenshot
+wait details.viewer.progress=100
+wait details.viewer.width=1322
+sleep 300
+mark next
+click details.viewer-next
+wait details.viewer.page=1
+sleep 300
+click details.viewer-next
+wait details.viewer.page=2
+wait details.viewer.width=1322
+sleep 300
+mark close
+back
+wait details.viewer.open=false
+sleep 300
+quit
+
+[expect]
+eventually details.viewer.pages=6 @viewer
+eventually details.viewer.unloaded=4 @viewer
+never details.viewer.unloaded=0 @viewer
+eventually details.viewer.unloaded=2 @next
+never details.viewer.unloaded=0 @next
+
+[catalog]
+
+[app org.flows.ManyShots]
+name=ManyShots
+screenshots=../../data/metainfo/ss-overview.png;../../data/metainfo/ss-details.png;../../data/metainfo/ss-updates.png;../../data/metainfo/ss-overview.png;../../data/metainfo/ss-details.png;../../data/metainfo/ss-updates.png
