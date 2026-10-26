@@ -396,6 +396,7 @@
             "name": "gnome-software",
             "config-opts": [
                 "--libdir=/app/lib",
+                "--buildtype=release",
                 "-Dpackagekit=true",
                 "-Ddnf5=true",
                 "-Drpm_ostree=true",
