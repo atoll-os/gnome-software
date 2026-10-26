@@ -60,8 +60,6 @@ struct _GsScreenshotImage
 	gdouble		 zoom;
 	gdouble		 pan_x;
 	gdouble		 pan_y;
-	gdouble		 pointer_x;
-	gdouble		 pointer_y;
 	gdouble		 gesture_zoom;  /* at the start of a pinch */
 	gdouble		 drag_pan_x;  /* at the start of a drag */
 	gdouble		 drag_pan_y;
@@ -1163,14 +1161,28 @@ gs_screenshot_image_toggle_zoom (GsScreenshotImage *ssimg,
 	gs_screenshot_image_animate_view (ssimg, ZOOM_DOUBLE_CLICK, pan_x, pan_y);
 }
 
+/* Where the pointer is over @ssimg, from the event @controller handles;
+ * the middle of it if the event has no position */
 static void
-gs_screenshot_image_motion_cb (GtkEventControllerMotion *controller,
-			       gdouble                   x,
-			       gdouble                   y,
-			       GsScreenshotImage        *ssimg)
+gs_screenshot_image_get_event_point (GsScreenshotImage  *ssimg,
+				     GtkEventController *controller,
+				     graphene_point_t   *out_point)
 {
-	ssimg->pointer_x = x;
-	ssimg->pointer_y = y;
+	GtkWidget *widget = GTK_WIDGET (ssimg);
+	GdkEvent *event = gtk_event_controller_get_current_event (controller);
+	GtkNative *native = gtk_widget_get_native (widget);
+	gdouble x, y, surface_x, surface_y;
+
+	/* the position is in the surface, which may have a frame around the
+	 * native widget */
+	if (event != NULL && native != NULL && gdk_event_get_position (event, &x, &y)) {
+		gtk_native_get_surface_transform (native, &surface_x, &surface_y);
+		if (gtk_widget_compute_point (GTK_WIDGET (native), widget,
+					      &GRAPHENE_POINT_INIT (x - surface_x, y - surface_y), out_point))
+			return;
+	}
+
+	graphene_point_init (out_point, gtk_widget_get_width (widget) / 2.0f, gtk_widget_get_height (widget) / 2.0f);
 }
 
 /* A mouse wheel zooms at the pointer, as in image viewers, and so does a
@@ -1188,11 +1200,12 @@ gs_screenshot_image_scroll_cb (GtkEventControllerScroll *controller,
 	if (wheel || (state & GDK_CONTROL_MASK) != 0) {
 		/* a wheel scrolls by steps, a touchpad by pixels */
 		gdouble steps = wheel ? dy : dy / 10.0;
+		graphene_point_t point;
 
 		if (dy == 0.0)
 			return GDK_EVENT_PROPAGATE;
-		gs_screenshot_image_zoom_at (ssimg, ssimg->zoom * pow (ZOOM_STEP, -steps),
-					     ssimg->pointer_x, ssimg->pointer_y);
+		gs_screenshot_image_get_event_point (ssimg, GTK_EVENT_CONTROLLER (controller), &point);
+		gs_screenshot_image_zoom_at (ssimg, ssimg->zoom * pow (ZOOM_STEP, -steps), point.x, point.y);
 		return GDK_EVENT_STOP;
 	}
 
@@ -1276,11 +1289,6 @@ gs_screenshot_image_set_zoomable (GsScreenshotImage *ssimg)
 
 	/* the zoomed image is drawn larger than the widget */
 	gtk_widget_set_overflow (GTK_WIDGET (ssimg), GTK_OVERFLOW_HIDDEN);
-
-	controller = gtk_event_controller_motion_new ();
-	g_signal_connect_object (controller, "enter", G_CALLBACK (gs_screenshot_image_motion_cb), ssimg, 0);
-	g_signal_connect_object (controller, "motion", G_CALLBACK (gs_screenshot_image_motion_cb), ssimg, 0);
-	gtk_widget_add_controller (GTK_WIDGET (ssimg), controller);
 
 	controller = gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
 	g_signal_connect_object (controller, "scroll", G_CALLBACK (gs_screenshot_image_scroll_cb), ssimg, 0);
