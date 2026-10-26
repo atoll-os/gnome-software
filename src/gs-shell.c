@@ -760,15 +760,15 @@ gs_shell_change_mode (GsShell *shell,
 	GsPage *page;
 	gboolean mode_is_main = gs_shell_get_mode_is_main (mode);
 
-	/* another page is shown, from a notification for example */
-	if (shell->screenshot_viewer != NULL && mode != gs_shell_get_mode (shell))
-		gs_screenshot_viewer_close (GS_SCREENSHOT_VIEWER (shell->screenshot_viewer));
-
 	if (gs_shell_get_mode (shell) == mode &&
 	    (mode != GS_SHELL_MODE_DETAILS ||
 	     data == gs_details_page_get_app (GS_DETAILS_PAGE (shell->pages[mode])))) {
 		return;
 	}
+
+	/* another page or app is shown, from a notification for example */
+	if (shell->screenshot_viewer != NULL)
+		gs_screenshot_viewer_close (GS_SCREENSHOT_VIEWER (shell->screenshot_viewer));
 
 	/* switch page */
 	if (mode == GS_SHELL_MODE_LOADING) {

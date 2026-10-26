@@ -54,7 +54,7 @@ struct _GsScreenshotViewer
 	 * grows from and goes back to, hidden meanwhile */
 	GsScreenshotCarousel	*from;  /* (nullable) (weak) */
 	GtkWidget		*source;  /* (nullable) (weak) */
-	GdkTexture		*source_texture;  /* (owned) (nullable) */
+	GdkPaintable		*source_paintable;  /* (owned) (nullable) */
 	graphene_rect_t		 source_bounds;  /* last known */
 
 	/* 0 shows the source, 1 the viewer */
@@ -165,24 +165,6 @@ gs_screenshot_viewer_set_source (GsScreenshotViewer *self,
 	g_set_weak_pointer (&self->source, source);
 }
 
-/* What @widget draws, as a texture, to draw it where it moves to */
-static GdkTexture *
-gs_screenshot_viewer_render_widget (GtkWidget *widget)
-{
-	g_autoptr(GdkPaintable) paintable = gtk_widget_paintable_new (widget);
-	g_autoptr(GtkSnapshot) snapshot = gtk_snapshot_new ();
-	g_autoptr(GskRenderNode) node = NULL;
-	GtkNative *native = gtk_widget_get_native (widget);
-
-	gdk_paintable_snapshot (paintable, snapshot,
-				gdk_paintable_get_intrinsic_width (paintable),
-				gdk_paintable_get_intrinsic_height (paintable));
-	node = gtk_snapshot_free_to_node (g_steal_pointer (&snapshot));
-	if (node == NULL || native == NULL)
-		return NULL;
-	return gsk_renderer_render_texture (gtk_native_get_renderer (native), node, NULL);
-}
-
 /* Whether the user asked for less motion, so that the viewer only fades in
  * and out; GTK knows since 4.22 */
 static gboolean
@@ -206,21 +188,23 @@ gs_screenshot_viewer_take_source (GsScreenshotViewer   *self,
 				  GsScreenshotCarousel *from)
 {
 	GtkWidget *image = gs_screenshot_carousel_get_image (from);
-	GtkWidget *source = NULL;
+	GtkWidget *picture = NULL;
+	GtkWidget *source;
 
-	g_clear_object (&self->source_texture);
+	g_clear_object (&self->source_paintable);
 	if (image != NULL)
-		source = gs_screenshot_image_get_picture (GS_SCREENSHOT_IMAGE (image));
-	if (source == NULL)
-		source = image;
+		picture = gs_screenshot_image_get_picture (GS_SCREENSHOT_IMAGE (image));
+	source = (picture != NULL) ? picture : image;
 	gs_screenshot_viewer_set_source (self, source);
 	if (source == NULL || !gtk_widget_get_mapped (source))
 		return;
 
 	if (!gtk_widget_compute_bounds (source, GTK_WIDGET (self), &self->source_bounds))
 		return;
-	if (!gs_screenshot_viewer_get_reduce_motion (source))
-		self->source_texture = gs_screenshot_viewer_render_widget (source);
+	/* the picture draws its image over the whole of it; without one,
+	 * the viewer only fades */
+	if (picture != NULL && !gs_screenshot_viewer_get_reduce_motion (source))
+		self->source_paintable = g_object_ref (gtk_picture_get_paintable (GTK_PICTURE (picture)));
 	gtk_widget_set_opacity (source, 0.0);
 }
 
@@ -236,7 +220,7 @@ gs_screenshot_viewer_animation_cb (gdouble             value,
 static void
 gs_screenshot_viewer_opened_cb (GsScreenshotViewer *self)
 {
-	g_clear_object (&self->source_texture);
+	g_clear_object (&self->source_paintable);
 }
 
 static void
@@ -248,8 +232,9 @@ gs_screenshot_viewer_closed_cb (GsScreenshotViewer *self)
 	gs_screenshot_viewer_set_source (self, NULL);
 	g_signal_emit (self, signals[SIGNAL_CLOSED], 0);
 
-	/* the focus goes back to the screenshot the viewer closed on */
-	if (image != NULL && gtk_widget_get_focusable (image))
+	/* the focus goes back to the screenshot the viewer closed on, unless
+	 * another page is shown by now */
+	if (image != NULL && gtk_widget_get_mapped (image) && gtk_widget_get_focusable (image))
 		gtk_widget_grab_focus (image);
 }
 
@@ -346,7 +331,7 @@ gs_screenshot_viewer_snapshot (GtkWidget   *widget,
 	gtk_snapshot_save (snapshot);
 	gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (0.0f, swipe * height * progress));
 
-	if (progress >= 1.0f || self->source_texture == NULL) {
+	if (progress >= 1.0f || self->source_paintable == NULL) {
 		gtk_snapshot_push_opacity (snapshot, progress);
 		GTK_WIDGET_CLASS (gs_screenshot_viewer_parent_class)->snapshot (widget, snapshot);
 		gtk_snapshot_pop (snapshot);
@@ -369,7 +354,7 @@ gs_screenshot_viewer_snapshot (GtkWidget   *widget,
 		gtk_snapshot_push_cross_fade (snapshot, fade);
 		gtk_snapshot_save (snapshot);
 		gtk_snapshot_translate (snapshot, &now.origin);
-		gdk_paintable_snapshot (GDK_PAINTABLE (self->source_texture), snapshot,
+		gdk_paintable_snapshot (self->source_paintable, snapshot,
 					now.size.width, now.size.height);
 		gtk_snapshot_restore (snapshot);
 		gtk_snapshot_pop (snapshot);
@@ -516,7 +501,7 @@ gs_screenshot_viewer_dispose (GObject *object)
 
 	gs_screenshot_viewer_set_source (self, NULL);
 	g_clear_weak_pointer (&self->from);
-	g_clear_object (&self->source_texture);
+	g_clear_object (&self->source_paintable);
 	g_clear_object (&self->animation);
 	g_clear_object (&self->swipe_animation);
 	g_clear_object (&self->swipe_tracker);
@@ -670,6 +655,10 @@ gs_screenshot_viewer_describe_ui (GsScreenshotViewer *self,
 	/* in percent: 0 shows the source, 100 the viewer */
 	json_builder_set_member_name (builder, "progress");
 	json_builder_add_int_value (builder, (gint64) round (self->progress * 100.0));
+	/* the thumbnail is drawn growing or shrinking, rather than the viewer
+	 * only fading */
+	json_builder_set_member_name (builder, "grows");
+	json_builder_add_boolean_value (builder, self->source_paintable != NULL);
 	json_builder_set_member_name (builder, "source_hidden");
 	json_builder_add_boolean_value (builder, self->source != NULL && gtk_widget_get_opacity (self->source) == 0.0);
 	json_builder_set_member_name (builder, "caption");
