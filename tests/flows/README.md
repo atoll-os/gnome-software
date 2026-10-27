@@ -244,7 +244,9 @@ App groups take `name`, `summary`, `state=available|installed|updatable`,
 download leaves it with nothing more to download),
 `needs_reboot=true` (its update needs a reboot),
 `kind=desktop|addon|runtime|os-update|os-upgrade|package` (`os-update`: the operating system, whose update is listed as any other, as rpm-ostree's with `offline=true` and `needs_reboot=true`; `os-upgrade`: a distro upgrade, which only the Updates page lists, with its `version=`; `package`: a plain package of the system, a generic component with no desktop file, which the generic-updates plugin groups under its System Updates proxy when it is updatable, as it does PackageKit's; the plugins update the proxy's packages one after the other), `desktop=false` (no desktop file, so no Open
-button), `categories=<list>` (desktop categories, such as
+button), `launchers=<list>` (more launchers, exported as
+`<id>.<launcher>.desktop` with `X-Flatpak=<id>`, which the app's data does
+not list, as LibreOffice's Writer and Calc), `categories=<list>` (desktop categories, such as
 `Game;ActionGame`), `featured=true` and `curated=true` (found by the
 overview's featured and curated queries; a featured app has a 128 px icon,
 which the carousel needs), `released_days_ago=<n>` (its release date,

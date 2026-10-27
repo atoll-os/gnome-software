@@ -59,7 +59,10 @@
  * apps, such as a category page.
  *
  * An app can be featured and curated (featured=true, curated=true), have
- * been released some days ago (released_days_ago=<n>), provide tags such as
+ * been released some days ago (released_days_ago=<n>), have more launchers
+ * than its own (launchers=<list>, exported as <id>.<launcher>.desktop with
+ * X-Flatpak=<id>, as Flatpak exports those of LibreOffice, which its
+ * AppStream data does not list), provide tags such as
  * MIME types (provides=<list>), which the overview and the extras page ask
  * for, and come from a repository (repository=<name>), which the flow can
  * disable. An app lists its addons (addons=<list> of the IDs of other
@@ -107,6 +110,7 @@ typedef struct {
 	AsComponentKind	 kind;
 	CatalogState	 state;
 	gboolean	 desktop;
+	gchar		**launchers;  /* (nullable), its other launchers */
 	gchar		**categories;  /* (nullable), desktop categories */
 	gboolean	 featured;
 	gboolean	 curated;
@@ -173,6 +177,7 @@ catalog_entry_free (CatalogEntry *entry)
 	g_free (entry->origin);
 	g_free (entry->name);
 	g_free (entry->summary);
+	g_strfreev (entry->launchers);
 	g_strfreev (entry->categories);
 	g_strfreev (entry->provides);
 	g_free (entry->repository);
@@ -271,12 +276,29 @@ get_desktop_file_path (const gchar *id)
 	return g_build_filename (g_get_user_data_dir (), "applications", basename, NULL);
 }
 
+static gchar *
+get_launcher_id (CatalogEntry *entry,
+                 const gchar  *launcher)
+{
+	return g_strconcat (entry->id, ".", launcher, NULL);
+}
+
+static void
+write_desktop_file (const gchar *id,
+                    const gchar *contents)
+{
+	g_autofree gchar *path = get_desktop_file_path (id);
+	g_autoptr(GError) local_error = NULL;
+
+	if (!gs_mkdir_parent (path, &local_error) ||
+	    !g_file_set_contents (path, contents, -1, &local_error))
+		g_warning ("Failed to export %s: %s", path, local_error->message);
+}
+
 static void
 export_desktop_file (CatalogEntry *entry)
 {
-	g_autofree gchar *path = get_desktop_file_path (entry->id);
 	g_autofree gchar *contents = NULL;
-	g_autoptr(GError) local_error = NULL;
 
 	if (!entry->desktop)
 		return;
@@ -286,9 +308,20 @@ export_desktop_file (CatalogEntry *entry)
 				    "Name=%s\n"
 				    "Exec=true\n",
 				    entry->name);
-	if (!gs_mkdir_parent (path, &local_error) ||
-	    !g_file_set_contents (path, contents, -1, &local_error))
-		g_warning ("Failed to export %s: %s", path, local_error->message);
+	write_desktop_file (entry->id, contents);
+
+	for (guint i = 0; entry->launchers != NULL && entry->launchers[i] != NULL; i++) {
+		g_autofree gchar *launcher_id = get_launcher_id (entry, entry->launchers[i]);
+		g_autofree gchar *launcher_contents = NULL;
+
+		launcher_contents = g_strdup_printf ("[Desktop Entry]\n"
+						     "Type=Application\n"
+						     "Name=%s %s\n"
+						     "Exec=true\n"
+						     "X-Flatpak=%s\n",
+						     entry->name, entry->launchers[i], entry->id);
+		write_desktop_file (launcher_id, launcher_contents);
+	}
 }
 
 static void
@@ -297,6 +330,13 @@ unexport_desktop_file (CatalogEntry *entry)
 	g_autofree gchar *path = get_desktop_file_path (entry->id);
 
 	g_unlink (path);
+
+	for (guint i = 0; entry->launchers != NULL && entry->launchers[i] != NULL; i++) {
+		g_autofree gchar *launcher_id = get_launcher_id (entry, entry->launchers[i]);
+		g_autofree gchar *launcher_path = get_desktop_file_path (launcher_id);
+
+		g_unlink (launcher_path);
+	}
 }
 
 static void
@@ -438,6 +478,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 				 !g_key_file_has_key (key_file, groups[i], "desktop", NULL);
 		if (g_key_file_has_key (key_file, groups[i], "desktop", NULL))
 			entry->desktop = g_key_file_get_boolean (key_file, groups[i], "desktop", NULL);
+		entry->launchers = g_key_file_get_string_list (key_file, groups[i], "launchers", NULL, NULL);
 		entry->categories = g_key_file_get_string_list (key_file, groups[i], "categories", NULL, NULL);
 		entry->featured = g_key_file_get_boolean (key_file, groups[i], "featured", NULL);
 		entry->curated = g_key_file_get_boolean (key_file, groups[i], "curated", NULL);
