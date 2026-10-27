@@ -725,11 +725,77 @@ search_activated (GSimpleAction *action,
 	gs_shell_show_search (app->shell, search);
 }
 
+/* GNOME Shell asks for the details of an app by the desktop ID of the
+ * launcher it was opened from. The AppStream data of an app often lists only
+ * its main launcher: LibreOffice does not list those of Writer or Calc, so
+ * nothing is found for them. Flatpak names the app of every launcher it
+ * exports in X-Flatpak, which is looked up instead. */
+typedef struct {
+	GsApplication	*app;
+	gchar		*desktop_id;  /* (nullable), unset once its Flatpak app was looked for */
+} LaunchableDetailsHelper;
+
+static void
+launchable_details_helper_free (LaunchableDetailsHelper *helper)
+{
+	g_free (helper->desktop_id);
+	g_free (helper);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (LaunchableDetailsHelper, launchable_details_helper_free)
+
+static void find_launchable_details (GsApplication *app,
+				     const gchar   *keyword,
+				     const gchar   *desktop_id);
+
+static void
+show_no_details (GsApplication *app)
+{
+	gs_shell_set_mode (app->shell, GS_SHELL_MODE_OVERVIEW);
+	gs_shell_show_notification (app->shell,
+				    /* TRANSLATORS: we tried to show an app that did not exist */
+				    _("Sorry! There are no details for that application."));
+}
+
+static void
+get_flatpak_app_id_thread_cb (GTask        *task,
+			      gpointer      source_object,
+			      gpointer      task_data,
+			      GCancellable *cancellable)
+{
+	const gchar *desktop_id = task_data;
+	g_autoptr(GDesktopAppInfo) app_info = gs_utils_get_desktop_app_info (desktop_id);
+
+	g_task_return_pointer (task,
+			       app_info != NULL ? g_desktop_app_info_get_string (app_info, "X-Flatpak") : NULL,
+			       g_free);
+}
+
+static void
+_flatpak_app_id_cb (GObject *source, GAsyncResult *res, gpointer user_data)
+{
+	GsApplication *app = GS_APPLICATION (source);
+	g_autofree gchar *flatpak_id = NULL;
+	g_autoptr(GError) error = NULL;
+
+	flatpak_id = g_task_propagate_pointer (G_TASK (res), &error);
+	if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		return;
+	if (flatpak_id == NULL) {
+		show_no_details (app);
+		return;
+	}
+
+	g_debug ("no details for launcher, trying its Flatpak app %s", flatpak_id);
+	find_launchable_details (app, flatpak_id, NULL);
+}
+
 static void
 _search_launchable_details_cb (GObject *source, GAsyncResult *res, gpointer user_data)
 {
 	GsApp *a;
-	GsApplication *app = GS_APPLICATION (user_data);
+	g_autoptr(LaunchableDetailsHelper) helper = user_data;
+	GsApplication *app = helper->app;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GsPluginJobListApps) list_apps_job = NULL;
 	GsAppList *list;
@@ -742,15 +808,54 @@ _search_launchable_details_cb (GObject *source, GAsyncResult *res, gpointer user
 	list = gs_plugin_job_list_apps_get_result_list (list_apps_job);
 
 	if (gs_app_list_length (list) == 0) {
-		gs_shell_set_mode (app->shell, GS_SHELL_MODE_OVERVIEW);
-		gs_shell_show_notification (app->shell,
-					    /* TRANSLATORS: we tried to show an app that did not exist */
-					    _("Sorry! There are no details for that application."));
+		g_autoptr(GTask) task = NULL;
+
+		if (helper->desktop_id == NULL) {
+			show_no_details (app);
+			return;
+		}
+
+		/* reading the launcher is file I/O */
+		task = g_task_new (app, app->cancellable, _flatpak_app_id_cb, NULL);
+		g_task_set_source_tag (task, _search_launchable_details_cb);
+		g_task_set_task_data (task, g_steal_pointer (&helper->desktop_id), g_free);
+		g_task_run_in_thread (task, get_flatpak_app_id_thread_cb);
 		return;
 	}
 	a = gs_app_list_index (list, 0);
 	gs_shell_reset_state (app->shell);
 	gs_shell_show_app (app->shell, a);
+}
+
+/* Shows the app found for @keyword, or else, with a @desktop_id, the
+ * Flatpak app of that launcher */
+static void
+find_launchable_details (GsApplication *app,
+			 const gchar   *keyword,
+			 const gchar   *desktop_id)
+{
+	g_autoptr(GsPluginJob) plugin_job = NULL;
+	g_autoptr(GsAppQuery) query = NULL;
+	const gchar *keywords[] = { keyword, NULL };
+	LaunchableDetailsHelper *helper;
+
+	query = gs_app_query_new ("keywords", keywords,
+				  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
+				  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
+						  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
+				  "sort-func", gs_utils_app_sort_match_value,
+				  "license-type", gs_shell_get_query_license_type (app->shell),
+				  "developer-verified-type", gs_shell_get_query_developer_verified_type (app->shell),
+				  NULL);
+	plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+
+	helper = g_new0 (LaunchableDetailsHelper, 1);
+	helper->app = app;
+	helper->desktop_id = g_strdup (desktop_id);
+	gs_plugin_loader_job_process_async (app->plugin_loader, plugin_job,
+					    app->cancellable,
+					    _search_launchable_details_cb,
+					    helper);
 }
 
 static void
@@ -793,9 +898,6 @@ details_activated (GSimpleAction *action,
 		gs_shell_show_search_result (app->shell, id, search);
 	} else {
 		g_autofree gchar *data_id = NULL;
-		g_autoptr(GsPluginJob) plugin_job = NULL;
-		g_autoptr(GsAppQuery) query = NULL;
-		const gchar *keywords[] = { id, NULL };
 
 		data_id = gs_utils_unique_id_compat_convert (id);
 		if (data_id != NULL) {
@@ -805,19 +907,7 @@ details_activated (GSimpleAction *action,
 		}
 
 		/* find by launchable */
-		query = gs_app_query_new ("keywords", keywords,
-					  "refine-require-flags", GS_PLUGIN_REFINE_REQUIRE_FLAGS_ICON,
-					  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
-							  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
-					  "sort-func", gs_utils_app_sort_match_value,
-					  "license-type", gs_shell_get_query_license_type (app->shell),
-					  "developer-verified-type", gs_shell_get_query_developer_verified_type (app->shell),
-					  NULL);
-		plugin_job = gs_plugin_job_list_apps_new (query, GS_PLUGIN_LIST_APPS_FLAGS_NONE);
-		gs_plugin_loader_job_process_async (app->plugin_loader, plugin_job,
-						    app->cancellable,
-						    _search_launchable_details_cb,
-						    app);
+		find_launchable_details (app, id, id);
 	}
 }
 

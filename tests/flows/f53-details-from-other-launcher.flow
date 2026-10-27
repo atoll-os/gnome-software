@@ -1,0 +1,43 @@
+# F53: open the details of an app from one of its other launchers, as GNOME
+# Shell's App Details asks over D-Bus with the launcher's desktop ID. The
+# app's data lists only its main launcher, as LibreOffice lists none of
+# Writer, Calc and the others. The launcher names its Flatpak app
+# (X-Flatpak), and the page shows that app instead of the overview with
+# "Sorry! There are no details for that application.". A launcher no app
+# stands for still gets that notification, once.
+
+mark open-writer
+remote --details=org.flows.Office.writer.desktop
+wait details.app.id=org.flows.Office 20
+wait details.stack=ready 20
+wait jobs=0 20
+sleep 300
+
+mark open-calc
+mode overview
+remote --details=org.flows.Office.calc.desktop
+wait mode=details 20
+wait details.stack=ready 20
+wait jobs=0 20
+sleep 300
+
+mark open-unknown
+remote --details=org.flows.Unknown.desktop
+wait mode=overview 20
+wait jobs=0 20
+sleep 500
+quit
+
+[expect]
+eventually details.stack=ready&details.app.id=org.flows.Office @open-writer
+eventually details.stack=ready&details.app.id=org.flows.Office @open-calc
+count toast @open-writer == 0
+count toast @open-calc == 0
+count toast @open-unknown == 1
+
+[catalog]
+
+[app org.flows.Office]
+name=Office
+state=installed
+launchers=writer;calc
