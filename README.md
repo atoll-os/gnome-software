@@ -83,10 +83,20 @@ the system update and updates Flatpaks; the system packages of Fedora
 Workstation (dnf5) and Debian or Ubuntu (PackageKit) are built in but untried
 there.
 
-To go back, turn off "Run in the Background" in Preferences, then:
+To go back, first turn off "Run in the Background" in Preferences, which
+removes those files, then:
 
 ```
 flatpak uninstall --user org.gnome.Software
+```
+
+If you uninstall it without turning that off first, the files stay behind but
+start the Software of your system instead, so nothing breaks; to remove them
+by hand:
+
+```
+rm -f ~/.config/systemd/user/gnome-software.service ~/.config/autostart/org.gnome.Software.desktop
+systemctl --user daemon-reload
 ```
 
 ### Fedora 45 Workstation

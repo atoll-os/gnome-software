@@ -16,7 +16,8 @@
  * it all apply to the Flatpak. Before GNOME 49, an autostart file of the same
  * name in ~/.config/autostart, which takes the place of the one of the
  * system, starts that unit. Removing the files gives the place back; nothing
- * of the system is changed.
+ * of the system is changed. Files left behind when the Flatpak is
+ * uninstalled start the Software of the system instead.
  */
 
 #include "config.h"
@@ -52,10 +53,14 @@ static const gchar unit_contents[] =
 	"[Service]\n"
 	"Type=dbus\n"
 	"BusName=" APPLICATION_ID "\n"
-	"ExecStart=/usr/bin/flatpak run --command=gnome-software " APPLICATION_ID " --gapplication-service\n"
+	/* once the Flatpak is uninstalled, a file left behind starts the
+	 * Software of the system, as its own unit would */
+	"ExecStart=/bin/sh -c 'if /usr/bin/flatpak info " APPLICATION_ID " >/dev/null 2>&1; "
+		"then exec /usr/bin/flatpak run --command=gnome-software " APPLICATION_ID " --gapplication-service; "
+		"else exec /usr/bin/gnome-software --gapplication-service; fi'\n"
 	/* flatpak run moves the app into a scope of its own, which stopping
 	 * the unit leaves running */
-	"ExecStop=/usr/bin/flatpak kill " APPLICATION_ID "\n"
+	"ExecStop=-/usr/bin/flatpak kill " APPLICATION_ID "\n"
 	"Restart=on-failure\n"
 	"RestartForceExitStatus=42\n"
 	"Slice=app.slice\n";
