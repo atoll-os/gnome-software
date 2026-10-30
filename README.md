@@ -79,11 +79,10 @@ It is not sandboxed in any meaningful way: to manage your system, it reads the
 host's `/usr` and `/etc`, talks to the services that install software
 (Flatpak, fwupd, rpm-ostreed, dnf5daemon, PackageKit, snapd) and starts
 programs on the host. It has been tried on Fedora Silverblue 45, where it
-downloads the system update and updates Flatpaks, and on Ubuntu 26.04, where it
-lists the installed snaps, finds snaps in searches, and installs and removes
-them; the system packages of Fedora Workstation (dnf5) and Debian or Ubuntu
-(PackageKit) are built in but untried there. On a system without snapd the
-snap plugin turns itself off.
+downloads the system update and updates Flatpaks, and on Ubuntu 26.04 (see
+[below](#ubuntu-2604)); the system packages of Fedora Workstation (dnf5) and
+Debian (PackageKit) are built in but untried there. On a system without snapd
+the snap plugin turns itself off.
 
 To go back, first turn off "Run in the Background" in Preferences, which
 removes those files, then:
@@ -146,6 +145,21 @@ the second replaces Software with the COPR's. The change takes effect the next t
 sudo rpm-ostree override reset gnome-software gnome-software-rpm-ostree
 sudo rm /etc/yum.repos.d/gnome-software-next.repo
 ```
+
+### Ubuntu 26.04
+
+Use the [Flatpak](#as-a-flatpak-on-any-distribution). The apt repository below
+is built against Debian testing's libraries, and is not for Ubuntu.
+
+This is lightly tested, in a virtual machine. There, the Flatpak lists installed
+snaps, finds snaps in searches, installs and removes snaps, and installs and
+removes `.deb` packages. Removing a `.deb` package also removes the dependencies
+it brought in, but not packages that were already unneeded, and Software does
+not show the list first. Updating system packages from the Updates page has not
+been tried.
+
+If snapd's socket is replaced while Software runs, for example when the `snapd`
+package is upgraded, Software can't reach snapd until it is restarted.
 
 ### Debian testing
 
