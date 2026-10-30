@@ -77,11 +77,13 @@ Preferences turns this off again.
 
 It is not sandboxed in any meaningful way: to manage your system, it reads the
 host's `/usr` and `/etc`, talks to the services that install software
-(Flatpak, fwupd, rpm-ostreed, dnf5daemon, PackageKit) and starts programs on
-the host. It has been tried on Fedora Silverblue 45 only, where it downloads
-the system update and updates Flatpaks; the system packages of Fedora
-Workstation (dnf5) and Debian or Ubuntu (PackageKit) are built in but untried
-there.
+(Flatpak, fwupd, rpm-ostreed, dnf5daemon, PackageKit, snapd) and starts
+programs on the host. It has been tried on Fedora Silverblue 45, where it
+downloads the system update and updates Flatpaks, and on Ubuntu 26.04, where it
+lists the installed snaps, finds snaps in searches, and installs and removes
+them; the system packages of Fedora Workstation (dnf5) and Debian or Ubuntu
+(PackageKit) are built in but untried there. On a system without snapd the
+snap plugin turns itself off.
 
 To go back, first turn off "Run in the Background" in Preferences, which
 removes those files, then:
