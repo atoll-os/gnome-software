@@ -30,6 +30,8 @@
         "--filesystem=/var/lib/app-info:ro",
         "--filesystem=/var/cache/app-info:ro",
         "--filesystem=/var/lib/apt/lists:ro",
+        "--filesystem=/run/snapd.socket",
+        "--filesystem=~/.snap:ro",
         "--system-talk-name=org.freedesktop.fwupd",
         "--system-talk-name=org.freedesktop.login1",
         "--system-talk-name=org.freedesktop.UPower",
@@ -398,6 +400,32 @@
             ]
         },
         {
+            "name": "snapd-glib",
+            "buildsystem": "meson",
+            "builddir": true,
+            "config-opts": [
+                "-Dintrospection=false",
+                "-Ddocs=false",
+                "-Dvala-bindings=false",
+                "-Dqt5=false",
+                "-Dqt6=false",
+                "-Dqml-bindings=false",
+                "-Dexamples=false",
+                "-Dtests=false"
+            ],
+            "cleanup": [
+                "/include",
+                "/lib/pkgconfig"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://github.com/canonical/snapd-glib.git",
+                    "tag": "1.72"
+                }
+            ]
+        },
+        {
             "buildsystem": "meson",
             "builddir": true,
             "name": "gnome-software",
@@ -412,6 +440,7 @@
                 "-Dpolkit=true",
                 "-Dfwupd=true",
                 "-Dflatpak=true",
+                "-Dsnap=true",
                 "-Dmalcontent=false",
                 "-Dgudev=false",
                 "-Dgtk_doc=false",

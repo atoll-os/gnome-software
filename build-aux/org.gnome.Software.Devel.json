@@ -34,7 +34,8 @@
         "--filesystem=/var/lib/app-info:ro",
         "--filesystem=/var/cache/swcatalog:ro",
         "--filesystem=/var/cache/app-info:ro",
-        "--filesystem=/var/lib/apt/lists:ro"
+        "--filesystem=/var/lib/apt/lists:ro",
+        "--filesystem=/run/snapd.socket"
     ],
     "build-options" : {
         "env" : {
@@ -307,6 +308,27 @@
             ]
         },
         {
+            "name": "snapd-glib",
+            "buildsystem": "meson",
+            "config-opts": [
+                "-Dintrospection=false",
+                "-Ddocs=false",
+                "-Dvala-bindings=false",
+                "-Dqt5=false",
+                "-Dqt6=false",
+                "-Dqml-bindings=false",
+                "-Dexamples=false",
+                "-Dtests=false"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://github.com/canonical/snapd-glib.git",
+                    "tag": "1.72"
+                }
+            ]
+        },
+        {
             "buildsystem": "meson",
             "builddir": true,
             "name": "gnome-software",
@@ -317,6 +339,7 @@
                 "-Dpolkit=false",
                 "-Dfwupd=false",
                 "-Dflatpak=true",
+                "-Dsnap=true",
                 "-Dmalcontent=false",
                 "-Dgudev=false",
                 "-Dgtk_doc=false",

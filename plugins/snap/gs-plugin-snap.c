@@ -134,6 +134,14 @@ gs_plugin_snap_init (GsPluginSnap *self)
 	g_autoptr(SnapdClient) client = NULL;
 	g_autoptr (GError) error = NULL;
 
+	/* the Flatpak runs on hosts with and without snapd, and is given the
+	 * socket of snapd only where there is one */
+	if (gs_utils_is_sandboxed () &&
+	    !g_file_test ("/run/snapd.socket", G_FILE_TEST_EXISTS)) {
+		gs_plugin_set_enabled (GS_PLUGIN (self), FALSE);
+		return;
+	}
+
 	client = get_client (self, FALSE, &error);
 	if (client == NULL) {
 		gs_plugin_set_enabled (GS_PLUGIN (self), FALSE);
@@ -2205,6 +2213,26 @@ gs_plugin_snap_launch_async (GsPlugin            *plugin,
 		return;
 	}
 
+	/* the snap would be started in the Flatpak sandbox of gnome-software,
+	 * which has neither `snap` nor the desktop files of the snaps; let the
+	 * host start it */
+	if (gs_utils_is_sandboxed ()) {
+		const gchar *app_snap_name = gs_app_get_metadata_item (app, "snap::name");
+		g_autoptr(GStrvBuilder) argv = g_strv_builder_new ();
+
+		if (launch_desktop != NULL) {
+			g_strv_builder_add_many (argv, "gio", "launch", launch_desktop, NULL);
+		} else if (g_strcmp0 (launch_name, app_snap_name) == 0) {
+			g_strv_builder_add_many (argv, "snap", "run", launch_name, NULL);
+		} else {
+			g_autofree gchar *command = g_strdup_printf ("%s.%s", app_snap_name, launch_name);
+			g_strv_builder_add_many (argv, "snap", "run", command, NULL);
+		}
+
+		g_task_return_pointer (task, g_strv_builder_end (argv), (GDestroyNotify) g_strfreev);
+		return;
+	}
+
 	if (launch_desktop) {
 		info = (GAppInfo *)g_desktop_app_info_new_from_filename (launch_desktop);
 	} else {
@@ -2234,6 +2262,20 @@ gs_plugin_snap_launch_finish (GsPlugin      *plugin,
 	g_autoptr(GAppLaunchContext) context = NULL;
 	g_autoptr(GAppInfo) appinfo = NULL;
 	GError *local_error = NULL;
+
+	if (gs_utils_is_sandboxed ()) {
+		g_auto(GStrv) argv = g_task_propagate_pointer (G_TASK (result), &local_error);
+
+		if (local_error != NULL) {
+			g_propagate_error (error, g_steal_pointer (&local_error));
+			return FALSE;
+		}
+		/* app is not supported by this plugin */
+		if (argv == NULL)
+			return TRUE;
+
+		return gs_utils_spawn_on_host ((const gchar * const *) argv, NULL, error);
+	}
 
 	appinfo = g_task_propagate_pointer (G_TASK (result), &local_error);
 
