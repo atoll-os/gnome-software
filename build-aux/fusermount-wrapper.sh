@@ -21,22 +21,19 @@ if [ ! -x "$RELAY" ]; then
     RELAY=$(dirname "$(dirname "$APP_PATH")")/active/files/libexec/gnome-software-fusermount-relay
 fi
 
-# Only forward descriptors libfuse leaves open: flatpak-spawn would take a
-# closed one for its own signal descriptor and lose it.
-#
-# Some distributions only ship fusermount3, which takes the same arguments.
-# Finding it through the relay also tells whether the host can run the relay
-# at all; when it can't, fusermount gets the socket of the sandbox, as it did
-# before the relay.
-for FUSERMOUNT in fusermount3 fusermount; do
-    if flatpak-spawn --host "$RELAY" $FUSERMOUNT --version >/dev/null 2>&1; then
-        exec flatpak-spawn --host --forward-fd=1 --forward-fd=2 $FD_ARGS "$RELAY" $FUSERMOUNT "$@"
-    fi
-done
-
+# Some distributions only ship fusermount3, which takes the same arguments
 if flatpak-spawn --host fusermount3 --version >/dev/null 2>&1; then
     FUSERMOUNT=fusermount3
 else
     FUSERMOUNT=fusermount
+fi
+
+# Only forward descriptors libfuse leaves open: flatpak-spawn would take a
+# closed one for its own signal descriptor and lose it.
+#
+# When the host can't run the relay, fusermount gets the socket of the
+# sandbox, as it did before the relay.
+if flatpak-spawn --host "$RELAY" $FUSERMOUNT --version >/dev/null 2>&1; then
+    exec flatpak-spawn --host --forward-fd=1 --forward-fd=2 $FD_ARGS "$RELAY" $FUSERMOUNT "$@"
 fi
 exec flatpak-spawn --host --forward-fd=1 --forward-fd=2 $FD_ARGS $FUSERMOUNT "$@"

@@ -1678,7 +1678,8 @@ gs_flatpak_rescan_app_data (GsFlatpak *self,
 		 * kept up to date by the periodic refresh, and downloading it
 		 * here would block all queries until it is done. A remote
 		 * that fails is not an error of the job that happens to run
-		 * this, and the refresh of the metadata reports it. */
+		 * this; a refresh of the metadata the user asked for shows
+		 * it. */
 		if (!gs_flatpak_refresh (self, G_MAXUINT, interactive, NULL, NULL, cancellable, error)) {
 			gs_flatpak_internal_data_changed (self);
 			return FALSE;
@@ -2066,8 +2067,6 @@ gboolean
 gs_flatpak_add_repositories (GsFlatpak              *self,
                              GsAppList              *list,
                              gboolean                interactive,
-                             GsPluginEventCallback   event_callback,
-                             void                   *event_user_data,
                              GCancellable           *cancellable,
                              GError                **error)
 {
@@ -2528,8 +2527,6 @@ gboolean
 gs_flatpak_add_updates (GsFlatpak *self,
 			GsAppList *list,
 			gboolean interactive,
-			GsPluginEventCallback event_callback,
-			void *event_user_data,
 			GCancellable *cancellable,
 			GError **error)
 {
@@ -3039,8 +3036,6 @@ gs_flatpak_refine_app_state (GsFlatpak *self,
                              GsApp *app,
                              gboolean interactive,
 			     gboolean force_state_update,
-			     GsPluginEventCallback event_callback,
-			     void *event_user_data,
                              GCancellable *cancellable,
                              GError **error)
 {
@@ -4424,8 +4419,6 @@ gs_flatpak_refine_app (GsFlatpak *self,
 		       GsPluginRefineRequireFlags require_flags,
 		       gboolean interactive,
 		       gboolean force_state_update,
-		       GsPluginEventCallback event_callback,
-		       void *event_user_data,
 		       GCancellable *cancellable,
 		       GError **error)
 {
@@ -5151,8 +5144,6 @@ gs_flatpak_search (GsFlatpak *self,
 		   const gchar * const *values,
 		   GsAppList *list,
 		   gboolean interactive,
-		   GsPluginEventCallback event_callback,
-		   void *event_user_data,
 		   GCancellable *cancellable,
 		   GError **error)
 {
@@ -5230,8 +5221,6 @@ gs_flatpak_search_developer_apps (GsFlatpak *self,
 				  const gchar * const *values,
 				  GsAppList *list,
 				  gboolean interactive,
-				  GsPluginEventCallback event_callback,
-				  void *event_user_data,
 				  GCancellable *cancellable,
 				  GError **error)
 {
@@ -5309,8 +5298,6 @@ gs_flatpak_add_category_apps (GsFlatpak *self,
 			      GsCategory *category,
 			      GsAppList *list,
 			      gboolean interactive,
-			      GsPluginEventCallback event_callback,
-			      void *event_user_data,
 			      GCancellable *cancellable,
 			      GError **error)
 {
@@ -5326,8 +5313,6 @@ gboolean
 gs_flatpak_refine_category_sizes (GsFlatpak              *self,
                                   GPtrArray              *list,
                                   gboolean                interactive,
-                                  GsPluginEventCallback   event_callback,
-                                  void                   *event_user_data,
                                   GCancellable           *cancellable,
                                   GError                **error)
 {
@@ -5343,8 +5328,6 @@ gboolean
 gs_flatpak_add_popular (GsFlatpak *self,
 			GsAppList *list,
 			gboolean interactive,
-			GsPluginEventCallback event_callback,
-			void *event_user_data,
 			GCancellable *cancellable,
 			GError **error)
 {
@@ -5366,8 +5349,6 @@ gboolean
 gs_flatpak_add_featured (GsFlatpak *self,
 			 GsAppList *list,
 			 gboolean interactive,
-			 GsPluginEventCallback event_callback,
-			 void *event_user_data,
 			 GCancellable *cancellable,
 			 GError **error)
 {
@@ -5389,8 +5370,6 @@ gboolean
 gs_flatpak_add_deployment_featured (GsFlatpak *self,
 				    GsAppList *list,
 				    gboolean interactive,
-				    GsPluginEventCallback event_callback,
-				    void *event_user_data,
 				    const gchar *const *deployments,
 				    GCancellable *cancellable,
 				    GError **error)
@@ -5408,8 +5387,6 @@ gs_flatpak_add_alternates (GsFlatpak *self,
 			   GsApp *app,
 			   GsAppList *list,
 			   gboolean interactive,
-			   GsPluginEventCallback event_callback,
-			   void *event_user_data,
 			   GCancellable *cancellable,
 			   GError **error)
 {
@@ -5432,8 +5409,6 @@ gs_flatpak_add_recent (GsFlatpak *self,
 		       GsAppList *list,
 		       guint64 age,
 		       gboolean interactive,
-		       GsPluginEventCallback event_callback,
-		       void *event_user_data,
 		       GCancellable *cancellable,
 		       GError **error)
 {
@@ -5457,8 +5432,6 @@ gs_flatpak_url_to_app (GsFlatpak *self,
 		       GsAppList *list,
 		       const gchar *url,
 		       gboolean interactive,
-		       GsPluginEventCallback event_callback,
-		       void *event_user_data,
 		       GCancellable *cancellable,
 		       GError **error)
 {

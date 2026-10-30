@@ -141,6 +141,7 @@
             ],
             "post-install": [
                 "install -m a+rx fusermount-wrapper.sh /app/bin/fusermount",
+                "install -d /app/libexec",
                 "cc -O2 -Wall -static -fno-link-libatomic -o /app/libexec/gnome-software-fusermount-relay fusermount-relay.c"
             ],
             "sources": [

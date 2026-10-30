@@ -697,7 +697,6 @@ gs_plugin_flatpak_refine_app (GsPluginFlatpak             *self,
 			GsFlatpak *flatpak_tmp = g_ptr_array_index (self->installations, i);
 			g_autoptr(GError) error_local = NULL;
 			if (gs_flatpak_refine_app_state (flatpak_tmp, app, interactive, FALSE,
-							 event_callback, event_user_data,
 							 cancellable, &error_local)) {
 				flatpak = flatpak_tmp;
 				break;
@@ -710,7 +709,7 @@ gs_plugin_flatpak_refine_app (GsPluginFlatpak             *self,
 	}
 	if (flatpak == NULL)
 		return TRUE;
-	return gs_flatpak_refine_app (flatpak, app, require_flags, interactive, lookup_state, event_callback, event_user_data, cancellable, error);
+	return gs_flatpak_refine_app (flatpak, app, require_flags, interactive, lookup_state, cancellable, error);
 }
 
 static gboolean
@@ -1483,7 +1482,7 @@ update_apps_thread_cb (GTask        *task,
 		 * refining the apps, since refreshing is not an entirely
 		 * necessary part of the update operation. A remote it
 		 * fails to refresh is not an error of the update either:
-		 * the refresh of the metadata reports it. */
+		 * a refresh of the metadata the user asked for shows it. */
 		if (!gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, NULL, NULL, cancellable, &local_error)) {
 			gs_flatpak_error_convert (&local_error);
 			g_warning ("Error refreshing flatpak data for ‘%s’ after update: %s",
@@ -1502,7 +1501,6 @@ update_apps_thread_cb (GTask        *task,
 			if (!gs_flatpak_refine_app (flatpak, app,
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_RUNTIME,
 						    interactive, TRUE,
-						    data->event_callback, data->event_user_data,
 						    cancellable, &local_error)) {
 				gs_flatpak_error_convert (&local_error);
 				g_warning ("Error refining app ‘%s’ after update: %s", ref, local_error->message);
@@ -1826,7 +1824,7 @@ uninstall_apps_thread_cb (GTask        *task,
 		 * refining the apps, since refreshing is not an entirely
 		 * necessary part of the uninstall operation. A remote it
 		 * fails to refresh is not an error of the uninstall either:
-		 * the refresh of the metadata reports it. */
+		 * a refresh of the metadata the user asked for shows it. */
 		if (!gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, NULL, NULL, cancellable, &local_error)) {
 			gs_flatpak_error_convert (&local_error);
 			g_debug ("Error refreshing flatpak data for ‘%s’ after uninstall: %s",
@@ -1860,7 +1858,6 @@ uninstall_apps_thread_cb (GTask        *task,
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN |
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION,
 						    interactive, TRUE,
-						    data->event_callback, data->event_user_data,
 						    cancellable, &local_error)) {
 				gs_flatpak_error_convert (&local_error);
 				g_debug ("Error refining app ‘%s’ after uninstall: %s", ref, local_error->message);
@@ -2248,7 +2245,7 @@ install_apps_thread_cb (GTask        *task,
 		 * refining the apps, since refreshing is not an entirely
 		 * necessary part of the install operation. A remote it
 		 * fails to refresh is not an error of the install either:
-		 * the refresh of the metadata reports it. */
+		 * a refresh of the metadata the user asked for shows it. */
 		if (!(data->flags & GS_PLUGIN_INSTALL_APPS_FLAGS_NO_DOWNLOAD) &&
 		    !gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, NULL, NULL, cancellable, &local_error)) {
 			gs_flatpak_error_convert (&local_error);
@@ -2270,7 +2267,6 @@ install_apps_thread_cb (GTask        *task,
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_ORIGIN |
 						    GS_PLUGIN_REFINE_REQUIRE_FLAGS_SETUP_ACTION,
 						    interactive, FALSE,
-						    data->event_callback, data->event_user_data,
 						    cancellable, &local_error)) {
 				gs_flatpak_error_convert (&local_error);
 				g_warning ("Error refining app ‘%s’ after install: %s", ref, local_error->message);
@@ -2644,7 +2640,7 @@ refine_categories_thread_cb (GTask        *task,
 	for (guint i = 0; i < self->installations->len; i++) {
 		GsFlatpak *flatpak = g_ptr_array_index (self->installations, i);
 
-		if (!gs_flatpak_refine_category_sizes (flatpak, data->list, interactive, data->event_callback, data->event_user_data, cancellable, &local_error)) {
+		if (!gs_flatpak_refine_category_sizes (flatpak, data->list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
@@ -2790,25 +2786,25 @@ list_apps_thread_cb (GTask        *task,
 		const gchar * const provides_tag_strv[2] = { provides_tag, NULL };
 
 		if (released_since != NULL &&
-		    !gs_flatpak_add_recent (flatpak, list, age_secs, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_add_recent (flatpak, list, age_secs, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
 
 		if (is_curated != GS_APP_QUERY_TRISTATE_UNSET &&
-		    !gs_flatpak_add_popular (flatpak, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_add_popular (flatpak, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
 
 		if (is_featured != GS_APP_QUERY_TRISTATE_UNSET &&
-		    !gs_flatpak_add_featured (flatpak, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_add_featured (flatpak, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
 
 		if (category != NULL &&
-		    !gs_flatpak_add_category_apps (flatpak, category, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_add_category_apps (flatpak, category, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
@@ -2820,25 +2816,25 @@ list_apps_thread_cb (GTask        *task,
 		}
 
 		if (deployment_featured != NULL &&
-		    !gs_flatpak_add_deployment_featured (flatpak, list, interactive, event_callback, event_user_data, deployment_featured, cancellable, &local_error)) {
+		    !gs_flatpak_add_deployment_featured (flatpak, list, interactive, deployment_featured, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
 
 		if (developers != NULL &&
-		    !gs_flatpak_search_developer_apps (flatpak, developers, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_search_developer_apps (flatpak, developers, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
 
 		if (keywords != NULL &&
-		    !gs_flatpak_search (flatpak, keywords, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_search (flatpak, keywords, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
 
 		if (alternate_of != NULL &&
-		    !gs_flatpak_add_alternates (flatpak, alternate_of, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_add_alternates (flatpak, alternate_of, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
@@ -2848,19 +2844,19 @@ list_apps_thread_cb (GTask        *task,
 		 * future. */
 		if (provides_tag != NULL &&
 		    provides_type != GS_APP_QUERY_PROVIDES_UNKNOWN &&
-		    !gs_flatpak_search (flatpak, provides_tag_strv, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_search (flatpak, provides_tag_strv, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
 
 		if (is_for_update == GS_APP_QUERY_TRISTATE_TRUE) {
 			g_autoptr(GError) local_error2 = NULL;
-			if (!gs_flatpak_add_updates (flatpak, list, interactive, event_callback, event_user_data, cancellable, &local_error2))
+			if (!gs_flatpak_add_updates (flatpak, list, interactive, cancellable, &local_error2))
 				g_debug ("Failed to get updates for '%s': %s", gs_flatpak_get_id (flatpak), local_error2->message);
 		}
 
 		if (gs_component_kind_array_contains (component_kinds, AS_COMPONENT_KIND_REPOSITORY) &&
-		    !gs_flatpak_add_repositories (flatpak, list, interactive, event_callback, event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_add_repositories (flatpak, list, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}
@@ -2914,7 +2910,7 @@ url_to_app_thread_cb (GTask *task,
 
 	for (guint i = 0; i < self->installations->len; i++) {
 		GsFlatpak *flatpak = g_ptr_array_index (self->installations, i);
-		if (!gs_flatpak_url_to_app (flatpak, list, data->url, interactive, data->event_callback, data->event_user_data, cancellable, &local_error)) {
+		if (!gs_flatpak_url_to_app (flatpak, list, data->url, interactive, cancellable, &local_error)) {
 			g_task_return_error (task, g_steal_pointer (&local_error));
 			return;
 		}

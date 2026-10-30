@@ -3,8 +3,7 @@
 # the plugin downloads the data of the remotes which have none yet, which
 # fails for that remote every time. The failure was reported as an error
 # of the install and of the uninstall: "Unable to install: invalid app
-# format", although the app was installed, and the same on removal. Only
-# a refresh of the metadata reports it now.
+# format", although the app was installed, and the same on removal.
 
 auto-confirm on
 mark open

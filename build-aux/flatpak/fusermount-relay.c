@@ -95,6 +95,24 @@ send_fd (int sock, int fd, char byte)
 	return n == 1;
 }
 
+/* fusermount does this itself when it can't send the file descriptor, but it
+ * sent it to the relay: nobody else is left to serve the mount. */
+static void
+lazy_unmount (const char *fusermount, const char *mountpoint)
+{
+	pid_t pid = fork ();
+
+	if (pid == 0) {
+		unsetenv ("_FUSE_COMMFD");
+		execlp (fusermount, fusermount, "-u", "-z", "--", mountpoint, (char *) NULL);
+		_exit (127);
+	}
+	if (pid > 0) {
+		while (waitpid (pid, NULL, 0) < 0 && errno == EINTR)
+			;
+	}
+}
+
 int
 main (int argc, char **argv)
 {
@@ -102,6 +120,7 @@ main (int argc, char **argv)
 	char fd_str[16];
 	char byte = 0;
 	int client_fd;
+	int forward_failed = 0;
 	int fds[2];
 	int fuse_fd;
 	int status;
@@ -147,8 +166,10 @@ main (int argc, char **argv)
 	 * closing ours tells libfuse the same */
 	fuse_fd = receive_fd (fds[0], &byte);
 	if (fuse_fd >= 0) {
-		if (!send_fd (client_fd, fuse_fd, byte))
+		if (!send_fd (client_fd, fuse_fd, byte)) {
 			fprintf (stderr, "%s: %s\n", argv[0], strerror (errno));
+			forward_failed = 1;
+		}
 		close (fuse_fd);
 	}
 	close (client_fd);
@@ -157,6 +178,10 @@ main (int argc, char **argv)
 	while (waitpid (pid, &status, 0) < 0) {
 		if (errno != EINTR)
 			return 1;
+	}
+	if (forward_failed) {
+		lazy_unmount (argv[1], argv[argc - 1]);
+		return 1;
 	}
 	return WIFEXITED (status) ? WEXITSTATUS (status) : 1;
 }
