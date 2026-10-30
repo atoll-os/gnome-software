@@ -436,7 +436,7 @@
                 "-Ddnf5=true",
                 "-Drpm_ostree=true",
                 "-Drpm_ostree_libs=false",
-                "-Dpackagekit_autoremove=false",
+                "-Dpackagekit_autoremove=true",
                 "-Dpolkit=true",
                 "-Dfwupd=true",
                 "-Dflatpak=true",
