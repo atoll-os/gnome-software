@@ -126,7 +126,8 @@
                 "/bin/ulockmgr_server"
             ],
             "post-install" : [
-                "install -m a+rx fusermount-wrapper.sh /app/bin/fusermount"
+                "install -m a+rx fusermount-wrapper.sh /app/bin/fusermount",
+                "cc -O2 -Wall -static -fno-link-libatomic -o /app/libexec/gnome-software-fusermount-relay fusermount-relay.c"
             ],
             "sources" : [
                 {
@@ -149,6 +150,10 @@
                 {
                     "type" : "file",
                     "path" : "fusermount-wrapper.sh"
+                },
+                {
+                    "type" : "file",
+                    "path" : "flatpak/fusermount-relay.c"
                 }
             ]
         },
