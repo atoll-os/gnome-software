@@ -1481,8 +1481,10 @@ update_apps_thread_cb (GTask        *task,
 
 		/* Get any new state. Ignore failure and fall through to
 		 * refining the apps, since refreshing is not an entirely
-		 * necessary part of the update operation. */
-		if (!gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, data->event_callback, data->event_user_data, cancellable, &local_error)) {
+		 * necessary part of the update operation. A remote it
+		 * fails to refresh is not an error of the update either:
+		 * the refresh of the metadata reports it. */
+		if (!gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, NULL, NULL, cancellable, &local_error)) {
 			gs_flatpak_error_convert (&local_error);
 			g_warning ("Error refreshing flatpak data for ‘%s’ after update: %s",
 				   gs_flatpak_get_id (flatpak), local_error->message);
@@ -1822,8 +1824,10 @@ uninstall_apps_thread_cb (GTask        *task,
 
 		/* Get any new state. Ignore failure and fall through to
 		 * refining the apps, since refreshing is not an entirely
-		 * necessary part of the uninstall operation. */
-		if (!gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, data->event_callback, data->event_user_data, cancellable, &local_error)) {
+		 * necessary part of the uninstall operation. A remote it
+		 * fails to refresh is not an error of the uninstall either:
+		 * the refresh of the metadata reports it. */
+		if (!gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, NULL, NULL, cancellable, &local_error)) {
 			gs_flatpak_error_convert (&local_error);
 			g_debug ("Error refreshing flatpak data for ‘%s’ after uninstall: %s",
 				 gs_flatpak_get_id (flatpak), local_error->message);
@@ -2242,9 +2246,11 @@ install_apps_thread_cb (GTask        *task,
 
 		/* Get any new state. Ignore failure and fall through to
 		 * refining the apps, since refreshing is not an entirely
-		 * necessary part of the install operation. */
+		 * necessary part of the install operation. A remote it
+		 * fails to refresh is not an error of the install either:
+		 * the refresh of the metadata reports it. */
 		if (!(data->flags & GS_PLUGIN_INSTALL_APPS_FLAGS_NO_DOWNLOAD) &&
-		    !gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, data->event_callback, data->event_user_data, cancellable, &local_error)) {
+		    !gs_flatpak_refresh (flatpak, G_MAXUINT, interactive, NULL, NULL, cancellable, &local_error)) {
 			gs_flatpak_error_convert (&local_error);
 			g_warning ("Error refreshing flatpak data for ‘%s’ after install: %s",
 				   gs_flatpak_get_id (flatpak), local_error->message);

@@ -274,7 +274,9 @@ flatpak prunes the repository and runs the triggers), `silo_rebuild_ms`
 (added to each build of the silo but the first, as for Flathub) and
 `refresh_delay_ms` (added to each download of the metadata of a remote by
 a refresh, as for Flathub on a slow connection). The delays only exist in a
-build with the UI trace.
+build with the UI trace. `remote_without_summary=<name>` adds a second
+remote, a copy of the repository without its summary, whose metadata
+flatpak can never download.
 
 The flows
 ---------
@@ -324,6 +326,7 @@ The flows
 | F42 install while the details page refines | a click on Install lost while the slow refine of the app runs: no install job, Install shown again (#51) |
 | F47 details while refreshing (real Flatpak) | the details page opened while the refresh button of the Updates page downloads the metadata waiting for the download to end |
 | F48 category opened again | the category page opened again from the overview scrolled down to a tile which kept the focus, out of view, from an earlier visit, as the page did not scroll up |
+| F54 operations with a remote without a summary (real Flatpak) | "Unable to install: invalid app format" after an install and an uninstall that worked, for another remote whose metadata could not be downloaded |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

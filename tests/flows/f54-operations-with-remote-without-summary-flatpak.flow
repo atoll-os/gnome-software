@@ -1,0 +1,34 @@
+# F54: an install and an uninstall with the real Flatpak plugin, while
+# another remote of the installation has no summary. After each operation
+# the plugin downloads the data of the remotes which have none yet, which
+# fails for that remote every time. The failure was reported as an error
+# of the install and of the uninstall: "Unable to install: invalid app
+# format", although the app was installed, and the same on removal. Only
+# a refresh of the metadata reports it now.
+
+auto-confirm on
+mark open
+details org.test.Chiron
+wait details.stack=ready 20
+wait jobs=0 30
+
+mark install
+click details.install
+wait details.buttons~trash 15
+wait jobs=0 15
+
+mark remove
+click details.remove
+wait details.buttons=install 15
+wait jobs=0 15
+sleep 1000
+quit
+
+[expect]
+count job-added:GsPluginJobInstallApps @install == 1
+count job-added:GsPluginJobUninstallApps @remove == 1
+count toast == 0
+
+[flatpak]
+remote=app-with-runtime
+remote_without_summary=no-summary

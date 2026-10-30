@@ -1665,8 +1665,6 @@ gs_flatpak_acquire_silo_wrapper (GsFlatpak *self,
 static gboolean
 gs_flatpak_rescan_app_data (GsFlatpak *self,
 			    gboolean interactive,
-			    GsPluginEventCallback event_callback,
-			    void *event_user_data,
 			    GsSiloWrapper **out_silo_wrapper, /* (transfer none) */
 			    GCancellable *cancellable,
 			    GError **error)
@@ -1678,8 +1676,10 @@ gs_flatpak_rescan_app_data (GsFlatpak *self,
 	if (g_atomic_int_compare_and_exchange (&self->requires_full_rescan, TRUE, FALSE)) {
 		/* Only download the metadata of new remotes. Anything else is
 		 * kept up to date by the periodic refresh, and downloading it
-		 * here would block all queries until it is done. */
-		if (!gs_flatpak_refresh (self, G_MAXUINT, interactive, event_callback, event_user_data, cancellable, error)) {
+		 * here would block all queries until it is done. A remote
+		 * that fails is not an error of the job that happens to run
+		 * this, and the refresh of the metadata reports it. */
+		if (!gs_flatpak_refresh (self, G_MAXUINT, interactive, NULL, NULL, cancellable, error)) {
 			gs_flatpak_internal_data_changed (self);
 			return FALSE;
 		}
@@ -2076,7 +2076,7 @@ gs_flatpak_add_repositories (GsFlatpak              *self,
 	FlatpakInstallation *installation = gs_flatpak_get_installation (self, interactive);
 
 	/* refresh */
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, NULL, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, NULL, cancellable, error))
 		return FALSE;
 
 	/* get installed apps and runtimes */
@@ -2538,7 +2538,7 @@ gs_flatpak_add_updates (GsFlatpak *self,
 	gboolean refs_dropped = FALSE;
 
 	/* ensure valid */
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, NULL, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, NULL, cancellable, error))
 		return FALSE;
 
 	/* get all the updatable apps and runtimes */
@@ -3045,7 +3045,7 @@ gs_flatpak_refine_app_state (GsFlatpak *self,
                              GError **error)
 {
 	/* ensure valid */
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, NULL, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, NULL, cancellable, error))
 		return FALSE;
 
 	return gs_flatpak_refine_app_state_internal (self, app, interactive, force_state_update, cancellable, error);
@@ -4374,7 +4374,7 @@ gs_flatpak_refine_addons (GsFlatpak *self,
 	g_autoptr(GString) errors = NULL;
 	guint ii, sz;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, NULL))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, NULL))
 		return;
 
 	silo = gs_silo_wrapper_get_silo (silo_handle);
@@ -4432,7 +4432,7 @@ gs_flatpak_refine_app (GsFlatpak *self,
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
 	/* ensure valid */
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	return gs_flatpak_refine_app_internal (self, app, require_flags, interactive, force_state_update,
@@ -5168,7 +5168,7 @@ gs_flatpak_search (GsFlatpak *self,
 	if (g_cancellable_set_error_if_cancelled (cancellable, error))
 		return FALSE;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	if (!gs_appstream_search (self->plugin, gs_silo_wrapper_get_silo (silo_handle), values, list_tmp, cancellable, error))
@@ -5247,7 +5247,7 @@ gs_flatpak_search_developer_apps (GsFlatpak *self,
 	if (g_cancellable_set_error_if_cancelled (cancellable, error))
 		return FALSE;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	if (!gs_appstream_search_developer_apps (self->plugin, gs_silo_wrapper_get_silo (silo_handle), values, list_tmp, cancellable, error))
@@ -5316,7 +5316,7 @@ gs_flatpak_add_category_apps (GsFlatpak *self,
 {
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	return gs_appstream_add_category_apps (self->plugin, gs_silo_wrapper_get_silo (silo_handle), category, list, cancellable, error);
@@ -5333,7 +5333,7 @@ gs_flatpak_refine_category_sizes (GsFlatpak              *self,
 {
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	return gs_appstream_refine_category_sizes (gs_silo_wrapper_get_silo (silo_handle), list, cancellable, error);
@@ -5351,7 +5351,7 @@ gs_flatpak_add_popular (GsFlatpak *self,
 	g_autoptr(GsAppList) list_tmp = gs_app_list_new ();
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	if (!gs_appstream_add_popular (gs_silo_wrapper_get_silo (silo_handle), list_tmp, cancellable, error))
@@ -5374,7 +5374,7 @@ gs_flatpak_add_featured (GsFlatpak *self,
 	g_autoptr(GsAppList) list_tmp = gs_app_list_new ();
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	if (!gs_appstream_add_featured (gs_silo_wrapper_get_silo (silo_handle), list_tmp, cancellable, error))
@@ -5397,7 +5397,7 @@ gs_flatpak_add_deployment_featured (GsFlatpak *self,
 {
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	return gs_appstream_add_deployment_featured (gs_silo_wrapper_get_silo (silo_handle), deployments, list, cancellable, error);
@@ -5416,7 +5416,7 @@ gs_flatpak_add_alternates (GsFlatpak *self,
 	g_autoptr(GsAppList) list_tmp = gs_app_list_new ();
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	if (!gs_appstream_add_alternates (gs_silo_wrapper_get_silo (silo_handle), app, list_tmp, cancellable, error))
@@ -5440,7 +5440,7 @@ gs_flatpak_add_recent (GsFlatpak *self,
 	g_autoptr(GsAppList) list_tmp = gs_app_list_new ();
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	if (!gs_appstream_add_recent (self->plugin, gs_silo_wrapper_get_silo (silo_handle), list_tmp, age, cancellable, error))
@@ -5465,7 +5465,7 @@ gs_flatpak_url_to_app (GsFlatpak *self,
 	g_autoptr(GsAppList) list_tmp = gs_app_list_new ();
 	g_autoptr(GsSiloHandle) silo_handle = NULL;
 
-	if (!gs_flatpak_rescan_app_data (self, interactive, event_callback, event_user_data, &silo_handle, cancellable, error))
+	if (!gs_flatpak_rescan_app_data (self, interactive, &silo_handle, cancellable, error))
 		return FALSE;
 
 	if (!gs_appstream_url_to_app (self->plugin, gs_silo_wrapper_get_silo (silo_handle), list_tmp, url, cancellable, error))

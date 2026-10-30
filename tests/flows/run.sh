@@ -74,9 +74,11 @@ flatpak_key () {
 # plugins/flatpak/tests named by remote= as its remote "test", the apps of
 # installed= (space separated IDs) installed from it, and the plugin's test
 # delays of metadata_delay_ms=, list_delay_ms=, install_tail_ms=,
-# silo_rebuild_ms= and refresh_delay_ms=.
+# silo_rebuild_ms= and refresh_delay_ms=. remote_without_summary= adds
+# another remote of that name, a copy of the repository without its
+# summary, which flatpak can never download data for.
 setup_flatpak () {
-	local flow=$1 tmp=$2 remote id
+	local flow=$1 tmp=$2 remote without_summary id
 	remote=$(flatpak_key "$flow" remote)
 	tar -C "$tmp" -xzf "$here/../../plugins/flatpak/tests/flatpakrepos.tar.gz" "$remote/repo" || return 1
 
@@ -88,6 +90,13 @@ setup_flatpak () {
 	export XDG_DATA_DIRS=$XDG_DATA_HOME/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
 	flatpak --user remote-add --no-gpg-verify test "file://$tmp/$remote/repo" || return 1
 	flatpak --user update --noninteractive --appstream test || return 1
+	without_summary=$(flatpak_key "$flow" remote_without_summary)
+	if [ -n "$without_summary" ]; then
+		# remote-add wants the summary, so it goes after
+		cp -r "$tmp/$remote/repo" "$tmp/$without_summary" || return 1
+		flatpak --user remote-add --no-gpg-verify "$without_summary" "file://$tmp/$without_summary" || return 1
+		rm -rf "$tmp/$without_summary"/summar* || return 1
+	fi
 	for id in $(flatpak_key "$flow" installed); do
 		flatpak --user install --noninteractive test "$id" || return 1
 	done
