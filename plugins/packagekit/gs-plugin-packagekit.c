@@ -81,6 +81,7 @@ struct _GsPluginPackagekit {
 
 	GFileMonitor		*monitor;
 	GFileMonitor		*monitor_trigger;
+	guint			 offline_properties_id;  /* in a Flatpak sandbox, instead of monitor_trigger */
 	gboolean		 is_triggered;
 	gboolean		 offline_update_cancelled; /* can be requested before reboot/shutdown, to not auto-prepare it */
 	GHashTable		*prepared_updates;  /* (element-type utf8); set of package IDs for updates which are already prepared */
@@ -247,6 +248,11 @@ gs_plugin_packagekit_dispose (GObject *object)
 	g_clear_pointer (&self->prepared_updates, g_hash_table_unref);
 	g_clear_object (&self->monitor);
 	g_clear_object (&self->monitor_trigger);
+	if (self->offline_properties_id != 0) {
+		g_dbus_connection_signal_unsubscribe (gs_plugin_get_system_bus_connection (GS_PLUGIN (self)),
+						      self->offline_properties_id);
+		self->offline_properties_id = 0;
+	}
 
 	if (self->cached_sources != NULL) {
 		GHashTableIter iter;
@@ -3424,6 +3430,72 @@ gs_plugin_systemd_trigger_changed_cb (GFileMonitor *monitor,
 	gs_plugin_packagekit_refresh_is_triggered (self, NULL);
 }
 
+/* Run in the main thread. */
+static void
+offline_properties_cb (GObject      *source_object,
+		       GAsyncResult *result,
+		       gpointer      user_data)
+{
+	g_autoptr(GsPluginPackagekit) self = user_data;
+	g_autoptr(GVariant) reply = NULL;
+	g_autoptr(GVariant) properties = NULL;
+	g_autoptr(GError) local_error = NULL;
+	gboolean update_triggered = FALSE, upgrade_triggered = FALSE;
+
+	reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source_object), result, &local_error);
+	if (reply == NULL) {
+		g_debug ("Failed to get the offline properties of PackageKit: %s", local_error->message);
+		return;
+	}
+
+	properties = g_variant_get_child_value (reply, 0);
+	g_variant_lookup (properties, "UpdateTriggered", "b", &update_triggered);
+	g_variant_lookup (properties, "UpgradeTriggered", "b", &upgrade_triggered);
+	self->is_triggered = update_triggered || upgrade_triggered;
+	g_debug ("offline trigger is now %s",
+		 self->is_triggered ? "enabled" : "disabled");
+}
+
+/* Run in the main thread. */
+static void
+get_offline_properties (GsPluginPackagekit *self)
+{
+	g_dbus_connection_call (gs_plugin_get_system_bus_connection (GS_PLUGIN (self)),
+				"org.freedesktop.PackageKit",
+				"/org/freedesktop/PackageKit",
+				"org.freedesktop.DBus.Properties",
+				"GetAll",
+				g_variant_new ("(s)", "org.freedesktop.PackageKit.Offline"),
+				G_VARIANT_TYPE ("(a{sv})"),
+				G_DBUS_CALL_FLAGS_NONE,
+				-1,
+				NULL,
+				offline_properties_cb,
+				g_object_ref (self));
+}
+
+/* Run in the main thread. */
+static void
+offline_properties_changed_cb (GDBusConnection *connection,
+			       const gchar     *sender_name,
+			       const gchar     *object_path,
+			       const gchar     *interface_name,
+			       const gchar     *signal_name,
+			       GVariant        *parameters,
+			       gpointer         user_data)
+{
+	GsPluginPackagekit *self = GS_PLUGIN_PACKAGEKIT (user_data);
+	const gchar *changed_interface = NULL;
+
+	g_variant_get_child (parameters, 0, "&s", &changed_interface);
+	if (g_strcmp0 (changed_interface, "org.freedesktop.PackageKit.Offline") != 0)
+		return;
+
+	/* the changed properties may name only one of the two, or none
+	 * and invalidate them, so read both again */
+	get_offline_properties (self);
+}
+
 static void setup_proxy_settings_cb (GObject      *source_object,
                                      GAsyncResult *result,
                                      gpointer      user_data);
@@ -3512,21 +3584,36 @@ setup_proxy_settings_cb (GObject      *source_object,
 			  G_CALLBACK (gs_plugin_packagekit_prepared_update_changed_cb),
 			  self);
 
-	/* watch the trigger file */
-	file_trigger = g_file_new_for_path ("/system-update");
-	self->monitor_trigger = g_file_monitor_file (file_trigger,
-						     G_FILE_MONITOR_NONE,
-						     NULL,
-						     &local_error);
-	if (self->monitor_trigger == NULL) {
-		gs_utils_error_convert_gio (&local_error);
-		g_task_return_error (task, g_steal_pointer (&local_error));
-		return;
-	}
+	/* A Flatpak sandbox can't see the trigger file in the root of the
+	 * host, so there watch the properties of PackageKit, which say the
+	 * same. */
+	if (gs_utils_is_sandboxed ()) {
+		self->offline_properties_id =
+			g_dbus_connection_signal_subscribe (gs_plugin_get_system_bus_connection (GS_PLUGIN (self)),
+							    "org.freedesktop.PackageKit",
+							    "org.freedesktop.DBus.Properties",
+							    "PropertiesChanged",
+							    "/org/freedesktop/PackageKit",
+							    NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+							    offline_properties_changed_cb, self, NULL);
+		get_offline_properties (self);
+	} else {
+		/* watch the trigger file */
+		file_trigger = g_file_new_for_path ("/system-update");
+		self->monitor_trigger = g_file_monitor_file (file_trigger,
+							     G_FILE_MONITOR_NONE,
+							     NULL,
+							     &local_error);
+		if (self->monitor_trigger == NULL) {
+			gs_utils_error_convert_gio (&local_error);
+			g_task_return_error (task, g_steal_pointer (&local_error));
+			return;
+		}
 
-	g_signal_connect (self->monitor_trigger, "changed",
-			  G_CALLBACK (gs_plugin_systemd_trigger_changed_cb),
-			  self);
+		g_signal_connect (self->monitor_trigger, "changed",
+				  G_CALLBACK (gs_plugin_systemd_trigger_changed_cb),
+				  self);
+	}
 
 	/* get the list of currently downloaded packages */
 	if (!gs_plugin_systemd_update_cache (self, g_task_get_cancellable (task), &local_error))
@@ -5260,8 +5347,11 @@ update_apps_trigger_cb (GObject      *source_object,
 		return;
 	}
 
-	/* don't rely on the file monitor */
-	gs_plugin_packagekit_refresh_is_triggered (self, cancellable);
+	/* don't rely on the file monitor, nor in a sandbox on the signal */
+	if (gs_utils_is_sandboxed ())
+		self->is_triggered = TRUE;
+	else
+		gs_plugin_packagekit_refresh_is_triggered (self, cancellable);
 
 	g_task_return_boolean (task, TRUE);
 }
@@ -5391,8 +5481,11 @@ gs_packagekit_cancel_offline_update_thread (GTask        *task,
 		return;
 	}
 
-	/* don't rely on the file monitor */
-	gs_plugin_packagekit_refresh_is_triggered (self, cancellable);
+	/* don't rely on the file monitor, nor in a sandbox on the signal */
+	if (gs_utils_is_sandboxed ())
+		self->is_triggered = FALSE;
+	else
+		gs_plugin_packagekit_refresh_is_triggered (self, cancellable);
 
 	g_task_return_boolean (task, TRUE);
 }
