@@ -30,6 +30,7 @@
         "--filesystem=/var/lib/app-info:ro",
         "--filesystem=/var/cache/app-info:ro",
         "--filesystem=/var/lib/apt/lists:ro",
+        "--filesystem=/var/lib/PackageKit:ro",
         "--filesystem=/run/snapd.socket",
         "--filesystem=~/.snap:ro",
         "--system-talk-name=org.freedesktop.fwupd",
