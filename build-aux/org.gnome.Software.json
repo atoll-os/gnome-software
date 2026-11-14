@@ -32,6 +32,7 @@
         "--filesystem=/var/lib/apt/lists:ro",
         "--filesystem=/run/snapd.socket",
         "--filesystem=~/.snap:ro",
+        "--filesystem=~/snap:ro",
         "--system-talk-name=org.freedesktop.fwupd",
         "--system-talk-name=org.freedesktop.login1",
         "--system-talk-name=org.freedesktop.UPower",
