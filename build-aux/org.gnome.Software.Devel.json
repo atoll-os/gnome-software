@@ -24,6 +24,7 @@
         "--env=DCONF_USER_CONFIG_DIR=.config/dconf",
         "--filesystem=/var/lib/flatpak",
         "--filesystem=/var/tmp",
+        "--filesystem=/sys/module:ro",
         "--env=FLATPAK_SYSTEM_DIR=/var/lib/flatpak",
         "--filesystem=xdg-data/flatpak",
         "--filesystem=/usr/share/metainfo:ro",
