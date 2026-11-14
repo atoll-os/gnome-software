@@ -327,6 +327,7 @@ The flows
 | F47 details while refreshing (real Flatpak) | the details page opened while the refresh button of the Updates page downloads the metadata waiting for the download to end |
 | F48 category opened again | the category page opened again from the overview scrolled down to a tile which kept the focus, out of view, from an earlier visit, as the page did not scroll up |
 | F54 operations with a remote without a summary (real Flatpak) | "Unable to install: invalid app format" after an install and an uninstall that worked, for another remote whose metadata could not be downloaded |
+| F55 no stale-check notification with downloads off | "Could Not Check for Updates Recently" every day, as on each resume from sleep, with automatic downloads turned off, blaming a metered network, power saver mode or game mode |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
@@ -358,6 +359,7 @@ all six fail before the first:
 | F40 | gs-store-runner: End the operation on a proxy with its last package | its parent: FAIL, the row's progress goes back to 0% with each package, as the operation ends and starts again, and the row is updatable again, with Update, when the last package is done | PASS |
 | F47 | flatpak: Refresh the metadata in the background lane | its parent: FAIL, the details page opened 0.5 s into the 4 s download shown after 3566 ms | PASS, 34 and 69 ms |
 | F48 | gs-category-page: Scroll up when the category is opened again | its parent, with the `focus` step: FAIL, the page opened again at 394 px, the focused tile at the bottom of the view | PASS |
+| F55 | update-monitor: Don't say updates could not be checked when they are off | its parent: FAIL, `count notification:updates-available is 1, expected == 0`, "Could Not Check for Updates Recently" as the network goes away | PASS, three runs |
 
 F6 as first written passed on the commits before 84e510071 as well, and was
 changed until it did not. F2, F4, F10 and F11 guard no past fix. F3 was
