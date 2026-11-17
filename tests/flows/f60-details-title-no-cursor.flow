@@ -1,4 +1,4 @@
-# F57: the title of the details page is selectable, which makes it
+# F60: the title of the details page is selectable, which makes it
 # focusable, and the page moves the focus into itself when it is loaded
 # again: the focus landed on the title, which drew a text cursor after the
 # app name. The title never holds the focus of a page that was just opened.

@@ -329,8 +329,8 @@ The flows
 | F48 category opened again | the category page opened again from the overview scrolled down to a tile which kept the focus, out of view, from an earlier visit, as the page did not scroll up |
 | F54 operations with a remote without a summary (real Flatpak) | "Unable to install: invalid app format" after an install and an uninstall that worked, for another remote whose metadata could not be downloaded |
 | F55 no stale-check notification with downloads off | "Could Not Check for Updates Recently" every day, as on each resume from sleep, with automatic downloads turned off, blaming a metered network, power saver mode or game mode |
-| F56 details icon arrives | the icon of an app, downloaded after its details page was opened, never replaced the generic one (`fake icon <id>` gives the app another icon and says it is ready, as the icon downloader does; `details.icon`, the name of the icon the header shows) |
-| F57 details title shows no text cursor | the selectable title of the details page took the focus when the page was opened, and drew a text cursor after the app name (`details.title_focus`, whether the title holds the focus) |
+| F59 details icon arrives | the icon of an app, downloaded after its details page was opened, never replaced the generic one (`fake icon <id>` gives the app another icon and says it is ready, as the icon downloader does; `details.icon`, the name of the icon the header shows) |
+| F60 details title shows no text cursor | the selectable title of the details page took the focus when the page was opened, and drew a text cursor after the app name (`details.title_focus`, whether the title holds the focus) |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

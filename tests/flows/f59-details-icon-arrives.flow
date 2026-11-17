@@ -1,4 +1,4 @@
-# F56: the icon of an app arrives while its details page is open, as a
+# F59: the icon of an app arrives while its details page is open, as a
 # remote icon does once it is downloaded. The page shows the new icon at
 # once, without loading again, rather than keeping the placeholder.
 
