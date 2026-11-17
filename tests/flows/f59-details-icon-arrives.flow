@@ -1,0 +1,28 @@
+# F59: the icon of an app arrives while its details page is open, as a
+# remote icon does once it is downloaded. The page shows the new icon at
+# once, without loading again, rather than keeping the placeholder.
+
+mark open
+details org.flows.Available
+wait details.stack=ready
+wait jobs=0
+sleep 300
+
+mark arrive
+fake icon org.flows.Available
+wait details.icon=folder
+sleep 300
+quit
+
+[expect]
+eventually details.icon=folder @arrive
+never details.icon=folder @open
+count load-start:details @open <= 1
+count reload @open == 0
+
+[catalog]
+slow_refine_ms=0
+
+[app org.flows.Available]
+name=Available
+state=available

@@ -1247,6 +1247,16 @@ step_fake (const gchar *what)
 		return STEP_FAILED;
 
 	g_action_group_activate_action (actions, "fake", g_variant_new_string (what));
+
+	/* as the icon downloader does when an icon has arrived */
+	if (g_str_has_prefix (what, "icon ")) {
+		g_autoptr(GsApp) app = gs_plugin_cache_lookup (plugin, what + strlen ("icon "));
+		g_autoptr(GRefString) key = (app != NULL) ? gs_app_key_for_app (app) : NULL;
+
+		if (key == NULL)
+			return STEP_FAILED;
+		gs_store_post (gs_plugin_loader_get_store (trace->plugin_loader), gs_msg_new_icon_ready (key));
+	}
 	return STEP_DONE;
 }
 

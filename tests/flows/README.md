@@ -118,6 +118,7 @@ Steps:
 | `fake fail list-updates on\|off` | make every list of updates fail as cancelled by the plugin (a list job drops the other errors of a plugin), or stop doing so |
 | `fake updatable <id>` | give an installed app an update, silently |
 | `fake installed <id>` | take the update of an app away, silently, as if it was installed elsewhere |
+| `fake icon <id>` | give an app the icon `folder` and tell the store its icons can be drawn, as the icon downloader does when a remote icon arrives |
 | `fake uninstalled <id>` | uninstall an installed app, silently, as another program does |
 | `fake reinstalled <id>` | install an app again, silently, as another program does |
 | `scroll <page> <pixels>\|end` | scroll the visible page |
@@ -330,6 +331,8 @@ The flows
 | F55 no stale-check notification with downloads off | "Could Not Check for Updates Recently" every day, as on each resume from sleep, with automatic downloads turned off, blaming a metered network, power saver mode or game mode |
 | F57 no reminder of known updates with Manual updates | "Updates Available to Download" every 14 days with automatic downloads turned off, although the user checks and downloads updates themselves |
 | F58 critical update still notified with Manual updates | none: guards that the reminder of critical updates stays when F57's is gone |
+| F59 details icon arrives | the icon of an app, downloaded after its details page was opened, never replaced the generic one (`fake icon <id>` gives the app another icon and says it is ready, as the icon downloader does; `details.icon`, the name of the icon the header shows) |
+| F60 details title shows no text cursor | the selectable title of the details page took the focus when the page was opened, and drew a text cursor after the app name (`details.title_focus`, whether the title holds the focus) |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

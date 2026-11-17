@@ -1,0 +1,32 @@
+# F60: the title of the details page is selectable, which makes it
+# focusable, and the page moves the focus into itself when it is loaded
+# again: the focus landed on the title, which drew a text cursor after the
+# app name. The title never holds the focus of a page that was just opened.
+
+mark first
+details org.flows.Available
+wait details.stack=ready
+wait jobs=0
+sleep 300
+
+mark second
+details org.flows.Second
+wait details.stack=ready
+wait jobs=0
+sleep 300
+quit
+
+[expect]
+never details.title_focus=true @first
+never details.title_focus=true @second
+
+[catalog]
+slow_refine_ms=0
+
+[app org.flows.Available]
+name=Available
+state=available
+
+[app org.flows.Second]
+name=Second
+state=available
