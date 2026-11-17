@@ -3955,6 +3955,13 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 		json_builder_add_null_value (builder);
 	}
 
+	/* whether the title holds the focus, which draws a text cursor after
+	 * the name */
+	json_builder_set_member_name (builder, "title_focus");
+	json_builder_add_boolean_value (builder,
+					gtk_root_get_focus (gtk_widget_get_root (GTK_WIDGET (self))) ==
+					GTK_WIDGET (self->application_details_title));
+
 	/* a screenshot shows its image */
 	json_builder_set_member_name (builder, "screenshot");
 	json_builder_add_boolean_value (builder, gs_ui_trace_screenshot_shown (self->screenshot_carousel));
