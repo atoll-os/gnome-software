@@ -1782,7 +1782,7 @@ set_repository (GsPluginDummyCatalog *self,
 
 /* The "fake" action: "fail next install|uninstall|update|upgrade",
  * "fail list-updates on|off", "invalidate-cache", "updatable <id>",
- * "installed <id>", "uninstalled <id>", "reinstalled <id>",
+ * "installed <id>", "uninstalled <id>", "reinstalled <id>", "icon <id>",
  * "source-changed" or "repository <name> off|on" */
 static void
 fake_activate_cb (GSimpleAction *action,
@@ -1834,6 +1834,18 @@ fake_activate_cb (GSimpleAction *action,
 	}
 	if (g_str_has_prefix (what, "reinstalled ")) {
 		make_installed_elsewhere (self, what + strlen ("reinstalled "), TRUE);
+		return;
+	}
+	/* the app got another icon, which the UI learns of with the store's
+	 * icon-ready message (see step_fake) */
+	if (g_str_has_prefix (what, "icon ")) {
+		g_autoptr(GsApp) app = gs_plugin_cache_lookup (GS_PLUGIN (self), what + strlen ("icon "));
+		g_autoptr(GIcon) icon = g_themed_icon_new ("folder");
+
+		if (app != NULL) {
+			gs_app_remove_all_icons (app);
+			gs_app_add_icon (app, icon);
+		}
 		return;
 	}
 	/* what the plugin posts when its data changed: the plugin loader

@@ -799,6 +799,34 @@ gs_details_page_app_data_clear_button_cb (GtkWidget *widget, GsDetailsPage *self
 		gs_details_page_refresh_app_data_info (self);
 }
 
+/* Sets the app icon. Falls back to 96px and 64px if 128px isn’t available,
+ * which sometimes happens at 2× scale factor (hi-DPI), and to the generic
+ * icon if the app has none yet; a remote icon is downloaded in the
+ * background and announced by the app handle’s "icons" notification. */
+static void
+gs_details_page_refresh_icon (GsDetailsPage *self)
+{
+	const struct {
+		guint icon_size;
+		const gchar *fallback_icon_name;  /* (nullable) */
+	} icon_fallbacks[] = {
+		{ 128, NULL },
+		{ 96, NULL },
+		{ 64, NULL },
+		{ 128, "org.gnome.Software.Generic" },
+	};
+	g_autoptr(GIcon) icon = NULL;
+
+	for (gsize i = 0; i < G_N_ELEMENTS (icon_fallbacks) && icon == NULL; i++) {
+		icon = gs_app_get_icon_for_size (self->app,
+						 icon_fallbacks[i].icon_size,
+						 gtk_widget_get_scale_factor (self->application_details_icon),
+						 icon_fallbacks[i].fallback_icon_name);
+	}
+
+	gtk_image_set_from_gicon (GTK_IMAGE (self->application_details_icon), icon);
+}
+
 static void
 handle_notify_cb (GObject    *object,
 		  GParamSpec *pspec,
@@ -809,6 +837,13 @@ handle_notify_cb (GObject    *object,
 	/* fields the page needs arrived, or are being refreshed */
 	if (g_strcmp0 (pspec->name, "need") == 0) {
 		gs_details_page_need_changed (self);
+		return;
+	}
+
+	/* the icon was downloaded: only the icon changes */
+	if (g_strcmp0 (pspec->name, "icons") == 0) {
+		if (self->app != NULL)
+			gs_details_page_refresh_icon (self);
 		return;
 	}
 
@@ -1615,7 +1650,6 @@ gs_details_page_developer_apps_create_tile_cb (gpointer item,
 static void
 gs_details_page_refresh_all (GsDetailsPage *self)
 {
-	g_autoptr(GIcon) icon = NULL;
 	const gchar *tmp;
 	g_autoptr(GPtrArray) version_history = NULL;
 	gboolean link_rows_visible;
@@ -1685,28 +1719,8 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	tmp = gs_app_handle_get_description_or_app (self->handle, self->app);
 	gs_details_page_set_description (self, tmp);
 
-	/* set the icon; fall back to 96px and 64px if 128px isn’t available,
-	 * which sometimes happens at 2× scale factor (hi-DPI) */
-	{
-		const struct {
-			guint icon_size;
-			const gchar *fallback_icon_name;  /* (nullable) */
-		} icon_fallbacks[] = {
-			{ 128, NULL },
-			{ 96, NULL },
-			{ 64, NULL },
-			{ 128, "org.gnome.Software.Generic" },
-		};
-
-		for (gsize i = 0; i < G_N_ELEMENTS (icon_fallbacks) && icon == NULL; i++) {
-			icon = gs_app_get_icon_for_size (self->app,
-							 icon_fallbacks[i].icon_size,
-							 gtk_widget_get_scale_factor (self->application_details_icon),
-							 icon_fallbacks[i].fallback_icon_name);
-		}
-	}
-
-	gtk_image_set_from_gicon (GTK_IMAGE (self->application_details_icon), icon);
+	/* set the icon */
+	gs_details_page_refresh_icon (self);
 
 	/* Set various external links. If none are visible, show a fallback
 	 * message instead. */
@@ -3953,6 +3967,15 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 		json_builder_add_string_value (builder, source);
 	} else {
 		json_builder_add_null_value (builder);
+	}
+
+	/* the name of the icon in the header */
+	{
+		GIcon *icon = gtk_image_get_gicon (GTK_IMAGE (self->application_details_icon));
+		const gchar * const *names = G_IS_THEMED_ICON (icon) ? g_themed_icon_get_names (G_THEMED_ICON (icon)) : NULL;
+
+		json_builder_set_member_name (builder, "icon");
+		json_builder_add_string_value (builder, (names != NULL && names[0] != NULL) ? names[0] : "none");
 	}
 
 	/* whether the title holds the focus, which draws a text cursor after
