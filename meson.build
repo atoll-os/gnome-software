@@ -261,15 +261,27 @@ if get_option('hardcoded_foss_webapps') or get_option('hardcoded_proprietary_web
   assert(get_option('webapps'), 'webapps option must be true when hardcoded_foss_webapps/hardcoded_proprietary_webapps is')
   pwa_list_proj = subproject('gnome-pwa-list')
 endif
+# Some icons in the upstream lists are gone, replace them
+pwa_icon_overrides = files('data/webapps/icon-overrides.txt')
+patch_webapp_icons = find_program('build-aux/patch-webapp-icons.py')
+
 if get_option('hardcoded_foss_webapps')
-  pwa_list_foss = pwa_list_proj.get_variable('gnome_pwa_list_foss')
-  install_data(pwa_list_foss,
+  pwa_list_foss = custom_target('gnome-pwa-list-foss.xml',
+    input : pwa_list_proj.get_variable('gnome_pwa_list_foss'),
+    output : 'gnome-pwa-list-foss.xml',
+    command : [patch_webapp_icons, pwa_icon_overrides, '@INPUT@', '@OUTPUT@'],
+    depend_files : pwa_icon_overrides,
+    install : true,
     install_dir : join_paths(datadir, 'swcatalog', 'xml'),
   )
 endif
 if get_option('hardcoded_proprietary_webapps')
-  pwa_list_proprietary = pwa_list_proj.get_variable('gnome_pwa_list_proprietary')
-  install_data(pwa_list_proprietary,
+  pwa_list_proprietary = custom_target('gnome-pwa-list-proprietary.xml',
+    input : pwa_list_proj.get_variable('gnome_pwa_list_proprietary'),
+    output : 'gnome-pwa-list-proprietary.xml',
+    command : [patch_webapp_icons, pwa_icon_overrides, '@INPUT@', '@OUTPUT@'],
+    depend_files : pwa_icon_overrides,
+    install : true,
     install_dir : join_paths(datadir, 'swcatalog', 'xml'),
   )
 endif
