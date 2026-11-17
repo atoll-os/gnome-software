@@ -1,0 +1,40 @@
+# F56: "Could Not Check for Updates Recently" is shown once a day at most,
+# also when Software starts again. With downloads on but the checks blocked
+# for a week (a metered network, power saver mode, game mode), the update
+# monitor checks every hour and would notify on each check; only the time
+# of the last notification, kept in memory, held it back, so every restart
+# of Software, such as the background service starting again, notified
+# again.
+#
+# A flow cannot start Software twice, so it starts with a notification that
+# was shown shortly before, as the key last-notification-timestamp says (a
+# time far ahead, as a flow does not know the date: it is never a day ago),
+# and the network goes away as in F55. Without the key, the same flow
+# notifies once. The harness turns the downloads off, so the flow turns them on.
+
+mark load
+mode updates
+wait jobs=0 10
+sleep 300
+
+mark offline
+fake network off
+sleep 1000
+fake network on
+wait jobs=0 10
+sleep 1000
+quit
+
+[expect]
+count notification:updates-available == 0
+
+[settings]
+download-updates=true
+check-timestamp=int64 0
+last-notification-timestamp=int64 4102444800
+
+[catalog]
+
+[app org.flows.First]
+name=First
+state=installed
