@@ -1,0 +1,17 @@
+# Replacement icons for entries in the gnome-pwa-list catalogs whose remote
+# icon no longer works. The catalogs are patched at build time by
+# build-aux/patch-webapp-icons.py, so the gnome-pwa-list submodule stays at
+# the pinned upstream revision.
+#
+# Format: <old URL> <new URL> <size in pixels>
+# Run build-aux/check-webapp-icons.py to find entries that need an override.
+
+# GNOME Discourse: the optimized upload moved to the site's CDN
+https://discourse.gnome.org/uploads/default/optimized/1X/d7f8fbabd4cd13f5fdbf7c73bd203723a2ef36ea_2_512x512.png https://1301595562.rsc.cdn77.org/optimized/1X/d7f8fbabd4cd13f5fdbf7c73bd203723a2ef36ea_2_512x512.png 512
+
+# Flathub Discourse: the old S3 upload is gone and the forum only offers a
+# 32 pixel icon, so use the Flathub apple-touch-icon
+https://discourse-flathub-org-uploads.s3.dualstack.us-east-1.amazonaws.com/optimized/1X/be4563846333bda6607c6c3c5b226dff9d213866_2_512x512.png https://flathub.org/apple-touch-icon.png 180
+
+# Excalidraw: logo-180x180.png now returns the web app HTML page
+https://excalidraw.com/logo-180x180.png https://excalidraw.com/android-chrome-192x192.png 192
