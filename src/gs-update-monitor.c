@@ -67,7 +67,6 @@ struct _GsUpdateMonitor {
 	guint		 check_hourly_id;		/* and then every hour */
 	guint		 check_daily_id;		/* every 3rd day */
 
-	gint64		 last_notification_time_usec;	/* to notify once per day only */
 	gint64		 last_get_updates;		/* used when automatic updates are off */
 	gint		 randomized_hour;		/* to avoid all clients checking at same small interval */
 };
@@ -338,7 +337,10 @@ notify_about_pending_updates (GsUpdateMonitor *monitor,
 	gint64 time_diff_sec;
 	g_autoptr(GNotification) nn = NULL;
 
-	time_diff_sec = (g_get_real_time () - monitor->last_notification_time_usec) / G_USEC_PER_SEC;
+	/* kept in the settings, not in memory, so that a restart of Software
+	 * does not bring the notification back within the day */
+	time_diff_sec = g_get_real_time () / G_USEC_PER_SEC -
+			g_settings_get_int64 (monitor->settings, "last-notification-timestamp");
 	if (time_diff_sec < SECONDS_IN_A_DAY) {
 		g_debug ("Skipping update notification daily check, because made one only %" G_GINT64_FORMAT "s ago",
 			 time_diff_sec);
@@ -355,7 +357,10 @@ notify_about_pending_updates (GsUpdateMonitor *monitor,
 	 * the list of updates it shows is the store's result of the same
 	 * query as the one this read (ARCHITECTURE.md, 9.5) */
 
-	monitor->last_notification_time_usec = g_get_real_time ();
+	g_signal_handler_block (monitor->settings, monitor->settings_changed_handler);
+	g_settings_set_int64 (monitor->settings, "last-notification-timestamp",
+			      g_get_real_time () / G_USEC_PER_SEC);
+	g_signal_handler_unblock (monitor->settings, monitor->settings_changed_handler);
 
 	g_debug ("Notify about update: '%s'", title);
 
