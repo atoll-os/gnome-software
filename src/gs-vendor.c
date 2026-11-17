@@ -9,6 +9,7 @@
 
 #include "config.h"
 
+#include "gnome-software-private.h"
 #include "gs-vendor.h"
 
 struct _GsVendor
@@ -84,7 +85,8 @@ gs_vendor_init (GsVendor *vendor)
 {
 #ifdef HAVE_PACKAGEKIT
 	g_autoptr(GError) local_error = NULL;
-	const gchar *fn = "/etc/PackageKit/Vendor.conf";
+	/* in a Flatpak sandbox, /etc is the one of the runtime */
+	const gchar *fn = gs_utils_is_sandboxed () ? "/run/host/etc/PackageKit/Vendor.conf" : "/etc/PackageKit/Vendor.conf";
 	gboolean ret;
 
 	vendor->file = g_key_file_new ();
