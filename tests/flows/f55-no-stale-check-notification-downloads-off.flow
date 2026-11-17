@@ -1,0 +1,36 @@
+# F55: with automatic downloads turned off, Software never notifies "Could
+# Not Check for Updates Recently". The network goes away, as it does for a
+# moment on a resume from sleep, and the update monitor checks for updates
+# then. Updates were never checked, and with the downloads off the
+# background check never does it, so the monitor used to notify every day,
+# blaming a metered network, power saver mode or game mode for what the
+# user chose. The monitor does not check before 6 am, when the flow proves
+# nothing. The same with the downloads on, where it should still notify,
+# makes no flow: the monitor may refresh as it starts, before the network
+# goes away, and then there is nothing stale to notify about.
+
+mark load
+mode updates
+wait jobs=0 10
+sleep 300
+
+mark offline
+fake network off
+sleep 1000
+fake network on
+wait jobs=0 10
+sleep 1000
+quit
+
+[expect]
+count notification:updates-available == 0
+
+[settings]
+download-updates=false
+check-timestamp=int64 0
+
+[catalog]
+
+[app org.flows.First]
+name=First
+state=installed

@@ -260,7 +260,12 @@ should_notify_about_pending_updates (GsUpdateMonitor *monitor,
 		}
 	} else { /* !should_download */
 		if (apps == NULL || !gs_app_list_length (apps)) {
-			if (notification_timestamp_days >= 1 &&
+			/* Only when something paused the downloads the user asked
+			 * for: with them turned off, the background check never
+			 * refreshes, so it would come every day, blaming a metered
+			 * network or power saving for what the user chose. */
+			if (should_download_updates (monitor) &&
+			    notification_timestamp_days >= 1 &&
 			    check_if_timestamp_more_than_days_ago (monitor, "check-timestamp", 7)) {
 				/* TRANSLATORS: Notification title, keep it short. Context: it’s been a long time since updates were checked. */
 				*out_title = _("Could Not Check for Updates Recently");
@@ -365,7 +370,8 @@ notify_about_pending_updates (GsUpdateMonitor *monitor,
 
 	/* Keep the old notification time if we cannot download updates (in which case apps == NULL),
 	 * or when there are no updates and the update download is disabled,
-	 * to notify the user every day after 7 days of no update check */
+	 * to notify the user every day after 7 days of no update check while
+	 * something pauses the downloads */
 	if (apps != NULL && (gs_app_list_length (apps) > 0 ||
 	    should_download_updates (monitor)))
 		reset_update_notification_timestamp (monitor);
