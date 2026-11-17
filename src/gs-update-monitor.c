@@ -297,7 +297,12 @@ should_notify_about_pending_updates (GsUpdateMonitor *monitor,
 				*out_body = _("Software updates are ready and waiting");
 				res = TRUE;
 			}
-		} else if (notification_timestamp_days >= 14) {
+		} else if (notification_timestamp_days >= 14 &&
+			   should_download_updates (monitor)) {
+			/* Only when something paused the downloads the user asked
+			 * for: with Manual updates the user checks and downloads
+			 * them when they choose, and is reminded only of critical
+			 * updates. */
 			*out_title = _("Updates Available to Download");
 			*out_body = _("Software updates can be downloaded");
 			res = TRUE;

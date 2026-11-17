@@ -1,0 +1,33 @@
+# F57: with Manual updates (automatic downloads off), a known update that
+# isn't critical brings no "Updates Available to Download" reminder: the
+# user checks and downloads updates when they choose. The network goes
+# away and comes back, which makes the update monitor look at the updates
+# it knows; the monitor does not check before 6 am, when the flow proves
+# nothing. F58 is the same with a critical update, which is still
+# notified.
+
+mark load
+mode updates
+wait jobs=0 10
+sleep 300
+
+mark offline
+fake network off
+sleep 1000
+fake network on
+wait jobs=0 10
+sleep 1500
+quit
+
+[expect]
+count notification:updates-available == 0
+
+[settings]
+download-updates=false
+check-timestamp=int64 0
+
+[catalog]
+
+[app org.flows.First]
+name=First
+state=updatable

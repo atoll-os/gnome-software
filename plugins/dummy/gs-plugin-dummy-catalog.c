@@ -72,6 +72,9 @@
  * the Updates page lists it under Requires Restart, and a download of its
  * update (update_ms) leaves it downloaded, with nothing more to download.
  *
+ * An updatable app with critical=true has a critical update (its update
+ * urgency is AS_URGENCY_KIND_CRITICAL), as the update monitor sees it.
+ *
  * An updatable app with needs_reboot=true needs a reboot for its update, and
  * kind=os-update makes it the operating system: together, the update of an
  * rpm-ostree deployment, under Requires Restart with Restart & Update.
@@ -123,6 +126,7 @@ typedef struct {
 	gchar		*version;  /* (nullable) */
 	gboolean	 offline;  /* its update is installed offline */
 	gboolean	 needs_reboot;  /* its update needs a reboot (GS_APP_QUIRK_NEEDS_REBOOT) */
+	gboolean	 critical;  /* its update is critical (AS_URGENCY_KIND_CRITICAL) */
 	gboolean	 upgrade;  /* a distro upgrade, which no list of apps has */
 	gboolean	 downloaded;  /* the offline update was downloaded */
 } CatalogEntry;
@@ -492,6 +496,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 		entry->version = g_key_file_get_string (key_file, groups[i], "version", NULL);
 		entry->offline = g_key_file_get_boolean (key_file, groups[i], "offline", NULL);
 		entry->needs_reboot = g_key_file_get_boolean (key_file, groups[i], "needs_reboot", NULL);
+		entry->critical = g_key_file_get_boolean (key_file, groups[i], "critical", NULL);
 
 		catalog_add_entry (self, entry);
 	}
@@ -591,6 +596,8 @@ get_app (GsPluginDummyCatalog *self,
 	gs_app_set_kind (app, entry->kind);
 	if (entry->needs_reboot)
 		gs_app_add_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT);
+	if (entry->critical)
+		gs_app_set_update_urgency (app, AS_URGENCY_KIND_CRITICAL);
 	/* a package of the system, which generic-updates groups */
 	if (entry->kind == AS_COMPONENT_KIND_GENERIC) {
 		gs_app_set_scope (app, AS_COMPONENT_SCOPE_SYSTEM);
