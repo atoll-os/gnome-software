@@ -17,6 +17,7 @@
         "--filesystem=/var/lib/flatpak",
         "--filesystem=xdg-data/flatpak",
         "--filesystem=/var/tmp",
+        "--filesystem=/sys/module:ro",
         "--env=FLATPAK_SYSTEM_DIR=/var/lib/flatpak",
         "--env=FLATPAK_BINARY=/usr/bin/flatpak",
         "--filesystem=~/.var/app",
