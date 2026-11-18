@@ -53,6 +53,10 @@ main (int argc, char **argv)
 
 	debug = gs_debug_new_from_environment ();
 
+	/* In the Flatpak, the defaults of the distribution, such as its
+	 * official repositories, before anything reads the settings */
+	gs_utils_use_host_schema_overrides ();
+
 	/* Override the umask to 022 to make it possible to share files between
 	 * the gnome-software process and flatpak system helper process.
 	 * Ideally this should be set when needed in the flatpak plugin, but
