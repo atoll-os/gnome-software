@@ -9,6 +9,8 @@
 
 #include "config.h"
 
+#include <glib/gstdio.h>
+
 #include "gnome-software-private.h"
 
 #include "gs-debug.h"
@@ -1112,6 +1114,122 @@ gs_app_no_notify_func (void)
 	g_signal_handler_disconnect (app, id);
 }
 
+static gchar *
+get_schema_default (const gchar *dir,
+		    const gchar *key)
+{
+	g_autoptr(GSettingsSchemaSource) source = NULL;
+	g_autoptr(GSettingsSchema) schema = NULL;
+	g_autoptr(GSettingsSchemaKey) schema_key = NULL;
+	g_autoptr(GVariant) value = NULL;
+	g_autoptr(GError) error = NULL;
+
+	source = g_settings_schema_source_new_from_directory (dir, NULL, FALSE, &error);
+	g_assert_no_error (error);
+	schema = g_settings_schema_source_lookup (source, "org.gnome.software", FALSE);
+	g_assert_nonnull (schema);
+	schema_key = g_settings_schema_get_key (schema, key);
+	value = g_settings_schema_key_get_default_value (schema_key);
+	return g_variant_print (value, FALSE);
+}
+
+static void
+write_file (const gchar *dir,
+	    const gchar *name,
+	    const gchar *contents)
+{
+	g_autofree gchar *filename = g_build_filename (dir, name, NULL);
+	g_autoptr(GError) error = NULL;
+
+	g_file_set_contents (filename, contents, -1, &error);
+	g_assert_no_error (error);
+}
+
+/* In the Flatpak, the defaults the distribution sets for org.gnome.software
+ * in its overrides are compiled with the schema of the build, in their
+ * order, and the overrides of other schemas and of unknown keys are left
+ * out. */
+static void
+gs_utils_host_schema_overrides_func (void)
+{
+	g_autofree gchar *tmp = NULL;
+	g_autofree gchar *host = NULL;
+	g_autofree gchar *cache = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *value = NULL;
+	g_autofree gchar *compiled = NULL;
+	g_autoptr(GError) error = NULL;
+	GStatBuf before, after;
+	const gchar *schema_file = TESTDATADIR "/org.gnome.software.gschema.xml";
+
+	tmp = g_dir_make_tmp ("gs-host-schemas-XXXXXX", &error);
+	g_assert_no_error (error);
+	host = g_build_filename (tmp, "host", NULL);
+	cache = g_build_filename (tmp, "cache", "schemas", NULL);
+	g_assert_cmpint (g_mkdir_with_parents (host, 0755), ==, 0);
+
+	/* nothing for Software on the host: the schema is left as it is */
+	write_file (host, "org.gnome.shell.gschema.override", "[org.gnome.shell]\nfavorite-apps=['a.desktop']\n");
+	dir = gs_utils_compile_host_schema_overrides (host, schema_file, cache, &error);
+	g_assert_no_error (error);
+	g_assert_null (dir);
+	g_assert_false (g_file_test (cache, G_FILE_TEST_EXISTS));
+
+	write_file (host, "org.gnome.software-distro.gschema.override",
+		    "[org.gnome.software]\n"
+		    "official-repos=['distro', 'updates']\n"
+		    "required-repos=['distro']\n"
+		    "no-such-key=true\n"
+		    "[org.gnome.shell]\n"
+		    "favorite-apps=['b.desktop']\n");
+	/* a later file wins, as on the host */
+	write_file (host, "zz-local.gschema.override",
+		    "[org.gnome.software]\nrequired-repos=['distro', 'updates']\n");
+	dir = gs_utils_compile_host_schema_overrides (host, schema_file, cache, &error);
+	g_assert_no_error (error);
+	g_assert_cmpstr (dir, ==, cache);
+	value = get_schema_default (dir, "official-repos");
+	g_assert_cmpstr (value, ==, "['distro', 'updates']");
+	g_clear_pointer (&value, g_free);
+	value = get_schema_default (dir, "required-repos");
+	g_assert_cmpstr (value, ==, "['distro', 'updates']");
+	g_clear_pointer (&value, g_free);
+	/* the copies are named after the files of the host, in their order */
+	{
+		g_autofree gchar *first = g_build_filename (cache, "000-org.gnome.software-distro.gschema.override", NULL);
+		g_autofree gchar *second = g_build_filename (cache, "001-zz-local.gschema.override", NULL);
+		g_assert_true (g_file_test (first, G_FILE_TEST_EXISTS));
+		g_assert_true (g_file_test (second, G_FILE_TEST_EXISTS));
+	}
+	value = get_schema_default (dir, "free-repos");
+	g_assert_cmpstr (value, ==, "[]");
+	g_clear_pointer (&value, g_free);
+
+	/* unchanged: not compiled again */
+	compiled = g_build_filename (cache, "gschemas.compiled", NULL);
+	g_assert_cmpint (g_stat (compiled, &before), ==, 0);
+	g_clear_pointer (&dir, g_free);
+	dir = gs_utils_compile_host_schema_overrides (host, schema_file, cache, &error);
+	g_assert_no_error (error);
+	g_assert_cmpstr (dir, ==, cache);
+	g_assert_cmpint (g_stat (compiled, &after), ==, 0);
+	g_assert_cmpint (before.st_ino, ==, after.st_ino);
+
+	/* an override goes away: compiled again without it */
+	{
+		g_autofree gchar *filename = g_build_filename (host, "zz-local.gschema.override", NULL);
+		g_assert_cmpint (g_unlink (filename), ==, 0);
+	}
+	g_clear_pointer (&dir, g_free);
+	dir = gs_utils_compile_host_schema_overrides (host, schema_file, cache, &error);
+	g_assert_no_error (error);
+	value = get_schema_default (dir, "required-repos");
+	g_assert_cmpstr (value, ==, "['distro']");
+
+	gs_utils_rmtree (tmp, &error);
+	g_assert_no_error (error);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1125,6 +1243,7 @@ main (int argc, char **argv)
 	g_test_add_func ("/gnome-software/lib/utils{error}", gs_utils_error_func);
 	g_test_add_func ("/gnome-software/lib/utils{cache}", gs_utils_cache_func);
 	g_test_add_func ("/gnome-software/lib/utils{append-kv}", gs_utils_append_kv_func);
+	g_test_add_func ("/gnome-software/lib/utils{host-schema-overrides}", gs_utils_host_schema_overrides_func);
 	g_test_add_func ("/gnome-software/lib/os-release", gs_os_release_func);
 	g_test_add_func ("/gnome-software/lib/app", gs_app_func);
 	g_test_add_func ("/gnome-software/lib/app/progress-clamping", gs_app_progress_clamping_func);

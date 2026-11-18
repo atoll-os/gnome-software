@@ -330,6 +330,8 @@ main (int argc, char **argv)
 	bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
 	textdomain (GETTEXT_PACKAGE);
 
+	gs_utils_use_host_schema_overrides ();
+
 	gtk_init ();
 
 	context = g_option_context_new (NULL);

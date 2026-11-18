@@ -166,6 +166,13 @@ gboolean	 gs_utils_is_sandboxed		(void);
 const gchar	*gs_utils_get_host_datadir	(void);
 gboolean	 gs_utils_host_has_system_service
 						(const gchar		*bus_name);
+gchar		*gs_utils_compile_host_schema_overrides
+						(const gchar		*host_schemas_dir,
+						 const gchar		*schema_file,
+						 const gchar		*cache_dir,
+						 GError			**error);
+void		 gs_utils_use_host_schema_overrides
+						(void);
 gchar		*gs_utils_run_on_host_sync	(const gchar * const	*argv,
 						 GCancellable		*cancellable,
 						 GError			**error);

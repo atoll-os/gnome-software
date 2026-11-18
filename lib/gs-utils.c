@@ -1836,6 +1836,198 @@ gs_utils_get_host_datadir (void)
 	return gs_utils_is_sandboxed () ? "/run/host/usr/share" : "/usr/share";
 }
 
+static gint
+gs_utils_compare_strings (gconstpointer a,
+			  gconstpointer b)
+{
+	return g_strcmp0 (*(const gchar * const *) a, *(const gchar * const *) b);
+}
+
+/**
+ * gs_utils_compile_host_schema_overrides:
+ * @host_schemas_dir: the schemas directory of the host
+ * @schema_file: the `org.gnome.software` schema of this build
+ * @cache_dir: the directory to compile the schema into
+ * @error: a #GError, or %NULL
+ *
+ * Compiles @schema_file together with the parts of the overrides in
+ * @host_schemas_dir which are for `org.gnome.software` into @cache_dir, so
+ * that the defaults of the host, such as the official repositories of the
+ * distribution, are the defaults of this build too. The overrides are
+ * applied in the order of their file names, as on the host. @cache_dir is
+ * only compiled again when the schema or the overrides changed.
+ *
+ * Returns: (transfer full) (nullable): @cache_dir with the compiled schema,
+ *   or %NULL if the host has no overrides for `org.gnome.software` or on
+ *   error
+ *
+ * Since: 51
+ **/
+gchar *
+gs_utils_compile_host_schema_overrides (const gchar  *host_schemas_dir,
+					const gchar  *schema_file,
+					const gchar  *cache_dir,
+					GError      **error)
+{
+	const gchar *schema_id = "org.gnome.software";
+	const gchar *name;
+	g_autoptr(GDir) host_dir = NULL;
+	g_autoptr(GDir) old_dir = NULL;
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func (g_free);
+	g_autoptr(GPtrArray) overrides = g_ptr_array_new_with_free_func (g_free);
+	g_autoptr(GPtrArray) override_names = g_ptr_array_new_with_free_func (g_free);
+	g_autoptr(GChecksum) checksum = g_checksum_new (G_CHECKSUM_SHA256);
+	g_autofree gchar *schema = NULL;
+	g_autofree gchar *stamp_file = NULL;
+	g_autofree gchar *stamp = NULL;
+	g_autofree gchar *compiled_file = NULL;
+	g_autofree gchar *compiler_stderr = NULL;
+	gint wait_status = 0;
+	const gchar *argv[] = { "glib-compile-schemas", cache_dir, NULL };
+
+	g_return_val_if_fail (host_schemas_dir != NULL, NULL);
+	g_return_val_if_fail (schema_file != NULL, NULL);
+	g_return_val_if_fail (cache_dir != NULL, NULL);
+
+	host_dir = g_dir_open (host_schemas_dir, 0, NULL);
+	if (host_dir == NULL)
+		return NULL;
+	while ((name = g_dir_read_name (host_dir)) != NULL) {
+		if (g_str_has_suffix (name, ".gschema.override"))
+			g_ptr_array_add (names, g_strdup (name));
+	}
+	g_ptr_array_sort (names, gs_utils_compare_strings);
+
+	/* Only the group of this schema: the overrides of schemas which
+	 * aren't there would only make glib-compile-schemas complain. */
+	for (guint i = 0; i < names->len; i++) {
+		g_autofree gchar *filename = g_build_filename (host_schemas_dir, g_ptr_array_index (names, i), NULL);
+		g_autoptr(GKeyFile) host_file = g_key_file_new ();
+		g_autoptr(GKeyFile) file = g_key_file_new ();
+		g_auto(GStrv) keys = NULL;
+		g_autoptr(GError) local_error = NULL;
+		gchar *data;
+
+		if (!g_key_file_load_from_file (host_file, filename, G_KEY_FILE_NONE, &local_error)) {
+			g_debug ("Ignoring the override %s: %s", filename, local_error->message);
+			continue;
+		}
+		keys = g_key_file_get_keys (host_file, schema_id, NULL, NULL);
+		if (keys == NULL || keys[0] == NULL)
+			continue;
+		for (guint j = 0; keys[j] != NULL; j++) {
+			g_autofree gchar *value = g_key_file_get_value (host_file, schema_id, keys[j], NULL);
+			if (value != NULL)
+				g_key_file_set_value (file, schema_id, keys[j], value);
+		}
+		data = g_key_file_to_data (file, NULL, NULL);
+		g_checksum_update (checksum, (const guchar *) g_ptr_array_index (names, i), -1);
+		g_checksum_update (checksum, (const guchar *) data, -1);
+		g_ptr_array_add (overrides, data);
+		g_ptr_array_add (override_names, g_strdup (g_ptr_array_index (names, i)));
+	}
+	if (overrides->len == 0)
+		return NULL;
+
+	if (!g_file_get_contents (schema_file, &schema, NULL, error))
+		return NULL;
+	g_checksum_update (checksum, (const guchar *) schema, -1);
+
+	stamp_file = g_build_filename (cache_dir, "stamp", NULL);
+	compiled_file = g_build_filename (cache_dir, "gschemas.compiled", NULL);
+	if (g_file_get_contents (stamp_file, &stamp, NULL, NULL) &&
+	    g_strcmp0 (stamp, g_checksum_get_string (checksum)) == 0 &&
+	    g_file_test (compiled_file, G_FILE_TEST_EXISTS))
+		return g_strdup (cache_dir);
+
+	if (g_mkdir_with_parents (cache_dir, 0755) != 0) {
+		gint errsv = errno;
+		g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errsv),
+			     "Failed to create %s: %s", cache_dir, g_strerror (errsv));
+		return NULL;
+	}
+	/* the files of an earlier compile, whose overrides can be gone */
+	old_dir = g_dir_open (cache_dir, 0, error);
+	if (old_dir == NULL)
+		return NULL;
+	while ((name = g_dir_read_name (old_dir)) != NULL) {
+		g_autofree gchar *filename = g_build_filename (cache_dir, name, NULL);
+		g_unlink (filename);
+	}
+
+	{
+		g_autofree gchar *filename = g_build_filename (cache_dir, "org.gnome.software.gschema.xml", NULL);
+		if (!g_file_set_contents (filename, schema, -1, error))
+			return NULL;
+	}
+	for (guint i = 0; i < overrides->len; i++) {
+		/* numbered, so that they keep the order of the host */
+		g_autofree gchar *basename = g_strdup_printf ("%03u-%s", i, (const gchar *) g_ptr_array_index (override_names, i));
+		g_autofree gchar *filename = g_build_filename (cache_dir, basename, NULL);
+		if (!g_file_set_contents (filename, g_ptr_array_index (overrides, i), -1, error))
+			return NULL;
+	}
+
+	if (!g_spawn_sync (NULL, (gchar **) argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL,
+			   NULL, NULL, NULL, &compiler_stderr, &wait_status, error))
+		return NULL;
+	if (compiler_stderr != NULL && *compiler_stderr != '\0')
+		g_debug ("glib-compile-schemas: %s", compiler_stderr);
+	if (!g_spawn_check_wait_status (wait_status, error)) {
+		g_prefix_error (error, "Failed to compile the schema in %s: ", cache_dir);
+		return NULL;
+	}
+
+	if (!g_file_set_contents (stamp_file, g_checksum_get_string (checksum), -1, error))
+		return NULL;
+
+	return g_strdup (cache_dir);
+}
+
+/**
+ * gs_utils_use_host_schema_overrides:
+ *
+ * In a Flatpak sandbox, makes the defaults the host sets for
+ * `org.gnome.software` in its overrides the defaults of this process, as
+ * they are for the gnome-software of the host (see
+ * gs_utils_compile_host_schema_overrides()). It must be called before the
+ * first use of GSettings; values the user set are kept.
+ *
+ * Since: 51
+ **/
+void
+gs_utils_use_host_schema_overrides (void)
+{
+	const gchar *old_dirs;
+	g_autofree gchar *host_schemas_dir = NULL;
+	g_autofree gchar *schema_file = NULL;
+	g_autofree gchar *cache_dir = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *dirs = NULL;
+	g_autoptr(GError) local_error = NULL;
+
+	if (!gs_utils_is_sandboxed ())
+		return;
+
+	host_schemas_dir = g_build_filename (gs_utils_get_host_datadir (), "glib-2.0", "schemas", NULL);
+	schema_file = g_build_filename (DATADIR, "glib-2.0", "schemas", "org.gnome.software.gschema.xml", NULL);
+	cache_dir = g_build_filename (g_get_user_cache_dir (), "gnome-software", "schemas", NULL);
+	dir = gs_utils_compile_host_schema_overrides (host_schemas_dir, schema_file, cache_dir, &local_error);
+	if (dir == NULL) {
+		if (local_error != NULL)
+			g_warning ("Not using the settings overrides of the host: %s", local_error->message);
+		return;
+	}
+
+	old_dirs = g_getenv ("GSETTINGS_SCHEMA_DIR");
+	if (old_dirs != NULL && *old_dirs != '\0')
+		dirs = g_strjoin (G_SEARCHPATH_SEPARATOR_S, dir, old_dirs, NULL);
+	else
+		dirs = g_strdup (dir);
+	g_setenv ("GSETTINGS_SCHEMA_DIR", dirs, TRUE);
+	g_debug ("Using the settings overrides of the host, compiled in %s", dir);
+}
+
 /**
  * gs_utils_host_has_system_service:
  * @bus_name: a well-known name on the system bus
