@@ -267,6 +267,40 @@ flatpak repository:
       when: manual
       allow_failure: true
 
+# The download of the FlatPark package (https://flatpark.org): Software
+# built from the same manifest under /app/extra/gnome-software-next, as a
+# tarball (see build-flatpark-tarball.sh), uploaded to the generic package
+# registry of the project, where its URL stays. Manual, as it builds
+# everything a second time: run it for a commit of next to release there.
+flatpark tarball:
+  extends: .submodule_workaround
+  image: "quay.io/gnome_infrastructure/gnome-runtime-images:gnome-51"
+  stage: build
+  tags:
+    - flatpak
+  needs: []
+  variables:
+    G_MESSAGES_DEBUG: ""
+    # the version is `git describe`, which needs the tags
+    GIT_DEPTH: "0"
+  script:
+    - FLATPAK_BUILDER_STATE="$CI_PROJECT_DIR/.flatpak-builder" .gitlab-ci/build-flatpark-tarball.sh flatpark x86_64
+    - |
+      for f in flatpark/*; do
+        version=$(basename "$f" | sed -n 's/^gnome-software-next-\(.*\)-x86_64\.tar\.xz.*/\1/p')
+        curl -fsS --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$f" \
+          "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/gnome-software-next/$version/$(basename "$f")"
+        echo
+      done
+  rules:
+    - if: $CI_COMMIT_BRANCH == "next"
+      when: manual
+      allow_failure: true
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - "flatpark/"
+
 # Due to the `only` clause in .publish_nightly, this will only publish on-demand
 # builds to nightly.gnome.org if they are built from a commit on `main`
 nightly:
