@@ -15,10 +15,14 @@ fi
 # sandbox. The relay is in the files of this app, as the host sees them. An
 # update of the Flatpak removes them once it is deployed; the relay of the
 # update, through the active link next to them, does the same.
+# The build of FlatPark is installed under /app/extra/gnome-software-next
+# instead of /app: SUBDIR is that part below /app, empty for this Flatpak.
+SUBDIR=$(dirname "$(dirname "$(readlink -f "$0")")")
+SUBDIR=${SUBDIR#/app}
 APP_PATH=$(sed -n 's/^app-path=//p' /.flatpak-info)
-RELAY=$APP_PATH/libexec/gnome-software-fusermount-relay
+RELAY=$APP_PATH$SUBDIR/libexec/gnome-software-fusermount-relay
 if [ ! -x "$RELAY" ]; then
-    RELAY=$(dirname "$(dirname "$APP_PATH")")/active/files/libexec/gnome-software-fusermount-relay
+    RELAY=$(dirname "$(dirname "$APP_PATH")")/active/files$SUBDIR/libexec/gnome-software-fusermount-relay
 fi
 
 # Some distributions only ship fusermount3, which takes the same arguments
