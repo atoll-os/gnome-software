@@ -78,6 +78,29 @@ for module in manifest['modules']:
         module['cleanup'] = [prefix[len('/app'):] + p if p.startswith('/') else p
                              for p in module['cleanup']]
 
+# Files that the modules install for building against them (headers,
+# static libraries, introspection data, docs) or for a host system (init
+# scripts, udev rules, grub). Nothing uses them in /app/extra, so keep them
+# out of the archive.
+manifest['cleanup'] = [prefix[len('/app'):] + p if p.startswith('/') else p for p in [
+    '/include',
+    '/lib/pkgconfig',
+    '/share/pkgconfig',
+    '/share/aclocal',
+    '/share/intltool',
+    '/share/gir-1.0',
+    '/share/gtk-doc',
+    '/share/man',
+    '/share/installed-tests',
+    '/libexec/installed-tests',
+    '/bin/intltool*',
+    '/etc/init.d',
+    '/etc/grub.d',
+    '/etc/udev',
+    '*.la',
+    '*.a',
+]]
+
 json.dump(manifest, open(dst, 'w'), indent=4)
 EOF
 
