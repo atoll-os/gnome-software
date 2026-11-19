@@ -22,7 +22,7 @@ NEW=$1; OUT=$2; URL=${3%/}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=org.gnome.Software
 BRANCH=stable
-TITLE="GNOME Software next"
+TITLE="Software Next"
 
 export GNUPGHOME=$(mktemp -d)
 trap 'rm -rf "$GNUPGHOME"' EXIT
