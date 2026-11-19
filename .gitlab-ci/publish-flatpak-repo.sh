@@ -57,9 +57,15 @@ for ref in $refs; do
 		"$repo" "${ref%/*}/$BRANCH"
 done
 
-flatpak build-update-repo --gpg-sign="$fpr" --gpg-homedir="$GNUPGHOME" \
-	--title="$TITLE" --default-branch="$BRANCH" \
-	--generate-static-deltas --prune --prune-depth=2 "$repo"
+# Without a new build (the apt job republishing the site), keep the mirrored
+# summary and its signature as they are. Signing it again gives a new
+# summary.sig for the same refs, and while Pages and clients still cache the
+# old summary (max-age 600), Software and flatpak report "BAD signature".
+if [ "$NEW" != - ]; then
+	flatpak build-update-repo --gpg-sign="$fpr" --gpg-homedir="$GNUPGHOME" \
+		--title="$TITLE" --default-branch="$BRANCH" \
+		--generate-static-deltas --prune --prune-depth=2 "$repo"
+fi
 
 cd "$OUT/flatpak"
 gpg --armor --export "$fpr" > gnome-software-next-flatpak.asc
