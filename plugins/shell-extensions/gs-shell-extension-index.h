@@ -14,7 +14,7 @@ G_BEGIN_DECLS
  * else, which GNOME Shell installs from there */
 #define GS_SHELL_EXTENSION_TIER_EGO_MIRROR "ego-mirror"
 /* Releases the repository reviewed itself, which only it serves */
-#define GS_SHELL_EXTENSION_TIER_APPROVED "approved"
+#define GS_SHELL_EXTENSION_TIER_REGISTRY_REVIEWED "registry-reviewed"
 
 /* The largest package of the approved tier this client downloads */
 #define GS_SHELL_EXTENSION_MAX_PACKAGE_SIZE (32 * 1024 * 1024)
