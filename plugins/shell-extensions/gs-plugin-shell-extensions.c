@@ -158,7 +158,7 @@ installs_itself (GsPluginShellExtensions *self,
 	GsShellExtensionEntry *entry = g_hash_table_lookup (self->entries, uuid);
 
 	return !self->catalogue_from_shell && entry != NULL &&
-	       g_strcmp0 (entry->tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0;
+	       g_strcmp0 (entry->tier, GS_SHELL_EXTENSION_TIER_REGISTRY_REVIEWED) == 0;
 }
 
 /* Installed in the user's directory since Shell started, so not loaded */
@@ -360,7 +360,7 @@ app_for_entry (GsPluginShellExtensions *self,
 	if (g_strcmp0 (entry->tier, GS_SHELL_EXTENSION_TIER_EGO_MIRROR) == 0)
 		gs_app_set_origin_ui (app, _("Reviewed by extensions.gnome.org"));
 	/* Shell loads what this plugin installs only at the next login */
-	if (!from_shell && g_strcmp0 (entry->tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0)
+	if (!from_shell && g_strcmp0 (entry->tier, GS_SHELL_EXTENSION_TIER_REGISTRY_REVIEWED) == 0)
 		gs_app_add_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT);
 	else
 		gs_app_remove_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT);

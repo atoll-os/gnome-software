@@ -270,7 +270,7 @@ static gboolean
 tier_is_known (const gchar *tier)
 {
 	return g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_EGO_MIRROR) == 0 ||
-	       g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0;
+	       g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_REGISTRY_REVIEWED) == 0;
 }
 
 static gchar *
@@ -430,7 +430,7 @@ gs_shell_extension_index_parse (GBytes       *index,
 			continue;
 		if (!tier_is_known (tier))
 			continue;
-		if (g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0 &&
+		if (g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_REGISTRY_REVIEWED) == 0 &&
 		    g_hash_table_contains (mirrored, uuid)) {
 			g_debug ("Ignoring the approved entry of %s, which is mirrored from extensions.gnome.org", uuid);
 			continue;
@@ -439,7 +439,7 @@ gs_shell_extension_index_parse (GBytes       *index,
 		if (release == NULL)
 			continue;
 		/* this client installs approved releases itself */
-		if (g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_APPROVED) == 0 &&
+		if (g_strcmp0 (tier, GS_SHELL_EXTENSION_TIER_REGISTRY_REVIEWED) == 0 &&
 		    (!sha256_is_valid (get_string (release, "sha256")) ||
 		     !download_is_valid (get_string (release, "download")) ||
 		     !get_int (release, "size", &size) || size > GS_SHELL_EXTENSION_MAX_PACKAGE_SIZE))

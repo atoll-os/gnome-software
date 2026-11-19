@@ -348,15 +348,15 @@ index_tiers_func (void)
 	g_autofree gchar *expires = iso_in_days (14);
 	g_autofree gchar *text = g_strdup_printf (
 		"{\"schema_version\": 1, \"serial\": 1, \"expires_at\": \"%s\", \"extensions\": [\n"
-		"  {\"uuid\": \"m@x\", \"name\": \"Imposter\", \"tier\": \"approved\",\n"
+		"  {\"uuid\": \"m@x\", \"name\": \"Imposter\", \"tier\": \"registry-reviewed\",\n"
 		"   \"releases\": [{\"version\": 9, \"shell_versions\": [\"51\"], \"size\": 5, \"sha256\": \"%s\", \"download\": \"downloads/m.zip\"}]},\n"
 		"  {\"uuid\": \"m@x\", \"name\": \"Mirrored\", \"tier\": \"ego-mirror\",\n"
 		"   \"releases\": [{\"version\": 1, \"shell_versions\": [\"51\"], \"size\": 5}]},\n"
-		"  {\"uuid\": \"own@x\", \"name\": \"Own\", \"tier\": \"approved\",\n"
+		"  {\"uuid\": \"own@x\", \"name\": \"Own\", \"tier\": \"registry-reviewed\",\n"
 		"   \"releases\": [{\"version\": 2, \"shell_versions\": [\"51\"], \"size\": 5, \"sha256\": \"%s\", \"download\": \"downloads/own.zip\"}]},\n"
-		"  {\"uuid\": \"nopkg@x\", \"name\": \"No package\", \"tier\": \"approved\",\n"
+		"  {\"uuid\": \"nopkg@x\", \"name\": \"No package\", \"tier\": \"registry-reviewed\",\n"
 		"   \"releases\": [{\"version\": 2, \"shell_versions\": [\"51\"], \"size\": 5}]},\n"
-		"  {\"uuid\": \"up@x\", \"name\": \"Elsewhere\", \"tier\": \"approved\",\n"
+		"  {\"uuid\": \"up@x\", \"name\": \"Elsewhere\", \"tier\": \"registry-reviewed\",\n"
 		"   \"releases\": [{\"version\": 2, \"shell_versions\": [\"51\"], \"size\": 5, \"sha256\": \"%s\", \"download\": \"../up.zip\"}]}]}\n",
 		expires, sha, sha, sha);
 	g_autoptr(GBytes) bytes = g_bytes_new_static (text, strlen (text));
@@ -376,7 +376,7 @@ index_tiers_func (void)
 	g_assert_cmpstr (entry->tier, ==, GS_SHELL_EXTENSION_TIER_EGO_MIRROR);
 	entry = g_ptr_array_index (index->entries, 1);
 	g_assert_cmpstr (entry->uuid, ==, "own@x");
-	g_assert_cmpstr (entry->tier, ==, GS_SHELL_EXTENSION_TIER_APPROVED);
+	g_assert_cmpstr (entry->tier, ==, GS_SHELL_EXTENSION_TIER_REGISTRY_REVIEWED);
 	g_assert_cmpstr (entry->download, ==, "downloads/own.zip");
 	g_assert_cmpstr (entry->sha256, ==, sha);
 
@@ -665,7 +665,7 @@ serve_own_index (gint64 own_version)
 		g_autofree gchar *path = g_strconcat ("/own/", approved[i].path, NULL);
 
 		g_string_append_printf (text,
-			",\n  {\"uuid\": \"%s\", \"name\": \"Approved %s\", \"description\": \"Reviewed here\", \"tier\": \"approved\",\n"
+			",\n  {\"uuid\": \"%s\", \"name\": \"Approved %s\", \"description\": \"Reviewed here\", \"tier\": \"registry-reviewed\",\n"
 			"   \"releases\": [{\"version\": %" G_GINT64_FORMAT ", \"shell_versions\": [\"51\"], \"sha256\": \"%s\", "
 			"\"size\": %" G_GSIZE_FORMAT ", \"download\": \"%s\", \"license\": \"GPL-2.0-or-later\"}]}",
 			approved[i].uuid, approved[i].uuid, own_version,
