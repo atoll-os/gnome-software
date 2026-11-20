@@ -9,8 +9,9 @@ are bugs that upstream has too.
 
 ## Name and project
 
-- Shows as **Software Next** with its own icon (the bag, dark, with an
-  orange forward arrow); the app ID stays `org.gnome.Software`, because the
+- Called **Software** on the desktop, like the Software it replaces, and
+  **Software Next** in its About dialog and on FlatPark; its own icon is a
+  light, rounded bag. The app ID stays `org.gnome.Software`, because the
   desktop opens that ID for app details and search ([#72](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/72)).
 - The metainfo says what the fork does better and that it is unofficial and
   AI-assisted.

@@ -467,7 +467,7 @@ about_activated (GSimpleAction *action,
 	};
 
 	const gchar *fork_developers[] = {
-		"Jake White",
+		"Jake",
 		"Eren Seymen",
 		NULL
 	};
