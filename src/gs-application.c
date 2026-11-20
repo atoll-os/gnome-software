@@ -466,23 +466,34 @@ about_activated (GSimpleAction *action,
 		NULL
 	};
 
-	g_autofree gchar *copyright_text = g_strdup_printf (_("Copyright \xc2\xa9 2016–%d GNOME Software contributors"), CODE_COPYRIGHT_YEAR);
+	const gchar *fork_developers[] = {
+		"Jake White",
+		"Eren Seymen",
+		NULL
+	};
 
-	adw_show_about_dialog (GTK_WIDGET (app->main_window),
-			       "application-name", g_get_application_name (),
-			       "application-icon", APPLICATION_ID,
-			       "developer-name", _("The GNOME Project"),
-			       "version", get_version(),
-			       "comments", "This is an unofficial and experimental build of GNOME Software. "
-			                   "Please report problems to this project, not to the GNOME Software developers.",
-			       "website", "https://gitlab.gnome.org/user_c1a5830a/gnome-software-next",
-			       "issue-url", "https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues",
-			       "developers", developers,
-			       "designers", designers,
-			       "copyright", copyright_text,
-			       "license-type", GTK_LICENSE_GPL_2_0,
-			       "translator-credits", _("translator-credits"),
-			       NULL);
+	g_autofree gchar *copyright_text = g_strdup_printf (_("Copyright \xc2\xa9 2016–%d GNOME Software contributors"), CODE_COPYRIGHT_YEAR);
+	AdwAboutDialog *dialog = ADW_ABOUT_DIALOG (adw_about_dialog_new ());
+
+	/* The desktop calls the app "Software", like the Software it takes
+	 * the place of; this dialog is where people see which one they run.
+	 * No developer name, as the fork is not made by the GNOME project. */
+	g_object_set (dialog,
+		      "application-name", "Software Next",
+		      "application-icon", APPLICATION_ID,
+		      "version", get_version(),
+		      "comments", "Software Next is an unofficial and experimental fork of GNOME Software. "
+		                  "Please report problems to this project, not to the GNOME Software developers.",
+		      "website", "https://gitlab.gnome.org/user_c1a5830a/gnome-software-next",
+		      "issue-url", "https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues",
+		      "developers", developers,
+		      "designers", designers,
+		      "copyright", copyright_text,
+		      "license-type", GTK_LICENSE_GPL_2_0,
+		      "translator-credits", _("translator-credits"),
+		      NULL);
+	adw_about_dialog_add_credit_section (dialog, "Software Next", fork_developers);
+	adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (app->main_window));
 }
 
 static void
