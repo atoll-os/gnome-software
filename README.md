@@ -100,6 +100,23 @@ rm -f ~/.config/systemd/user/gnome-software.service ~/.config/autostart/org.gnom
 systemctl --user daemon-reload
 ```
 
+### From FlatPark
+
+[![Get it on FlatPark](https://flatpark.org/badges/get-it-on-flatpark.svg)](https://flatpark.org/apps/org.gnome.Software/)
+
+Software Next is also listed on [FlatPark](https://flatpark.org/apps/org.gnome.Software/),
+a Flatpak repository that accepts AI-assisted apps:
+
+```
+flatpak remote-add --if-not-exists flatpark https://dl.flatpark.org/flatpark.flatpakrepo
+flatpak install flatpark org.gnome.Software
+```
+
+FlatPark repackages a build of this project, so it gets new versions some
+time after the project's own repository above. Running in the background and
+going back work as described above, except that it is removed with
+`flatpak uninstall org.gnome.Software`. Install it from only one of the two.
+
 ### Fedora 45 Workstation
 
 This is barely tested: the fork is used on Silverblue. On Workstation, RPMs
