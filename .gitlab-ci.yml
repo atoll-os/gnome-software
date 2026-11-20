@@ -359,7 +359,7 @@ upstream sync:
   stage: build
   needs: []
   interruptible: false
-  timeout: 2h
+  timeout: 3h
   variables:
     # finding the release next is on needs its history and tags
     GIT_DEPTH: "0"

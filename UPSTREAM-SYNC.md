@@ -4,7 +4,7 @@
 takes in each new release of that series: the fixes and translations
 upstream ships to its users. It doesn't follow upstream's `main`, which is
 the development of the next major version. This file says what is merged,
-when, and by whom.
+when, and how.
 
 ## How upstream releases
 
@@ -39,44 +39,65 @@ are not released yet.
 - The fork pushes each upstream tag it merges, with `-o ci.skip`, so that
   `git describe`, and the version of the builds, name it.
 
-## A release of the series `next` is on (51.1 to 51.2)
+## How a release comes in
 
-These are small: translations, the release notes, the version and a few
-fixes. The upstream sync job does them:
+The upstream sync job brings in every release, of the series `next` is on
+(51.1 to 51.2) and a new major (51.x to 52.0) alike:
 
 1. Once a day it lists upstream's tags. If none is newer than the release
    `next` is on, it ends there.
-2. For the newest release of the series it merges the tag on
-   `wip/upstream-<tag>`, pushes that, and opens a merge request into `next`,
-   labelled `upstream-sync`. The branch's pipeline builds, runs the unit
-   tests and the core flows.
-3. If the merge conflicts and Claude Code is set up, Claude resolves it,
-   following AGENTS.md: upstream's fixes are ported to the store, and what
-   has no meaning in the fork is left out. The job checks that no conflict
-   marker is left and that it builds, then opens the merge request as a
-   draft, with Claude's account of every file. If Claude isn't set up, or
-   its result doesn't pass those checks, the job opens an issue with the
-   conflicting files instead, and a maintainer merges by hand.
-4. A maintainer reads the merge request and merges it. When the release
+2. It takes one release a run: the newest of the series `next` is on, or,
+   when there is none, the newest of the next major. Until `next` is on 52.x
+   the job brings in 51.x releases first, so 51.4 comes before 52.0; once
+   `next` is on 52.x, the 51.x releases after it are behind it.
+3. It merges the tag on `wip/upstream-<tag>`, pushes that, and opens a merge
+   request into `next`, labelled `upstream-sync`. The branch's pipeline
+   builds, runs the unit tests and the core flows.
+4. If the merge conflicts and Claude Code is set up, Claude resolves it, as
+   [Resolving a conflict](#resolving-a-conflict) says. The job checks that
+   no conflict marker is left and that it builds, then opens the merge
+   request as a draft, with Claude's account of every file. If Claude isn't
+   set up, or its result doesn't pass those checks, the job pushes nothing
+   and opens an issue instead. The issue is the whole brief for merging it
+   by hand: the commands to start the merge, what to check and how to push
+   it. Hand it to a local agent with "resolve this issue" and nothing more.
+5. A maintainer reads the merge request and merges it. When the release
    touches startup, categories, the details page, search or scrolling, run
    the performance gate first. A resolution by Claude is reviewed like any
    other change: it leaves draft only when a maintainer agrees with it.
+
+While an issue or merge request labelled `upstream-sync` is open, the job
+waits: the next release comes in only once the last one is merged, so they
+come in order, and each merge request holds one release. Close the issue
+when its merge request is merged.
+
+A major release brings a whole cycle of upstream's `main`, and much of it
+touches the parts the fork replaced. The job gives Claude more time for it,
+and its merge request asks for all the flows and the performance gate, which
+the pipeline doesn't run.
 
 With `UPSTREAM_SYNC_AUTOMERGE=1` a release that changes only translations,
 help, `NEWS`, the metainfo and the version in `meson.build` merges itself
 once its pipeline passes. Anything else waits for a maintainer.
 
-## A new major release (51.x to 52.0)
+## Resolving a conflict
 
-`x.0` brings a whole cycle of upstream's `main`, and much of it touches the
-parts the fork replaced. The job doesn't merge it; it opens an issue,
-"Port upstream 52.0". A maintainer ports it by hand on `wip/upstream-52.0`,
-with the help of an agent if they like, runs all the flows and the
-performance gate, and merges it like a large topic branch. From then on the
-job follows 52.x.
+These are the rules for Claude in the job and for anyone who merges by hand.
 
-Until the port lands, the job still brings in the releases of the old
-series that come out, such as 51.4 next to 52.0.
+- Keep what upstream's release fixes or adds, and keep the fork's design.
+  App state lives in `GsStore`, written only on the main thread from
+  messages, and pages read it through `GsQueryView`, `GsResultModel` and
+  handles; upstream's code still changes `GsApp` objects directly from
+  plugins and pages. Where upstream's change is written against the old
+  design, port it to the store, the way the fork's own code around it does.
+  Never bring back a call that blocks the main thread.
+- Take upstream's translations (`po/`, `help/`), `NEWS` and metainfo as they
+  are, and upstream's version in `meson.build`.
+- Where upstream changed code the fork deleted or rewrote, and the change
+  has no meaning in the fork, leave it out, and say so.
+- Change files beyond the conflicted ones when the port needs it.
+- A wrong resolution costs more than none: what you can't resolve with
+  confidence, leave to a maintainer and say why.
 
 ## Setting it up
 
