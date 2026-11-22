@@ -44,8 +44,10 @@ are not released yet.
 The upstream sync job brings in every release, of the series `next` is on
 (51.1 to 51.2) and a new major (51.x to 52.0) alike:
 
-1. Once a day it lists upstream's tags. If none is newer than the release
-   `next` is on, it ends there.
+1. Once a day it asks upstream for its newest stable tag and the fork
+   whether it has that tag, two `git ls-remote` calls and no clone. If the
+   fork has it, the job ends there, after a few seconds. Otherwise it clones
+   the fork and runs the script.
 2. It takes one release a run: the newest of the series `next` is on, or,
    when there is none, the newest of the next major. Until `next` is on 52.x
    the job brings in 51.x releases first, so 51.4 comes before 52.0; once
@@ -69,7 +71,9 @@ The upstream sync job brings in every release, of the series `next` is on
 While an issue or merge request labelled `upstream-sync` is open, the job
 waits: the next release comes in only once the last one is merged, so they
 come in order, and each merge request holds one release. Close the issue
-when its merge request is merged.
+when its merge request is merged. While a conflict issue is open, the fork
+doesn't have the tag yet, so the check finds the release missing, and the
+job clones the fork each day to see that it waits.
 
 A major release brings a whole cycle of upstream's `main`, and much of it
 touches the parts the fork replaced. The job gives Claude more time for it,
@@ -111,8 +115,10 @@ pipeline runs nothing else.
    allowed to push `wip/*` branches and tags. The token's bot user pushes,
    and the merge commits carry the name and email of the schedule's owner;
    `UPSTREAM_SYNC_GIT_NAME` and `UPSTREAM_SYNC_GIT_EMAIL` set others.
-2. For conflict resolution, add an Anthropic API key as `ANTHROPIC_API_KEY`,
-   masked and protected. `UPSTREAM_SYNC_MODEL` picks the model.
+2. Conflict resolution by Claude is off: no `ANTHROPIC_API_KEY` is set.
+   To turn it on, add the key, masked and protected, and raise the job's
+   timeout to 3h, since Claude may take up to 150 minutes on a major.
+   `UPSTREAM_SYNC_MODEL` picks the model.
 3. Create the label `upstream-sync`.
 4. Create a pipeline schedule (Build, Pipeline schedules) on `next`, daily,
    with the variable `UPSTREAM_SYNC` set to `1`.

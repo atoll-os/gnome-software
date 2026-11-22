@@ -353,18 +353,34 @@ dist:
 # Brings upstream's stable releases into next as merge requests (see
 # UPSTREAM-SYNC.md). It runs alone, in the pipeline of the daily schedule
 # on next that sets UPSTREAM_SYNC=1; the other jobs skip that pipeline.
+# Most days upstream has released nothing, so it clones nothing until two
+# ls-remote calls show a release the fork doesn't have.
 upstream sync:
-  extends: .build
   image: "${FEDORA_IMAGE}"
   stage: build
   needs: []
   interruptible: false
-  timeout: 3h
+  cache: []
   variables:
-    # finding the release next is on needs its history and tags
-    GIT_DEPTH: "0"
+    GIT_STRATEGY: none
   script:
-    - .gitlab-ci/upstream-sync.sh
+    - |
+      upstream=${UPSTREAM_URL:-https://gitlab.gnome.org/GNOME/gnome-software.git}
+      latest=$(git ls-remote --tags --refs "$upstream" \
+        | sed -n 's#.*refs/tags/\([0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' | sort -V | tail -1)
+      [ -n "$latest" ] || { echo "no stable tags at $upstream"; exit 1; }
+      if git ls-remote --exit-code --tags "$CI_REPOSITORY_URL" "refs/tags/$latest" >/dev/null; then
+        echo "the fork has upstream's newest release, $latest"
+        exit 0
+      fi
+    # finding the release next is on needs its whole history and tags
+    - rm -rf sync && git clone -q --branch next "$CI_REPOSITORY_URL" sync
+    - |
+      if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+        # Claude builds what it resolves
+        cd sync && cp -r $HOME/subprojects/* subprojects/ && git submodule update --init --depth 1 && cd ..
+      fi
+    - sync/.gitlab-ci/upstream-sync.sh
   rules:
     - if: $UPSTREAM_SYNC == "1" && $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "next"
 

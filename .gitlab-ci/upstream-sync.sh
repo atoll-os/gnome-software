@@ -1,7 +1,7 @@
 #!/bin/bash
 # Brings upstream's stable releases into next, as UPSTREAM-SYNC.md says.
 # Run by the "upstream sync" job of a scheduled pipeline on next, once a
-# day; every run that finds nothing new ends after one ls-remote.
+# day, when the job's check finds an upstream release the fork lacks.
 #
 # Upstream tags a stable release as MAJOR.MINOR (51.2). It tags x.0 and
 # often x.1 on main and only later branches gnome-MAJOR off, so the tags
