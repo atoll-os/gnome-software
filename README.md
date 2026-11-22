@@ -242,6 +242,19 @@ not upstream. Logs help: run `journalctl --user -b -t gnome-software` after the
 problem happened, or start the app with `gnome-software --verbose` from a
 terminal after quitting it with `gnome-software --quit`.
 
+### Reporting security problems
+
+Report a security problem in a
+[confidential issue](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/new?issue[confidential]=true)
+(tick "This issue is confidential"), so that only the maintainers of this fork
+see it until a fixed build is published. Problems that are in GNOME Software
+itself, not in this fork, belong in a confidential issue of
+[GNOME Software](https://gitlab.gnome.org/GNOME/gnome-software/-/issues).
+
+The apt and Flatpak repositories of this fork are both signed with the key
+`7BD1 DC98 8854 B01F FC1A  3C2D C30C 2CA7 CEBB BFFB`. A repository signed with
+any other key is not ours.
+
 ## Performance in this fork
 
 Upstream main (e134276e1, 2026-09-29) compared with this fork (`next` at
