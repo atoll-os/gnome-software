@@ -48,7 +48,10 @@ fedora-x86_64:
   image: "${FEDORA_IMAGE}"
   stage: build
   except:
-    - tags
+    refs:
+      - tags
+    variables:
+      - $UPSTREAM_SYNC == "1"
   script:
     - meson setup ${MESON_COMMON_OPTIONS}
             -Ddkms=true
@@ -83,7 +86,10 @@ debian-x86_64:
   image: "${DEBIAN_IMAGE}"
   stage: build
   except:
-    - tags
+    refs:
+      - tags
+    variables:
+      - $UPSTREAM_SYNC == "1"
   script:
     - meson setup ${MESON_COMMON_OPTIONS}
             -Ddkms=true
@@ -125,6 +131,8 @@ flatpak bundle:
     G_MESSAGES_DEBUG: ""
   # built on every push to this fork's next, on demand elsewhere
   rules:
+    - if: $UPSTREAM_SYNC == "1"
+      when: never
     - if: $CI_COMMIT_BRANCH == "next"
     - when: manual
   allow_failure: true
@@ -145,6 +153,8 @@ debian testing packages:
   script:
     - .gitlab-ci/build-deb.sh
   rules:
+    - if: $UPSTREAM_SYNC == "1"
+      when: never
     - if: $CI_COMMIT_BRANCH == "next"
     - when: manual
   allow_failure: true
@@ -181,6 +191,8 @@ apt repository:
     paths:
       - "public"
   rules:
+    - if: $UPSTREAM_SYNC == "1"
+      when: never
     - if: $CI_COMMIT_BRANCH == "next" && $APT_SIGNING_KEY_B64
       when: manual
       allow_failure: true
@@ -318,6 +330,9 @@ dist:
   only:
     - schedules
     - tags
+  except:
+    variables:
+      - $UPSTREAM_SYNC == "1"
   script:
     - meson setup ${MESON_COMMON_OPTIONS}
             --buildtype release
@@ -334,6 +349,42 @@ dist:
     paths:
       - "${CI_PROJECT_DIR}/_build/gnome-software-docs-${CI_COMMIT_TAG}.tar.xz"
       - "${CI_PROJECT_DIR}/_build/meson-dist/gnome-software-*.tar.xz"
+
+# Brings upstream's stable releases into next as merge requests (see
+# UPSTREAM-SYNC.md). It runs alone, in the pipeline of the daily schedule
+# on next that sets UPSTREAM_SYNC=1; the other jobs skip that pipeline.
+# Most days upstream has released nothing, so it clones nothing until two
+# ls-remote calls show a release the fork doesn't have.
+upstream sync:
+  image: "${FEDORA_IMAGE}"
+  stage: build
+  needs: []
+  interruptible: false
+  cache: []
+  variables:
+    GIT_STRATEGY: none
+    UPSTREAM_SYNC_GIT_NAME: "Jake"
+    UPSTREAM_SYNC_GIT_EMAIL: "84597-user_c1a5830a@users.noreply.gitlab.gnome.org"
+  script:
+    - |
+      upstream=${UPSTREAM_URL:-https://gitlab.gnome.org/GNOME/gnome-software.git}
+      latest=$(git ls-remote --tags --refs "$upstream" \
+        | sed -n 's#.*refs/tags/\([0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' | sort -V | tail -1)
+      [ -n "$latest" ] || { echo "no stable tags at $upstream"; exit 1; }
+      if git ls-remote --exit-code --tags "$CI_REPOSITORY_URL" "refs/tags/$latest" >/dev/null; then
+        echo "the fork has upstream's newest release, $latest"
+        exit 0
+      fi
+    # finding the release next is on needs its whole history and tags
+    - rm -rf sync && git clone -q --branch next "$CI_REPOSITORY_URL" sync
+    - |
+      if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+        # Claude builds what it resolves
+        cd sync && cp -r $HOME/subprojects/* subprojects/ && git submodule update --init --depth 1 && cd ..
+      fi
+    - sync/.gitlab-ci/upstream-sync.sh
+  rules:
+    - if: $UPSTREAM_SYNC == "1" && $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "next"
 
 pages:
   image: "${FEDORA_IMAGE}"

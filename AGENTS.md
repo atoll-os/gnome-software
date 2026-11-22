@@ -13,8 +13,10 @@ its work never goes upstream:
 - Never open issues or merge requests on `GNOME/gnome-software`, and never
   push there. The fork's project is
   `gitlab.gnome.org/user_c1a5830a/gnome-software-next`.
-- Branches: `main` follows upstream; `next` is the fork. Work on a
-  `wip/<topic>` branch from `next`.
+- Branches: `main` follows upstream's `main`; `next` is the fork, based on
+  upstream's latest stable release, which it takes in as
+  [UPSTREAM-SYNC.md](./UPSTREAM-SYNC.md) says. Work on a `wip/<topic>`
+  branch from `next`.
 
 ## Read first
 

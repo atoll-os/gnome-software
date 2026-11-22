@@ -50,9 +50,11 @@ Two kinds of test check every change:
 
 Please read and understand the changes before you install this. They were
 written with generative AI, have been tested on few machines, and replace the
-app that installs and removes software on your system. The changes compared
-with upstream are listed by `git log main..next`, and every commit explains
-what it does and why.
+app that installs and removes software on your system. `next` is based on
+upstream's latest stable release ([UPSTREAM-SYNC.md](./UPSTREAM-SYNC.md)), the
+changes compared with it are listed by
+`git log $(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*' next)..next`,
+and every commit explains what it does and why.
 
 ### As a Flatpak, on any distribution
 
