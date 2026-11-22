@@ -63,10 +63,12 @@ The upstream sync job brings in every release, of the series `next` is on
    and opens an issue instead. The issue is the whole brief for merging it
    by hand: the commands to start the merge, what to check and how to push
    it. Hand it to a local agent with "resolve this issue" and nothing more.
-5. A maintainer reads the merge request and merges it. When the release
-   touches startup, categories, the details page, search or scrolling, run
-   the performance gate first. A resolution by Claude is reviewed like any
-   other change: it leaves draft only when a maintainer agrees with it.
+5. A release of the series `next` is on that merged without a conflict
+   merges itself once its pipeline passes. Any other merge request waits
+   for a maintainer: a new major, and a resolution by Claude, which leaves
+   draft only when a maintainer agrees with it. When the release touches
+   startup, categories, the details page, search or scrolling, run the
+   performance gate before merging it.
 
 While an issue or merge request labelled `upstream-sync` is open, the job
 waits: the next release comes in only once the last one is merged, so they
@@ -80,9 +82,10 @@ touches the parts the fork replaced. The job gives Claude more time for it,
 and its merge request asks for all the flows and the performance gate, which
 the pipeline doesn't run.
 
-With `UPSTREAM_SYNC_AUTOMERGE=1` a release that changes only translations,
-help, `NEWS`, the metainfo and the version in `meson.build` merges itself
-once its pipeline passes. Anything else waits for a maintainer.
+Nothing is published automatically, and the pipeline of an automatic
+merge runs only the core flows. Run all the flows before the next publish
+after one. `UPSTREAM_SYNC_AUTOMERGE=0` leaves every merge request to a
+maintainer.
 
 ## Resolving a conflict
 
@@ -122,9 +125,9 @@ pipeline runs nothing else.
 3. Create the label `upstream-sync`.
 4. Create a pipeline schedule (Build, Pipeline schedules) on `next`, daily,
    with the variable `UPSTREAM_SYNC` set to `1`.
-5. For automatic merges, set `UPSTREAM_SYNC_AUTOMERGE` to `1`, and set the
-   merge commit template (Settings, Merge requests) to
-   `Merge %{source_branch}`, so that GitLab's merge commit reads like ours.
+5. Set the merge commit template (Settings, Merge requests) to
+   `Merge %{source_branch}`, so that GitLab's merge commit, of an automatic
+   merge, reads like ours.
 
 Run `.gitlab-ci/upstream-sync.sh --dry-run` in a clone to see what the job
 would do; it merges locally and pushes and opens nothing.

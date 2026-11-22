@@ -20,9 +20,10 @@
 # Environment (CI variables; see UPSTREAM-SYNC.md):
 #   SYNC_TOKEN               project access token, write_repository + api
 #   ANTHROPIC_API_KEY        enables conflict resolution by Claude Code
-#   UPSTREAM_SYNC_AUTOMERGE  1: merge a release that only touches
-#                            translations, help and release notes once its
-#                            pipeline passes
+#   UPSTREAM_SYNC_AUTOMERGE  0: leave every merge request to a maintainer;
+#                            by default a release of the series next is on
+#                            that merges cleanly merges once its pipeline
+#                            passes
 #   UPSTREAM_SYNC_MODEL      model for Claude Code, its default otherwise
 #   UPSTREAM_URL             upstream repository, GNOME's by default
 set -u
@@ -94,23 +95,6 @@ open_issue () {
 		\"labels\": \"$label\",
 		\"description\": $(json_string <"$2")}"
 	log "opened the issue \"$1\""
-}
-
-# Whether the merge in HEAD only changes translations, help, the release
-# notes and the version, which a pipeline checks well enough on its own.
-only_text_changes () {
-	local f
-	while read -r f; do
-		case "$f" in
-			po/*|help/*|NEWS|data/metainfo/*.metainfo.xml.in) ;;
-			meson.build)
-				git diff -U0 HEAD^1 HEAD -- meson.build \
-					| grep '^[-+][^-+]' | grep -qv "^[-+]  version : '[0-9.]*',$" \
-					&& return 1 ;;
-			*) return 1 ;;
-		esac
-	done < <(git diff --name-only HEAD^1 HEAD)
-	return 0
 }
 
 resolve_with_claude () {
@@ -337,7 +321,7 @@ push_options=(-o merge_request.create -o "merge_request.target=$target" -o "merg
 automerge=0
 if [ $resolved_by_claude = 1 ]; then
 	title="Draft: $title"
-elif [ "${UPSTREAM_SYNC_AUTOMERGE:-0}" = 1 ] && only_text_changes; then
+elif [ $is_major = 0 ] && [ "${UPSTREAM_SYNC_AUTOMERGE:-1}" != 0 ]; then
 	automerge=1
 	push_options+=(-o merge_request.merge_when_pipeline_succeeds)
 fi
@@ -365,8 +349,9 @@ push_options+=(-o "merge_request.title=$title")
 		echo
 	fi
 	if [ $automerge = 1 ]; then
-		echo "Only translations, help, the release notes and the version change, so this"
-		echo "merges itself once its pipeline passes."
+		echo "This is a release of the series $target is on and it merged without a"
+		echo "conflict, so it merges itself once its pipeline passes. Nothing is"
+		echo "published automatically: run all the flows before the next publish."
 	else
 		echo "Merge it with \`git merge --no-ff -m \"Merge $branch\" $branch\`, as UPSTREAM-SYNC.md says."
 	fi
