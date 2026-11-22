@@ -77,6 +77,10 @@ when its merge request is merged. While a conflict issue is open, the fork
 doesn't have the tag yet, so the check finds the release missing, and the
 job clones the fork each day to see that it waits.
 
+A release merged by hand must have its tag pushed, as the issue says. If
+it isn't, the next run finds the release in `next` already, pushes the
+tag and stops.
+
 A major release brings a whole cycle of upstream's `main`, and much of it
 touches the parts the fork replaced. The job gives Claude more time for it,
 and its merge request asks for all the flows and the performance gate, which

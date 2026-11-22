@@ -294,6 +294,20 @@ if [ $dry_run = 0 ] && sync_pending; then
 fi
 
 git fetch -q --no-tags "$upstream" "+refs/tags/$tag:refs/tags/$tag" || die "can't fetch $tag"
+remote="https://oauth2:${SYNC_TOKEN:-}@${CI_SERVER_HOST:-gitlab.gnome.org}/${CI_PROJECT_PATH:-}.git"
+
+# Merged already, by hand, without its tag: push the tag, so that the
+# job's check and git describe see it, and the next run goes on.
+if git merge-base --is-ancestor "refs/tags/$tag" "origin/$target"; then
+	if [ $dry_run = 1 ]; then
+		log "$tag is in $target already, without its tag; would push the tag"
+		exit 0
+	fi
+	git push -q -o ci.skip "$remote" "refs/tags/$tag" || die "can't push the tag $tag"
+	log "$tag is in $target already; pushed its tag"
+	exit 0
+fi
+
 [ -n "${UPSTREAM_SYNC_GIT_NAME:-}" ] && git config user.name "$UPSTREAM_SYNC_GIT_NAME"
 [ -n "${UPSTREAM_SYNC_GIT_EMAIL:-}" ] && git config user.email "$UPSTREAM_SYNC_GIT_EMAIL"
 git checkout -q -B "$branch" "origin/$target"
@@ -366,7 +380,6 @@ if [ $dry_run = 1 ]; then
 	exit 0
 fi
 
-remote="https://oauth2:${SYNC_TOKEN}@${CI_SERVER_HOST:-gitlab.gnome.org}/${CI_PROJECT_PATH}.git"
 # The tag first, without a pipeline: a tag pipeline would run the release
 # jobs. git describe, and the version of the FlatPark builds, need it here.
 git push -q -o ci.skip "$remote" "refs/tags/$tag" || die "can't push the tag $tag"
