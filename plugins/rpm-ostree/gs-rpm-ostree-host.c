@@ -231,6 +231,22 @@ get_host_app_path (GError **error)
 	return g_key_file_get_string (key_file, "Instance", "app-path", error);
 }
 
+/* Seconds the relay may take to answer the D-Bus handshake. */
+#define RELAY_HANDSHAKE_TIMEOUT_SECS 30
+
+/* The relay as the host sees it: LIBEXECDIR with its /app prefix replaced by
+ * @app_path, the host path of the app's files. */
+static gchar *
+get_host_relay_path (const gchar *app_path)
+{
+	const gchar *dir = "libexec";
+
+	if (g_str_has_prefix (LIBEXECDIR, "/app/"))
+		dir = LIBEXECDIR + strlen ("/app/");
+
+	return g_build_filename (app_path, dir, "gnome-software-host-relay", NULL);
+}
+
 /* A D-Bus connection to the transaction rpm-ostreed listens for at
  * @address. In a Flatpak, a socket in /run of the host cannot be reached,
  * so connect through gnome-software-host-relay run on the host, over a
@@ -263,7 +279,7 @@ gs_rpm_ostree_host_connect_transaction (const gchar   *address,
 	app_path = get_host_app_path (error);
 	if (app_path == NULL)
 		return NULL;
-	relay = g_build_filename (app_path, "libexec", "gnome-software-host-relay", NULL);
+	relay = get_host_relay_path (app_path);
 
 	/* An update of the Flatpak removes the files this one runs from once
 	 * it is deployed; the relay of the update, through the active link
@@ -272,11 +288,11 @@ gs_rpm_ostree_host_connect_transaction (const gchar   *address,
 		/* app_path is …/<branch>/<commit>/files */
 		g_autofree gchar *commit_path = g_path_get_dirname (app_path);
 		g_autofree gchar *branch_path = g_path_get_dirname (commit_path);
+		g_autofree gchar *active_path = g_build_filename (branch_path, "active", "files", NULL);
 
 		g_debug ("%s is gone, using the active deployment", relay);
 		g_free (relay);
-		relay = g_build_filename (branch_path, "active", "files", "libexec",
-					  "gnome-software-host-relay", NULL);
+		relay = get_host_relay_path (active_path);
 	}
 
 	if (socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) {
@@ -296,17 +312,25 @@ gs_rpm_ostree_host_connect_transaction (const gchar   *address,
 	subprocess = g_subprocess_launcher_spawn (launcher, error,
 						  "flatpak-spawn", "--host", "--watch-bus",
 						  "--forward-fd=3", relay, path, NULL);
-	if (subprocess == NULL)
+	/* Close this end of fds[1], or the connection never sees the relay quit. */
+	g_subprocess_launcher_close (launcher);
+	if (subprocess == NULL) {
+		g_prefix_error (error, "Failed to run flatpak-spawn: ");
 		return NULL;
+	}
 
+	/* The handshake blocks on the relay, which may not have started. */
+	g_socket_set_timeout (socket, RELAY_HANDSHAKE_TIMEOUT_SECS);
 	stream = g_socket_connection_factory_create_connection (socket);
 	connection = g_dbus_connection_new_sync (G_IO_STREAM (stream), NULL,
 						 G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
 						 NULL, cancellable, error);
 	if (connection == NULL) {
+		g_prefix_error (error, "Failed to connect through %s: ", relay);
 		g_subprocess_force_exit (subprocess);
 		return NULL;
 	}
+	g_socket_set_timeout (socket, 0);
 	g_object_set_data_full (G_OBJECT (connection), "gs-host-relay",
 				g_steal_pointer (&subprocess), g_object_unref);
 
