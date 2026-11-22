@@ -363,6 +363,8 @@ upstream sync:
   cache: []
   variables:
     GIT_STRATEGY: none
+    UPSTREAM_SYNC_GIT_NAME: "Jake"
+    UPSTREAM_SYNC_GIT_EMAIL: "84597-user_c1a5830a@users.noreply.gitlab.gnome.org"
   script:
     - |
       upstream=${UPSTREAM_URL:-https://gitlab.gnome.org/GNOME/gnome-software.git}

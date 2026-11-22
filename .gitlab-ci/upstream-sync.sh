@@ -24,6 +24,9 @@
 #                            by default a release of the series next is on
 #                            that merges cleanly merges once its pipeline
 #                            passes
+#   UPSTREAM_SYNC_GIT_NAME, UPSTREAM_SYNC_GIT_EMAIL
+#                            who the merge commit is by; git's own
+#                            configuration otherwise
 #   UPSTREAM_SYNC_MODEL      model for Claude Code, its default otherwise
 #   UPSTREAM_URL             upstream repository, GNOME's by default
 set -u
@@ -291,8 +294,8 @@ if [ $dry_run = 0 ] && sync_pending; then
 fi
 
 git fetch -q --no-tags "$upstream" "+refs/tags/$tag:refs/tags/$tag" || die "can't fetch $tag"
-git config user.name "${UPSTREAM_SYNC_GIT_NAME:-${GITLAB_USER_NAME:-upstream sync}}"
-git config user.email "${UPSTREAM_SYNC_GIT_EMAIL:-${GITLAB_USER_EMAIL:-upstream-sync@invalid}}"
+[ -n "${UPSTREAM_SYNC_GIT_NAME:-}" ] && git config user.name "$UPSTREAM_SYNC_GIT_NAME"
+[ -n "${UPSTREAM_SYNC_GIT_EMAIL:-}" ] && git config user.email "$UPSTREAM_SYNC_GIT_EMAIL"
 git checkout -q -B "$branch" "origin/$target"
 
 resolved_by_claude=0

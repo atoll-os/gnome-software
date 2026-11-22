@@ -115,9 +115,11 @@ pipeline runs nothing else.
 1. Create a project access token (Settings, Access tokens) with the
    Developer role and the scopes `api` and `write_repository`. Add it as the
    CI/CD variable `SYNC_TOKEN`, masked and protected. Developers must be
-   allowed to push `wip/*` branches and tags. The token's bot user pushes,
-   and the merge commits carry the name and email of the schedule's owner;
-   `UPSTREAM_SYNC_GIT_NAME` and `UPSTREAM_SYNC_GIT_EMAIL` set others.
+   allowed to push `wip/*` branches and tags. The token's bot user pushes.
+   The job's merge commits are Jake's, with the noreply address, as the
+   rest of the fork: the job sets `UPSTREAM_SYNC_GIT_NAME` and
+   `UPSTREAM_SYNC_GIT_EMAIL`. GitLab's own merge commit, of an automatic
+   merge, is the bot user's.
 2. Conflict resolution by Claude is off: no `ANTHROPIC_API_KEY` is set.
    To turn it on, add the key, masked and protected, and raise the job's
    timeout to 3h, since Claude may take up to 150 minutes on a major.
