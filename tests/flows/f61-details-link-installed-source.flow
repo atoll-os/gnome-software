@@ -1,0 +1,35 @@
+# F61: open the details page of an installed app from a link, as another
+# program asks over D-Bus, while a second source with the preferred
+# packaging format offers the same app (as the Firefox snap and the Flathub
+# Firefox, #82). The link gives a new object for the app, not the one the
+# lists of its source return, as the snap plugin does. The page stays on the
+# installed app and its source; it must not switch to the other source and
+# show Install.
+
+mark open-url
+remote catalog://org.flows.Linked
+wait mode=details 20
+wait details.stack=ready 20
+wait jobs=0 20
+sleep 1500
+quit
+
+[expect]
+eventually details.stack=ready&details.source=dummy-catalog:user&details.buttons~trash @open-url
+never details.source=flathub:user @open-url
+never details.buttons~install @open-url
+never details.stack=failed @open-url
+
+[settings]
+packaging-format-preference=['flatpak:flathub']
+
+[catalog]
+profile=flatpak
+
+[app org.flows.Linked@flathub]
+name=Linked
+state=available
+
+[app org.flows.Linked]
+name=Linked
+state=installed
