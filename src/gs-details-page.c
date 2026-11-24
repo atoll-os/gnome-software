@@ -1145,6 +1145,12 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 	GsApp *app_in_use = NULL;
 	GtkWidget *row_in_use = NULL;
 	guint n_rows = 0;
+	/* a package file shown is only ever its own row; an app loaded from
+	 * a link is also kept in app_local_file, but is a source like any other,
+	 * and matches its row in the list */
+	gboolean shows_local_file = self->app_local_file != NULL &&
+				    self->app == self->app_local_file &&
+				    gs_app_get_local_file (self->app_local_file) != NULL;
 
 	self->alternates_shown = TRUE;
 	self->origin_by_packaging_format = FALSE;
@@ -1249,7 +1255,7 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 		    g_strcmp0 (gs_app_get_origin (app), gs_app_get_origin (self->app)) == 0 &&
 		    g_strcmp0 (gs_app_get_branch (app), gs_app_get_branch (self->app)) == 0 &&
 		    g_strcmp0 (gs_app_get_version (app), gs_app_get_version (self->app)) == 0 &&
-		    (self->app_local_file == NULL || self->app != self->app_local_file)))
+		    !shows_local_file))
 			select_row = row;
 		if (app == app_in_use)
 			row_in_use = row;
@@ -1282,7 +1288,16 @@ gs_details_page_show_alternates (GsDetailsPage *self,
 		}
 	}
 
-	if (select_row == NULL && first_row != NULL && may_switch) {
+	/* Without a row of the app shown, the first one is shown instead;
+	 * but never in place of an app that is installed or in use, which
+	 * the user then could not find here (an installed snap whose channel
+	 * the store does not list, for one) */
+	if (select_row == NULL && first_row != NULL && may_switch &&
+	    self->app != NULL &&
+	    app_state_is_in_use (gs_details_page_get_app_state (self))) {
+		g_debug ("no alternate matches %s, which is in use: keeping it",
+			 gs_app_get_unique_id (self->app));
+	} else if (select_row == NULL && first_row != NULL && may_switch) {
 		GsOriginPopoverRow *row = GS_ORIGIN_POPOVER_ROW (first_row);
 		GsApp *app = gs_origin_popover_row_get_app (row);
 		select_row = first_row;

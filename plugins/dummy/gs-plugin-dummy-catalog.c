@@ -93,6 +93,10 @@
  * alternate of the app with the origin <origin> and the packaging format
  * flatpak, as the same app from Flathub and from Fedora's Flatpaks.
  *
+ * A link catalog://<id> opens the app <id> of the catalogue's own source,
+ * as a new object rather than the one the lists of apps return, as the snap
+ * plugin makes one for a snap:// link and one per channel for its sources.
+ *
  * It runs entirely in the main thread, so it needs no locking. A flow can
  * inject failures and changes through the "fake" action of the action
  * group set as the "gs-ui-trace-fake" data of the plugin.
@@ -579,20 +583,15 @@ add_screenshots (GsApp        *app,
 	}
 }
 
-/* Returns the plugin's object for the app, creating it when the cache has
- * none, as the Flatpak plugin does */
+/* Returns a new object for the app of @entry */
 static GsApp *
-get_app (GsPluginDummyCatalog *self,
+new_app (GsPluginDummyCatalog *self,
          CatalogEntry         *entry)
 {
 	GsPlugin *plugin = GS_PLUGIN (self);
-	g_autoptr(GsApp) app = gs_plugin_cache_lookup (plugin, entry->key);
+	g_autoptr(GsApp) app = gs_app_new (entry->id);
 	g_autoptr(GIcon) icon = NULL;
 
-	if (app != NULL)
-		return g_steal_pointer (&app);
-
-	app = gs_app_new (entry->id);
 	gs_app_set_kind (app, entry->kind);
 	if (entry->needs_reboot)
 		gs_app_add_quirk (app, GS_APP_QUIRK_NEEDS_REBOOT);
@@ -634,6 +633,22 @@ get_app (GsPluginDummyCatalog *self,
 	gs_app_set_state (app, catalog_entry_get_app_state (entry));
 	set_branch (self, app, entry);
 
+	return g_steal_pointer (&app);
+}
+
+/* Returns the plugin's object for the app, creating it when the cache has
+ * none, as the Flatpak plugin does */
+static GsApp *
+get_app (GsPluginDummyCatalog *self,
+         CatalogEntry         *entry)
+{
+	GsPlugin *plugin = GS_PLUGIN (self);
+	g_autoptr(GsApp) app = gs_plugin_cache_lookup (plugin, entry->key);
+
+	if (app != NULL)
+		return g_steal_pointer (&app);
+
+	app = new_app (self, entry);
 	gs_plugin_cache_add (plugin, entry->key, app);
 	return g_steal_pointer (&app);
 }
@@ -1891,6 +1906,49 @@ gs_plugin_dummy_catalog_constructed (GObject *object)
 	g_object_set_data (object, "gs-ui-trace-fake", self->fake_actions);
 }
 
+/* A link catalog://<id>: the app of the catalogue's own source, as a new
+ * object (see the top of this file) */
+static void
+gs_plugin_dummy_catalog_url_to_app_async (GsPlugin              *plugin,
+                                          const gchar           *url,
+                                          GsPluginUrlToAppFlags  flags,
+                                          GsPluginEventCallback  event_callback,
+                                          void                  *event_user_data,
+                                          GCancellable          *cancellable,
+                                          GAsyncReadyCallback    callback,
+                                          gpointer               user_data)
+{
+	GsPluginDummyCatalog *self = GS_PLUGIN_DUMMY_CATALOG (plugin);
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GsAppList) list = gs_app_list_new ();
+	g_autofree gchar *scheme = NULL;
+
+	task = gs_plugin_url_to_app_data_new_task (plugin, url, flags, event_callback, event_user_data,
+						   cancellable, callback, user_data);
+	g_task_set_source_tag (task, gs_plugin_dummy_catalog_url_to_app_async);
+
+	scheme = gs_utils_get_url_scheme (url);
+	if (g_strcmp0 (scheme, "catalog") == 0) {
+		g_autofree gchar *id = gs_utils_get_url_path (url);
+		CatalogEntry *entry = g_hash_table_lookup (self->entries, id);
+
+		if (entry != NULL && !entry->upgrade) {
+			g_autoptr(GsApp) app = new_app (self, entry);
+			gs_app_list_add (list, app);
+		}
+	}
+
+	g_task_return_pointer (task, g_steal_pointer (&list), g_object_unref);
+}
+
+static GsAppList *
+gs_plugin_dummy_catalog_url_to_app_finish (GsPlugin      *plugin,
+                                           GAsyncResult  *result,
+                                           GError       **error)
+{
+	return g_task_propagate_pointer (G_TASK (result), error);
+}
+
 static void
 gs_plugin_dummy_catalog_class_init (GsPluginDummyCatalogClass *klass)
 {
@@ -1913,6 +1971,8 @@ gs_plugin_dummy_catalog_class_init (GsPluginDummyCatalogClass *klass)
 	plugin_class->uninstall_apps_finish = gs_plugin_dummy_catalog_uninstall_apps_finish;
 	plugin_class->update_apps_async = gs_plugin_dummy_catalog_update_apps_async;
 	plugin_class->update_apps_finish = gs_plugin_dummy_catalog_update_apps_finish;
+	plugin_class->url_to_app_async = gs_plugin_dummy_catalog_url_to_app_async;
+	plugin_class->url_to_app_finish = gs_plugin_dummy_catalog_url_to_app_finish;
 	plugin_class->list_distro_upgrades_async = gs_plugin_dummy_catalog_list_distro_upgrades_async;
 	plugin_class->list_distro_upgrades_finish = gs_plugin_dummy_catalog_list_distro_upgrades_finish;
 	plugin_class->download_upgrade_async = gs_plugin_dummy_catalog_download_upgrade_async;

@@ -334,6 +334,7 @@ The flows
 | F58 critical update still notified with Manual updates | none: guards that the reminder of critical updates stays when F57's is gone |
 | F59 details icon arrives | the icon of an app, downloaded after its details page was opened, never replaced the generic one (`fake icon <id>` gives the app another icon and says it is ready, as the icon downloader does; `details.icon`, the name of the icon the header shows) |
 | F60 details title shows no text cursor | the selectable title of the details page took the focus when the page was opened, and drew a text cursor after the app name (`details.title_focus`, whether the title holds the focus) |
+| F61 details of an installed app from a link | the page of an installed app opened from a link switched to another source of the app with the preferred packaging format, and offered to install it: the Firefox snap shown as the Flathub Firefox (#82); a link `catalog://<id>` gives a new object for the app, as the snap plugin does |
 
 Proof: each flow against the fix it guards
 ------------------------------------------
