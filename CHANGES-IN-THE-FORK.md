@@ -128,6 +128,8 @@ example:
   answer 304 ([#19](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/19)).
 - Icons downloaded one at a time ([#24](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/24)).
 - System bus connection unreffed once too often ([#57](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/57)).
+- An installed app opened from a link shows up as another source with
+  Install, such as the Firefox snap as the Flathub Firefox ([#82](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/82)).
 - 57 such issues in all.
 
 ## Packaging and distribution
@@ -145,7 +147,7 @@ example:
 
 ## Testing
 
-- A UI trace and flow runner: 63 flow tests drive the real app through
+- A UI trace and flow runner: 64 flow tests drive the real app through
   scenarios and check what every frame shows; CI runs some on each push.
 - A dummy catalogue plugin that can behave like Flatpak and like plain
   system packages, for the flows.
