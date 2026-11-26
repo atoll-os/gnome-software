@@ -68,6 +68,7 @@ struct _GsUpdateMonitor {
 	guint		 check_daily_id;		/* every 3rd day */
 
 	gint64		 last_get_updates;		/* used when automatic updates are off */
+	gboolean	 daily_check_running;		/* until "check-timestamp" is written */
 	gint		 randomized_hour;		/* to avoid all clients checking at same small interval */
 };
 
@@ -81,6 +82,10 @@ typedef struct {
 static void
 download_updates_data_free (DownloadUpdatesData *data)
 {
+	/* the daily check is over: got_updates() wrote "check-timestamp"
+	 * by now, or the check failed and the next trigger may retry */
+	if (data->check_timestamp > 0)
+		data->monitor->daily_check_running = FALSE;
 	g_clear_object (&data->monitor);
 	g_slice_free (DownloadUpdatesData, data);
 }
@@ -901,10 +906,12 @@ get_updates (GsUpdateMonitor *monitor,
 	/* disabled in gsettings or from a plugin */
 	if (!gs_plugin_loader_get_allow_updates (monitor->plugin_loader)) {
 		g_debug ("not getting updates as not enabled");
+		if (check_timestamp > 0)
+			monitor->daily_check_running = FALSE;
 		return;
 	}
 
-	download_updates_data = g_slice_new0 (DownloadUpdatesData);
+	download_updates_data =g_slice_new0 (DownloadUpdatesData);
 	download_updates_data->monitor = g_object_ref (monitor);
 	download_updates_data->check_timestamp = check_timestamp;
 
@@ -1017,6 +1024,7 @@ refresh_cache_finished_cb (GObject *object,
 		if (!g_error_matches (error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_CANCELLED) &&
 		    !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			g_warning ("failed to refresh the cache: %s", error->message);
+		monitor->daily_check_running = FALSE;
 		return;
 	}
 
@@ -1261,7 +1269,18 @@ check_updates (GsUpdateMonitor *monitor)
 		return;
 	}
 
+	/* "check-timestamp" is only written once the refresh and the list
+	 * of updates are done, so the triggers that fire while that runs
+	 * (one network change per address and connectivity state when the
+	 * Wi-Fi reconnects) would each start another full cycle, which
+	 * would update and notify about the same apps again */
+	if (monitor->daily_check_running) {
+		g_debug ("Not getting updates, the daily check is running");
+		return;
+	}
+
 	g_debug ("Daily update check due");
+	monitor->daily_check_running = TRUE;
 	/* update randomized_hour for next daily update check */
 	if (last_refreshed != NULL)
 		update_randomized_hour (monitor);

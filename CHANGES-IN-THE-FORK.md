@@ -87,6 +87,8 @@ What made the difference:
   check on any page.
 - Update notifications come once a day, also across restarts ([#78](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/78)).
 - In manual mode only critical updates are notified.
+- A reconnect runs the daily update check once, so an automatically
+  updated app is notified about once, not once per network change.
 - With downloads off, no "could not check for updates" message and no
   reminder of known updates.
 - Offline updates prepared by PackageKit can be cancelled from the Flatpak.

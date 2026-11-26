@@ -1,0 +1,46 @@
+# F62: when the network comes back, the daily check runs once, and an app
+# it updates is notified about once. A reconnect (a resume from sleep, the
+# Wi-Fi joining again) changes the network a few times within a second or
+# two: one change per address and connectivity state. The update monitor
+# checks for updates on each change, and "check-timestamp" is written only
+# after the refresh and the list of updates, so every change used to start
+# another refresh, download and update of the same app, and each one ended
+# with "Pipe has been updated" again (five times on 2026-11-26 for one
+# deploy). The monitor does not check before 6 am, when the flow proves
+# nothing.
+
+mark load
+wait jobs=0 10
+sleep 300
+
+mark reconnect
+fake network off
+sleep 100
+fake network on
+sleep 100
+fake network off
+sleep 100
+fake network on
+sleep 100
+fake network off
+sleep 100
+fake network on
+sleep 500
+wait jobs=0 30
+sleep 2000
+quit
+
+[expect]
+count notification:updates-installed == 1
+
+[settings]
+download-updates=true
+download-updates-notify=true
+check-timestamp=int64 0
+
+[catalog]
+refresh_ms=3000
+
+[app org.flows.Pipe]
+name=Pipe
+state=updatable
