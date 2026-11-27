@@ -366,9 +366,11 @@ gs_screenshot_viewer_snapshot (GtkWidget   *widget,
 	gtk_snapshot_append_color (snapshot, &(GdkRGBA) { 0.0f, 0.0f, 0.0f, alpha },
 				   &GRAPHENE_RECT_INIT (0.0f, 0.0f, width, height));
 
-	/* a screenshot swiped away goes back from where it was let go */
+	/* a screenshot swiped away goes back from where it was let go; the
+	 * swipe tracker counts a swipe up as positive (as in a vertical
+	 * AdwCarousel), and the screenshot follows the fingers */
 	gtk_snapshot_save (snapshot);
-	gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (0.0f, swipe * height * progress));
+	gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (0.0f, -swipe * height * progress));
 
 	if (progress >= 1.0f || self->source_paintable == NULL) {
 		gtk_snapshot_push_opacity (snapshot, progress);
