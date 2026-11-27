@@ -31,7 +31,10 @@ fpr=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }
 
 rm -rf "$OUT/flatpak"
 mkdir -p "$OUT/flatpak"
-"$ROOT/.gitlab-ci/mirror-pages.sh" "$URL" "$OUT" flatpak
+# a new build signs a new summary below, so only a kept one must verify
+verify=1
+[ "$NEW" != - ] && verify=0
+MIRROR_VERIFY_SUMMARY=$verify "$ROOT/.gitlab-ci/mirror-pages.sh" "$URL" "$OUT" flatpak
 repo=$OUT/flatpak/repo
 if [ "$NEW" = - ] && [ ! -d "$repo" ]; then
 	rm -rf "$OUT/flatpak"
