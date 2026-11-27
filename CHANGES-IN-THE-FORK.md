@@ -71,7 +71,9 @@ What made the difference:
 ## User interface
 
 - Screenshots open full screen in a viewer, with zoom at the pointer,
-  captions, previous/next, and closing back into the page.
+  captions, previous/next, and closing back into the page. A swipe up or
+  down closes it, the screenshot following the fingers as the system's
+  natural scrolling setting says ([#84](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/84)).
 - Swipes move one leaflet at a time and land where they came from.
 - Lists update in place; rows that leave slide out instead of the list
   reloading.
