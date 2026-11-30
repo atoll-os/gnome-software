@@ -355,7 +355,12 @@ setup_thread_cb (GTask        *task,
 	 * pull the data as we can't do anything with it */
 	permission = gs_utils_get_permission (action_id, NULL, &permission_error);
 	if (permission == NULL) {
-		g_debug ("no permission for %s: %s", action_id, permission_error->message);
+		/* without it, the system installations are never refreshed */
+		if (g_error_matches (permission_error, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NOT_SUPPORTED))
+			g_debug ("no permission for %s: %s", action_id, permission_error->message);
+		else
+			g_message ("no permission for %s, so system installations are not refreshed: %s",
+				   action_id, permission_error->message);
 		g_clear_error (&permission_error);
 	} else {
 		self->has_system_helper = g_permission_get_allowed (permission) ||

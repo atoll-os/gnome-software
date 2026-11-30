@@ -102,7 +102,8 @@ What made the difference:
 - **Flatpak:** fewer metadata downloads after installs, silo rebuilds in the
   background, refresh failures reported only by the refresh job, broken
   remotes without a summary no longer break other operations, launches of
-  system and user Flatpak apps from inside the sandbox.
+  system and user Flatpak apps from inside the sandbox, the system
+  installations refreshed from the sandbox too ([#86](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/86)).
 - **rpm-ostree:** no window freeze when cancelling, pages don't wait for the
   daemon or for an OS update, a staged update is listed from the
   deployments' diff, download progress once the size is known, no hang
@@ -134,7 +135,7 @@ example:
 - System bus connection unreffed once too often ([#57](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/57)).
 - An installed app opened from a link shows up as another source with
   Install, such as the Firefox snap as the Flathub Firefox ([#82](https://gitlab.gnome.org/user_c1a5830a/gnome-software-next/-/issues/82)).
-- 57 such issues in all.
+- 61 such issues in all.
 
 ## Packaging and distribution
 
