@@ -276,6 +276,20 @@ gs_utils_get_user_hash (GError **error)
 	return g_compute_checksum_for_string (G_CHECKSUM_SHA1, salted, -1);
 }
 
+#ifdef HAVE_POLKIT
+/* polkit identifies a %NULL subject as this process, by its PID. In a
+ * sandbox that is the PID in the sandbox's namespace, which polkitd reads as
+ * a host process of another user and refuses, so there the subject is our
+ * own system bus name, which the bus resolves to the real process. */
+static PolkitSubject *
+gs_utils_get_permission_subject (GDBusConnection *system_bus)
+{
+	if (system_bus == NULL)
+		return NULL;
+	return polkit_system_bus_name_new (g_dbus_connection_get_unique_name (system_bus));
+}
+#endif
+
 /**
  * gs_utils_get_permission:
  * @id: A PolicyKit ID, e.g. "org.gnome.Desktop"
@@ -290,8 +304,20 @@ GPermission *
 gs_utils_get_permission (const gchar *id, GCancellable *cancellable, GError **error)
 {
 #ifdef HAVE_POLKIT
+	g_autoptr(GDBusConnection) system_bus = NULL;
+	g_autoptr(PolkitSubject) subject = NULL;
 	g_autoptr(GPermission) permission = NULL;
-	permission = polkit_permission_new_sync (id, NULL, cancellable, error);
+
+	if (gs_utils_is_sandboxed ()) {
+		system_bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, cancellable, error);
+		if (system_bus == NULL) {
+			g_prefix_error (error, "failed to create permission %s: ", id);
+			gs_utils_error_convert_gio (error);
+			return NULL;
+		}
+	}
+	subject = gs_utils_get_permission_subject (system_bus);
+	permission = polkit_permission_new_sync (id, subject, cancellable, error);
 	if (permission == NULL) {
 		g_prefix_error (error, "failed to create permission %s: ", id);
 		gs_utils_error_convert_gio (error);
@@ -306,6 +332,45 @@ gs_utils_get_permission (const gchar *id, GCancellable *cancellable, GError **er
 	return NULL;
 #endif
 }
+
+#ifdef HAVE_POLKIT
+static void
+get_permission_new_cb (GObject      *source_object,
+                       GAsyncResult *result,
+                       gpointer      user_data)
+{
+	g_autoptr(GTask) task = g_steal_pointer (&user_data);
+	g_autoptr(GError) local_error = NULL;
+	GPermission *permission;
+
+	permission = polkit_permission_new_finish (result, &local_error);
+	if (permission == NULL)
+		g_task_return_error (task, g_steal_pointer (&local_error));
+	else
+		g_task_return_pointer (task, permission, g_object_unref);
+}
+
+static void
+get_permission_bus_cb (GObject      *source_object,
+                       GAsyncResult *result,
+                       gpointer      user_data)
+{
+	g_autoptr(GTask) task = g_steal_pointer (&user_data);
+	g_autoptr(GDBusConnection) system_bus = NULL;
+	g_autoptr(PolkitSubject) subject = NULL;
+	g_autoptr(GError) local_error = NULL;
+
+	system_bus = g_bus_get_finish (result, &local_error);
+	if (system_bus == NULL) {
+		g_task_return_error (task, g_steal_pointer (&local_error));
+		return;
+	}
+	subject = gs_utils_get_permission_subject (system_bus);
+	polkit_permission_new (g_task_get_task_data (task), subject,
+			       g_task_get_cancellable (task),
+			       get_permission_new_cb, g_object_ref (task));
+}
+#endif
 
 /**
  * gs_utils_get_permission_async:
@@ -325,13 +390,24 @@ gs_utils_get_permission_async (const gchar         *id,
                                GAsyncReadyCallback  callback,
                                gpointer             user_data)
 {
+	g_autoptr(GTask) task = NULL;
+
 	g_return_if_fail (id != NULL);
 	g_return_if_fail (cancellable == NULL || G_IS_CANCELLABLE (cancellable));
 
+	task = g_task_new (NULL, cancellable, callback, user_data);
+	g_task_set_source_tag (task, gs_utils_get_permission_async);
+
 #ifdef HAVE_POLKIT
-	polkit_permission_new (id, NULL, cancellable, callback, user_data);
+	g_task_set_task_data (task, g_strdup (id), g_free);
+	if (gs_utils_is_sandboxed ())
+		g_bus_get (G_BUS_TYPE_SYSTEM, cancellable,
+			   get_permission_bus_cb, g_steal_pointer (&task));
+	else
+		polkit_permission_new (id, NULL, cancellable,
+				       get_permission_new_cb, g_steal_pointer (&task));
 #else
-	g_task_report_new_error (NULL, callback, user_data, gs_utils_get_permission_async,
+	g_task_return_new_error (task,
 				 GS_PLUGIN_ERROR,
 				 GS_PLUGIN_ERROR_NOT_SUPPORTED,
 				 "no PolicyKit, so can't return GPermission for %s", id);
@@ -352,14 +428,11 @@ GPermission *
 gs_utils_get_permission_finish (GAsyncResult  *result,
                                 GError       **error)
 {
-	g_return_val_if_fail (G_IS_ASYNC_RESULT (result), NULL);
+	g_return_val_if_fail (g_task_is_valid (result, NULL), NULL);
+	g_return_val_if_fail (g_async_result_is_tagged (result, gs_utils_get_permission_async), NULL);
 	g_return_val_if_fail (error == NULL || *error == NULL, NULL);
 
-#ifdef HAVE_POLKIT
-	return polkit_permission_new_finish (result, error);
-#else
 	return g_task_propagate_pointer (G_TASK (result), error);
-#endif
 }
 
 /**
