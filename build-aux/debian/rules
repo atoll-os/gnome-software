@@ -33,6 +33,7 @@ override_dh_auto_configure:
 		-Dmalcontent=$(if $(filter %-flatpak,$(shell dh_listpackages)),true,false) \
 		-Dpackagekit=true \
 		-Dpackagekit_autoremove=true \
+		-Dpriel=enabled \
 		-Drpm_ostree=false \
 		-Dsnap=$(if $(filter %-snap,$(shell dh_listpackages)),true,false) \
 		-Dsysprof=$(if $(filter linux,$(DEB_HOST_ARCH_OS)),enabled,disabled)
