@@ -151,8 +151,6 @@
                     <property name="yalign">0.5</property>
                     <property name="wrap">True</property>
                     <property name="wrap-mode">word-char</property>
-                    <property name="ellipsize">end</property>
-                    <property name="lines">2</property>
                     <style>
                       <class name="subtitle"/>
                     </style>
