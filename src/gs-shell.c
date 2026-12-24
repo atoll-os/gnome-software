@@ -3378,6 +3378,15 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_add_boolean_value (builder, adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL);
 	json_builder_set_member_name (builder, "updates_badge");
 	json_builder_add_int_value (builder, gs_page_get_counter (self->pages[GS_SHELL_MODE_UPDATES]));
+	/* whether the page fits into the width of the window: what does not
+	 * is cut off */
+	{
+		gint minimum;
+
+		gtk_widget_measure (GTK_WIDGET (self->pages[mode]), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, NULL, NULL, NULL);
+		json_builder_set_member_name (builder, "fits");
+		json_builder_add_boolean_value (builder, minimum <= gtk_widget_get_width (GTK_WIDGET (self)));
+	}
 	gs_shell_describe_page_ui (self, mode, builder);
 }
 
@@ -3433,6 +3442,12 @@ gs_shell_scroll_ui (GsShell     *self,
 
 	if (mode == GS_SHELL_MODE_CATEGORY) {
 		gs_category_page_scroll_ui (GS_CATEGORY_PAGE (self->pages[mode]), value);
+		return TRUE;
+	}
+
+	/* it keeps its adjustment to itself */
+	if (mode == GS_SHELL_MODE_DETAILS) {
+		gs_details_page_set_vscroll_position (GS_DETAILS_PAGE (self->pages[mode]), value);
 		return TRUE;
 	}
 

@@ -90,13 +90,16 @@ A `.flow` file has three parts: the steps, then `[expect]`, then
 `[catalog]` and one `[app <id>]` group per app, or a `[flatpak]` group.
 Lines starting with `#` are comments. An optional `[settings]` group before
 `[catalog]` sets keys of `org.gnome.software` for the flow, in the GVariant
-text format, such as `packaging-format-preference=['flatpak:fedora']`.
+text format, such as `packaging-format-preference=['flatpak:fedora']`. An
+optional `[window]` group sets the size of the window, `size=360x780` for that
+of a phone, and how large the text is, `text_scale=1.5`.
 
 Steps:
 
 | Step | Meaning |
 |---|---|
 | `mark <name>` | start a named segment; rules refer to it as `@<name>` |
+| `tab overview\|installed\|search\|updates` | press the tab of a page, failing if it has none |
 | `mode overview\|installed\|updates` | switch to a page |
 | `search <text>` | search, as `gnome-software --search` does |
 | `type <text>` | set the text of the search entry, as typing does (the search starts 500 ms later) |
@@ -104,7 +107,7 @@ Steps:
 | `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.download` (the Download of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page), `details.screenshot` (the screenshot the carousel shows, which opens the screenshot viewer), `details.screenshot-previous` and `details.screenshot-next` (the carousel's arrows), `details.viewer-previous`, `details.viewer-next`, `details.viewer-back`, `details.viewer-zoom-in`, `details.viewer-zoom-out` and `details.viewer-zoom-reset` (the buttons of the screenshot viewer); the step `back` closes an open viewer |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `details.bar` (the button of the action bar at the bottom of a narrow window), `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.download` (the Download of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page), `details.screenshot` (the screenshot the carousel shows, which opens the screenshot viewer), `details.screenshot-previous` and `details.screenshot-next` (the carousel's arrows), `details.viewer-previous`, `details.viewer-next`, `details.viewer-back`, `details.viewer-zoom-in`, `details.viewer-zoom-out` and `details.viewer-zoom-reset` (the buttons of the screenshot viewer); the step `back` closes an open viewer |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
@@ -130,9 +133,13 @@ Steps:
 A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
 (in `[expect]`, several joined with `&` must all hold),
 where the path names a member of the frame (`mode`, `updates_badge` (the
-number on the Updates tab), `details.buttons`,
+number on the Updates tab), `fits` (the page is no wider than the window),
+`search_focus` (typing goes into the search entry), `details.buttons`,
 `details.app.state`, `details.source` (`<origin>:<scope>` of the app
-shown), `details.addons` (the addon rows: `id`, `label`, the state label
+shown), `details.bar` (the label of the button of the action bar, or
+`hidden`), `details.translation` (the banner of an app which is not
+translated: `hidden`, `shown` or, with its button, `button`),
+`details.addons` (the addon rows: `id`, `label`, the state label
 or none, `button`, `install` or `remove`, `(off)` while it cannot be
 pressed, and `progress`, `none`, `unknown` or a percentage),
 `details.carousel` (the screenshot carousel: `page`, the index of the one
@@ -140,7 +147,7 @@ shown, `pages`, `unloaded`, the pages not downloaded yet (only in the
 viewer), `visible`, `shown`, whether that one shows its image,
 `placeholder`, whether it shows the image of the carousel the viewer was
 opened from until its own is loaded,
-`width`, the width the image is drawn at, 0 while there is none, and
+`height`, that of the carousel in the page, `width`, the width the image is drawn at, 0 while there is none, and
 `zoom`, in percent), `details.viewer` (the screenshot viewer over the
 window: `open`, and while it is open `closing`, `progress`, in percent from
 the screenshot in its place to the viewer, `grows`, the screenshot is
@@ -150,6 +157,7 @@ in its place is hidden, `caption` and the members of a carousel), `dialog`
 (a dialog is open),
 `installed.stack`, `updates.n_rows`, `updates.sections` (the sections
 offline-firmware, offline, online and online-firmware, each with `kind`,
+`title-cut` (its title does not fit and is cut off),
 `visible`, `button`, which is `update`, `download` or `cancel`, `progress`,
 that of its Cancel, and `rows`), `updates.upgrade` (the upgrade banner: `visible`, `box`, which is `download`, `downloading`, `install` or `pending`, and `progress`, `none`, `unknown` or a percentage), `search.ids`,
 `category.tiles`, …; a list is compared as its items joined with commas,
@@ -257,7 +265,8 @@ found by the overview's recent query for up to 30 days), `provides=<list>`
 of other groups, with `kind=addon`, which the details page lists as the
 app's addons) and `screenshots=<list>` (image files, from the directory
 of the flow file; each is a screenshot with a 624x351 thumbnail, the
-source image with no size, and the caption `<name>-<n>`). The overview shows the
+source image with no size, and the caption `<name>-<n>`),
+`untranslated=true` (it has translations, but none in the user's language). The overview shows the
 curated section with 6 apps or more and the recent one with 12. A group
 `[app <id>@<origin>]` is the same app from another source: an alternate
 with that origin and the packaging format `flatpak`, as an app offered by
