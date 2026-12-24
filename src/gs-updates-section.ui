@@ -7,14 +7,19 @@
       <class name="section"/>
     </style>
     <child>
-      <object class="GtkBox" id="section_header">
-        <property name="spacing">12</property>
+      <!-- the button goes below the title where they do not fit side by side -->
+      <object class="AdwWrapBox" id="section_header">
+        <property name="child-spacing">12</property>
+        <property name="line-spacing">6</property>
+        <property name="justify">spread</property>
+        <property name="justify-last-line">True</property>
         <child>
           <object class="GtkLabel" id="title">
             <property name="can_focus">False</property>
-            <property name="ellipsize">end</property>
             <property name="halign">start</property>
-            <property name="hexpand">True</property>
+            <property name="wrap">True</property>
+            <property name="wrap-mode">word-char</property>
+            <property name="natural-wrap-mode">none</property>
             <property name="xalign">0</property>
             <style>
               <class name="heading"/>

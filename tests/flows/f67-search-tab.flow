@@ -1,0 +1,34 @@
+# F67: in a narrow window, the search is a tab at the bottom. Pressing it
+# starts a new search: the entry has the focus, which brings up an on-screen
+# keyboard, and the results of the last search are gone.
+mark first
+tab search
+wait mode=search
+wait search_focus=true
+type chiron
+wait search.stack=results
+sleep 300
+mark away
+tab overview
+wait mode=overview
+sleep 300
+mark again
+tab search
+wait mode=search
+sleep 700
+quit
+
+[expect]
+eventually search.stack=no-search @first
+eventually search.ids=org.flows.Chiron @first
+eventually search_focus=true @again
+never mode=search&search.stack=results @again
+
+[window]
+size=360x780
+
+[catalog]
+
+[app org.flows.Chiron]
+name=Chiron
+state=available

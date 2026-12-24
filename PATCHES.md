@@ -14,6 +14,13 @@ Every commit is written to go upstream; offering one there is done by hand, not 
 | app-row: Show the whole summary of system updates | Atoll | to be offered upstream |
 | updates: Let a plugin say who notifies and what is left to do | Atoll | needed by the next one |
 | atoll-updates: Show Atoll's system updates | Atoll | Atoll only: a surface for `atoll/updates`, off by default in Meson |
+| tests/flows: Run a flow in a window like a phone's | Atoll | to be offered upstream |
+| screenshot-carousel: Use the width of a phone | Atoll | to be offered upstream |
+| updates, details: Fit large text into a phone | Atoll | to be offered upstream |
+| details-page: Keep the main action in reach | Atoll | to be offered upstream |
+| shell: Make the search a tab in a narrow window | Atoll | to be offered upstream |
+| details-page: A lower translation banner on a phone | Atoll | to be offered upstream |
 
-Planned: Priel's touch widgets (swipe actions on rows, pull to refresh, long-press menus) where they fit the
-phone.
+What the last six change on a phone, and what was left out, is in [docs/atoll-mobile.md](docs/atoll-mobile.md).
+
+Planned: Priel's pull to refresh on the Updates page and its menu sheet.

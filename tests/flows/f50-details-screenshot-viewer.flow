@@ -10,7 +10,7 @@
 mark open
 details org.flows.Shots
 wait details.stack=ready
-wait details.carousel.width=624
+wait details.carousel.width=582
 mark carousel-next
 click details.screenshot-next
 wait details.carousel.page=1
@@ -67,15 +67,15 @@ eventually details.viewer.pages=3 @viewer
 eventually details.viewer.caption=Shots-2 @viewer
 never details.viewer.caption=Shots-1 @viewer
 never details.viewer.page=0&details.viewer.visible=true @viewer
-never details.viewer.width=624&details.viewer.placeholder=false @viewer
+never details.viewer.width=582&details.viewer.placeholder=false @viewer
 never details.viewer.width=0 @viewer
 eventually details.viewer.caption=Shots-3 @viewer-next
-never details.viewer.width=624&details.viewer.placeholder=false @viewer-next
+never details.viewer.width=582&details.viewer.placeholder=false @viewer-next
 never details.viewer.width=0 @viewer-next
 eventually details.viewer.zoom=156 @zoom
 never details.viewer.zoom!=100 @zoom-back
 eventually details.viewer.caption=Shots-1 @viewer-back
-never details.viewer.width=624&details.viewer.placeholder=false @viewer-back
+never details.viewer.width=582&details.viewer.placeholder=false @viewer-back
 never details.viewer.width=0 @viewer-back
 eventually details.viewer.closing=true @close
 sequence details.carousel.page @close (1 )?0

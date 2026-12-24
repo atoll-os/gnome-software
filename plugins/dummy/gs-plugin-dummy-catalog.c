@@ -75,6 +75,9 @@
  * An updatable app with critical=true has a critical update (its update
  * urgency is AS_URGENCY_KIND_CRITICAL), as the update monitor sees it.
  *
+ * An app with untranslated=true has translations, but none in the language of
+ * the user, and a page to contribute one, which the details page says.
+ *
  * An updatable app with needs_reboot=true needs a reboot for its update, and
  * kind=os-update makes it the operating system: together, the update of an
  * rpm-ostree deployment, under Requires Restart with Restart & Update.
@@ -130,6 +133,7 @@ typedef struct {
 	gchar		*version;  /* (nullable) */
 	gboolean	 offline;  /* its update is installed offline */
 	gboolean	 needs_reboot;  /* its update needs a reboot (GS_APP_QUIRK_NEEDS_REBOOT) */
+	gboolean	 untranslated;  /* it has translations, but none in the user's language */
 	gboolean	 critical;  /* its update is critical (AS_URGENCY_KIND_CRITICAL) */
 	gboolean	 upgrade;  /* a distro upgrade, which no list of apps has */
 	gboolean	 downloaded;  /* the offline update was downloaded */
@@ -500,6 +504,7 @@ catalog_load (GsPluginDummyCatalog  *self,
 		entry->version = g_key_file_get_string (key_file, groups[i], "version", NULL);
 		entry->offline = g_key_file_get_boolean (key_file, groups[i], "offline", NULL);
 		entry->needs_reboot = g_key_file_get_boolean (key_file, groups[i], "needs_reboot", NULL);
+		entry->untranslated = g_key_file_get_boolean (key_file, groups[i], "untranslated", NULL);
 		entry->critical = g_key_file_get_boolean (key_file, groups[i], "critical", NULL);
 
 		catalog_add_entry (self, entry);
@@ -613,6 +618,10 @@ new_app (GsPluginDummyCatalog *self,
 		gs_app_set_metadata (app, "GnomeSoftware::PackagingFormat", "flatpak");
 	gs_app_set_version (app, entry->version != NULL ? entry->version : "1.0");
 	gs_app_set_license (app, GS_APP_QUALITY_NORMAL, "GPL-2.0-or-later");
+	if (entry->untranslated) {
+		gs_app_set_has_translations (app, TRUE);
+		gs_app_set_url (app, AS_URL_KIND_TRANSLATE, "https://example.org/translate");
+	}
 	gs_app_set_metadata (app, "GnomeSoftware::Creator", gs_plugin_get_name (plugin));
 	gs_app_set_management_plugin (app, plugin);
 	if (entry->desktop) {

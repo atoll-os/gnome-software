@@ -63,6 +63,7 @@ struct _GsUpdatesSection
 	GtkSizeGroup		*sizegroup_button_image;
 	GtkSizeGroup		*sizegroup_header;
 	gboolean		 is_narrow;
+	gboolean		 buttons_grouped;
 };
 
 G_DEFINE_TYPE (GsUpdatesSection, gs_updates_section, GTK_TYPE_BOX)
@@ -957,6 +958,33 @@ gs_updates_section_class_init (GsUpdatesSectionClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, _listbox_keynav_failed_cb);
 }
 
+/* In a wide window the buttons of all sections are as wide as each other. In
+ * a narrow one that would make each as wide as the longest label there can
+ * be, and leave no room for the title of the section. */
+static void
+gs_updates_section_update_button_width (GsUpdatesSection *self)
+{
+	GtkWidget *buttons[] = {
+		self->button_cancel,
+		self->button_download,
+		self->button_update,
+	};
+
+	gboolean group = !self->is_narrow && self->sizegroup_button_label != NULL;
+
+	for (gsize i = 0; i < G_N_ELEMENTS (buttons); i++) {
+		GsProgressButton *button = GS_PROGRESS_BUTTON (buttons[i]);
+
+		if (group && !self->buttons_grouped)
+			gs_progress_button_set_size_groups (button, self->sizegroup_button_label, self->sizegroup_button_image);
+		else if (!group && self->buttons_grouped)
+			gs_progress_button_unset_size_groups (button, self->sizegroup_button_label, self->sizegroup_button_image);
+		gs_progress_button_set_wrap (button, self->is_narrow);
+	}
+	self->buttons_grouped = group;
+	gtk_stack_set_hhomogeneous (GTK_STACK (self->button_stack), !self->is_narrow);
+}
+
 void
 gs_updates_section_set_size_groups (GsUpdatesSection *self,
 				    GtkSizeGroup *name,
@@ -971,9 +999,7 @@ gs_updates_section_set_size_groups (GsUpdatesSection *self,
 	g_set_object (&self->sizegroup_button_image, button_image);
 	g_set_object (&self->sizegroup_header, header);
 
-	gs_progress_button_set_size_groups (GS_PROGRESS_BUTTON (self->button_cancel), button_label, button_image);
-	gs_progress_button_set_size_groups (GS_PROGRESS_BUTTON (self->button_download), button_label, button_image);
-	gs_progress_button_set_size_groups (GS_PROGRESS_BUTTON (self->button_update), button_label, button_image);
+	gs_updates_section_update_button_width (self);
 	gtk_size_group_add_widget (self->sizegroup_header, self->section_header);
 }
 
@@ -1161,6 +1187,7 @@ gs_updates_section_set_is_narrow (GsUpdatesSection *self, gboolean is_narrow)
 		return;
 
 	self->is_narrow = is_narrow;
+	gs_updates_section_update_button_width (self);
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_IS_NARROW]);
 }
 
@@ -1246,6 +1273,8 @@ gs_updates_section_describe_ui (GsUpdatesSection *self,
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (GTK_WIDGET (self)));
 	json_builder_set_member_name (builder, "title");
 	json_builder_add_string_value (builder, gtk_label_get_label (GTK_LABEL (self->title)));
+	json_builder_set_member_name (builder, "title-cut");
+	json_builder_add_boolean_value (builder, pango_layout_is_ellipsized (gtk_label_get_layout (GTK_LABEL (self->title))));
 	json_builder_set_member_name (builder, "update-label");
 	json_builder_add_string_value (builder, gs_progress_button_get_label (GS_PROGRESS_BUTTON (self->button_update)));
 	json_builder_set_member_name (builder, "button");

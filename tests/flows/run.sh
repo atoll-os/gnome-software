@@ -69,6 +69,12 @@ flatpak_key () {
 	sed -n '/^\[flatpak\]/,/^\[/p' "$1" | sed -n "s/^$2=//p" | head -1
 }
 
+# The value of <key> in the [window] group of a flow file: size=360x780, that
+# of the window, and text_scale=1.5, how large its text is
+window_key () {
+	sed -n '/^\[window\]/,/^\[/p' "$1" | sed -n "s/^$2=//p" | head -1
+}
+
 # For a flow with a [flatpak] group instead of a [catalog]: the real Flatpak
 # plugin, with a user installation which has the test repository of
 # plugins/flatpak/tests named by remote= as its remote "test", the apps of
@@ -147,10 +153,10 @@ setup_atoll_updates () {
 # Inside the session of one flow: start the app with the flow's catalogue and
 # script, wait for it to quit, and keep its trace and stderr.
 run_one () {
-	local flow=$1 name tmp rc
+	local flow=$1 name tmp rc size text_scale
 	name=$(basename "$flow" .flow)
 	tmp=$(mktemp -d /tmp/gs-flow-XXXXXX)
-	export XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache XDG_DATA_HOME=$tmp/data
+	export XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache XDG_DATA_HOME=$tmp/data XDG_STATE_HOME=$tmp/state
 	mkdir -p "$XDG_CONFIG_HOME/glib-2.0/settings" "$XDG_DATA_HOME/applications"
 
 	# No automatic downloads, no reviews from the network, no first-run
@@ -164,6 +170,20 @@ run_one () {
 	EOF
 	# and the flow's own [settings], such as a packaging-format-preference
 	sed -n '/^\[settings\]$/,/^\[/{/^\[/d;/^#/d;/^$/d;p}' "$flow" >>"$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"
+	# and the size of the window and the text of its [window]
+	size=$(window_key "$flow" size)
+	if [ -n "$size" ]; then
+		mkdir -p "$XDG_STATE_HOME/gnome-software"
+		printf '[WindowState]\nwidth=%s\nheight=%s\nmaximized=false\n' "${size%x*}" "${size#*x}" \
+			>"$XDG_STATE_HOME/gnome-software/window-state"
+	fi
+	text_scale=$(window_key "$flow" text_scale)
+	if [ -n "$text_scale" ]; then
+		# there is no settings portal here to ask for the scaling factor
+		mkdir -p "$XDG_CONFIG_HOME/gtk-4.0"
+		printf '[Settings]\ngtk-xft-dpi=%s\n' "$(awk "BEGIN { print int(96 * 1024 * $text_scale) }")" \
+			>"$XDG_CONFIG_HOME/gtk-4.0/settings.ini"
+	fi
 	export GSETTINGS_BACKEND=keyfile
 
 	export GS_TEST_APPSTREAM_XML='<?xml version="1.0"?><components version="0.14" origin="flow-tests"/>'

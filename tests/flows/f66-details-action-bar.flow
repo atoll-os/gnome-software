@@ -1,0 +1,37 @@
+# F66: in a narrow window, the main button of an app is at the bottom while
+# the header with its buttons is scrolled away: it installs, cancels and
+# opens as they do. At the top of the page there is no second one.
+mark top
+details org.flows.App
+wait details.stack=ready
+sleep 500
+mark scrolled
+scroll details end
+wait details.bar~nstall
+click details.bar
+wait details.bar~ancel
+wait ops=0
+wait details.bar~pen
+sleep 300
+mark back-up
+scroll details 0
+wait details.bar=hidden
+sleep 300
+quit
+
+[expect]
+never details.bar!=hidden @top
+sequence details.bar @scrolled (hidden )?_Install( _Cancel)+ _Open
+sequence details.buttons @scrolled install (cancel(:off)? )+open,trash
+eventually details.bar=hidden @back-up
+
+[window]
+size=360x780
+
+[catalog]
+install_ms=1000
+
+[app org.flows.App]
+name=App
+state=available
+screenshots=../../data/metainfo/ss-overview.png;../../data/metainfo/ss-details.png;../../data/metainfo/ss-updates.png

@@ -117,6 +117,8 @@ void		 gs_shell_describe_all_ui	(GsShell	*shell,
 gboolean	 gs_shell_click_ui		(GsShell	*shell,
 						 const gchar	*page,
 						 const gchar	*button);
+gboolean	 gs_shell_press_tab_ui	(GsShell	*self,
+					 const gchar	*page);
 gboolean	 gs_shell_scroll_ui		(GsShell	*shell,
 						 const gchar	*page,
 						 gdouble	 value);

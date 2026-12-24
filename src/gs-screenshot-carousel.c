@@ -388,10 +388,12 @@ gs_screenshot_carousel_load_screenshots (GsScreenshotCarousel *self,
 			g_signal_connect_object (ssimg, "notify::zoom",
 						 G_CALLBACK (gs_screenshot_carousel_update_zoomed), self,
 						 G_CONNECT_SWAPPED);
-		} else
+		} else {
 			gs_screenshot_image_set_size (GS_SCREENSHOT_IMAGE (ssimg),
 						      GS_IMAGE_NORMAL_WIDTH,
 						      GS_IMAGE_NORMAL_HEIGHT);
+			gs_screenshot_image_set_fit_width (GS_SCREENSHOT_IMAGE (ssimg));
+		}
 		/* the carousel starts at the first one; the one next to it is
 		 * decoded once the carousel is shown */
 		gs_screenshot_image_set_decode (GS_SCREENSHOT_IMAGE (ssimg),
@@ -854,6 +856,9 @@ gs_screenshot_carousel_describe_ui (GsScreenshotCarousel *self,
 	/* the pages a full size carousel has not started to download yet */
 	json_builder_set_member_name (builder, "unloaded");
 	json_builder_add_int_value (builder, unloaded);
+	/* how high the carousel is in the page */
+	json_builder_set_member_name (builder, "height");
+	json_builder_add_int_value (builder, gtk_widget_get_height (GTK_WIDGET (self)));
 	/* hidden while it waits to show the page it was asked to */
 	json_builder_set_member_name (builder, "visible");
 	json_builder_add_boolean_value (builder, gtk_widget_get_opacity (GTK_WIDGET (self->stack)) > 0.0);
@@ -889,6 +894,57 @@ gs_screenshot_carousel_click_ui (GsScreenshotCarousel *self,
 	return gs_ui_trace_click (gtk_revealer_get_child (GTK_REVEALER (revealer)));
 }
 #endif  /* ENABLE_UI_TRACE */
+
+static GtkSizeRequestMode
+gs_screenshot_carousel_get_request_mode (GtkWidget *widget)
+{
+	return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
+}
+
+/* In a narrow window the carousel is as high as its highest screenshot is in
+ * that width, rather than as in a wide one with empty space around it. It is
+ * the highest of all, so the page does not move while swiping through them.
+ * AdwCarousel does not tell its pages the width when it asks their height. */
+static void
+gs_screenshot_carousel_measure (GtkWidget      *widget,
+				GtkOrientation  orientation,
+				gint            for_size,
+				gint           *minimum,
+				gint           *natural,
+				gint           *minimum_baseline,
+				gint           *natural_baseline)
+{
+	GsScreenshotCarousel *self = GS_SCREENSHOT_CAROUSEL (widget);
+	AdwCarousel *carousel = ADW_CAROUSEL (self->carousel);
+	guint n_pages = adw_carousel_get_n_pages (carousel);
+	gint height = 0, around;
+
+	gtk_widget_measure (GTK_WIDGET (self->stack), orientation, for_size, minimum, natural, NULL, NULL);
+
+	if (orientation == GTK_ORIENTATION_HORIZONTAL || self->full_size || n_pages == 0 ||
+	    gtk_stack_get_visible_child (self->stack) != self->box_carousel)
+		return;
+
+	around = *natural - (GS_IMAGE_NORMAL_HEIGHT + GS_IMAGE_MARGIN_HEIGHT);
+	for (guint i = 0; i < n_pages; i++) {
+		GtkWidget *image = adw_carousel_get_nth_page (carousel, i);
+
+		height = MAX (height, gs_screenshot_image_get_height_for_width (GS_SCREENSHOT_IMAGE (image),
+										(for_size < 0) ? G_MAXINT : for_size));
+	}
+	*minimum = *natural = MAX (*minimum, height + around);
+}
+
+static void
+gs_screenshot_carousel_size_allocate (GtkWidget *widget,
+				      gint       width,
+				      gint       height,
+				      gint       baseline)
+{
+	GsScreenshotCarousel *self = GS_SCREENSHOT_CAROUSEL (widget);
+
+	gtk_widget_allocate (GTK_WIDGET (self->stack), width, height, baseline, NULL);
+}
 
 static void
 gs_screenshot_carousel_constructed (GObject *object)
@@ -934,6 +990,9 @@ gs_screenshot_carousel_class_init (GsScreenshotCarouselClass *klass)
 	object_class->get_property = gs_screenshot_carousel_get_property;
 	object_class->set_property = gs_screenshot_carousel_set_property;
 
+	widget_class->get_request_mode = gs_screenshot_carousel_get_request_mode;
+	widget_class->measure = gs_screenshot_carousel_measure;
+	widget_class->size_allocate = gs_screenshot_carousel_size_allocate;
 	widget_class->map = gs_screenshot_carousel_map;
 	widget_class->unmap = gs_screenshot_carousel_unmap;
 
@@ -1002,7 +1061,6 @@ gs_screenshot_carousel_class_init (GsScreenshotCarouselClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_carousel_button_previous_clicked_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_screenshot_carousel_button_next_clicked_cb);
 
-	gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 	gtk_widget_class_set_css_name (widget_class, "screenshot-carousel");
 }
 

@@ -98,6 +98,20 @@
         <condition>max-width: 550sp</condition>
         <setter object="main_header" property="title-widget"/>
         <setter object="sidebar_switcher" property="reveal">True</setter>
+        <!-- the search is a tab at the bottom, in reach of the thumb, rather
+             than a button at the top; a page without a title and an icon has
+             no tab -->
+        <setter object="search_stack_page" property="title" translatable="yes" comments="Translators: A label for a button to search for apps.">Search</setter>
+        <setter object="search_stack_page" property="icon-name">edit-find-symbolic</setter>
+        <setter object="search_button_bin" property="visible">False</setter>
+      </object>
+    </child>
+    <child>
+      <!-- there is no room for the labels of four tabs with large text -->
+      <object class="AdwBreakpoint">
+        <condition>max-width: 300sp</condition>
+        <setter object="main_header" property="title-widget"/>
+        <setter object="sidebar_switcher" property="reveal">True</setter>
       </object>
     </child>
     <child>
@@ -137,17 +151,21 @@
                                             <property name="hexpand">True</property>
                                             <property name="show-end-title-buttons">True</property>
                                             <child type="start">
-                                              <object class="GtkToggleButton" id="search_button">
-                                                <property name="can_focus">True</property>
-                                                <property name="icon_name">edit-find-symbolic</property>
-                                                <property name="active" bind-source="search_bar" bind-property="search-mode-enabled" bind-flags="sync-create|bidirectional"/>
-                                                <property name="tooltip-text" translatable="yes">Search</property>
-                                                <accessibility>
-                                                  <property name="label" translatable="yes">Search</property>
-                                                </accessibility>
-                                                <style>
-                                                  <class name="image-button"/>
-                                                </style>
+                                              <object class="AdwBin" id="search_button_bin">
+                                                <property name="child">
+                                                  <object class="GtkToggleButton" id="search_button">
+                                                    <property name="can_focus">True</property>
+                                                    <property name="icon_name">edit-find-symbolic</property>
+                                                    <property name="active" bind-source="search_bar" bind-property="search-mode-enabled" bind-flags="sync-create|bidirectional"/>
+                                                    <property name="tooltip-text" translatable="yes">Search</property>
+                                                    <accessibility>
+                                                      <property name="label" translatable="yes">Search</property>
+                                                    </accessibility>
+                                                    <style>
+                                                      <class name="image-button"/>
+                                                    </style>
+                                                  </object>
+                                                </property>
                                               </object>
                                             </child>
                                             <child type="end">
@@ -209,6 +227,7 @@
                                                 <property name="hhomogeneous">False</property>
                                                 <property name="vhomogeneous">False</property>
                                                 <signal name="notify::visible-child" handler="stack_notify_visible_child_cb"/>
+                                                <signal name="notify::visible-child" handler="stack_main_notify_visible_child_cb"/>
                                                 <child>
                                                   <object class="AdwViewStackPage">
                                                     <property name="name">overview</property>
@@ -237,7 +256,7 @@
                                                   </object>
                                                 </child>
                                                 <child>
-                                                  <object class="AdwViewStackPage">
+                                                  <object class="AdwViewStackPage" id="search_stack_page">
                                                     <property name="name">search</property>
                                                     <property name="child">
                                                       <object class="GsSearchPage" id="search_page">

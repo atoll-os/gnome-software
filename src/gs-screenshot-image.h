@@ -30,6 +30,10 @@ G_DECLARE_FINAL_TYPE (GsScreenshotImage, gs_screenshot_image, GS, SCREENSHOT_IMA
 #define GS_IMAGE_NORMAL_HEIGHT		351
 #define GS_IMAGE_NORMAL_WIDTH		624
 
+/* the margins around the image in the carousel, from style.css */
+#define GS_IMAGE_MARGIN_HEIGHT		18
+#define GS_IMAGE_MARGIN_WIDTH		12
+
 GtkWidget	*gs_screenshot_image_new		(SoupSession		*session);
 
 void		 gs_screenshot_image_set_screenshot	(GsScreenshotImage	*ssimg,
@@ -37,6 +41,9 @@ void		 gs_screenshot_image_set_screenshot	(GsScreenshotImage	*ssimg,
 void		 gs_screenshot_image_set_size		(GsScreenshotImage	*ssimg,
 							 guint			 width,
 							 guint			 height);
+void		 gs_screenshot_image_set_fit_width	(GsScreenshotImage	*ssimg);
+gint		 gs_screenshot_image_get_height_for_width (GsScreenshotImage	*ssimg,
+							 gint			 width);
 void		 gs_screenshot_image_load_async		(GsScreenshotImage	*ssimg,
 							 GCancellable		*cancellable);
 void		 gs_screenshot_image_set_decode		(GsScreenshotImage	*ssimg,

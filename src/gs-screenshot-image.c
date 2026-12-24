@@ -48,6 +48,7 @@ struct _GsScreenshotImage
 	const gchar	*current_image;
 	guint		 width;
 	guint		 height;
+	gboolean	 fit_width;
 	guint		 scale;
 	guint		 load_timeout_id;
 	gboolean	 showing_image;
@@ -114,6 +115,14 @@ gs_screenshot_image_stop_spinner (GsScreenshotImage *ssimg)
 	gtk_widget_set_visible (ssimg->spinner, FALSE);
 }
 
+/* The width is not requested, thus the image shrinks when the window width is
+ * small, and neither is the height when it follows the width */
+static void
+gs_screenshot_image_update_size_request (GsScreenshotImage *ssimg)
+{
+	gtk_widget_set_size_request (ssimg->stack, -1, ssimg->fit_width ? -1 : (gint) ssimg->height);
+}
+
 static void
 gs_screenshot_image_set_error (GsScreenshotImage *ssimg, const gchar *message)
 {
@@ -153,6 +162,13 @@ gs_screenshot_image_fit_texture (GsScreenshotImage *ssimg,
 	width = (float) ssimg->width;
 	height = (float) ssimg->height;
 	scale = MIN (width / texture_width, height / texture_height);
+
+	/* without the empty space around it, which would make the image
+	 * smaller than it needs to be where the space is narrow */
+	if (ssimg->fit_width) {
+		width = texture_width * scale;
+		height = texture_height * scale;
+	}
 
 	snapshot = gtk_snapshot_new ();
 	gtk_snapshot_append_scaled_texture (snapshot, texture,
@@ -511,8 +527,7 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 	if (bytes == NULL) {
 		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
 			g_warning ("Failed to download screenshot '%s': %s", uri, error->message);
-			/* Reset the width request, thus the image shrinks when the window width is small */
-			gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
+			gs_screenshot_image_update_size_request (ssimg);
 			gs_screenshot_image_stop_spinner (ssimg);
 			gs_screenshot_image_set_error (ssimg, _("Screenshot not found"));
 		}
@@ -529,8 +544,7 @@ gs_screenshot_image_complete_cb (GObject *source_object,
 	if (ssimg->session == NULL)
 		return;
 
-	/* Reset the width request, thus the image shrinks when the window width is small */
-	gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
+	gs_screenshot_image_update_size_request (ssimg);
 
 	/* only a conditional request, sent when the screenshot is cached, can
 	 * be answered with 304 */
@@ -590,6 +604,65 @@ gs_screenshot_image_set_screenshot (GsScreenshotImage *ssimg,
 	ssimg->texture_pending = FALSE;
 }
 
+/**
+ * gs_screenshot_image_set_fit_width:
+ * @ssimg: a #GsScreenshotImage
+ *
+ * Lets the image be less high than the height it was given when it gets less
+ * than the width it was given, instead of keeping the height empty around it.
+ * This has to be called before the screenshot is loaded.
+ */
+void
+gs_screenshot_image_set_fit_width (GsScreenshotImage *ssimg)
+{
+	g_return_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg));
+
+	ssimg->fit_width = TRUE;
+	gs_screenshot_image_update_size_request (ssimg);
+	gtk_widget_queue_resize (GTK_WIDGET (ssimg));
+}
+
+/**
+ * gs_screenshot_image_get_height_for_width:
+ * @ssimg: a #GsScreenshotImage
+ * @width: the width there is
+ *
+ * Get how high the image is in @width, with its margins: never more than the
+ * height it was given, and all of that from the width it was given on.
+ *
+ * Returns: the height, in pixels
+ */
+gint
+gs_screenshot_image_get_height_for_width (GsScreenshotImage *ssimg,
+					  gint               width)
+{
+	gdouble ratio = 0.0;
+
+	g_return_val_if_fail (GS_IS_SCREENSHOT_IMAGE (ssimg), 0);
+
+	width -= GS_IMAGE_MARGIN_WIDTH;
+	if (width >= (gint) ssimg->width)
+		return (gint) ssimg->height + GS_IMAGE_MARGIN_HEIGHT;
+
+	/* the size the metadata has says it before the image is there */
+	if (ssimg->texture != NULL) {
+		ratio = (gdouble) gdk_texture_get_width (ssimg->texture) / gdk_texture_get_height (ssimg->texture);
+	} else if (ssimg->screenshot != NULL) {
+		GPtrArray *images = as_screenshot_get_images (ssimg->screenshot);
+
+		for (guint i = 0; i < images->len && ratio <= 0.0; i++) {
+			AsImage *image = g_ptr_array_index (images, i);
+
+			if (as_image_get_width (image) > 0 && as_image_get_height (image) > 0)
+				ratio = (gdouble) as_image_get_width (image) / as_image_get_height (image);
+		}
+	}
+	if (ratio <= 0.0)
+		ratio = (gdouble) ssimg->width / ssimg->height;
+
+	return (gint) MIN (ssimg->height, ceil (MAX (width, 1) / ratio)) + GS_IMAGE_MARGIN_HEIGHT;
+}
+
 void
 gs_screenshot_image_set_size (GsScreenshotImage *ssimg,
 			      guint width, guint height)
@@ -603,8 +676,7 @@ gs_screenshot_image_set_size (GsScreenshotImage *ssimg,
 	ssimg->width = width;
 	ssimg->height = height;
 	align = gs_screenshot_image_is_full_size (ssimg) ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER;
-	/* Reset the width request, thus the image shrinks when the window width is small */
-	gtk_widget_set_size_request (ssimg->stack, -1, (gint) height);
+	gs_screenshot_image_update_size_request (ssimg);
 
 	/* a full size image is scaled to the space it is given, also up when
 	 * there is no larger file */
@@ -773,8 +845,7 @@ gs_screenshot_video_downloaded_cb (GObject *source_object,
 		g_clear_object (&ssimg->cancellable);
 	} else if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
 		g_debug ("Failed to download screenshot video: %s", error->message);
-		/* Reset the width request, thus the image shrinks when the window width is small */
-		gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
+		gs_screenshot_image_update_size_request (ssimg);
 		gs_screenshot_image_stop_spinner (ssimg);
 		gs_screenshot_image_set_error (ssimg, _("Screenshot not found"));
 	}
@@ -796,8 +867,7 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 	g_return_if_fail (ssimg->width != 0);
 	g_return_if_fail (ssimg->height != 0);
 
-	/* Reset the width request, thus the image shrinks when the window width is small */
-	gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
+	gs_screenshot_image_update_size_request (ssimg);
 
 	url = gs_screenshot_image_get_url (ssimg);
 	if (url == NULL) {
@@ -904,7 +974,7 @@ gs_screenshot_image_load_async (GsScreenshotImage *ssimg,
 		 * screenshot will use. Do not request the width: nothing resets
 		 * it once the video is shown, and it would make the details
 		 * page wider than a narrow window. */
-		gtk_widget_set_size_request (ssimg->stack, -1, (gint) ssimg->height);
+		gs_screenshot_image_update_size_request (ssimg);
 
 		gs_download_file_async (ssimg->session, uri_str, output_file, G_PRIORITY_DEFAULT, NULL, NULL,
 					ssimg->cancellable, gs_screenshot_video_downloaded_cb, g_object_ref (ssimg));
@@ -1439,11 +1509,21 @@ gs_screenshot_image_measure (GtkWidget      *widget,
 			     gint           *minimum_baseline,
 			     gint           *natural_baseline)
 {
+	GsScreenshotImage *ssimg = GS_SCREENSHOT_IMAGE (widget);
 	GtkWidget *child = gtk_widget_get_first_child (widget);
 
 	*minimum = *natural = 0;
 	if (child != NULL)
 		gtk_widget_measure (child, orientation, for_size, minimum, natural, NULL, NULL);
+
+	/* the size it was given, whatever is shown of the image yet */
+	if (ssimg->fit_width && !gs_screenshot_image_is_full_size (ssimg)) {
+		if (orientation == GTK_ORIENTATION_HORIZONTAL)
+			*natural = (gint) ssimg->width + GS_IMAGE_MARGIN_WIDTH;
+		else
+			*natural = (gint) ssimg->height + GS_IMAGE_MARGIN_HEIGHT;
+		*natural = MAX (*minimum, *natural);
+	}
 }
 
 /* The child is as large as the widget, times the zoom, and moved by the pan */

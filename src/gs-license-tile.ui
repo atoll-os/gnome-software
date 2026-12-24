@@ -64,6 +64,9 @@
                   <object class="GtkLabel" id="title_label">
                     <!-- This text is a placeholder and will be set dynamically -->
                     <property name="label">Community Built</property>
+                    <property name="justify">center</property>
+                    <property name="wrap">True</property>
+                    <property name="wrap-mode">word-char</property>
                     <attributes>
                       <attribute name="weight" value="bold"/>
                     </attributes>

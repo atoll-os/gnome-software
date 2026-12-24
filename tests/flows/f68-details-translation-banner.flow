@@ -1,0 +1,23 @@
+# F68: in a narrow window, the banner which says that an app is not translated
+# has no button, which would be a line of its own as wide as the window. The
+# row with the same link further down stays.
+mark open
+details org.flows.App
+wait details.stack=ready
+wait details.translation!=hidden
+sleep 300
+quit
+
+[expect]
+eventually details.translation=shown @open
+never details.translation=button @open
+
+[window]
+size=360x780
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=available
+untranslated=true

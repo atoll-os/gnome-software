@@ -33,5 +33,10 @@ void		 gs_progress_button_set_show_progress	(GsProgressButton	*button,
 void		 gs_progress_button_set_size_groups	(GsProgressButton	*button,
 							 GtkSizeGroup		*label,
 							 GtkSizeGroup		*image);
+void		 gs_progress_button_unset_size_groups	(GsProgressButton	*button,
+							 GtkSizeGroup		*label,
+							 GtkSizeGroup		*image);
+void		 gs_progress_button_set_wrap		(GsProgressButton	*button,
+							 gboolean		 wrap);
 
 G_END_DECLS
