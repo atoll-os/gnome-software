@@ -3382,6 +3382,37 @@ gs_shell_describe_page_ui (GsShell     *self,
 	}
 }
 
+static void
+add_ellipsized_labels (JsonBuilder *builder,
+                       GtkWidget   *widget)
+{
+	if (GTK_IS_LABEL (widget) && gtk_widget_get_mapped (widget) &&
+	    pango_layout_is_ellipsized (gtk_label_get_layout (GTK_LABEL (widget))))
+		json_builder_add_string_value (builder, gtk_label_get_text (GTK_LABEL (widget)));
+
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child))
+		add_ellipsized_labels (builder, child);
+}
+
+static gboolean
+is_scrolled_down (GtkWidget *widget)
+{
+	if (GTK_IS_SCROLLED_WINDOW (widget) && gtk_widget_get_mapped (widget) &&
+	    gtk_adjustment_get_value (gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (widget))) > 0)
+		return TRUE;
+
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		if (is_scrolled_down (child))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
 /* Adds the mode and what the visible page shows to the object being built,
  * for the UI trace of the flow tests */
 void
@@ -3394,6 +3425,17 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_add_string_value (builder, page_name[mode]);
 	json_builder_set_member_name (builder, "dialog");
 	json_builder_add_boolean_value (builder, adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL);
+	/* the texts of the dialog which end in an ellipsis */
+	json_builder_set_member_name (builder, "dialog-cut");
+	json_builder_begin_array (builder);
+	if (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL)
+		add_ellipsized_labels (builder, GTK_WIDGET (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self))));
+	json_builder_end_array (builder);
+	/* whether the dialog is not at its beginning */
+	json_builder_set_member_name (builder, "dialog-scrolled");
+	json_builder_add_boolean_value (builder,
+					adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL &&
+					is_scrolled_down (GTK_WIDGET (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)))));
 	json_builder_set_member_name (builder, "updates_badge");
 	json_builder_add_int_value (builder, gs_page_get_counter (self->pages[GS_SHELL_MODE_UPDATES]));
 	/* whether what is typed goes into the search entry */

@@ -1413,6 +1413,12 @@ script_run_step (Step *step)
 		gs_shell_set_mode (trace->shell, mode);
 		return STEP_DONE;
 	}
+	if (g_str_equal (step->cmd, "action")) {
+		if (!g_action_group_has_action (G_ACTION_GROUP (g_application_get_default ()), step->arg))
+			return STEP_FAILED;
+		g_action_group_activate_action (G_ACTION_GROUP (g_application_get_default ()), step->arg, NULL);
+		return STEP_DONE;
+	}
 	if (g_str_equal (step->cmd, "tab"))
 		return gs_shell_press_tab_ui (trace->shell, step->arg) ? STEP_DONE : STEP_FAILED;
 	if (g_str_equal (step->cmd, "search")) {
