@@ -1739,6 +1739,22 @@ gs_details_page_developer_apps_create_tile_cb (gpointer item,
 	return gs_summary_tile_new_for_handle (self->store, GS_APP_HANDLE (item), FALSE);
 }
 
+/* Set up the button of the translation infobar. Assume that translations can
+ * be contributed to if an app is FOSS and it has provided a link for
+ * contributing translations. In a narrow window the button is below the text
+ * and as wide as the window, which takes the room of the app itself; there it
+ * is left to the row with the same link further down. */
+static void
+gs_details_page_refresh_translation_button (GsDetailsPage *self)
+{
+	if (self->app != NULL && !self->is_narrow &&
+	    gs_app_translation_dialog_app_has_url (self->app) &&
+	    gs_app_handle_get_license_is_free_or_app (self->handle, self->app))
+		adw_banner_set_button_label (self->translation_banner, _("Help _Translate"));
+	else
+		adw_banner_set_button_label (self->translation_banner, NULL);
+}
+
 static void
 gs_details_page_refresh_all (GsDetailsPage *self)
 {
@@ -1793,16 +1809,7 @@ gs_details_page_refresh_all (GsDetailsPage *self)
 	/* refresh buttons */
 	gs_details_page_refresh_buttons (self);
 
-	/* Set up the translation infobar. Assume that translations can be
-	 * contributed to if an app is FOSS and it has provided a link for
-	 * contributing translations. */
-	if (gs_app_translation_dialog_app_has_url (self->app) && gs_app_handle_get_license_is_free_or_app (self->handle, self->app)) {
-		adw_banner_set_button_label (self->translation_banner,
-					     _("Help _Translate"));
-	} else {
- 		adw_banner_set_button_label (self->translation_banner, NULL);
-	}
-
+	gs_details_page_refresh_translation_button (self);
 	adw_banner_set_revealed (self->translation_banner,
 				 gs_app_get_has_translations (self->app) &&
 				 !gs_app_has_kudo (self->app, GS_APP_KUDO_MY_LANGUAGE));
@@ -3714,6 +3721,7 @@ gs_details_page_set_is_narrow (GsDetailsPage *self, gboolean is_narrow)
 
 	self->is_narrow = is_narrow;
 	gs_details_page_refresh_action_bar (self);
+	gs_details_page_refresh_translation_button (self);
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_IS_NARROW]);
 }
 
@@ -4079,6 +4087,13 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 	} else {
 		json_builder_add_null_value (builder);
 	}
+
+	/* the banner saying that the app is not translated: hidden, shown, or
+	 * shown with its button */
+	json_builder_set_member_name (builder, "translation");
+	json_builder_add_string_value (builder,
+				       !adw_banner_get_revealed (self->translation_banner) ? "hidden" :
+				       g_strcmp0 (adw_banner_get_button_label (self->translation_banner), NULL) != 0 && *adw_banner_get_button_label (self->translation_banner) != '\0' ? "button" : "shown");
 
 	/* the name of the icon in the header */
 	{
