@@ -6,6 +6,9 @@
     <property name="visible">False</property>
     <child>
       <object class="GtkStack" id="stack">
+        <!-- the fallback is higher than a small window, or than the
+             screenshots in one -->
+        <property name="vhomogeneous">False</property>
 
         <child>
           <object class="GtkStackPage">
