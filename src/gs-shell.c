@@ -750,6 +750,23 @@ G_GNUC_END_IGNORE_DEPRECATIONS
 	gs_shell_switch_page (shell);
 }
 
+/* A tab was pressed, rather than the mode changed. The one of the search
+ * starts a new search, as the search bar is empty when it comes up. */
+static void
+stack_main_notify_visible_child_cb (GObject    *object,
+                                    GParamSpec *pspec,
+                                    gpointer    user_data)
+{
+	GsShell *shell = GS_SHELL (user_data);
+
+	if (shell->changing_mode || gs_shell_get_mode (shell) != GS_SHELL_MODE_SEARCH)
+		return;
+
+	gs_search_page_clear (GS_SEARCH_PAGE (shell->pages[GS_SHELL_MODE_SEARCH]));
+	gtk_editable_set_text (GTK_EDITABLE (shell->entry_search), "");
+	gtk_widget_grab_focus (shell->entry_search);
+}
+
 void
 gs_shell_change_mode (GsShell *shell,
 		      GsShellMode mode,
@@ -3177,6 +3194,7 @@ gs_shell_class_init (GsShellClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, search_bar_search_mode_enabled_changed_cb);
 	gtk_widget_class_bind_template_callback (widget_class, search_changed_handler);
 	gtk_widget_class_bind_template_callback (widget_class, stack_notify_visible_child_cb);
+	gtk_widget_class_bind_template_callback (widget_class, stack_main_notify_visible_child_cb);
 	gtk_widget_class_bind_template_callback (widget_class, initial_refresh_done);
 	gtk_widget_class_bind_template_callback (widget_class, gs_shell_details_page_metainfo_loaded_cb);
 	gtk_widget_class_bind_template_callback (widget_class, details_page_app_clicked_cb);
@@ -3378,6 +3396,10 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_add_boolean_value (builder, adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL);
 	json_builder_set_member_name (builder, "updates_badge");
 	json_builder_add_int_value (builder, gs_page_get_counter (self->pages[GS_SHELL_MODE_UPDATES]));
+	/* whether what is typed goes into the search entry */
+	json_builder_set_member_name (builder, "search_focus");
+	json_builder_add_boolean_value (builder, gtk_widget_is_visible (self->entry_search) &&
+					(gtk_widget_get_state_flags (self->entry_search) & GTK_STATE_FLAG_FOCUS_WITHIN) != 0);
 	/* whether the page fits into the width of the window: what does not
 	 * is cut off */
 	{
@@ -3456,6 +3478,23 @@ gs_shell_scroll_ui (GsShell     *self,
 		return FALSE;
 
 	gtk_adjustment_set_value (adjustment, value);
+	return TRUE;
+}
+
+/* Presses the tab of a page, if it has one */
+gboolean
+gs_shell_press_tab_ui (GsShell     *self,
+                       const gchar *page)
+{
+	GtkWidget *child = adw_view_stack_get_child_by_name (self->stack_main, page);
+	AdwViewStackPage *stack_page = (child != NULL) ? adw_view_stack_get_page (self->stack_main, child) : NULL;
+
+	if (stack_page == NULL ||
+	    !adw_view_stack_page_get_visible (stack_page) ||
+	    (adw_view_stack_page_get_title (stack_page) == NULL && adw_view_stack_page_get_icon_name (stack_page) == NULL))
+		return FALSE;
+
+	adw_view_stack_set_visible_child (self->stack_main, child);
 	return TRUE;
 }
 
