@@ -186,6 +186,9 @@ libsysprof_capture_dep = dependency('sysprof-capture-4',
 )
 conf.set('HAVE_SYSPROF', libsysprof_capture_dep.found())
 
+priel = dependency('priel-0', version: '>= 0.0.7', required: get_option('priel'))
+conf.set('HAVE_PRIEL', priel.found())
+
 if get_option('mogwai')
   mogwai_schedule_client = dependency('mogwai-schedule-client-0', version : '>= 0.2.0')
   conf.set('HAVE_MOGWAI', 1)
