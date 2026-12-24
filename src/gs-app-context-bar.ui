@@ -41,6 +41,8 @@
                     <!-- this is a placeholder: the text is actually set in code -->
                     <property name="label">Download Size</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="heading"/>
@@ -55,6 +57,8 @@
                     <property name="lines">3</property>
                     <property name="ellipsize">end</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="caption"/>
@@ -97,6 +101,8 @@
                     <!-- this is a placeholder: the text is actually set in code -->
                     <property name="label">Safe</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="heading"/>
@@ -111,6 +117,8 @@
                     <property name="lines">3</property>
                     <property name="ellipsize">end</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="caption"/>
@@ -162,6 +170,8 @@
                     <!-- this is a placeholder: the text is actually set in code -->
                     <property name="label">Adaptive</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="heading"/>
@@ -176,6 +186,8 @@
                     <property name="lines">3</property>
                     <property name="ellipsize">end</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="caption"/>
@@ -216,6 +228,8 @@
                     <!-- this one’s not a placeholder -->
                     <property name="label" translatable="yes">Age Rating</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="heading"/>
@@ -230,6 +244,8 @@
                     <property name="lines">3</property>
                     <property name="ellipsize">end</property>
                     <property name="wrap">True</property>
+                    <!-- a long word must not make the page wider than a phone -->
+                    <property name="wrap-mode">word-char</property>
                     <property name="xalign">0.5</property>
                     <style>
                       <class name="caption"/>

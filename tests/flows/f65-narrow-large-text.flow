@@ -1,0 +1,53 @@
+# F65: with large text in a window as narrow as a phone, the pages still fit
+# into the window: the buttons of an app with an update and the titles of the
+# tiles and of the sections use several lines, and the button of a section
+# goes below its title. Its tab bar has no room for the search, which has its
+# button at the top then.
+mark open
+details org.flows.App
+wait details.stack=ready
+sleep 500
+mark old
+back
+sleep 300
+details org.flows.Old
+wait details.stack=ready
+sleep 500
+mark updates
+back
+sleep 300
+mode updates
+wait updates.stack=view
+sleep 500
+quit
+
+[expect]
+never details.stack=ready&fits=false @open
+eventually details.stack=ready&fits=true @open
+never details.stack=ready&fits=false @old
+eventually details.stack=ready&details.buttons~update&fits=true @old
+never mode=updates&fits=false @updates
+eventually mode=updates&fits=true @updates
+never updates.sections.1.title-cut=true @updates
+never updates.sections.2.title-cut=true @updates
+
+[window]
+size=360x780
+text_scale=2.0
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=available
+
+[app org.flows.System]
+name=System
+kind=os-update
+state=updatable
+offline=true
+needs_reboot=true
+
+[app org.flows.Old]
+name=Old
+state=updatable

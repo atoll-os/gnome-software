@@ -197,10 +197,12 @@
                                             <property name="margin-top">6</property>
                                             <property name="spacing">6</property>
                                             <child>
-                                              <object class="GtkBox" id="box_install_remove">
-                                                <property name="orientation">horizontal</property>
+                                              <!-- several lines where the buttons do not fit side by side -->
+                                              <object class="AdwWrapBox" id="box_install_remove">
                                                 <property name="halign">center</property>
-                                                <property name="spacing">9</property>
+                                                <property name="align">0.5</property>
+                                                <property name="child-spacing">9</property>
+                                                <property name="line-spacing">6</property>
                                                 <child>
                                                   <object class="GtkButton" id="button_install">
                                                     <property name="visible">False</property>

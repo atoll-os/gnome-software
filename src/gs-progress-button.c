@@ -227,6 +227,29 @@ gs_progress_button_set_size_groups (GsProgressButton *button, GtkSizeGroup *labe
 		gtk_size_group_add_widget (image, button->image);
 }
 
+/* Takes the button out of the groups of gs_progress_button_set_size_groups() */
+void
+gs_progress_button_unset_size_groups (GsProgressButton *button, GtkSizeGroup *label, GtkSizeGroup *image)
+{
+	g_return_if_fail (GS_IS_PROGRESS_BUTTON (button));
+
+	if (label != NULL)
+		gtk_size_group_remove_widget (label, button->label);
+	if (image != NULL)
+		gtk_size_group_remove_widget (image, button->image);
+}
+
+/* Lets the label use several lines where there is no room for one */
+void
+gs_progress_button_set_wrap (GsProgressButton *button, gboolean wrap)
+{
+	g_return_if_fail (GS_IS_PROGRESS_BUTTON (button));
+
+	gtk_label_set_wrap (GTK_LABEL (button->label), wrap);
+	gtk_label_set_natural_wrap_mode (GTK_LABEL (button->label), GTK_NATURAL_WRAP_NONE);
+	gtk_label_set_justify (GTK_LABEL (button->label), GTK_JUSTIFY_CENTER);
+}
+
 static void
 gs_progress_button_page_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
 {
