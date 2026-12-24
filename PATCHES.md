@@ -11,6 +11,9 @@ Every commit is written to go upstream; offering one there is done by hand, not 
 | Commit | From | State |
 | --- | --- | --- |
 | debian: Package Debian's 51.1-1 | Atoll | carried until next packages 51.1 itself |
+| app-row: Show the whole summary of system updates | Atoll | to be offered upstream |
+| updates: Let a plugin say who notifies and what is left to do | Atoll | needed by the next one |
+| atoll-updates: Show Atoll's system updates | Atoll | Atoll only: a surface for `atoll/updates`, off by default in Meson |
 
 Planned: Priel's touch widgets (swipe actions on rows, pull to refresh, long-press menus) where they fit the
-phone, and a system update for Atoll in place of VibeOS's.
+phone.

@@ -116,6 +116,7 @@ src/gs-upgrade-banner.ui
 src/gs-utils-error-dialog-simple.ui
 lib/gs-utils.c
 src/org.gnome.Software.desktop.in
+plugins/atoll-updates/gs-plugin-atoll-updates.c
 plugins/dkms/gs-plugin-dkms.c
 plugins/core/gs-plugin-generic-updates.c
 plugins/eos-updater/gs-plugin-eos-updater.c
