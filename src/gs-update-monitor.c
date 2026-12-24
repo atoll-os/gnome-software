@@ -617,6 +617,13 @@ download_finished_cb (GObject *object, GAsyncResult *res, gpointer user_data)
 		notify_about_pending_updates (monitor, update_offline, TRUE);
 }
 
+static gboolean
+_filter_notified_here (GsApp    *app,
+		       gpointer  user_data)
+{
+	return g_strcmp0 (gs_app_get_metadata_item (app, "GnomeSoftware::notified-elsewhere"), "True") != 0;
+}
+
 /* Acts on the updates @apps: downloads, auto-updates and notifies */
 static void
 got_updates (DownloadUpdatesData *download_updates_data,
@@ -626,6 +633,7 @@ got_updates (DownloadUpdatesData *download_updates_data,
 	guint64 security_timestamp = 0;
 	gboolean install_timestamp_outdated;
 	gboolean should_download;
+	g_autoptr(GsAppList) apps_here = NULL;
 
 	/* Update the check-timestamp, when this call is part of the auto-update */
 	if (download_updates_data->check_timestamp > 0) {
@@ -633,6 +641,12 @@ got_updates (DownloadUpdatesData *download_updates_data,
 		g_settings_set (monitor->settings, "check-timestamp", "x", download_updates_data->check_timestamp);
 		g_signal_handler_unblock (monitor->settings, monitor->settings_changed_handler);
 	}
+
+	/* the system's own updater notifies about its updates, also while
+	 * Software does not run, and downloads them: twice would be one too many */
+	apps_here = gs_app_list_copy (apps);
+	gs_app_list_filter (apps_here, _filter_notified_here, NULL);
+	apps = apps_here;
 
 	/* no updates */
 	if (gs_app_list_length (apps) == 0) {
