@@ -106,8 +106,9 @@ Steps:
 | `category <id>` | open the category page of a main category, such as `play` |
 | `extras <mode> <resource>…` | open the extras page for what provides the resources, as another application asks over D-Bus: `extras install-mime-types text/x-flow` |
 | `details <id>` | open the details page of an app: from its row or tile when the search or category page shows one, else from a search for the ID |
+| `action <name>` | activate an action of the application without a parameter, as the main menu does: `action sources` |
 | `back` | go back, as the back button does |
-| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `details.bar` (the button of the action bar at the bottom of a narrow window), `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.download` (the Download of a section), `updates.refresh`, `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page), `details.screenshot` (the screenshot the carousel shows, which opens the screenshot viewer), `details.screenshot-previous` and `details.screenshot-next` (the carousel's arrows), `details.viewer-previous`, `details.viewer-next`, `details.viewer-back`, `details.viewer-zoom-in`, `details.viewer-zoom-out` and `details.viewer-zoom-reset` (the buttons of the screenshot viewer); the step `back` closes an open viewer |
+| `click <page>.<button>` | press a button, failing if a user could not (hidden or insensitive): `details.install`, `details.update`, `details.remove`, `details.cancel`, `details.open`, `details.bar` (the button of the action bar at the bottom of a narrow window), `updates.update-all`, `updates.cancel` (the Cancel of a section), `updates.download` (the Download of a section), `updates.refresh`, `updates.pull` (pull the page down, in a build with Priel), `updates.details` (the first row, which opens what its update says), `shell.menu` (the button of the main menu), `shell.close-dialog` (closes the open dialog), `updates.upgrade-download` and `updates.upgrade-cancel` (the Download and Cancel of the upgrade banner), `extras.install <id>` (the button of the app's row), `details.source:<origin>[:<scope>]` (the row of that source in the origin popover, as `details.source:fedora:user`), `details.addon:<id>` (the button of the row of that addon on the details page), `details.screenshot` (the screenshot the carousel shows, which opens the screenshot viewer), `details.screenshot-previous` and `details.screenshot-next` (the carousel's arrows), `details.viewer-previous`, `details.viewer-next`, `details.viewer-back`, `details.viewer-zoom-in`, `details.viewer-zoom-out` and `details.viewer-zoom-reset` (the buttons of the screenshot viewer); the step `back` closes an open viewer |
 | `auto-confirm on\|off`, `confirm` | answer every (or the next) uninstall dialog |
 | `wait <predicate> [seconds]` | wait until the predicate holds (default 10 s) |
 | `sleep <ms>` | wait for a while |
@@ -154,7 +155,11 @@ the screenshot in its place to the viewer, `grows`, the screenshot is
 drawn growing or shrinking rather than the viewer only fading,
 `source_hidden`, the screenshot
 in its place is hidden, `caption` and the members of a carousel), `dialog`
-(a dialog is open),
+(a dialog is open), `dialog-cut` (the texts in it which end in an
+ellipsis), `dialog-scrolled` (it is not at its beginning), `menu` (what the
+button of the main menu has opened: `closed`, `popover` or `sheet`),
+`updates.pull` (whether the page can be pulled down: `on`, `off` or
+`refreshing`), `updates.fills` (what the page shows has its height),
 `installed.stack`, `updates.n_rows`, `updates.sections` (the sections
 offline-firmware, offline, online and online-firmware, each with `kind`,
 `title-cut` (its title does not fit and is cut off),
@@ -350,6 +355,11 @@ The flows
 | F59 details icon arrives | the icon of an app, downloaded after its details page was opened, never replaced the generic one (`fake icon <id>` gives the app another icon and says it is ready, as the icon downloader does; `details.icon`, the name of the icon the header shows) |
 | F60 details title shows no text cursor | the selectable title of the details page took the focus when the page was opened, and drew a text cursor after the app name (`details.title_focus`, whether the title holds the focus) |
 | F61 details of an installed app from a link | the page of an installed app opened from a link switched to another source of the app with the preferred packaging format, and offered to install it: the Firefox snap shown as the Flathub Firefox (#82); a link `catalog://<id>` gives a new object for the app, as the snap plugin does |
+| F69 main menu on a phone | the menu as a popover far from the thumb, its button stuck after the sheet is closed (needs Priel) |
+| F70 pulling the updates down | not looking for updates, or offering it without a network (needs Priel) |
+| F71 repositories with large text | whose installation a repository is cut off |
+| F72 up to date on a phone | the page at the top instead of in the middle, inside of what can be pulled |
+| F73 details of the system updates | the dialog opening scrolled down to the first package, past what is waiting and why |
 
 Proof: each flow against the fix it guards
 ------------------------------------------

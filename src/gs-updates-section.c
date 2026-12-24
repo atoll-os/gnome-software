@@ -1322,4 +1322,16 @@ gs_updates_section_click_download_ui (GsUpdatesSection *self)
 
 	return gs_ui_trace_click (self->button_download);
 }
+
+/* Opens what the first row says about its update */
+gboolean
+gs_updates_section_click_details_ui (GsUpdatesSection *self)
+{
+	GtkWidget *row = gtk_widget_get_first_child (self->listbox);
+
+	if (!gtk_widget_get_mapped (GTK_WIDGET (self)) || row == NULL)
+		return FALSE;
+
+	return gtk_widget_activate (row);
+}
 #endif  /* ENABLE_UI_TRACE */

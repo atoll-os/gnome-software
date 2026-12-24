@@ -108,6 +108,7 @@ gnome_software_dependencies = [
   libm,
   libsoup,
   libxmlb,
+  priel,
 ]
 
 if get_option('ui_trace')

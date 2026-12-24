@@ -1,0 +1,18 @@
+# F71: with large text on a phone, what a repository says about itself is
+# shown in full: whose installation it is and how many apps come from it.
+action sources
+wait dialog=true
+sleep 1500
+quit
+
+[expect]
+eventually dialog=true
+never dialog-cut~installed
+
+[window]
+size=360x780
+text_scale=3.0
+
+[flatpak]
+remote=app-with-runtime
+metadata_delay_ms=3000

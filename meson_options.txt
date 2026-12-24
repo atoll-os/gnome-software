@@ -21,6 +21,7 @@ option('gtk_doc', type : 'boolean', value : true, description : 'enable API refe
 option('hardcoded_curated', type : 'boolean', value : false, description : 'enable installation of default curated apps list (for testing purpose only)')
 option('default_featured_apps', type : 'boolean', value : false, description : 'enable installation of default featured apps list (for testing purpose only)')
 option('mogwai', type : 'boolean', value : false, description : 'enable metered data support using Mogwai')
+option('priel', type : 'feature', value : 'auto', description : 'touch widgets for narrow windows: the main menu as a sheet, and pulling the updates down to look for new ones')
 option('sysprof', type : 'feature', value : 'auto', description : 'enable sysprof-capture support for profiling')
 option('profile', type : 'string', value : '', description : 'Build with specified application ID')
 option('opensuse-distro-upgrade', type : 'boolean', value : false, description : 'enable opensuse-distro-upgrade support')

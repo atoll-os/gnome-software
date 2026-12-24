@@ -15,6 +15,9 @@ area around the screenshots is 32 px lower there, the screenshots are as large a
 | see at once which app this is | "not translated" with a button takes two lines above it |
 | read the headings of Updates in German | "Neu…" and "Anw…", as the buttons take the room |
 | see an app that has an update | Open, Update and Uninstall side by side make the page wider than the phone in German |
+| open the menu | a popover in the upper right corner with rows 32 px high |
+| look for updates | a button in the upper left corner |
+| read why system updates wait | the details open scrolled down to the first package |
 | have large text | the page of an app and Updates are wider than the phone and cut off at the right |
 
 ## What changes in a narrow window
@@ -28,11 +31,18 @@ area around the screenshots is 32 px lower there, the screenshots are as large a
 | The button of a section in Updates is as wide as its label, and goes below the heading where both do not fit | - |
 | The buttons of an app go into several lines where they do not fit side by side | - |
 | Titles break into several lines instead of widening the page | - |
+| The main menu is a sheet at the bottom (Priel's `PrielMenuSheet`) | the shortcuts of its entries |
+| Updates can be pulled down to look for new ones (`PrielRefreshView`), whenever the button can be used | the button |
+
+Everywhere, not only on a phone: the details of the system updates open at their beginning, and a repository says in full
+whose installation it is and how many apps come from it, also with large text.
 
 Two of these reach further: the screenshot viewer fits a phone held sideways, which cut off its buttons, and a
 screenshot is only put into a landscape frame in a window of 636 px or more.
 
-The flows `f64` to `f68` in `tests/flows` check this in a window of a phone's size.
+Priel is optional: `-Dpriel=disabled` builds without it, and then the menu is a popover and the button looks for updates.
+
+The flows `f64` to `f73` in `tests/flows` check this in a window of a phone's size.
 
 ## Already there
 
@@ -42,15 +52,19 @@ Uninstalling asks first and says that the data stays.
 
 ## Left out
 
-- **Priel's widgets.** The media viewer: Software has one. The menu sheet and pull to refresh: useful, but the first use
-  of Priel here, so a step of its own. Updates has a button to look for new ones.
+- **Priel's media viewer.** Software has one.
+- **The list of sources on the page of an app as a sheet.** It is not a menu but rows with details, and it fits a phone.
 - **Undo after uninstalling.** The question is clear, and undoing it would download the app again.
 - **Switches for camera, microphone or network on the page of an app.** Permissions are changed in Settings, and two places
   for one switch would have to agree.
 
 ## Known limits
 
-- With four tabs, the German "Aktualisierungen" is shortened to "Aktualisier…" on 360 px.
+- With four tabs, the German "Aktualisierungen" is shortened to "Aktualisier…" on 360 px. The label needs 92 px and its
+  padding 6; a quarter of the bar is at most 88 px, even without the margins at its sides. The German translation has no
+  shorter word for it, and a smaller font would be worse for everyone.
 - At 150 % text a description in a tile ends after three lines with "…"; tapping the tile shows all of it.
 - Held sideways a phone is 780 px wide and also gets the bar at the bottom.
-- Not measured: how fast Software starts and scrolls on a phone.
+- Not measured on a phone: how fast Software starts and scrolls. On a PC with Flathub's catalogue, software rendering and
+  a window of a phone's size, the overview is ready 0.2 s after the window with a warm cache and 1.8 s with an empty one;
+  a frame while scrolling it takes 1.3 to 2.1 ms (median) and 9 to 15 ms (95th percentile). Nothing was changed for that.

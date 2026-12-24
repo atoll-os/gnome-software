@@ -13,6 +13,9 @@
 #include <adwaita.h>
 #include <string.h>
 #include <glib/gi18n.h>
+#ifdef HAVE_PRIEL
+#include <priel.h>
+#endif
 
 #ifdef HAVE_MOGWAI
 #include <libmogwai-schedule-client/scheduler.h>
@@ -106,13 +109,15 @@ struct _GsShell
 	GtkWidget		*main_header;
 	GtkWidget		*details_header;
 	GtkWidget		*updates_paused_banner;
+	GtkMenuButton		*menu_button;
+	AdwViewSwitcherBar	*sidebar_switcher;
 	GtkWidget		*search_button;
 	GtkWidget		*entry_search;
 	GtkWidget		*search_bar;
 	GtkWidget		*button_back;
 	GtkWidget		*button_back2;
 	GtkWidget		*toast_overlay;
-	GtkWidget		*primary_menu;
+	GMenuModel		*primary_menu;
 	GtkWidget		*sub_header;
 	GtkWidget		*sub_page_header_title;
 	GtkWidget		*window_title;
@@ -3160,6 +3165,8 @@ gs_shell_class_init (GsShellClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsShell, stack_main);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, stack_sub);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, updates_paused_banner);
+	gtk_widget_class_bind_template_child (widget_class, GsShell, menu_button);
+	gtk_widget_class_bind_template_child (widget_class, GsShell, sidebar_switcher);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, search_button);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, entry_search);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, search_bar);
@@ -3202,6 +3209,42 @@ gs_shell_class_init (GsShellClass *klass)
 	gtk_widget_class_add_binding_action (widget_class, GDK_KEY_q, GDK_CONTROL_MASK, "window.close", NULL);
 }
 
+#ifdef HAVE_PRIEL
+static void
+menu_sheet_closed_cb (AdwDialog *sheet,
+                      GsShell   *shell)
+{
+	gtk_menu_button_set_active (shell->menu_button, FALSE);
+}
+
+/* Instead of a popover, while the window has the layout of a phone. The button
+ * stays active until the sheet is closed, as it does with a popover. */
+static void
+menu_button_create_sheet_cb (GtkMenuButton *button,
+                             gpointer       user_data)
+{
+	GsShell *shell = GS_SHELL (user_data);
+	AdwDialog *sheet = priel_menu_sheet_new (shell->primary_menu);
+
+	adw_dialog_set_title (sheet, _("Main Menu"));
+	g_signal_connect_object (sheet, "closed",
+				 G_CALLBACK (menu_sheet_closed_cb), shell, 0);
+	adw_dialog_present (sheet, GTK_WIDGET (shell));
+}
+
+static void
+sidebar_switcher_notify_reveal_cb (GsShell *shell)
+{
+	if (adw_view_switcher_bar_get_reveal (shell->sidebar_switcher)) {
+		gtk_menu_button_set_menu_model (shell->menu_button, NULL);
+		gtk_menu_button_set_create_popup_func (shell->menu_button, menu_button_create_sheet_cb, shell, NULL);
+	} else {
+		gtk_menu_button_set_create_popup_func (shell->menu_button, NULL, NULL, NULL);
+		gtk_menu_button_set_menu_model (shell->menu_button, shell->primary_menu);
+	}
+}
+#endif  /* HAVE_PRIEL */
+
 static void
 gs_shell_init (GsShell *shell)
 {
@@ -3225,6 +3268,12 @@ gs_shell_init (GsShell *shell)
 	gtk_search_bar_connect_entry (GTK_SEARCH_BAR (shell->search_bar), GTK_EDITABLE (shell->entry_search));
 
 	shell->back_entry_stack = g_queue_new ();
+
+#ifdef HAVE_PRIEL
+	g_signal_connect_object (shell->sidebar_switcher, "notify::reveal",
+				 G_CALLBACK (sidebar_switcher_notify_reveal_cb), shell, G_CONNECT_SWAPPED);
+	sidebar_switcher_notify_reveal_cb (shell);
+#endif
 
 	g_signal_connect_swapped (shell, "notify::maximized",
 				  G_CALLBACK (schedule_save_window_state), shell);
@@ -3382,6 +3431,37 @@ gs_shell_describe_page_ui (GsShell     *self,
 	}
 }
 
+static void
+add_ellipsized_labels (JsonBuilder *builder,
+                       GtkWidget   *widget)
+{
+	if (GTK_IS_LABEL (widget) && gtk_widget_get_mapped (widget) &&
+	    pango_layout_is_ellipsized (gtk_label_get_layout (GTK_LABEL (widget))))
+		json_builder_add_string_value (builder, gtk_label_get_text (GTK_LABEL (widget)));
+
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child))
+		add_ellipsized_labels (builder, child);
+}
+
+static gboolean
+is_scrolled_down (GtkWidget *widget)
+{
+	if (GTK_IS_SCROLLED_WINDOW (widget) && gtk_widget_get_mapped (widget) &&
+	    gtk_adjustment_get_value (gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (widget))) > 0)
+		return TRUE;
+
+	for (GtkWidget *child = gtk_widget_get_first_child (widget);
+	     child != NULL;
+	     child = gtk_widget_get_next_sibling (child)) {
+		if (is_scrolled_down (child))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
 /* Adds the mode and what the visible page shows to the object being built,
  * for the UI trace of the flow tests */
 void
@@ -3394,8 +3474,24 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_add_string_value (builder, page_name[mode]);
 	json_builder_set_member_name (builder, "dialog");
 	json_builder_add_boolean_value (builder, adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL);
+	/* the texts of the dialog which end in an ellipsis */
+	json_builder_set_member_name (builder, "dialog-cut");
+	json_builder_begin_array (builder);
+	if (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL)
+		add_ellipsized_labels (builder, GTK_WIDGET (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self))));
+	json_builder_end_array (builder);
+	/* whether the dialog is not at its beginning */
+	json_builder_set_member_name (builder, "dialog-scrolled");
+	json_builder_add_boolean_value (builder,
+					adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL &&
+					is_scrolled_down (GTK_WIDGET (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)))));
 	json_builder_set_member_name (builder, "updates_badge");
 	json_builder_add_int_value (builder, gs_page_get_counter (self->pages[GS_SHELL_MODE_UPDATES]));
+	/* what the button of the main menu has opened */
+	json_builder_set_member_name (builder, "menu");
+	json_builder_add_string_value (builder,
+				       !gtk_menu_button_get_active (self->menu_button) ? "closed" :
+				       gtk_menu_button_get_popover (self->menu_button) != NULL ? "popover" : "sheet");
 	/* whether what is typed goes into the search entry */
 	json_builder_set_member_name (builder, "search_focus");
 	json_builder_add_boolean_value (builder, gtk_widget_is_visible (self->entry_search) &&
@@ -3435,6 +3531,18 @@ gs_shell_click_ui (GsShell     *self,
                    const gchar *button)
 {
 	GsShellMode mode = gs_shell_get_mode (self);
+
+	if (g_strcmp0 (page, "shell") == 0 && g_strcmp0 (button, "menu") == 0) {
+		if (!gtk_widget_get_mapped (GTK_WIDGET (self->menu_button)))
+			return FALSE;
+		gtk_menu_button_popup (self->menu_button);
+		return TRUE;
+	}
+	if (g_strcmp0 (page, "shell") == 0 && g_strcmp0 (button, "close-dialog") == 0) {
+		AdwDialog *dialog = adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self));
+
+		return dialog != NULL && adw_dialog_close (dialog);
+	}
 
 	if (g_strcmp0 (page, page_name[mode]) != 0)
 		return FALSE;

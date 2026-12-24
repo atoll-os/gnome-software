@@ -1,0 +1,31 @@
+# F70: pulling the updates page down looks for updates, as the refresh button
+# does, and not while that is not possible. Needs a build with Priel.
+mode updates
+wait updates.stack=view
+wait updates.pull=on
+mark pull
+click updates.pull
+wait updates.stack=spinner
+wait updates.stack=view 15
+sleep 500
+mark offline
+fake network off
+wait updates.pull=off
+sleep 300
+fake network on
+wait updates.pull=on
+quit
+
+[expect]
+sequence updates.stack @pull ^view spinner view$
+sequence updates.pull @pull ^on off on$
+never updates.pull=refreshing
+
+[window]
+size=360x780
+
+[catalog]
+
+[app org.flows.Old]
+name=Old
+state=updatable

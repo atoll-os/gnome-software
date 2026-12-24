@@ -1,0 +1,26 @@
+# F73: the details of the system updates open at their beginning, where they
+# say what is waiting and why, not at the first package further down.
+mode updates
+wait updates.stack=view
+wait jobs=0 10
+click updates.details
+wait dialog=true
+sleep 1500
+quit
+
+[expect]
+eventually dialog=true
+never dialog-scrolled=true
+
+[window]
+size=360x780
+text_scale=1.5
+
+[atoll-updates]
+state={"waiting": {"security": ["libssl3", "openssl"], "atoll": ["gnome-calendar", "gnome-weather"], "debian": ["bash"]}, "held": ["libreoffice-core"], "undownloaded": ["gnome-maps", "tzdata"], "checked": NOW, "problem": "metered", "last": {"time": NOW, "result": "battery", "count": 0}}
+
+[catalog]
+
+[app org.flows.First]
+name=First
+state=installed

@@ -1,0 +1,19 @@
+# F72: on a phone, the page of a system that is up to date is as high as the
+# window lets it be, and so in the middle, also inside of what can be pulled.
+mode updates
+wait updates.stack=uptodate
+sleep 500
+quit
+
+[expect]
+eventually updates.stack=uptodate&updates.fills=true
+never updates.stack=uptodate&updates.fills=false
+
+[window]
+size=360x780
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=installed
