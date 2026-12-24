@@ -10,6 +10,9 @@
 #include "config.h"
 
 #include <glib/gi18n.h>
+#ifdef HAVE_PRIEL
+#include <priel.h>
+#endif
 #include <gio/gio.h>
 
 #include "gs-shell.h"
@@ -69,6 +72,7 @@ struct _GsUpdatesPage
 	GsUpdatesPageState	 state;
 	GsUpdatesPageFlags	 result_flags;
 	GtkWidget		*button_refresh;
+	GtkWidget		*refresh_view;  /* (nullable) */
 	GtkWidget		*button_stop;
 	GtkWidget		*header_spinner_start;
 	GtkWidget		*header_start_box;
@@ -375,6 +379,18 @@ settings_changed_check_timestamp_cb (GSettings  *settings,
 	gs_updates_page_refresh_last_checked (self);
 }
 
+/* Pulling the page down does the same as the refresh button, when there is one */
+static void
+gs_updates_page_refresh_pull (GsUpdatesPage *self)
+{
+#ifdef HAVE_PRIEL
+	priel_refresh_view_set_enabled (PRIEL_REFRESH_VIEW (self->refresh_view),
+					self->is_narrow &&
+					gtk_widget_get_visible (self->button_refresh) &&
+					gtk_widget_get_sensitive (self->button_refresh));
+#endif
+}
+
 static void
 gs_updates_page_update_ui_state (GsUpdatesPage *self)
 {
@@ -429,6 +445,7 @@ gs_updates_page_update_ui_state (GsUpdatesPage *self)
 	}
 	gtk_widget_set_sensitive (self->button_refresh,
 				  gs_plugin_loader_get_network_available (self->plugin_loader));
+	gs_updates_page_refresh_pull (self);
 
 	/* stack */
 	switch (self->state) {
@@ -1138,6 +1155,38 @@ gs_updates_page_button_refresh_cb (GtkWidget *widget,
 	gs_updates_page_refresh_updates (self);
 }
 
+#ifdef HAVE_PRIEL
+/* The page itself shows the refresh and how to stop it, or asks about mobile
+ * data first, so the indicator of the pull is done with this. */
+static void
+gs_updates_page_refresh_requested_cb (PrielRefreshView *refresh_view,
+                                      GsUpdatesPage    *self)
+{
+	gs_updates_page_refresh_updates (self);
+	priel_refresh_view_set_refreshing (refresh_view, FALSE);
+}
+
+/* The template does not name the widget, as a build may be without it */
+static void
+gs_updates_page_add_refresh_view (GsUpdatesPage *self)
+{
+	GtkWidget *box = gtk_widget_get_parent (self->stack_updates);
+
+	self->refresh_view = priel_refresh_view_new ();
+	/* it does not take this over from its child, whose page for a system
+	 * that is up to date is centered in the room there is */
+	gtk_widget_set_vexpand (self->refresh_view, TRUE);
+	gtk_box_insert_child_after (GTK_BOX (box), self->refresh_view, self->stack_updates);
+	g_object_ref (self->stack_updates);
+	gtk_box_remove (GTK_BOX (box), self->stack_updates);
+	priel_refresh_view_set_child (PRIEL_REFRESH_VIEW (self->refresh_view), self->stack_updates);
+	g_object_unref (self->stack_updates);
+	g_signal_connect (self->refresh_view, "refresh-requested",
+			  G_CALLBACK (gs_updates_page_refresh_requested_cb), self);
+	gs_updates_page_refresh_pull (self);
+}
+#endif  /* HAVE_PRIEL */
+
 static void
 gs_updates_page_button_stop_cb (GtkWidget     *widget,
                                 GsUpdatesPage *self)
@@ -1628,6 +1677,10 @@ gs_updates_page_init (GsUpdatesPage *self)
 
 	gtk_widget_init_template (GTK_WIDGET (self));
 
+#ifdef HAVE_PRIEL
+	gs_updates_page_add_refresh_view (self);
+#endif
+
 	self->state = GS_UPDATES_PAGE_STATE_STARTUP;
 	self->sort_keys = gs_sort_keys_new ();
 	self->placed = g_hash_table_new_full (g_direct_hash, g_direct_equal,
@@ -1689,6 +1742,7 @@ gs_updates_page_set_is_narrow (GsUpdatesPage *self, gboolean is_narrow)
 		gtk_image_set_pixel_size (GTK_IMAGE (self->up_to_date_image), 280);
 	else
 		gtk_image_set_pixel_size (GTK_IMAGE (self->up_to_date_image), 300);
+	gs_updates_page_refresh_pull (self);
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_IS_NARROW]);
 }
 
@@ -1703,6 +1757,20 @@ gs_updates_page_describe_ui (GsUpdatesPage *self,
 
 	json_builder_set_member_name (builder, "stack");
 	json_builder_add_string_value (builder, gtk_stack_get_visible_child_name (GTK_STACK (self->stack_updates)));
+	/* whether what is shown has the height of the page */
+	json_builder_set_member_name (builder, "fills");
+	json_builder_add_boolean_value (builder,
+					gtk_widget_get_height (self->stack_updates) + gtk_widget_get_height (self->banner_end_of_life) >=
+					gtk_widget_get_height (GTK_WIDGET (self)));
+	/* whether the page can be pulled down to look for updates */
+	json_builder_set_member_name (builder, "pull");
+#ifdef HAVE_PRIEL
+	json_builder_add_string_value (builder,
+				       priel_refresh_view_get_refreshing (PRIEL_REFRESH_VIEW (self->refresh_view)) ? "refreshing" :
+				       priel_refresh_view_get_enabled (PRIEL_REFRESH_VIEW (self->refresh_view)) ? "on" : "off");
+#else
+	json_builder_add_string_value (builder, "off");
+#endif
 	json_builder_set_member_name (builder, "header_spinner");
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (self->header_spinner_start));
 	json_builder_set_member_name (builder, "n_rows");
@@ -1731,6 +1799,15 @@ gs_updates_page_click_ui (GsUpdatesPage *self,
 
 	if (g_strcmp0 (button, "refresh") == 0)
 		return gs_ui_trace_click (self->button_refresh);
+#ifdef HAVE_PRIEL
+	if (g_strcmp0 (button, "pull") == 0) {
+		if (!priel_refresh_view_get_enabled (PRIEL_REFRESH_VIEW (self->refresh_view)))
+			return FALSE;
+		priel_refresh_view_set_refreshing (PRIEL_REFRESH_VIEW (self->refresh_view), TRUE);
+		g_signal_emit_by_name (self->refresh_view, "refresh-requested");
+		return TRUE;
+	}
+#endif
 	if (g_strcmp0 (button, "upgrade-download") == 0)
 		return gs_upgrade_banner_click_ui (GS_UPGRADE_BANNER (self->upgrade_banner), "download");
 	if (g_strcmp0 (button, "upgrade-cancel") == 0)
