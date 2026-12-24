@@ -12,6 +12,17 @@
 	text-shadow: 0 1px 0 rgba(0,0,0,0.5);
 }
 
+/* the main action of an app at the bottom of a narrow window */
+.details-action-bar {
+	padding: 9px 12px;
+	background-color: @headerbar_bg_color;
+	box-shadow: 0 -1px @headerbar_shade_color;
+}
+
+.details-action-bar button {
+	min-height: 32px;
+}
+
 screenshot-carousel box.frame {
 	border-width: 1px 0;
 }

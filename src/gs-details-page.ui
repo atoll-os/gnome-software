@@ -1167,6 +1167,52 @@
                     </child>
                   </object>
                 </child>
+
+                <!-- the main action of the header, in reach of the thumb while
+                     the header is scrolled away; only in a narrow window -->
+                <child>
+                  <object class="GtkRevealer" id="action_bar_revealer">
+                    <property name="transition-type">slide-up</property>
+                    <property name="child">
+                      <object class="GtkBox" id="action_bar">
+                        <property name="orientation">vertical</property>
+                        <property name="spacing">6</property>
+                        <style>
+                          <class name="details-action-bar"/>
+                        </style>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="halign">center</property>
+                            <property name="spacing">3</property>
+                            <property name="visible" bind-source="label_progress_status" bind-property="visible" bind-flags="sync-create"/>
+                            <style>
+                              <class name="dim-label"/>
+                              <class name="install-progress-label"/>
+                            </style>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" bind-source="label_progress_status" bind-property="label" bind-flags="sync-create"/>
+                                <property name="ellipsize">end</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" bind-source="label_progress_percentage" bind-property="label" bind-flags="sync-create"/>
+                                <property name="visible" bind-source="label_progress_percentage" bind-property="visible" bind-flags="sync-create"/>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GsProgressButton" id="button_bar">
+                            <property name="use-underline">True</property>
+                            <signal name="clicked" handler="gs_details_page_bar_button_cb" swapped="yes"/>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </child>
               </object>
             </property>
           </object>

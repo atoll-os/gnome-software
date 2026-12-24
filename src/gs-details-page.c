@@ -101,6 +101,7 @@ static void gs_details_page_refresh_addons (GsDetailsPage *self);
 static void gs_details_page_refresh_all (GsDetailsPage *self);
 static void gs_details_page_refresh_progress (GsDetailsPage *self);
 static void gs_details_page_refresh_buttons (GsDetailsPage *self);
+static void gs_details_page_refresh_action_bar (GsDetailsPage *self);
 static void gs_details_page_update_handle (GsDetailsPage *self);
 static void gs_details_page_update_needs (GsDetailsPage *self);
 static void gs_details_page_need_changed (GsDetailsPage *self);
@@ -227,6 +228,9 @@ struct _GsDetailsPage
 	GtkWidget		*histogram_row;
 	GtkWidget		*write_review_button_row;
 	GtkWidget		*scrolledwindow_details;
+	GtkWidget		*box_install_remove;
+	GtkWidget		*action_bar_revealer;
+	GsProgressButton	*button_bar;
 	GtkWidget		*stack_details;
 	GtkWidget		*box_with_source;
 	GtkWidget		*origin_popover;
@@ -682,7 +686,9 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 	if (gs_details_page_app_has_pending_action (self)) {
 		gtk_widget_set_visible (self->label_progress_percentage, FALSE);
 		gs_progress_button_set_progress (self->button_cancel, 0);
+		gs_progress_button_set_progress (self->button_bar, 0);
 		gs_progress_button_set_show_progress (self->button_cancel, TRUE);
+		gs_details_page_refresh_action_bar (self);
 		return;
 	}
 
@@ -712,6 +718,7 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 			gtk_widget_set_visible (self->label_progress_status, TRUE);
 			gtk_widget_set_visible (self->label_progress_percentage, FALSE);
 			gs_progress_button_set_progress (self->button_cancel, percentage);
+			gs_progress_button_set_progress (self->button_bar, percentage);
 			gs_progress_button_set_show_progress (self->button_cancel, TRUE);
 			break;
 		} else if (percentage <= 100) {
@@ -719,6 +726,7 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 			gtk_label_set_label (GTK_LABEL (self->label_progress_percentage), str);
 			gtk_widget_set_visible (self->label_progress_percentage, TRUE);
 			gs_progress_button_set_progress (self->button_cancel, percentage);
+			gs_progress_button_set_progress (self->button_bar, percentage);
 			gs_progress_button_set_show_progress (self->button_cancel, TRUE);
 			break;
 		}
@@ -727,8 +735,11 @@ gs_details_page_refresh_progress (GsDetailsPage *self)
 		gtk_widget_set_visible (self->label_progress_percentage, FALSE);
 		gs_progress_button_set_show_progress (self->button_cancel, FALSE);
 		gs_progress_button_set_progress (self->button_cancel, 0);
+		gs_progress_button_set_progress (self->button_bar, 0);
 		break;
 	}
+
+	gs_details_page_refresh_action_bar (self);
 }
 
 static gboolean
@@ -1385,6 +1396,70 @@ gs_details_page_refresh_alternates (GsDetailsPage *self)
 	gs_details_page_show_alternates (self, list);
 }
 
+/* The button of the header the action bar stands for: what the header offers
+ * first, or %NULL. Uninstalling is left to the header. */
+static GtkWidget *
+gs_details_page_get_main_button (GsDetailsPage *self)
+{
+	GtkWidget *buttons_in_order[] = {
+		GTK_WIDGET (self->button_cancel),
+		self->button_details_launch,
+		self->button_install,
+		self->button_update,
+	};
+
+	for (gsize i = 0; i < G_N_ELEMENTS (buttons_in_order); i++) {
+		if (gtk_widget_get_visible (buttons_in_order[i]))
+			return buttons_in_order[i];
+	}
+	return NULL;
+}
+
+/* The action bar does what the button of the header does, which is the only
+ * one to know how */
+static void
+gs_details_page_bar_button_cb (GsDetailsPage *self)
+{
+	GtkWidget *button = gs_details_page_get_main_button (self);
+
+	if (button != NULL && gtk_widget_get_sensitive (button))
+		g_signal_emit_by_name (button, "clicked");
+}
+
+/* Shows the main action of the header at the bottom of a narrow window while
+ * its button is scrolled away */
+static void
+gs_details_page_refresh_action_bar (GsDetailsPage *self)
+{
+	GtkWidget *button = gs_details_page_get_main_button (self);
+	graphene_rect_t bounds;
+	gboolean scrolled_away;
+
+	/* in the page rather than in the window, which is only up to date once
+	 * the page is moved by what was scrolled */
+	scrolled_away = gs_details_page_get_vscroll_position (self) > 0 &&
+			gtk_widget_compute_bounds (self->box_install_remove, self->box_details, &bounds) &&
+			bounds.origin.y + bounds.size.height <= gs_details_page_get_vscroll_position (self);
+
+	if (button != NULL) {
+		gboolean is_cancel = button == GTK_WIDGET (self->button_cancel);
+
+		gs_progress_button_set_label (self->button_bar,
+					      is_cancel ? gs_progress_button_get_label (self->button_cancel) :
+							  gtk_button_get_label (GTK_BUTTON (button)));
+		gtk_widget_set_sensitive (GTK_WIDGET (self->button_bar), gtk_widget_get_sensitive (button));
+		if (is_cancel)
+			gtk_widget_remove_css_class (GTK_WIDGET (self->button_bar), "suggested-action");
+		else
+			gtk_widget_add_css_class (GTK_WIDGET (self->button_bar), "suggested-action");
+		gs_progress_button_set_show_progress (self->button_bar,
+						      is_cancel && gtk_widget_has_css_class (button, "install-progress"));
+	}
+
+	gtk_revealer_set_reveal_child (GTK_REVEALER (self->action_bar_revealer),
+				       self->is_narrow && button != NULL && scrolled_away);
+}
+
 static void
 gs_details_page_refresh_buttons (GsDetailsPage *self)
 {
@@ -1556,6 +1631,8 @@ gs_details_page_refresh_buttons (GsDetailsPage *self)
 					gtk_widget_add_css_class (buttons_in_order[i], "suggested-action");
 		}
 	}
+
+	gs_details_page_refresh_action_bar (self);
 }
 
 static gboolean
@@ -3427,6 +3504,9 @@ gs_details_page_class_init (GsDetailsPageClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, histogram_row);
 	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, write_review_button_row);
 	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, scrolledwindow_details);
+	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, box_install_remove);
+	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, action_bar_revealer);
+	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, button_bar);
 	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, stack_details);
 	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, box_with_source);
 	gtk_widget_class_bind_template_child (widget_class, GsDetailsPage, origin_popover);
@@ -3443,6 +3523,7 @@ gs_details_page_class_init (GsDetailsPageClass *klass)
 	gtk_widget_class_bind_template_callback (widget_class, gs_details_page_link_row_activated_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_details_page_license_tile_get_involved_activated_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_details_page_translation_banner_clicked_cb);
+	gtk_widget_class_bind_template_callback (widget_class, gs_details_page_bar_button_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_details_page_star_pressed_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_details_page_app_install_button_cb);
 	gtk_widget_class_bind_template_callback (widget_class, gs_details_page_app_update_button_cb);
@@ -3494,6 +3575,7 @@ scrolledwindow_details_value_changed_cb (GtkAdjustment *adjustment,
 	gboolean title_visible = gs_details_page_should_show_title (self);
 	if ((!title_visible) != (!self->title_visible))
 		g_object_notify (G_OBJECT (self), "title");
+	gs_details_page_refresh_action_bar (self);
 }
 
 static void
@@ -3631,6 +3713,7 @@ gs_details_page_set_is_narrow (GsDetailsPage *self, gboolean is_narrow)
 		return;
 
 	self->is_narrow = is_narrow;
+	gs_details_page_refresh_action_bar (self);
 	g_object_notify_by_pspec (G_OBJECT (self), obj_props[PROP_IS_NARROW]);
 }
 
@@ -3843,6 +3926,19 @@ gs_details_page_describe_buttons_ui (GsDetailsPage *self,
 	gs_ui_trace_add_button (builder, GTK_WIDGET (self->button_cancel), "cancel");
 }
 
+/* The action bar at the bottom: whether it is shown, and the label of its
+ * button */
+static void
+gs_details_page_describe_action_bar_ui (GsDetailsPage *self,
+                                        JsonBuilder   *builder)
+{
+	json_builder_set_member_name (builder, "bar");
+	if (gtk_revealer_get_reveal_child (GTK_REVEALER (self->action_bar_revealer)))
+		json_builder_add_string_value (builder, gs_progress_button_get_label (self->button_bar));
+	else
+		json_builder_add_string_value (builder, "hidden");
+}
+
 static void
 gs_details_page_describe_label_ui (GtkWidget   *label,
                                    const gchar *member,
@@ -4025,6 +4121,7 @@ gs_details_page_describe_ui (GsDetailsPage *self,
 	json_builder_begin_array (builder);
 	gs_details_page_describe_buttons_ui (self, builder);
 	json_builder_end_array (builder);
+	gs_details_page_describe_action_bar_ui (self, builder);
 
 	json_builder_set_member_name (builder, "progress");
 	json_builder_begin_object (builder);
@@ -4061,6 +4158,10 @@ gs_details_page_click_ui (GsDetailsPage *self,
 		return gs_ui_trace_click (GTK_WIDGET (self->button_cancel));
 	if (g_strcmp0 (button, "open") == 0)
 		return gs_ui_trace_click (self->button_details_launch);
+	/* the button of the action bar, while it is shown */
+	if (g_strcmp0 (button, "bar") == 0)
+		return gtk_revealer_get_reveal_child (GTK_REVEALER (self->action_bar_revealer)) &&
+		       gs_ui_trace_click (GTK_WIDGET (self->button_bar));
 
 	/* screenshot, screenshot-previous, screenshot-next: the screenshot
 	 * shown in the carousel, which opens the viewer, and its buttons */
