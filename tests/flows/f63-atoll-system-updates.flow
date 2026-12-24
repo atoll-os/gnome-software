@@ -1,0 +1,61 @@
+# F63: Atoll's system updates, with the atoll-updates plugin, are one entry
+# beside the app updates. The refresh button looks for them too, Update All
+# installs them, and the restart they leave behind is offered then, not
+# before. atoll-updates has its own notifications, so the background check
+# notifies of nothing, not even of the security update in them, which F58
+# shows it does for others.
+
+mark load
+mode updates
+wait updates.stack=view
+wait jobs=0 10
+sleep 300
+
+mark offline
+fake network off
+sleep 1000
+fake network on
+wait jobs=0 10
+sleep 1500
+
+mark refresh
+click updates.refresh
+wait updates.stack=spinner
+wait updates.stack=view 15
+wait jobs=0
+sleep 500
+
+mark update
+click updates.update-all
+wait ops=1
+wait ops=0 20
+wait jobs=0
+sleep 1000
+quit
+
+[expect]
+# the sections are offline-firmware, offline, online, online-firmware
+sequence updates.sections.2.rows.0.app.id @offline ^org\.atoll\.SystemUpdate$
+sequence updates.sections.2.title @offline ^Updates$
+never updates.sections.1.visible=true @refresh
+sequence updates.sections.2.rows.0.state @update ^updatable-live installing( installed)?( -)?$
+eventually updates.sections.1.visible=true @update
+eventually updates.sections.1.rows.0.app.id=org.atoll.SystemRestart&updates.sections.1.update-label=_Restart @update
+count notification:updates-available == 0
+count notification:restart-required == 0
+count reboot == 0
+
+[settings]
+download-updates=false
+check-timestamp=int64 0
+
+[atoll-updates]
+state={"waiting": {"security": ["libssl3"], "atoll": [], "debian": []}, "checked": 1}
+looked={"waiting": {"security": ["libssl3"], "atoll": ["gnome-calendar"], "debian": []}, "checked": NOW}
+installed={"waiting": {"security": [], "atoll": [], "debian": []}, "checked": 1, "restart": "BOOT", "last": {"time": NOW, "result": "done", "count": 2}}
+
+[catalog]
+
+[app org.flows.First]
+name=First
+state=installed

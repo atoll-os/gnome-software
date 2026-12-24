@@ -111,6 +111,39 @@ setup_flatpak () {
 	export GNOME_SOFTWARE_PLUGINS_ALLOWLIST=appstream,flatpak,generic-updates,hardcoded-blocklist,os-release,provenance,provenance-license
 }
 
+# The value of <key> in the [atoll-updates] group of a flow file, with the
+# name of this boot for BOOT and the time for NOW
+atoll_key () {
+	sed -n '/^\[atoll-updates\]/,/^\[/p' "$1" | sed -n "s/^$2=//p" | head -1 |
+		sed "s/BOOT/$(cat /proc/sys/kernel/random/boot_id)/g; s/NOW/$(date +%s)/g"
+}
+
+# For a flow with an [atoll-updates] group beside its [catalog]: the plugin of
+# Atoll's system updates, with state= as the state file of atoll-updates, and
+# helpers which take a second to work and leave looked= and installed= in it.
+setup_atoll_updates () {
+	local flow=$1 dir=$2 helper
+	mkdir -p "$dir"
+	atoll_key "$flow" state >"$dir/state.json"
+	atoll_key "$flow" state | sed 's/}$/, "looking": "BOOT"}/' |
+		sed "s/BOOT/$(cat /proc/sys/kernel/random/boot_id)/" >"$dir/look.during"
+	atoll_key "$flow" state | sed 's/}$/, "installing": true}/' >"$dir/install.during"
+	sed -n '/^\[atoll-updates\]/,/^\[/p' "$flow" | sed -n 's/^looked=//p' >"$dir/look.after"
+	sed -n '/^\[atoll-updates\]/,/^\[/p' "$flow" | sed -n 's/^installed=//p' >"$dir/install.after"
+	for helper in look install; do
+		cat >"$dir/$helper" <<-EOF
+		#!/bin/sh
+		cd "$dir" || exit 1
+		( cp $helper.during new; mv new state.json; sleep 1
+		  sed "s/BOOT/\$(cat /proc/sys/kernel/random/boot_id)/g; s/NOW/\$(date +%s.%N)/g" $helper.after >new
+		  mv new state.json ) >/dev/null 2>&1 &
+		EOF
+		chmod +x "$dir/$helper"
+	done
+	export GS_TEST_ATOLL_UPDATES_DIR=$dir
+	GNOME_SOFTWARE_PLUGINS_ALLOWLIST=$GNOME_SOFTWARE_PLUGINS_ALLOWLIST,atoll-updates
+}
+
 # Inside the session of one flow: start the app with the flow's catalogue and
 # script, wait for it to quit, and keep its trace and stderr.
 run_one () {
@@ -149,6 +182,9 @@ run_one () {
 		GS_TEST_DUMMY_CATALOG_DIR=$(dirname "$(readlink -f "$flow")")
 		export GS_TEST_DUMMY_CATALOG_DIR
 		export GNOME_SOFTWARE_PLUGINS_ALLOWLIST=appstream,dummy-catalog,generic-updates,hardcoded-blocklist,os-release,provenance,provenance-license
+		if grep -q '^\[atoll-updates\]' "$flow"; then
+			setup_atoll_updates "$flow" "$tmp/atoll-updates"
+		fi
 	fi
 	export GS_UI_TRACE=$log/$name.jsonl GS_UI_SCRIPT=$flow
 	unset GS_TEST_DUMMY_ENABLE G_MESSAGES_DEBUG http_proxy https_proxy HTTP_PROXY HTTPS_PROXY

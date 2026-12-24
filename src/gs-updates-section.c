@@ -316,6 +316,16 @@ gs_updates_section_set_keys (GsUpdatesSection  *self,
 	gs_section_keys_set (self->section_keys, keys, n_keys, leaving);
 	_sync_rows (self);
 
+	/* the updates of a system which updates live are no app updates */
+	if (self->kind == GS_UPDATES_SECTION_KIND_ONLINE) {
+		gboolean has_system = FALSE;
+
+		for (guint i = 0; i < n_keys && !has_system; i++)
+			has_system = gs_app_get_special_kind (apps[i]) == GS_APP_SPECIAL_KIND_OS_UPDATE;
+		gtk_label_set_label (GTK_LABEL (self->title),
+				     has_system ? C_("Apps to be updated", "Updates") : _("App Updates"));
+	}
+
 	/* the buttons and the counter follow the apps, as when a state
 	 * changes; this also clears a Cancel whose apps all left */
 	gs_updates_section_sync_handles (self);
@@ -460,6 +470,23 @@ _set_button_stack_visible_child (GsUpdatesSection *self,
 	gtk_stack_set_visible_child_name (GTK_STACK (self->button_stack), child_name);
 }
 
+/* Whether everything in the section is installed already, by a plugin whose
+ * updates only want a restart after it */
+static gboolean
+_only_restart_is_left (GsUpdatesSection *self)
+{
+	guint n_keys;
+	GRefString **keys = _current_keys (self, &n_keys);
+
+	for (guint i = 0; i < n_keys; i++) {
+		GsApp *app = g_hash_table_lookup (self->apps, keys[i]);
+
+		if (g_strcmp0 (gs_app_get_metadata_item (app, "GnomeSoftware::only-restart"), "True") != 0)
+			return FALSE;
+	}
+	return n_keys > 0;
+}
+
 static void
 _update_buttons (GsUpdatesSection *self)
 {
@@ -487,9 +514,12 @@ _update_buttons (GsUpdatesSection *self)
 			_set_button_stack_visible_child (self, "download");
 
 		gtk_widget_set_visible (GTK_WIDGET (self->button_stack), TRUE);
-		/* TRANSLATORS: This is the button for installing all
-		 * offline updates */
-		gs_progress_button_set_label (GS_PROGRESS_BUTTON (self->button_update), _("_Restart & Update…"));
+		if (_only_restart_is_left (self))
+			gs_progress_button_set_label (GS_PROGRESS_BUTTON (self->button_update), _("_Restart"));
+		else
+			/* TRANSLATORS: This is the button for installing all
+			 * offline updates */
+			gs_progress_button_set_label (GS_PROGRESS_BUTTON (self->button_update), _("_Restart & Update…"));
 	} else if (self->kind == GS_UPDATES_SECTION_KIND_ONLINE) {
 		_set_button_stack_visible_child (self, "update");
 		gtk_widget_set_visible (GTK_WIDGET (self->button_stack), TRUE);
@@ -1214,6 +1244,10 @@ gs_updates_section_describe_ui (GsUpdatesSection *self,
 	json_builder_add_string_value (builder, kinds[self->kind]);
 	json_builder_set_member_name (builder, "visible");
 	json_builder_add_boolean_value (builder, gtk_widget_get_visible (GTK_WIDGET (self)));
+	json_builder_set_member_name (builder, "title");
+	json_builder_add_string_value (builder, gtk_label_get_label (GTK_LABEL (self->title)));
+	json_builder_set_member_name (builder, "update-label");
+	json_builder_add_string_value (builder, gs_progress_button_get_label (GS_PROGRESS_BUTTON (self->button_update)));
 	json_builder_set_member_name (builder, "button");
 	json_builder_add_string_value (builder, gs_updates_section_get_button_ui (self));
 	json_builder_set_member_name (builder, "progress");

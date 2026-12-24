@@ -6314,6 +6314,151 @@ msgstr "System"
 msgid "System component"
 msgstr "Systemkomponente"
 
+#. TRANSLATORS: why the system did not look for updates
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:313
+msgid "This network is metered. System updates are only looked for on a network without a data limit, such as Wi-Fi."
+msgstr "Dieses Netz ist getaktet. Nach Systemaktualisierungen wird nur in einem Netz ohne Datenlimit gesucht, etwa im WLAN."
+
+#. TRANSLATORS: why the system did not look for updates
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:316
+msgid "The battery is low. Connect the charger to look for system updates."
+msgstr "Der Akku ist schwach. Schließen Sie das Ladegerät an, um nach Systemaktualisierungen zu suchen."
+
+#. TRANSLATORS: why the system did not look for updates
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:319
+msgid "Another program is installing software. Look for system updates again after it."
+msgstr "Ein anderes Programm installiert gerade Software. Suchen Sie danach erneut nach Systemaktualisierungen."
+
+#. TRANSLATORS: why the system did not find all updates
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:322
+msgid "A source of system updates does not answer or failed its check. Its updates come with a later look."
+msgstr "Eine Quelle für Systemaktualisierungen antwortet nicht oder hat die Prüfung nicht bestanden. Ihre Aktualisierungen kommen mit einer späteren Suche."
+
+#. TRANSLATORS: why the system updates were not installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:335
+msgid "Not installed: the battery is low. Connect the charger, then update."
+msgstr "Nicht installiert: Der Akku ist schwach. Schließen Sie das Ladegerät an und aktualisieren Sie dann."
+
+#. TRANSLATORS: why the system updates were not installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:338
+msgid "Not installed because of a call. Update after it."
+msgstr "Wegen eines Anrufs nicht installiert. Aktualisieren Sie danach."
+
+#. TRANSLATORS: why the system updates were not installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:341
+msgid "Not installed: another program is installing software."
+msgstr "Nicht installiert: Ein anderes Programm installiert gerade Software."
+
+#. TRANSLATORS: why the system updates were not installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:344
+msgid "Not installed: free some storage, then update."
+msgstr "Nicht installiert: Geben Sie Speicherplatz frei und aktualisieren Sie dann."
+
+#. TRANSLATORS: why the system updates were not all installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:347
+msgid "The last update was interrupted. The rest is still waiting."
+msgstr "Die letzte Aktualisierung wurde unterbrochen. Der Rest wartet noch."
+
+#. TRANSLATORS: why the system updates were not all installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:350
+msgid "The last update did not finish. Nothing is left half done."
+msgstr "Die letzte Aktualisierung wurde nicht fertig. Nichts ist halb installiert."
+
+#. TRANSLATORS: why the system updates were not all installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:353
+msgid "Some packages are not set up completely. The next start tries again."
+msgstr "Einige Pakete sind nicht vollständig eingerichtet. Der nächste Start versucht es erneut."
+
+#. TRANSLATORS: a part of a list, as in "2 security updates, 3 from Atoll, 12 from Debian"
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:368
+#, c-format
+msgid "%u security update"
+msgid_plural "%u security updates"
+msgstr[0] "%u Sicherheitsaktualisierung"
+msgstr[1] "%u Sicherheitsaktualisierungen"
+
+#. TRANSLATORS: a part of a list, as in "2 security updates, 3 from Atoll, 12 from Debian"
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:372
+#, c-format
+msgid "%u from Atoll"
+msgid_plural "%u from Atoll"
+msgstr[0] "%u von Atoll"
+msgstr[1] "%u von Atoll"
+
+#. TRANSLATORS: a part of a list, as in "2 security updates, 3 from Atoll, 12 from Debian"
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:376
+#, c-format
+msgid "%u from Debian"
+msgid_plural "%u from Debian"
+msgstr[0] "%u von Debian"
+msgstr[1] "%u von Debian"
+
+#. TRANSLATORS: the system updates are being installed
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:395
+msgid "Being installed. The device stays on until this is done."
+msgstr "Wird installiert. Das Gerät bleibt an, bis das erledigt ist."
+
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:406
+#, c-format
+msgid "%u update waits for a network without a data limit, such as Wi-Fi"
+msgid_plural "%u updates wait for a network without a data limit, such as Wi-Fi"
+msgstr[0] "%u Aktualisierung wartet auf ein Netz ohne Datenlimit, etwa WLAN"
+msgstr[1] "%u Aktualisierungen warten auf ein Netz ohne Datenlimit, etwa WLAN"
+
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:410
+#, c-format
+msgid "%u update waits for the charger"
+msgid_plural "%u updates wait for the charger"
+msgstr[0] "%u Aktualisierung wartet auf das Ladegerät"
+msgstr[1] "%u Aktualisierungen warten auf das Ladegerät"
+
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:413
+#, c-format
+msgid "%u update is not downloaded yet"
+msgid_plural "%u updates are not downloaded yet"
+msgstr[0] "%u Aktualisierung ist noch nicht heruntergeladen"
+msgstr[1] "%u Aktualisierungen sind noch nicht heruntergeladen"
+
+#. TRANSLATORS: a date and a time, see the manual of strftime
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:450
+msgid "%x, %R"
+msgstr "%x, %R"
+
+#. TRANSLATORS: above a list of package names
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:458
+msgid "Not downloaded yet:"
+msgstr "Noch nicht heruntergeladen:"
+
+#. TRANSLATORS: above a list of package names
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:461
+msgid "Held back, because they do not fit the other packages yet. They come by themselves later:"
+msgstr "Zurückgehalten, weil sie noch nicht zu den übrigen Paketen passen. Sie kommen später von selbst:"
+
+#. TRANSLATORS: above a list of package names
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:465
+msgid "Without their security fix for now:"
+msgstr "Vorerst ohne ihre Sicherheitskorrektur:"
+
+#. TRANSLATORS: the name of an entry in the list of updates
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:550
+msgid "System Restart"
+msgstr "Systemneustart"
+
+#. TRANSLATORS: system updates were installed, and running programs still use the old versions
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:552
+msgid "System updates are installed. Restart to use the new versions."
+msgstr "Systemaktualisierungen sind installiert. Starten Sie neu, um die neuen Versionen zu verwenden."
+
+#. TRANSLATORS: the program which looks for system updates did not start
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:707
+msgid "The system’s update service does not answer."
+msgstr "Der Aktualisierungsdienst des Systems antwortet nicht."
+
+#. TRANSLATORS: polkit refused, for example because Software runs in a remote session
+#: plugins/atoll-updates/gs-plugin-atoll-updates.c:738
+msgid "Only a person using the device itself can look for system updates and install them."
+msgstr "Nur wer das Gerät selbst bedient, kann nach Systemaktualisierungen suchen und sie installieren."
+
 #: plugins/systemd-sysupdate/gs-plugin-systemd-sysupdate.c:999
 #, c-format
 msgid "Removing sysupdate job '%s' failed with status %i"

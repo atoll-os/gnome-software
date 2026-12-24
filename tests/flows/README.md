@@ -279,6 +279,12 @@ build with the UI trace. `remote_without_summary=<name>` adds a second
 remote, a copy of the repository without its summary, whose metadata
 flatpak can never download.
 
+Atoll's system updates (`[atoll-updates]`, beside `[catalog]`): the plugin
+`atoll-updates` runs against a state file of its own instead of the
+system's. `state=` is that file's JSON, on one line; `looked=` and
+`installed=` are what it becomes a second after a look or an installation
+was started. `BOOT` stands for the ID of this boot, `NOW` for the time.
+
 The flows
 ---------
 
@@ -397,6 +403,7 @@ fails the run). On the base, each fails as follows:
 | F26b | @op: 6 list jobs, 10 refines, 19 jobs in all (real Flatpak) | 5.9, which must not merge before it passes |
 | F27 | the app stays available on its page after its repository is disabled | 6.1 to 6.3 |
 | F28 | the extras page's rows made again by the reload after the install | 5.10 |
+| F63 Atoll's system updates | the refresh button not looking for them, the restart offered before the installation or as "Restart & Update", a second notification beside the one of atoll-updates |
 
 After 5.9 no page reloads, and only what is shown is loaded again. The
 Installed and Updates pages watch their lists in the background for the

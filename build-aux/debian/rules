@@ -25,6 +25,7 @@ endif
 override_dh_auto_configure:
 	dh_auto_configure -- \
 		-Dapt=true \
+		-Datoll_updates=true \
 		-Ddefault_featured_apps=true \
 		-Dfwupd=$(if $(filter %-fwupd,$(shell dh_listpackages)),true,false) \
 		-Dflatpak=$(if $(filter %-flatpak,$(shell dh_listpackages)),true,false) \
