@@ -20,7 +20,10 @@ Every commit is written to go upstream; offering one there is done by hand, not 
 | details-page: Keep the main action in reach | Atoll | to be offered upstream |
 | shell: Make the search a tab in a narrow window | Atoll | to be offered upstream |
 | details-page: A lower translation banner on a phone | Atoll | to be offered upstream |
+| repo-row: Show the whole text of a repository | Atoll | to be offered upstream |
+| update-details: Open system updates at the top | Atoll | to be offered upstream |
+| shell: The main menu as a sheet on a phone | Atoll | Atoll only for now: needs [Priel](https://github.com/atoll-os/priel), `-Dpriel=disabled` builds without it |
+| updates: Pull down to look for updates | Atoll | as above |
+| debian: Build with Priel | Atoll | Atoll only |
 
-What the last six change on a phone, and what was left out, is in [docs/atoll-mobile.md](docs/atoll-mobile.md).
-
-Planned: Priel's pull to refresh on the Updates page and its menu sheet.
+What the commits after the system updates change on a phone, and what was left out, is in [docs/atoll-mobile.md](docs/atoll-mobile.md).
