@@ -1743,6 +1743,14 @@ gs_updates_page_click_ui (GsUpdatesPage *self,
 		}
 		return FALSE;
 	}
+	if (g_strcmp0 (button, "details") == 0) {
+		for (guint i = 0; i < GS_UPDATES_SECTION_KIND_LAST; i++) {
+			if (self->sections[i] != NULL &&
+			    gs_updates_section_click_details_ui (self->sections[i]))
+				return TRUE;
+		}
+		return FALSE;
+	}
 	if (g_strcmp0 (button, "update-all") != 0 &&
 	    g_strcmp0 (button, "cancel") != 0)
 		return FALSE;

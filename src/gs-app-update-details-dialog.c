@@ -62,6 +62,9 @@ gs_app_update_details_dialog_show_update_details (GsAppUpdateDetailsDialog *dial
 		gs_os_update_page_set_app (GS_OS_UPDATE_PAGE (page), app);
 		g_signal_connect (page, "app-activated",
 				  G_CALLBACK (app_activated_cb), dialog);
+		/* without this the first row gets the focus, and the page
+		 * opens scrolled down past what the update says about itself */
+		adw_dialog_set_focus (ADW_DIALOG (dialog), page);
 	} else {
 		page = gs_app_details_page_new (dialog->plugin_loader);
 		gs_app_details_page_set_app (GS_APP_DETAILS_PAGE (page), app);
