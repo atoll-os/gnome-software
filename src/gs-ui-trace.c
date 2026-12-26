@@ -1375,11 +1375,13 @@ toplevel_state_notify_cb (GObject    *object,
 /* "window minimize" or "window present": hides the window from the flow,
  * as the user does by switching to another app, and shows it again. The
  * flow's waits are checked on the frame clock, which stops while the window
- * is hidden: use sleep meanwhile. */
+ * is hidden: use sleep meanwhile. "window 900x780" gives it another size, as
+ * a phone does which is turned. */
 static StepResult
 step_window (const gchar *arg)
 {
 	GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (trace->shell));
+	gint width, height;
 
 	if (surface != NULL && GDK_IS_TOPLEVEL (surface) &&
 	    g_object_get_data (G_OBJECT (surface), "gs-ui-trace-state") == NULL) {
@@ -1392,6 +1394,8 @@ step_window (const gchar *arg)
 		gtk_window_minimize (GTK_WINDOW (trace->shell));
 	else if (g_strcmp0 (arg, "present") == 0)
 		gtk_window_present (GTK_WINDOW (trace->shell));
+	else if (arg != NULL && sscanf (arg, "%dx%d", &width, &height) == 2)
+		gtk_window_set_default_size (GTK_WINDOW (trace->shell), width, height);
 	else
 		return STEP_FAILED;
 	return STEP_DONE;
