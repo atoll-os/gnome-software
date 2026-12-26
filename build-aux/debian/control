@@ -22,7 +22,7 @@ Build-Depends:
  libostree-dev [linux-any],
  libpackagekit-glib2-dev,
  libpolkit-gobject-1-dev,
- libpriel-0-dev (>= 0.0.7),
+ libpriel-0-dev (>= 0.0.9),
  libsnapd-glib-dev (>= 1.64) [linux-any],
  libsoup-3.0-dev,
  libsysprof-capture-4-dev [linux-any],

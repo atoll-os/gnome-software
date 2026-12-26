@@ -1,0 +1,22 @@
+# F77: in a window as narrow as a phone's, the German titles of the tabs are not cut with large text either:
+# "Aktualisierungen" is "Updates" there. Needs the locale de_DE.UTF-8.
+mark open
+wait mode=overview
+sleep 500
+quit
+
+[expect]
+eventually tabs~Installiert @open
+eventually tabs~Updates @open
+never tabs-cut~e @open
+
+[window]
+size=360x780
+text_scale=1.5
+locale=de_DE.UTF-8
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=updatable

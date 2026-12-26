@@ -5027,6 +5027,14 @@ msgctxt "Header bar button for list of apps to be updated"
 msgid "_Updates"
 msgstr "A_ktualisierungen"
 
+#. Translators: The tab of the page with the available updates, at the bottom of the
+#. * window of a phone. It has room for about ten letters. If the usual word is longer
+#. * than that, use a shorter one here.
+#: src/gs-shell.c:3288
+msgctxt "Tab at the bottom of a phone"
+msgid "Updates"
+msgstr "Updates"
+
 #: src/gs-shell.ui:287 src/gs-shell.ui:357
 msgid "Go back"
 msgstr "Zurück gehen"

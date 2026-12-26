@@ -70,7 +70,8 @@ flatpak_key () {
 }
 
 # The value of <key> in the [window] group of a flow file: size=360x780, that
-# of the window, and text_scale=1.5, how large its text is
+# of the window, text_scale=1.5, how large its text is, and locale=de_DE.UTF-8,
+# its language, which the system needs to have
 window_key () {
 	sed -n '/^\[window\]/,/^\[/p' "$1" | sed -n "s/^$2=//p" | head -1
 }
@@ -183,6 +184,12 @@ run_one () {
 		mkdir -p "$XDG_CONFIG_HOME/gtk-4.0"
 		printf '[Settings]\ngtk-xft-dpi=%s\n' "$(awk "BEGIN { print int(96 * 1024 * $text_scale) }")" \
 			>"$XDG_CONFIG_HOME/gtk-4.0/settings.ini"
+	fi
+	if [ -n "$(window_key "$flow" locale)" ]; then
+		# only the texts: the trace has numbers
+		unset LC_ALL
+		LANG=C.UTF-8 LC_MESSAGES=$(window_key "$flow" locale)
+		export LANG LC_MESSAGES
 	fi
 	export GSETTINGS_BACKEND=keyfile
 
