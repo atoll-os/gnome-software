@@ -13,7 +13,7 @@
 # list job, 3 refines, 4 jobs in all.
 
 mode installed
-wait installed.stack=view 20
+wait installed.stack=empty 20
 mode updates
 wait updates.stack=uptodate 20
 search chiron
