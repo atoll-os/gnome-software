@@ -44,7 +44,7 @@ screenshot is only put into a landscape frame in a window of 636 px or more.
 
 Priel is optional: `-Dpriel=disabled` builds without it, and then the menu is a popover and the button looks for updates.
 
-The flows `f64` to `f77` in `tests/flows` check this in a window of a phone's size.
+The flows `f64` to `f78` in `tests/flows` check this in a window of a phone's size.
 
 ## Already there
 

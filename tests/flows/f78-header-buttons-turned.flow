@@ -1,0 +1,27 @@
+# F78: a phone is turned on its side and back: the buttons in the header bar are
+# 44 pixels high for a finger, as everywhere else in the wide window, and
+# 44 pixels again. Needs a build with Priel.
+mark open
+wait mode=overview
+sleep 500
+mark wide
+window 900x780
+sleep 500
+mark back
+window 360x780
+sleep 500
+quit
+
+[expect]
+eventually menu-target=44 @open
+eventually menu-target=34 @wide
+eventually menu-target=44 @back
+
+[window]
+size=360x780
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=updatable

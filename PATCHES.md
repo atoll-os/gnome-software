@@ -25,6 +25,7 @@ Every commit is written to go upstream; offering one there is done by hand, not 
 | shell: The main menu as a sheet on a phone | Atoll | Atoll only for now: needs [Priel](https://github.com/atoll-os/priel), `-Dpriel=disabled` builds without it |
 | updates: Pull down to look for updates | Atoll | as above |
 | shell: Header buttons for a finger | Atoll | Atoll only: needs Priel 0.0.9 |
+| shell: Header buttons for a finger after a turn | Atoll | as above; can be squashed into it |
 | shell: No shortcuts in the phone's menu | Atoll | as above |
 | shell: A shorter title for a phone's tab | Atoll | to be offered upstream |
 | debian: Build with Priel | Atoll | Atoll only |

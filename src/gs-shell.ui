@@ -115,12 +115,6 @@
       </object>
     </child>
     <child>
-      <object class="AdwBreakpoint">
-        <condition>min-width: 600sp</condition>
-        <setter object="overlay_viewer" property="css-classes">wide</setter>
-      </object>
-    </child>
-    <child>
       <!-- Priel's: the buttons in the header bars are 44 px for a finger; the
            last breakpoint takes it away. The updates page has a widget of
            Priel, which loads the style. -->
@@ -436,6 +430,14 @@
             </child>
           </object>
         </child>
+      </object>
+    </child>
+    <child>
+      <!-- has to be below overlay_viewer: above it, it would remember a widget
+           without classes, and give none back when the window is narrow again -->
+      <object class="AdwBreakpoint">
+        <condition>min-width: 600sp</condition>
+        <setter object="overlay_viewer" property="css-classes">wide</setter>
       </object>
     </child>
   </template>

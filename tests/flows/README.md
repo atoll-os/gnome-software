@@ -130,6 +130,7 @@ Steps:
 | `focus <page>` | move the focus into the list of the visible page, as Tab does (`category`: the first tile of the grid) |
 | `remote <arguments>` | run a second `gnome-software <arguments>`, in the directory of the flow file, as another program does: `remote --local-filename=FILE` opens a file, `remote appstream://ID` a link |
 | `checkpoint [pages…]` | record every page, for invariant I3 |
+| `window minimize\|present\|<width>x<height>` | hide the window, as switching to another app does (use `sleep` meanwhile), show it again, or give it another size, as turning a phone does |
 | `quit` | end the flow |
 
 A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
