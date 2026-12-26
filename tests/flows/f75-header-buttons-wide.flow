@@ -1,0 +1,19 @@
+# F75: in a wide window, which is for a mouse, the buttons in the header bar are
+# as everywhere else.
+mark open
+wait mode=overview
+sleep 500
+quit
+
+[expect]
+eventually menu-target=34 @open
+never menu-target=44 @open
+
+[window]
+size=1000x780
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=updatable

@@ -3431,6 +3431,34 @@ gs_shell_describe_page_ui (GsShell     *self,
 	}
 }
 
+/* How high the widget is for a finger, which can be more than it looks */
+static gint
+get_target_height (GtkWidget *window,
+                   GtkWidget *widget)
+{
+	graphene_point_t middle;
+	gint height = 0;
+
+	if (!gtk_widget_get_mapped (widget) ||
+	    !gtk_widget_compute_point (widget, window,
+				       &GRAPHENE_POINT_INIT (gtk_widget_get_width (widget) / 2.0f,
+							     gtk_widget_get_height (widget) / 2.0f),
+				       &middle))
+		return 0;
+
+	for (gint side = -1; side <= 1; side += 2) {
+		for (gint y = 0; y < 100; y++) {
+			GtkWidget *hit = gtk_widget_pick (window, middle.x, middle.y + side * (y + 0.5), GTK_PICK_DEFAULT);
+
+			if (hit == NULL || (hit != widget && !gtk_widget_is_ancestor (hit, widget)))
+				break;
+			height++;
+		}
+	}
+
+	return height;
+}
+
 static void
 add_ellipsized_labels (JsonBuilder *builder,
                        GtkWidget   *widget)
@@ -3492,6 +3520,8 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_add_string_value (builder,
 				       !gtk_menu_button_get_active (self->menu_button) ? "closed" :
 				       gtk_menu_button_get_popover (self->menu_button) != NULL ? "popover" : "sheet");
+	json_builder_set_member_name (builder, "menu-target");
+	json_builder_add_int_value (builder, get_target_height (GTK_WIDGET (self), GTK_WIDGET (self->menu_button)));
 	/* whether what is typed goes into the search entry */
 	json_builder_set_member_name (builder, "search_focus");
 	json_builder_add_boolean_value (builder, gtk_widget_is_visible (self->entry_search) &&

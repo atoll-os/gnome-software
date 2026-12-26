@@ -1,0 +1,19 @@
+# F74: in a window as narrow as a phone's, the buttons in the header bar are
+# 44 pixels high for a finger. Needs a build with Priel.
+mark open
+wait mode=overview
+sleep 500
+quit
+
+[expect]
+eventually menu-target=44 @open
+never menu-target=34 @open
+
+[window]
+size=360x780
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=updatable

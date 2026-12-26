@@ -115,7 +115,19 @@
       </object>
     </child>
     <child>
+      <object class="AdwBreakpoint">
+        <condition>min-width: 600sp</condition>
+        <setter object="overlay_viewer" property="css-classes">wide</setter>
+      </object>
+    </child>
+    <child>
+      <!-- Priel's: the buttons in the header bars are 44 px for a finger; the
+           last breakpoint takes it away. The updates page has a widget of
+           Priel, which loads the style. -->
       <object class="GtkOverlay" id="overlay_viewer">
+        <style>
+          <class name="priel-touch"/>
+        </style>
         <child>
           <object class="AdwViewStack" id="stack_loading">
             <property name="width-request">318</property>
