@@ -111,6 +111,8 @@ struct _GsShell
 	GtkWidget		*updates_paused_banner;
 	GtkMenuButton		*menu_button;
 	AdwViewSwitcherBar	*sidebar_switcher;
+	AdwViewStackPage	*updates_stack_page;
+	gchar			*updates_title;  /* (owned) */
 	GtkWidget		*search_button;
 	GtkWidget		*entry_search;
 	GtkWidget		*search_bar;
@@ -2980,6 +2982,8 @@ gs_shell_dispose (GObject *object)
 	}
 #endif  /* HAVE_MOGWAI */
 
+	g_clear_pointer (&shell->updates_title, g_free);
+
 	G_OBJECT_CLASS (gs_shell_parent_class)->dispose (object);
 }
 
@@ -3167,6 +3171,7 @@ gs_shell_class_init (GsShellClass *klass)
 	gtk_widget_class_bind_template_child (widget_class, GsShell, updates_paused_banner);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, menu_button);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, sidebar_switcher);
+	gtk_widget_class_bind_template_child (widget_class, GsShell, updates_stack_page);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, search_button);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, entry_search);
 	gtk_widget_class_bind_template_child (widget_class, GsShell, search_bar);
@@ -3259,7 +3264,7 @@ menu_button_create_sheet_cb (GtkMenuButton *button,
 }
 
 static void
-sidebar_switcher_notify_reveal_cb (GsShell *shell)
+sidebar_switcher_notify_reveal_menu_cb (GsShell *shell)
 {
 	if (adw_view_switcher_bar_get_reveal (shell->sidebar_switcher)) {
 		gtk_menu_button_set_menu_model (shell->menu_button, NULL);
@@ -3270,6 +3275,23 @@ sidebar_switcher_notify_reveal_cb (GsShell *shell)
 	}
 }
 #endif  /* HAVE_PRIEL */
+
+/* A tab is a quarter of the width of a phone, which not every language's title
+ * of the page fits into. */
+static void
+sidebar_switcher_notify_reveal_cb (GsShell *shell)
+{
+	/* Translators: The tab of the page with the available updates, at the bottom of the
+	 * window of a phone. It has room for about ten letters. If the usual word is longer
+	 * than that, use a shorter one here. */
+	const gchar *msgid = NC_("Tab at the bottom of a phone", "Updates");
+	const gchar *title = g_dpgettext2 (NULL, "Tab at the bottom of a phone", msgid);
+
+	/* without a translation, the usual title, which has one in more languages */
+	if (!adw_view_switcher_bar_get_reveal (shell->sidebar_switcher) || title == msgid)
+		title = shell->updates_title;
+	adw_view_stack_page_set_title (shell->updates_stack_page, title);
+}
 
 static void
 gs_shell_init (GsShell *shell)
@@ -3295,10 +3317,15 @@ gs_shell_init (GsShell *shell)
 
 	shell->back_entry_stack = g_queue_new ();
 
-#ifdef HAVE_PRIEL
+	shell->updates_title = g_strdup (adw_view_stack_page_get_title (shell->updates_stack_page));
 	g_signal_connect_object (shell->sidebar_switcher, "notify::reveal",
 				 G_CALLBACK (sidebar_switcher_notify_reveal_cb), shell, G_CONNECT_SWAPPED);
 	sidebar_switcher_notify_reveal_cb (shell);
+
+#ifdef HAVE_PRIEL
+	g_signal_connect_object (shell->sidebar_switcher, "notify::reveal",
+				 G_CALLBACK (sidebar_switcher_notify_reveal_menu_cb), shell, G_CONNECT_SWAPPED);
+	sidebar_switcher_notify_reveal_menu_cb (shell);
 #endif
 
 	g_signal_connect_swapped (shell, "notify::maximized",
@@ -3577,6 +3604,25 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_end_array (builder);
 	json_builder_set_member_name (builder, "menu-target");
 	json_builder_add_int_value (builder, get_target_height (GTK_WIDGET (self), GTK_WIDGET (self->menu_button)));
+	/* the tabs at the bottom, and those whose label ends in an ellipsis */
+	json_builder_set_member_name (builder, "tabs");
+	json_builder_begin_array (builder);
+	if (adw_view_switcher_bar_get_reveal (self->sidebar_switcher)) {
+		g_autoptr(GtkSelectionModel) pages = adw_view_stack_get_pages (adw_view_switcher_bar_get_stack (self->sidebar_switcher));
+
+		for (guint i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (pages)); i++) {
+			g_autoptr(AdwViewStackPage) page = g_list_model_get_item (G_LIST_MODEL (pages), i);
+			const gchar *title = adw_view_stack_page_get_title (page);
+
+			if (title != NULL && adw_view_stack_page_get_visible (page))
+				json_builder_add_string_value (builder, title);
+		}
+	}
+	json_builder_end_array (builder);
+	json_builder_set_member_name (builder, "tabs-cut");
+	json_builder_begin_array (builder);
+	add_ellipsized_labels (builder, GTK_WIDGET (self->sidebar_switcher));
+	json_builder_end_array (builder);
 	/* whether what is typed goes into the search entry */
 	json_builder_set_member_name (builder, "search_focus");
 	json_builder_add_boolean_value (builder, gtk_widget_is_visible (self->entry_search) &&

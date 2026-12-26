@@ -92,7 +92,8 @@ Lines starting with `#` are comments. An optional `[settings]` group before
 `[catalog]` sets keys of `org.gnome.software` for the flow, in the GVariant
 text format, such as `packaging-format-preference=['flatpak:fedora']`. An
 optional `[window]` group sets the size of the window, `size=360x780` for that
-of a phone, and how large the text is, `text_scale=1.5`.
+of a phone, how large the text is, `text_scale=1.5`, and the language,
+`locale=de_DE.UTF-8`, which the system needs to have.
 
 Steps:
 
@@ -136,7 +137,8 @@ A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
 where the path names a member of the frame (`mode`, `updates_badge` (the
 number on the Updates tab), `fits` (the page is no wider than the window),
 `menu-items` (the entries of the open main menu), `menu-target` (how many
-pixels high its button is for a finger),
+pixels high its button is for a finger), `tabs` (the titles of the tabs at the
+bottom of a narrow window), `tabs-cut` (those which end in an ellipsis),
 `search_focus` (typing goes into the search entry), `details.buttons`,
 `details.app.state`, `details.source` (`<origin>:<scope>` of the app
 shown), `details.bar` (the label of the button of the action bar, or

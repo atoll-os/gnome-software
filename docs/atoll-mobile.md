@@ -33,6 +33,7 @@ area around the screenshots is 32 px lower there, the screenshots are as large a
 | Titles break into several lines instead of widening the page | - |
 | The main menu is a sheet at the bottom (Priel's `PrielMenuSheet`), without "Keyboard Shortcuts" | the shortcuts of its entries |
 | The buttons in the header bars are 44 px for a finger in a window narrower than 600 sp (Priel's `priel-touch`) | - |
+| The tab of the updates can have a shorter title than the page: "Updates" in German | the longer title, in a wide window |
 | Updates can be pulled down to look for new ones (`PrielRefreshView`), whenever the button can be used | the button |
 
 Everywhere, not only on a phone: the details of the system updates open at their beginning, and a repository says in full
@@ -43,7 +44,7 @@ screenshot is only put into a landscape frame in a window of 636 px or more.
 
 Priel is optional: `-Dpriel=disabled` builds without it, and then the menu is a popover and the button looks for updates.
 
-The flows `f64` to `f75` in `tests/flows` check this in a window of a phone's size.
+The flows `f64` to `f77` in `tests/flows` check this in a window of a phone's size.
 
 ## Already there
 
@@ -61,9 +62,8 @@ Uninstalling asks first and says that the data stays.
 
 ## Known limits
 
-- With four tabs, the German "Aktualisierungen" is shortened to "Aktualisier…" on 360 px. The label needs 92 px and its
-  padding 6; a quarter of the bar is at most 88 px, even without the margins at its sides. The German translation has no
-  shorter word for it, and a smaller font would be worse for everyone.
+- A tab at the bottom has at most 88 px on 360 px, about ten letters. A language whose word for "Updates" is longer needs
+  a short one of its own in its translation; without it the usual word is there and may end in "…". German has one.
 - The buttons in the header bars of dialogs are as small as everywhere; `priel-touch` is on the window's own bars.
 - At 150 % text a description in a tile ends after three lines with "…"; tapping the tile shows all of it.
 - Held sideways a phone is 780 px wide and also gets the bar at the bottom.

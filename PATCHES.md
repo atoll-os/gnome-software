@@ -26,6 +26,7 @@ Every commit is written to go upstream; offering one there is done by hand, not 
 | updates: Pull down to look for updates | Atoll | as above |
 | shell: Header buttons for a finger | Atoll | Atoll only: needs Priel 0.0.9 |
 | shell: No shortcuts in the phone's menu | Atoll | as above |
+| shell: A shorter title for a phone's tab | Atoll | to be offered upstream |
 | debian: Build with Priel | Atoll | Atoll only |
 
 What the commits after the system updates change on a phone, and what was left out, is in [docs/atoll-mobile.md](docs/atoll-mobile.md).
