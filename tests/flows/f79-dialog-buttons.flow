@@ -1,0 +1,29 @@
+# F79: in a window as narrow as a phone's, the buttons in the header bar of a
+# dialog are 44 pixels high for a finger, also when the phone is turned while
+# it is open. Needs a build with Priel.
+mark open
+wait mode=overview
+action sources
+wait dialog=true
+sleep 1000
+mark wide
+window 900x780
+sleep 700
+mark back
+window 360x780
+sleep 700
+quit
+
+[expect]
+eventually dialog-target=44 @open
+eventually dialog-target=34 @wide
+eventually dialog-target=44 @back
+
+[window]
+size=360x780
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=updatable
