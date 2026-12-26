@@ -3152,6 +3152,15 @@ msgstr "Web-Anwendungen"
 msgid "System Apps"
 msgstr "Systemanwendungen"
 
+#. Translators: the page with the installed apps has none to show
+#: src/gs-installed-page.ui:159
+msgid "No Installed Apps"
+msgstr "Keine installierten Anwendungen"
+
+#: src/gs-installed-page.ui:160
+msgid "Apps you install will appear here."
+msgstr "Hier erscheinen Anwendungen, die Sie installieren."
+
 #. TRANSLATORS: this is the subtitle of the installed updates dialog window.
 #. %s will be replaced by the date when the updates were installed.
 #. The date format is defined by the locale's preferred date representation

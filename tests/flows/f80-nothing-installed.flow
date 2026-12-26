@@ -1,0 +1,35 @@
+# F80: with nothing installed, the Installed page says so instead of being
+# blank: from the moment the last row is gone, until there is an app again.
+mark open
+mode installed
+wait installed.stack=view
+sleep 500
+mark gone
+fake uninstalled org.flows.App
+fake reload
+wait installed.stack=empty
+sleep 500
+mark back
+fake reinstalled org.flows.App
+fake reload
+wait installed.stack=view
+mark again
+sleep 500
+quit
+
+[expect]
+never installed.stack=empty @open
+eventually installed.stack=empty @gone
+never installed.stack=empty @again
+eventually fits=true @gone
+
+[window]
+size=360x780
+text_scale=1.5
+locale=de_DE.UTF-8
+
+[catalog]
+
+[app org.flows.App]
+name=App
+state=installed

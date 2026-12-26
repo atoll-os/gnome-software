@@ -151,6 +151,32 @@
           </object>
         </child>
 
+        <child>
+          <object class="GtkStackPage">
+            <property name="name">empty</property>
+            <property name="child">
+              <object class="AdwStatusPage">
+                <property name="icon-name">software-installed-symbolic</property>
+                <property name="title" translatable="yes" comments="Translators: the page with the installed apps has none to show">No Installed Apps</property>
+                <property name="description" translatable="yes">Apps you install will appear here.</property>
+                <property name="child">
+                  <object class="GtkButton">
+                    <property name="label" translatable="yes" comments="Translators: A label for a button to show all available software.">_Explore</property>
+                    <property name="use-underline">True</property>
+                    <property name="halign">center</property>
+                    <property name="action-name">app.set-mode</property>
+                    <property name="action-target">'overview'</property>
+                    <style>
+                      <class name="pill"/>
+                      <class name="suggested-action"/>
+                    </style>
+                  </object>
+                </property>
+              </object>
+            </property>
+          </object>
+        </child>
+
       </object>
     </child>
   </template>

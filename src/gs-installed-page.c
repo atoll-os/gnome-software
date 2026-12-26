@@ -448,12 +448,6 @@ gs_installed_page_refresh (GsInstalledPage *self)
 		GS_UI_TRACE_EVENT ("load-start", "installed");
 	self->result_loading = is_loading;
 
-	/* a spinner only until the first load returned (9.5) */
-	if (status == GS_RESULT_STATUS_LOADING)
-		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "spinner");
-	else
-		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "view");
-
 	for (guint i = 0; result != NULL && i < result->keys->len; i++)
 		g_hash_table_add (wanted, g_ptr_array_index (result->keys, i));
 	/* apps being installed or removed are shown, installed or not */
@@ -498,6 +492,15 @@ gs_installed_page_refresh (GsInstalledPage *self)
 
 		g_ptr_array_add (sections[entry->section], entry->key);
 	}
+
+	/* a spinner only until the first load returned (9.5); a load which
+	 * failed says nothing about what is installed */
+	if (status == GS_RESULT_STATUS_LOADING)
+		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "spinner");
+	else if (n_shown == 0 && result != NULL && status != GS_RESULT_STATUS_FAILED)
+		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "empty");
+	else
+		gtk_stack_set_visible_child_name (GTK_STACK (self->stack_install), "view");
 
 	/* keys leave their old sections before they enter new ones, so a
 	 * moved row is free to be put into its new list box */

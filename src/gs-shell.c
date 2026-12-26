@@ -93,6 +93,7 @@ struct _GsShell
 	AdwLeaflet		*details_leaflet;
 	AdwViewStack		*stack_loading;
 	GtkOverlay		*overlay_viewer;
+	GListModel		*dialogs;  /* (owned): those which are open */
 	GtkWidget		*screenshot_viewer;  /* (nullable) (unowned), in overlay_viewer */
 	AdwViewStack		*stack_main;
 	AdwViewStack		*stack_sub;
@@ -2931,6 +2932,11 @@ gs_shell_dispose (GObject *object)
 	if (shell->plugin_loader != NULL)
 		gs_store_set_scheduler (gs_plugin_loader_get_store (shell->plugin_loader), NULL, NULL, NULL);
 
+	/* the open dialogs go with the window */
+	if (shell->dialogs != NULL)
+		g_signal_handlers_disconnect_by_data (shell->dialogs, shell);
+	g_clear_object (&shell->dialogs);
+
 	if (shell->installed_updates_dialog != NULL)
 		adw_dialog_force_close (ADW_DIALOG (shell->installed_updates_dialog));
 	if (shell->repos_dialog != NULL)
@@ -3293,6 +3299,24 @@ sidebar_switcher_notify_reveal_cb (GsShell *shell)
 	adw_view_stack_page_set_title (shell->updates_stack_page, title);
 }
 
+/* Priel's class "priel-touch" makes the buttons in the header bars larger for
+ * a finger. The dialogs are not inside of the widget which has it while the
+ * window is narrow, so each of them gets it, or loses it, from here. */
+static void
+update_dialogs_touch (GsShell *shell)
+{
+	gboolean touch = gtk_widget_has_css_class (GTK_WIDGET (shell->overlay_viewer), "priel-touch");
+
+	for (guint i = 0; i < g_list_model_get_n_items (shell->dialogs); i++) {
+		g_autoptr(GtkWidget) dialog = g_list_model_get_item (shell->dialogs, i);
+
+		if (touch)
+			gtk_widget_add_css_class (dialog, "priel-touch");
+		else
+			gtk_widget_remove_css_class (dialog, "priel-touch");
+	}
+}
+
 static void
 gs_shell_init (GsShell *shell)
 {
@@ -3327,6 +3351,12 @@ gs_shell_init (GsShell *shell)
 				 G_CALLBACK (sidebar_switcher_notify_reveal_menu_cb), shell, G_CONNECT_SWAPPED);
 	sidebar_switcher_notify_reveal_menu_cb (shell);
 #endif
+
+	shell->dialogs = adw_application_window_get_dialogs (ADW_APPLICATION_WINDOW (shell));
+	g_signal_connect_object (shell->dialogs, "items-changed",
+				 G_CALLBACK (update_dialogs_touch), shell, G_CONNECT_SWAPPED);
+	g_signal_connect_object (shell->overlay_viewer, "notify::css-classes",
+				 G_CALLBACK (update_dialogs_touch), shell, G_CONNECT_SWAPPED);
 
 	g_signal_connect_swapped (shell, "notify::maximized",
 				  G_CALLBACK (schedule_save_window_state), shell);
@@ -3512,6 +3542,27 @@ get_target_height (GtkWidget *window,
 	return height;
 }
 
+/* The same for the first button in the header bar inside of the widget, or 0 */
+static gint
+get_header_button_height (GtkWidget *window,
+                          GtkWidget *widget,
+                          gboolean   in_header)
+{
+	if (!gtk_widget_get_mapped (widget))
+		return 0;
+	in_header = in_header || ADW_IS_HEADER_BAR (widget);
+	if (in_header && GTK_IS_BUTTON (widget))
+		return get_target_height (window, widget);
+	for (GtkWidget *child = gtk_widget_get_first_child (widget); child != NULL; child = gtk_widget_get_next_sibling (child)) {
+		gint height = get_header_button_height (window, child, in_header);
+
+		if (height > 0)
+			return height;
+	}
+
+	return 0;
+}
+
 static void
 add_menu_labels (JsonBuilder *builder,
                  GMenuModel  *model)
@@ -3576,6 +3627,11 @@ gs_shell_describe_ui (GsShell     *self,
 	if (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL)
 		add_ellipsized_labels (builder, GTK_WIDGET (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self))));
 	json_builder_end_array (builder);
+	/* how high the first button in its header bar is for a finger */
+	json_builder_set_member_name (builder, "dialog-target");
+	json_builder_add_int_value (builder,
+				    adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL ?
+				    get_header_button_height (GTK_WIDGET (self), GTK_WIDGET (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self))), FALSE) : 0);
 	/* whether the dialog is not at its beginning */
 	json_builder_set_member_name (builder, "dialog-scrolled");
 	json_builder_add_boolean_value (builder,
