@@ -31,7 +31,7 @@ area around the screenshots is 32 px lower there, the screenshots are as large a
 | The button of a section in Updates is as wide as its label, and goes below the heading where both do not fit | - |
 | The buttons of an app go into several lines where they do not fit side by side | - |
 | Titles break into several lines instead of widening the page | - |
-| The main menu is a sheet at the bottom (Priel's `PrielMenuSheet`) | the shortcuts of its entries |
+| The main menu is a sheet at the bottom (Priel's `PrielMenuSheet`), without "Keyboard Shortcuts" | the shortcuts of its entries |
 | The buttons in the header bars are 44 px for a finger in a window narrower than 600 sp (Priel's `priel-touch`) | - |
 | Updates can be pulled down to look for new ones (`PrielRefreshView`), whenever the button can be used | the button |
 

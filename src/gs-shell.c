@@ -3217,6 +3217,31 @@ menu_sheet_closed_cb (AdwDialog *sheet,
 	gtk_menu_button_set_active (shell->menu_button, FALSE);
 }
 
+/* A copy of the menu without the shortcuts: nobody can press them on a phone */
+static GMenuModel *
+create_sheet_menu (GMenuModel *model)
+{
+	GMenu *menu = g_menu_new ();
+
+	for (gint i = 0; i < g_menu_model_get_n_items (model); i++) {
+		g_autoptr(GMenuItem) item = g_menu_item_new_from_model (model, i);
+		g_autoptr(GMenuModel) section = g_menu_item_get_link (item, G_MENU_LINK_SECTION);
+		const gchar *action = NULL;
+
+		if (g_menu_item_get_attribute (item, G_MENU_ATTRIBUTE_ACTION, "&s", &action) &&
+		    g_str_equal (action, "app.shortcuts"))
+			continue;
+
+		if (section != NULL) {
+			g_autoptr(GMenuModel) copy = create_sheet_menu (section);
+			g_menu_item_set_section (item, copy);
+		}
+		g_menu_append_item (menu, item);
+	}
+
+	return G_MENU_MODEL (menu);
+}
+
 /* Instead of a popover, while the window has the layout of a phone. The button
  * stays active until the sheet is closed, as it does with a popover. */
 static void
@@ -3224,7 +3249,8 @@ menu_button_create_sheet_cb (GtkMenuButton *button,
                              gpointer       user_data)
 {
 	GsShell *shell = GS_SHELL (user_data);
-	AdwDialog *sheet = priel_menu_sheet_new (shell->primary_menu);
+	g_autoptr(GMenuModel) menu = create_sheet_menu (shell->primary_menu);
+	AdwDialog *sheet = priel_menu_sheet_new (menu);
 
 	adw_dialog_set_title (sheet, _("Main Menu"));
 	g_signal_connect_object (sheet, "closed",
@@ -3460,6 +3486,21 @@ get_target_height (GtkWidget *window,
 }
 
 static void
+add_menu_labels (JsonBuilder *builder,
+                 GMenuModel  *model)
+{
+	for (gint i = 0; i < g_menu_model_get_n_items (model); i++) {
+		g_autoptr(GMenuModel) section = g_menu_model_get_item_link (model, i, G_MENU_LINK_SECTION);
+		g_autofree gchar *label = NULL;
+
+		if (section != NULL)
+			add_menu_labels (builder, section);
+		else if (g_menu_model_get_item_attribute (model, i, G_MENU_ATTRIBUTE_LABEL, "s", &label))
+			json_builder_add_string_value (builder, label);
+	}
+}
+
+static void
 add_ellipsized_labels (JsonBuilder *builder,
                        GtkWidget   *widget)
 {
@@ -3520,6 +3561,20 @@ gs_shell_describe_ui (GsShell     *self,
 	json_builder_add_string_value (builder,
 				       !gtk_menu_button_get_active (self->menu_button) ? "closed" :
 				       gtk_menu_button_get_popover (self->menu_button) != NULL ? "popover" : "sheet");
+	json_builder_set_member_name (builder, "menu-items");
+	json_builder_begin_array (builder);
+	if (gtk_menu_button_get_active (self->menu_button)) {
+		GMenuModel *model = gtk_menu_button_get_menu_model (self->menu_button);
+#ifdef HAVE_PRIEL
+		AdwDialog *sheet = adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self));
+
+		if (PRIEL_IS_MENU_SHEET (sheet))
+			model = priel_menu_sheet_get_menu_model (PRIEL_MENU_SHEET (sheet));
+#endif
+		if (model != NULL)
+			add_menu_labels (builder, model);
+	}
+	json_builder_end_array (builder);
 	json_builder_set_member_name (builder, "menu-target");
 	json_builder_add_int_value (builder, get_target_height (GTK_WIDGET (self), GTK_WIDGET (self->menu_button)));
 	/* whether what is typed goes into the search entry */

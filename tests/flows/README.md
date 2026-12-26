@@ -135,7 +135,7 @@ A predicate is `<path>=<value>`, `<path>!=<value>` or `<path>~<text>`
 (in `[expect]`, several joined with `&` must all hold),
 where the path names a member of the frame (`mode`, `updates_badge` (the
 number on the Updates tab), `fits` (the page is no wider than the window),
-`menu-target` (how many
+`menu-items` (the entries of the open main menu), `menu-target` (how many
 pixels high its button is for a finger),
 `search_focus` (typing goes into the search entry), `details.buttons`,
 `details.app.state`, `details.source` (`<origin>:<scope>` of the app

@@ -1,6 +1,6 @@
 # F69: in the layout for phones the main menu is a sheet, whose button stays
-# active until the sheet is closed. Opens again after that. Needs a build with
-# Priel.
+# active until the sheet is closed. Opens again after that. It has no entry for
+# the keyboard shortcuts. Needs a build with Priel.
 mark open
 click shell.menu
 wait menu=sheet
@@ -17,6 +17,9 @@ quit
 
 [expect]
 never menu=popover
+eventually menu-items~Preferences @open
+eventually menu-items~About @open
+never menu-items~Shortcuts
 sequence menu @open ^closed sheet closed$
 sequence menu @again ^(closed )?sheet$
 
